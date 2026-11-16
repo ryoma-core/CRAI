@@ -1,0 +1,73 @@
+stages:
+  - verify
+
+variables:
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.npm"
+
+# ==========================================
+# Rust Backend
+# ==========================================
+backend_verify:
+  stage: verify
+
+  image: rust:1.88-bookworm
+
+  cache:
+    key:
+      files:
+        - backend/Cargo.lock
+    paths:
+      - .cargo/registry/
+      - .cargo/git/
+
+  before_script:
+    - cd backend
+    - rustup component add rustfmt
+
+  script:
+    - echo "========== RUST FORMAT CHECK =========="
+    - cargo fmt -- --check
+
+    - echo "========== RUST UNIT TEST =========="
+    - cargo test --locked
+
+    - echo "========== RUST RELEASE BUILD =========="
+    - cargo build --release --locked
+
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# ==========================================
+# React Frontend
+# ==========================================
+frontend_verify:
+  stage: verify
+
+  image: node:26-bookworm-slim
+
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - .npm/
+
+  before_script:
+    - cd frontend
+
+  script:
+    - echo "========== NODE VERSION =========="
+    - node --version
+    - npm --version
+
+    - echo "========== INSTALL DEPENDENCIES =========="
+    - npm ci
+
+    - echo "========== FRONTEND PRODUCTION BUILD =========="
+    - npm run build
+
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
