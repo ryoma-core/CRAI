@@ -1,0 +1,547 @@
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct CreateProject {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProject {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SaveConversation {
+    pub id: Option<String>,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub is_archived: Option<bool>,
+    pub messages: Vec<SaveMessage>,
+}
+
+#[derive(Deserialize)]
+pub struct SaveMessage {
+    pub id: Option<String>,
+    pub role: String,
+    pub content: String,
+}
+
+fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": message.to_string() })))
+}
+
+pub async fn create_project(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<CreateProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let name = payload.name.trim();
+
+    if name.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project name cannot be empty",
+        ));
+    }
+
+    let id = Uuid::new_v4().to_string();
+
+    sqlx::query("INSERT INTO projects (id, name, description) VALUES (?, ?, ?)")
+        .bind(&id)
+        .bind(name)
+        .bind(&payload.description)
+        .execute(&state.db)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(json!({
+        "id": id,
+        "name": name,
+                "description": payload.description,
+        "root_path": null
+    })))
+}
+
+pub async fn list_projects(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, name, description, root_path, created_at, updated_at
+         FROM projects ORDER BY updated_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String, _>("id"),
+                "name": row.get::<String, _>("name"),
+                "description": row.get::<Option<String>, _>("description"),
+                "root_path": row.get::<Option<String>, _>("root_path"),
+                "created_at": row.get::<String, _>("created_at"),
+                "updated_at": row.get::<String, _>("updated_at")
+            })
+        })
+        .collect();
+
+    Ok(Json(items))
+}
+
+#[derive(Deserialize)]
+pub struct ConnectProject {
+    pub root_path: String,
+}
+
+pub async fn connect_project(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<ConnectProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let input = payload.root_path.trim();
+
+    if input.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project directory path cannot be empty",
+        ));
+    }
+
+    let canonical_path = tokio::fs::canonicalize(input).await.map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Project directory does not exist or is inaccessible",
+        )
+    })?;
+
+    let metadata = tokio::fs::metadata(&canonical_path)
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
+
+    if !metadata.is_dir() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project path must be a directory",
+        ));
+    }
+
+    let root_path = canonical_path.to_string_lossy().to_string();
+
+    let result = sqlx::query(
+        "UPDATE projects
+         SET root_path = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?",
+    )
+    .bind(&root_path)
+    .bind(&id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
+    Ok(Json(json!({
+        "id": id,
+        "root_path": root_path,
+        "connected": true
+    })))
+}
+
+pub async fn update_project(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let name = payload.name.trim();
+
+    if name.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project name cannot be empty",
+        ));
+    }
+
+    let result = sqlx::query(
+        "UPDATE projects
+         SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?",
+    )
+    .bind(name)
+    .bind(&payload.description)
+    .bind(&id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
+    let row = sqlx::query(
+        "SELECT id, name, description, root_path, created_at, updated_at
+         FROM projects WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(json!({
+        "id": row.get::<String, _>("id"),
+        "name": row.get::<String, _>("name"),
+        "description": row.get::<Option<String>, _>("description"),
+                "root_path": row.get::<Option<String>, _>("root_path"),
+        "created_at": row.get::<String, _>("created_at"),
+        "updated_at": row.get::<String, _>("updated_at")
+    })))
+}
+pub async fn delete_project(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+pub async fn save_conversation(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<SaveConversation>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let title = payload.title.trim();
+
+    if title.is_empty() || payload.messages.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Title and at least one message are required",
+        ));
+    }
+
+    if payload
+        .messages
+        .iter()
+        .any(|m| !matches!(m.role.as_str(), "user" | "assistant" | "system"))
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid message role"));
+    }
+
+    let id = payload
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if let Some(project_id) = &payload.project_id {
+        let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        if exists == 0 {
+            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+        }
+    }
+
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM conversations WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if exists > 0 {
+        sqlx::query(
+            "UPDATE conversations
+             SET project_id = ?, title = ?, is_archived = ?,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?",
+        )
+        .bind(&payload.project_id)
+        .bind(title)
+        .bind(payload.is_archived.unwrap_or(false))
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        sqlx::query("DELETE FROM messages WHERE conversation_id = ?")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    } else {
+        sqlx::query(
+            "INSERT INTO conversations (id, project_id, title, is_archived)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&payload.project_id)
+        .bind(title)
+        .bind(payload.is_archived.unwrap_or(false))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+
+    for message in &payload.messages {
+        let message_id = message
+            .id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        sqlx::query(
+            "INSERT INTO messages (id, conversation_id, role, content)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(message_id)
+        .bind(&id)
+        .bind(&message.role)
+        .bind(&message.content)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(json!({
+        "id": id,
+        "saved": true,
+        "message_count": payload.messages.len()
+    })))
+}
+
+pub async fn list_conversations(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, project_id, title, is_archived, created_at, updated_at
+         FROM conversations
+         WHERE is_archived = 0
+         ORDER BY updated_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String, _>("id"),
+                "project_id": row.get::<Option<String>, _>("project_id"),
+                "title": row.get::<String, _>("title"),
+                "is_archived": row.get::<i64, _>("is_archived") != 0,
+                "created_at": row.get::<String, _>("created_at"),
+                "updated_at": row.get::<String, _>("updated_at")
+            })
+        })
+        .collect();
+
+    Ok(Json(items))
+}
+
+pub async fn get_conversation(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query(
+        "SELECT id, project_id, title, is_archived, created_at, updated_at
+         FROM conversations WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
+    };
+
+    let conversation = json!({
+        "id": row.get::<String, _>("id"),
+        "project_id": row.get::<Option<String>, _>("project_id"),
+        "title": row.get::<String, _>("title"),
+        "is_archived": row.get::<i64, _>("is_archived") != 0,
+        "created_at": row.get::<String, _>("created_at"),
+        "updated_at": row.get::<String, _>("updated_at")
+    });
+
+    let messages = sqlx::query(
+        "SELECT id, role, content, created_at
+         FROM messages WHERE conversation_id = ? ORDER BY rowid ASC",
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let message_items: Vec<Value> = messages
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String, _>("id"),
+                "role": row.get::<String, _>("role"),
+                "content": row.get::<String, _>("content"),
+                "created_at": row.get::<String, _>("created_at")
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "conversation": conversation,
+        "messages": message_items
+    })))
+}
+
+pub async fn delete_conversation(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = sqlx::query("DELETE FROM conversations WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
+    }
+
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+pub async fn archive_conversation(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = sqlx::query(
+        "UPDATE conversations
+         SET is_archived = 1, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?",
+    )
+    .bind(&id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
+    }
+
+    Ok(Json(json!({ "archived": true, "id": id })))
+}
+
+pub async fn list_archives(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, project_id, title, is_archived, created_at, updated_at
+         FROM conversations
+         WHERE is_archived = 1
+         ORDER BY updated_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String, _>("id"),
+                "project_id": row.get::<Option<String>, _>("project_id"),
+                "title": row.get::<String, _>("title"),
+                "is_archived": row.get::<i64, _>("is_archived") != 0,
+                "created_at": row.get::<String, _>("created_at"),
+                "updated_at": row.get::<String, _>("updated_at")
+            })
+        })
+        .collect();
+
+    Ok(Json(items))
+}
+
+pub async fn restore_archive(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = sqlx::query(
+        "UPDATE conversations
+         SET is_archived = 0, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND is_archived = 1",
+    )
+    .bind(&id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Archived conversation not found",
+        ));
+    }
+
+    Ok(Json(json!({
+        "restored": true,
+        "id": id
+    })))
+}
+
+pub async fn delete_archive(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = sqlx::query(
+        "DELETE FROM conversations
+         WHERE id = ? AND is_archived = 1",
+    )
+    .bind(&id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Archived conversation not found",
+        ));
+    }
+
+    Ok(Json(json!({
+        "deleted": true,
+        "id": id
+    })))
+}

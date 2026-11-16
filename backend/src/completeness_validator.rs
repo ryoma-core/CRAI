@@ -1,0 +1,218 @@
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NumberedItem {
+    number: u32,
+    label: String,
+}
+
+fn normalize_label(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn parse_numbered_line(line: &str) -> Option<NumberedItem> {
+    let mut text = line.trim();
+
+    while let Some(rest) = text.strip_prefix('#') {
+        text = rest.trim_start();
+    }
+
+    let digit_count = text.chars().take_while(|c| c.is_ascii_digit()).count();
+
+    if digit_count == 0 {
+        return None;
+    }
+
+    let number = text[..digit_count].parse::<u32>().ok()?;
+    let remainder = &text[digit_count..];
+
+    let separator = remainder.chars().next()?;
+
+    if !matches!(separator, '.' | ')' | ':' | '、') {
+        return None;
+    }
+
+    let label = normalize_label(remainder[separator.len_utf8()..].trim());
+
+    if label.is_empty() {
+        return None;
+    }
+
+    Some(NumberedItem { number, label })
+}
+
+fn extract_numbered_items(text: &str) -> Vec<NumberedItem> {
+    let mut items = Vec::new();
+
+    for line in text.lines() {
+        if let Some(item) = parse_numbered_line(line) {
+            if !items
+                .iter()
+                .any(|existing: &NumberedItem| existing.number == item.number)
+            {
+                items.push(item);
+            }
+        }
+    }
+
+    items
+}
+
+fn item_matches(requested: &NumberedItem, answered: &[NumberedItem]) -> bool {
+    answered.iter().any(|candidate| {
+        if candidate.number != requested.number {
+            return false;
+        }
+
+        candidate.label == requested.label
+            || candidate.label.contains(&requested.label)
+            || requested.label.contains(&candidate.label)
+    })
+}
+
+pub fn validate_response(response: &mut Value, question: &str) {
+    let requested = extract_numbered_items(question);
+
+    let answer = response
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let answered = extract_numbered_items(answer);
+
+    let finish_reason = response
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+
+    let matched: Vec<String> = requested
+        .iter()
+        .filter(|item| item_matches(item, &answered))
+        .map(|item| format!("{}. {}", item.number, item.label))
+        .collect();
+
+    let missing: Vec<String> = requested
+        .iter()
+        .filter(|item| !item_matches(item, &answered))
+        .map(|item| format!("{}. {}", item.number, item.label))
+        .collect();
+
+    let status = if finish_reason == "length" {
+        "truncated"
+    } else if requested.is_empty() {
+        "not_assessed"
+    } else if !missing.is_empty() {
+        "incomplete"
+    } else {
+        "complete"
+    };
+
+    response["crai_completeness"] = json!({
+        "status": status,
+        "requested_sections": requested.len(),
+        "matched_sections": matched,
+        "missing_sections": missing,
+        "finish_reason": finish_reason,
+        "validation_scope": "numbered_section_headings"
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_numbered_sections() {
+        let items = extract_numbered_items("1. Ownership\n2. Borrowing\n3. Lifetime");
+
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].number, 1);
+        assert_eq!(items[0].label, "ownership");
+    }
+
+    #[test]
+    fn extracts_markdown_headings() {
+        let items = extract_numbered_items("### 1. Ownership\n## 2. Borrowing");
+
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn detects_missing_sections() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": "1. Ownership\n2. Borrowing"
+                }
+            }]
+        });
+
+        validate_response(&mut response, "1. Ownership\n2. Borrowing\n3. Lifetime");
+
+        assert_eq!(response["crai_completeness"]["status"], "incomplete");
+
+        assert_eq!(
+            response["crai_completeness"]["missing_sections"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn detects_complete_response() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": "1. Ownership\n2. Borrowing\n3. Lifetime"
+                }
+            }]
+        });
+
+        validate_response(&mut response, "1. Ownership\n2. Borrowing\n3. Lifetime");
+
+        assert_eq!(response["crai_completeness"]["status"], "complete");
+    }
+
+    #[test]
+    fn detects_length_finish_reason() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": {
+                    "content": "1. Ownership"
+                }
+            }]
+        });
+
+        validate_response(&mut response, "1. Ownership\n2. Borrowing");
+
+        assert_eq!(response["crai_completeness"]["status"], "truncated");
+    }
+
+    #[test]
+    fn skips_unstructured_questions() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": "Rust uses ownership."
+                }
+            }]
+        });
+
+        validate_response(&mut response, "Explain Rust ownership.");
+
+        assert_eq!(response["crai_completeness"]["status"], "not_assessed");
+    }
+}

@@ -1,0 +1,93 @@
+﻿# ==========================================
+# CRAI - Root Git Ignore
+# ==========================================
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secrets
+secrets/
+credentials/
+
+# Databases and runtime data
+*.db
+*.db3
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+data/
+runtime/
+logs/
+
+# Local AI models and large binary assets
+*.gguf
+*.ggml
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.bin
+Models/
+models/
+
+# Knowledge corpus and generated indexes
+Knowledge/
+knowledge/
+**/knowledge_store/
+**/knowledge_index/
+**/embeddings/
+
+# Rust build artifacts
+**/target/
+
+# Node / frontend build artifacts
+**/node_modules/
+**/dist/
+**/dist-ssr/
+**/build/
+**/.vite/
+**/coverage/
+
+# Backup directories
+/backup/
+/backend_backup_*/
+/backend/backup/
+/backend/backup-*/
+/frontend/backup/
+
+# Temporary and diagnostic artifacts
+/backend/tokenizer-diagnostic/
+/backend/backup-*.rs
+/backend/backup-*
+/backend/crai-rag-source.txt
+/backend/crai_rag_diagnostic.txt
+/backend/test-result.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*.orig
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Source backup files
+/backend/**/*.backup*
+/backend/**/*.bak*
+/frontend/src/backup-*/
+/frontend/src/*-backup-*/

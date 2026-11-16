@@ -1,0 +1,952 @@
+use crate::source_filter;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+use walkdir::WalkDir;
+
+const CHUNK_SIZE: usize = 800;
+const CHUNK_OVERLAP: usize = 100;
+const MIN_CHUNK_SIZE: usize = 100;
+const MANIFEST_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkRecord {
+    pub chunk_id: String,
+    pub document_id: String,
+    pub source_path: String,
+    pub extension: String,
+    pub source_size_bytes: u64,
+    pub chunk_index: usize,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentManifest {
+    pub document_id: String,
+    pub source_path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub chunk_count: usize,
+    pub artifact: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    pub version: u32,
+    pub generation_id: String,
+    pub created_at: u64,
+    pub documents: BTreeMap<String, DocumentManifest>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PipelineStats {
+    pub generation_id: String,
+    pub scanned: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub unchanged: usize,
+    pub deleted: usize,
+    pub total_chunks: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum BuildMode {
+    Incremental,
+    FullRebuild,
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|e| format!("Hash read failed: {e}"))?;
+
+        if count == 0 {
+            break;
+        }
+
+        hasher.update(&buffer[..count]);
+    }
+
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn sha256_string(value: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(value.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn document_id(relative_path: &str) -> String {
+    sha256_string(&relative_path.replace('\\', "/").to_lowercase())
+}
+
+fn is_supported(path: &Path) -> bool {
+    source_filter::is_supported_path(path)
+}
+
+fn is_metadata(path: &Path) -> bool {
+    source_filter::is_metadata_path(path)
+}
+
+fn split_content(content: &str) -> Vec<String> {
+    let chars: Vec<char> = content.chars().collect();
+
+    if chars.is_empty() {
+        return Vec::new();
+    }
+
+    let mut chunks = Vec::new();
+    let mut start = 0;
+
+    while start < chars.len() {
+        let mut end = (start + CHUNK_SIZE).min(chars.len());
+
+        if end < chars.len() {
+            let search_start = start + MIN_CHUNK_SIZE;
+
+            if search_start < end {
+                if let Some(relative) = chars[search_start..end].iter().rposition(|c| {
+                    c.is_whitespace() || matches!(*c, '.' | ',' | ';' | ':' | '!' | '?')
+                }) {
+                    end = search_start + relative + 1;
+                }
+            }
+        }
+
+        let chunk: String = chars[start..end].iter().collect();
+
+        if !chunk.trim().is_empty() {
+            chunks.push(chunk);
+        }
+
+        if end >= chars.len() {
+            break;
+        }
+
+        let next = end.saturating_sub(CHUNK_OVERLAP);
+
+        if next <= start {
+            break;
+        }
+
+        start = next;
+    }
+
+    chunks
+}
+
+fn load_manifest(path: &Path) -> Result<Option<Manifest>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    let file = File::open(path).map_err(|e| format!("Manifest open failed: {e}"))?;
+
+    let manifest: Manifest =
+        serde_json::from_reader(file).map_err(|e| format!("Manifest parse failed: {e}"))?;
+
+    if manifest.version != MANIFEST_VERSION {
+        return Err(format!(
+            "Unsupported manifest version: {}",
+            manifest.version
+        ));
+    }
+
+    Ok(Some(manifest))
+}
+
+fn read_active_id(root: &Path) -> Result<Option<String>, String> {
+    let pointer = root.join("State").join("active-generation.txt");
+
+    if !pointer.exists() {
+        return Ok(None);
+    }
+
+    let id =
+        fs::read_to_string(pointer).map_err(|e| format!("Active generation read failed: {e}"))?;
+
+    let id = id.trim().to_string();
+
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err("Invalid active generation ID".into());
+    }
+
+    Ok(Some(id))
+}
+
+fn load_active_manifest(root: &Path) -> Result<Option<(PathBuf, Manifest)>, String> {
+    let Some(id) = read_active_id(root)? else {
+        return Ok(None);
+    };
+
+    let generation_dir = root.join("Generations").join(&id);
+
+    if !generation_dir.join("chunks.jsonl").exists() {
+        return Err("Active generation chunks file is missing".into());
+    }
+
+    let manifest = load_manifest(&generation_dir.join("manifest.json"))?
+        .ok_or("Active generation manifest is missing")?;
+
+    if manifest.generation_id != id {
+        return Err("Active generation ID mismatch".into());
+    }
+
+    Ok(Some((generation_dir, manifest)))
+}
+
+fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(), String> {
+    let file = File::create(path).map_err(|e| format!("Artifact create failed: {e}"))?;
+
+    let mut writer = BufWriter::new(file);
+
+    for chunk in chunks {
+        serde_json::to_writer(&mut writer, chunk).map_err(|e| e.to_string())?;
+
+        writer.write_all(b"\n").map_err(|e| e.to_string())?;
+    }
+
+    writer.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn build_document(
+    source: &Path,
+    relative_path: &str,
+    source_hash: &str,
+    generation_dir: &Path,
+) -> Result<DocumentManifest, String> {
+    let content = fs::read_to_string(source)
+        .map_err(|e| format!("UTF-8 extraction failed for {}: {e}", source.display()))?;
+
+    let id = document_id(relative_path);
+
+    let extension = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let size_bytes = fs::metadata(source).map_err(|e| e.to_string())?.len();
+
+    let chunks: Vec<ChunkRecord> = split_content(&content)
+        .into_iter()
+        .enumerate()
+        .map(|(index, content)| {
+            let content_hash = sha256_string(&content);
+
+            ChunkRecord {
+                chunk_id: format!("{id}:{index}:{content_hash}"),
+                document_id: id.clone(),
+                source_path: relative_path.to_string(),
+                extension: extension.clone(),
+                source_size_bytes: size_bytes,
+                chunk_index: index,
+                content,
+            }
+        })
+        .collect();
+
+    let artifact = format!("documents/{id}.jsonl");
+    let artifact_path = generation_dir.join(&artifact);
+
+    write_document_chunks(&artifact_path, &chunks)?;
+
+    Ok(DocumentManifest {
+        document_id: id,
+        source_path: relative_path.to_string(),
+        sha256: source_hash.to_string(),
+        size_bytes,
+        chunk_count: chunks.len(),
+        artifact,
+    })
+}
+
+fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usize, String> {
+    let mut total = 0usize;
+
+    for document in manifest.documents.values() {
+        let artifact = generation_dir.join(&document.artifact);
+
+        let file = File::open(&artifact)
+            .map_err(|e| format!("Missing artifact {}: {e}", document.source_path))?;
+
+        let reader = BufReader::new(file);
+        let mut count = 0usize;
+
+        for (line_number, line) in reader.lines().enumerate() {
+            let line = line.map_err(|e| e.to_string())?;
+
+            if line.trim().is_empty() {
+                continue;
+            }
+
+            let _: ChunkRecord = serde_json::from_str(&line).map_err(|e| {
+                format!(
+                    "Invalid chunk in {} line {}: {e}",
+                    document.source_path,
+                    line_number + 1
+                )
+            })?;
+
+            count += 1;
+        }
+
+        if count != document.chunk_count {
+            return Err(format!("Chunk count mismatch in {}", document.source_path));
+        }
+
+        total += count;
+    }
+
+    Ok(total)
+}
+
+fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), String> {
+    let output_path = generation_dir.join("chunks.jsonl");
+
+    let file = File::create(&output_path).map_err(|e| e.to_string())?;
+
+    let mut writer = BufWriter::new(file);
+
+    for document in manifest.documents.values() {
+        let artifact = generation_dir.join(&document.artifact);
+
+        let file = File::open(artifact).map_err(|e| e.to_string())?;
+
+        let reader = BufReader::new(file);
+
+        for line in reader.lines() {
+            let line = line.map_err(|e| e.to_string())?;
+
+            if !line.trim().is_empty() {
+                writer
+                    .write_all(line.as_bytes())
+                    .map_err(|e| e.to_string())?;
+
+                writer.write_all(b"\n").map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    writer.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn build_generation(
+    source_root: &Path,
+    knowledge_root: &Path,
+    mode: BuildMode,
+) -> Result<PipelineStats, String> {
+    if !source_root.is_dir() {
+        return Err(format!(
+            "Source directory not found: {}",
+            source_root.display()
+        ));
+    }
+
+    let active = load_active_manifest(knowledge_root)?;
+
+    let previous = match mode {
+        BuildMode::Incremental => active,
+        BuildMode::FullRebuild => None,
+    };
+
+    let generation_id = format!("generation-{}", Uuid::new_v4());
+
+    let generation_dir = knowledge_root.join("Generations").join(&generation_id);
+
+    let documents_dir = generation_dir.join("documents");
+
+    fs::create_dir_all(&documents_dir)
+        .map_err(|e| format!("Generation directory creation failed: {e}"))?;
+
+    let result = (|| {
+        let mut manifest = Manifest {
+            version: MANIFEST_VERSION,
+            generation_id: generation_id.clone(),
+            created_at: now_unix(),
+            documents: BTreeMap::new(),
+        };
+
+        let mut stats = PipelineStats {
+            generation_id: generation_id.clone(),
+            scanned: 0,
+            added: 0,
+            modified: 0,
+            unchanged: 0,
+            deleted: 0,
+            total_chunks: 0,
+        };
+
+        let previous_docs = previous.as_ref().map(|(_, m)| &m.documents);
+
+        let mut files = Vec::new();
+
+        for entry in WalkDir::new(source_root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| source_filter::should_visit(entry, source_root))
+        {
+            let entry = entry.map_err(|e| format!("Source scan failed: {e}"))?;
+
+            if entry.file_type().is_file() {
+                let path = entry.into_path();
+
+                if is_supported(&path) && !is_metadata(&path) {
+                    files.push(path);
+                }
+            }
+        }
+
+        files.sort();
+
+        for source in files {
+            stats.scanned += 1;
+
+            let relative = source
+                .strip_prefix(source_root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            let id = document_id(&relative);
+            let hash = sha256_file(&source)?;
+
+            let old = previous_docs.and_then(|docs| docs.get(&id));
+
+            let document = if let Some(old) = old {
+                if old.sha256 == hash {
+                    let (old_dir, _) =
+                        previous.as_ref().ok_or("Previous generation unavailable")?;
+
+                    let old_artifact = old_dir.join(&old.artifact);
+                    let new_artifact = generation_dir.join(&old.artifact);
+
+                    if !old_artifact.exists() {
+                        return Err(format!("Previous artifact missing: {}", old.source_path));
+                    }
+
+                    fs::copy(&old_artifact, &new_artifact)
+                        .map_err(|e| format!("Artifact reuse failed: {e}"))?;
+
+                    stats.unchanged += 1;
+                    old.clone()
+                } else {
+                    stats.modified += 1;
+
+                    build_document(&source, &relative, &hash, &generation_dir)?
+                }
+            } else {
+                stats.added += 1;
+
+                build_document(&source, &relative, &hash, &generation_dir)?
+            };
+
+            manifest.documents.insert(id, document);
+        }
+
+        if let Some(previous_docs) = previous_docs {
+            stats.deleted = previous_docs
+                .keys()
+                .filter(|id| !manifest.documents.contains_key(*id))
+                .count();
+        }
+
+        stats.total_chunks = validate_generation(&generation_dir, &manifest)?;
+
+        let manifest_file =
+            File::create(generation_dir.join("manifest.json")).map_err(|e| e.to_string())?;
+
+        serde_json::to_writer_pretty(manifest_file, &manifest)
+            .map_err(|e| format!("Manifest write failed: {e}"))?;
+
+        write_aggregate(&generation_dir, &manifest)?;
+
+        let aggregate = generation_dir.join("chunks.jsonl");
+
+        if !aggregate.exists() {
+            return Err("Aggregate chunks file was not created".into());
+        }
+
+        Ok(stats)
+    })();
+
+    // Failed generations are retained for diagnosis.
+    // The active generation is never changed here.
+    result
+}
+
+pub fn activate_generation(knowledge_root: &Path, generation_id: &str) -> Result<(), String> {
+    if generation_id.is_empty()
+        || generation_id.contains('/')
+        || generation_id.contains('\\')
+        || generation_id.contains("..")
+    {
+        return Err("Invalid generation ID".into());
+    }
+
+    let generation_dir = knowledge_root.join("Generations").join(generation_id);
+
+    let manifest = load_manifest(&generation_dir.join("manifest.json"))?
+        .ok_or("Generation manifest missing")?;
+
+    if manifest.generation_id != generation_id || !generation_dir.join("chunks.jsonl").exists() {
+        return Err("Generation validation failed".into());
+    }
+
+    let state_dir = knowledge_root.join("State");
+
+    fs::create_dir_all(&state_dir).map_err(|e| e.to_string())?;
+
+    let target = state_dir.join("active-generation.txt");
+
+    let temporary = state_dir.join(format!("active-generation-{}.tmp", Uuid::new_v4()));
+
+    fs::write(&temporary, generation_id).map_err(|e| e.to_string())?;
+
+    replace_file(&temporary, &target)
+}
+
+#[cfg(windows)]
+fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+
+    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+
+    let result = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            target_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+
+    if result == 0 {
+        let error = std::io::Error::last_os_error();
+        let _ = fs::remove_file(source);
+
+        return Err(format!("Generation activation failed: {error}"));
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
+    fs::rename(source, target).map_err(|e| format!("Generation activation failed: {e}"))
+}
+
+// Pipeline Tests
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestWorkspace {
+        root: PathBuf,
+        source: PathBuf,
+        knowledge: PathBuf,
+    }
+
+    impl TestWorkspace {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("crai-pipeline-test-{}", Uuid::new_v4()));
+
+            let source = root.join("Sources");
+            let knowledge = root.join("Knowledge");
+
+            fs::create_dir_all(&source).unwrap();
+            fs::create_dir_all(&knowledge).unwrap();
+
+            Self {
+                root,
+                source,
+                knowledge,
+            }
+        }
+
+        fn write_source(&self, name: &str, content: &str) {
+            let path = self.source.join(name);
+
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+
+            fs::write(path, content).unwrap();
+        }
+
+        fn manifest(&self, generation_id: &str) -> Manifest {
+            let path = self
+                .knowledge
+                .join("Generations")
+                .join(generation_id)
+                .join("manifest.json");
+
+            load_manifest(&path)
+                .unwrap()
+                .expect("Generation manifest should exist")
+        }
+    }
+
+    impl Drop for TestWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn incremental_build_tracks_document_changes() {
+        let workspace = TestWorkspace::new();
+
+        workspace.write_source("a.md", "Initial document A");
+        workspace.write_source("b.md", "Initial document B");
+
+        // Initial build.
+        let first = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::Incremental,
+        )
+        .unwrap();
+
+        assert_eq!(first.scanned, 2);
+        assert_eq!(first.added, 2);
+        assert_eq!(first.modified, 0);
+        assert_eq!(first.unchanged, 0);
+        assert_eq!(first.deleted, 0);
+
+        activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
+
+        // No changes: both documents should be reused.
+        let second = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::Incremental,
+        )
+        .unwrap();
+
+        assert_eq!(second.scanned, 2);
+        assert_eq!(second.added, 0);
+        assert_eq!(second.modified, 0);
+        assert_eq!(second.unchanged, 2);
+        assert_eq!(second.deleted, 0);
+
+        let first_manifest = workspace.manifest(&first.generation_id);
+        let second_manifest = workspace.manifest(&second.generation_id);
+
+        for (id, document) in &first_manifest.documents {
+            let reused = second_manifest.documents.get(id).unwrap();
+
+            assert_eq!(document.sha256, reused.sha256);
+            assert_eq!(document.artifact, reused.artifact);
+
+            assert!(workspace
+                .knowledge
+                .join("Generations")
+                .join(&second.generation_id)
+                .join(&reused.artifact)
+                .is_file());
+        }
+
+        activate_generation(&workspace.knowledge, &second.generation_id).unwrap();
+
+        // Modify A, delete B, and add C.
+        workspace.write_source("a.md", "Modified document A");
+        fs::remove_file(workspace.source.join("b.md")).unwrap();
+        workspace.write_source("c.md", "New document C");
+
+        let third = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::Incremental,
+        )
+        .unwrap();
+
+        assert_eq!(third.scanned, 2);
+        assert_eq!(third.added, 1);
+        assert_eq!(third.modified, 1);
+        assert_eq!(third.unchanged, 0);
+        assert_eq!(third.deleted, 1);
+
+        let third_manifest = workspace.manifest(&third.generation_id);
+
+        assert_eq!(third_manifest.documents.len(), 2);
+        assert!(third_manifest
+            .documents
+            .values()
+            .any(|document| document.source_path == "a.md"));
+        assert!(third_manifest
+            .documents
+            .values()
+            .any(|document| document.source_path == "c.md"));
+        assert!(!third_manifest
+            .documents
+            .values()
+            .any(|document| document.source_path == "b.md"));
+    }
+
+    #[test]
+    fn full_rebuild_processes_all_current_documents() {
+        let workspace = TestWorkspace::new();
+
+        workspace.write_source("a.md", "Document A");
+        workspace.write_source("b.md", "Document B");
+
+        let first = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+
+        activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
+
+        workspace.write_source("a.md", "Updated document A");
+        fs::remove_file(workspace.source.join("b.md")).unwrap();
+        workspace.write_source("c.md", "New document C");
+
+        let rebuilt = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+
+        assert_eq!(rebuilt.scanned, 2);
+        assert_eq!(rebuilt.added, 2);
+        assert_eq!(rebuilt.modified, 0);
+        assert_eq!(rebuilt.unchanged, 0);
+        assert_eq!(rebuilt.deleted, 0);
+
+        let manifest = workspace.manifest(&rebuilt.generation_id);
+
+        assert_eq!(manifest.documents.len(), 2);
+        assert!(manifest
+            .documents
+            .values()
+            .any(|document| document.source_path == "a.md"));
+        assert!(manifest
+            .documents
+            .values()
+            .any(|document| document.source_path == "c.md"));
+    }
+
+    #[test]
+    fn activation_updates_pointer_and_rejects_invalid_ids() {
+        let workspace = TestWorkspace::new();
+
+        workspace.write_source("activation.md", "Activation test document");
+
+        let generation = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+
+        activate_generation(&workspace.knowledge, &generation.generation_id).unwrap();
+
+        let pointer = workspace
+            .knowledge
+            .join("State")
+            .join("active-generation.txt");
+
+        let active_id = fs::read_to_string(pointer).unwrap();
+
+        assert_eq!(active_id, generation.generation_id);
+
+        assert!(activate_generation(&workspace.knowledge, "../invalid").is_err());
+
+        assert!(activate_generation(&workspace.knowledge, "missing-generation").is_err());
+    }
+}
+
+// Content and Chunk Tests
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+
+    #[test]
+    fn supported_extensions_are_filtered_correctly() {
+        let supported = [
+            "document.md",
+            "document.txt",
+            "source.rs",
+            "source.cpp",
+            "source.hpp",
+            "script.ps1",
+            "source.s",
+            "source.asm",
+            "source.inc",
+            "config.json",
+        ];
+
+        for name in supported {
+            assert!(
+                is_supported(Path::new(name)),
+                "Expected supported extension: {name}"
+            );
+        }
+
+        let unsupported = [
+            "document.pdf",
+            "document.html",
+            "document.xml",
+            "image.png",
+            "archive.zip",
+        ];
+
+        for name in unsupported {
+            assert!(
+                !is_supported(Path::new(name)),
+                "Expected unsupported extension: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_files_are_excluded_case_insensitively() {
+        let excluded = [
+            "toc.yml",
+            "toc.yaml",
+            ".renames.txt",
+            ".openpublishing.redirection.json",
+            "TOC.YML",
+            "TOC.YAML",
+        ];
+
+        for name in excluded {
+            assert!(
+                is_metadata(Path::new(name)),
+                "Expected metadata exclusion: {name}"
+            );
+        }
+
+        assert!(!is_metadata(Path::new("README.md")));
+        assert!(!is_metadata(Path::new("Cargo.toml")));
+    }
+
+    #[test]
+    fn chunks_respect_size_and_overlap_limits() {
+        let content = "Rust ownership and borrowing. ".repeat(200);
+
+        let chunks = split_content(&content);
+
+        assert!(chunks.len() > 1);
+
+        for chunk in &chunks {
+            assert!(
+                chunk.chars().count() <= CHUNK_SIZE,
+                "Chunk exceeded maximum size"
+            );
+        }
+
+        for pair in chunks.windows(2) {
+            let previous: Vec<char> = pair[0].chars().collect();
+            let next: Vec<char> = pair[1].chars().collect();
+
+            assert!(previous.len() >= CHUNK_OVERLAP);
+            assert!(next.len() >= CHUNK_OVERLAP);
+
+            assert_eq!(
+                &previous[previous.len() - CHUNK_OVERLAP..],
+                &next[..CHUNK_OVERLAP],
+                "Adjacent chunks must preserve the configured overlap"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_content_produces_no_chunks() {
+        assert!(split_content("").is_empty());
+        assert!(split_content("     ").is_empty());
+    }
+
+    #[test]
+    fn aggregate_jsonl_loads_into_retriever() {
+        let root = std::env::temp_dir().join(format!("crai-aggregate-test-{}", Uuid::new_v4()));
+
+        let source = root.join("Sources");
+        let knowledge = root.join("Knowledge");
+
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&knowledge).unwrap();
+
+        let result = (|| {
+            fs::write(
+                source.join("rust.md"),
+                "Rust ownership controls memory safety. Borrowing enables safe references.",
+            )
+            .unwrap();
+
+            let stats = build_generation(&source, &knowledge, BuildMode::FullRebuild).unwrap();
+
+            let generation_dir = knowledge.join("Generations").join(&stats.generation_id);
+
+            let aggregate = generation_dir.join("chunks.jsonl");
+
+            let file = File::open(&aggregate).unwrap();
+            let reader = BufReader::new(file);
+
+            let mut parsed = 0usize;
+
+            for line in reader.lines() {
+                let line = line.unwrap();
+
+                let _: ChunkRecord = serde_json::from_str(&line).unwrap();
+
+                parsed += 1;
+            }
+
+            assert_eq!(parsed, stats.total_chunks);
+
+            let mut retriever = crate::retriever::Retriever::new();
+
+            let loaded = retriever.load(&aggregate).unwrap();
+
+            assert_eq!(loaded, stats.total_chunks);
+            assert_eq!(retriever.document_count(), stats.total_chunks);
+
+            activate_generation(&knowledge, &stats.generation_id).unwrap();
+
+            Ok::<(), String>(())
+        })();
+
+        let _ = fs::remove_dir_all(&root);
+
+        result.unwrap();
+    }
+}

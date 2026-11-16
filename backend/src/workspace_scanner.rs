@@ -1,0 +1,366 @@
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use ignore::{DirEntry, WalkBuilder};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+    time::UNIX_EPOCH,
+};
+use uuid::Uuid;
+
+use crate::AppState;
+
+const MAX_FILES: usize = 50_000;
+const MAX_HASH_FILE_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_TOTAL_HASH_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub struct WorkspaceFile {
+    path: String,
+    extension: Option<String>,
+    size_bytes: u64,
+    modified_unix: Option<u64>,
+    sha256: Option<String>,
+    hash_skipped: bool,
+}
+
+#[derive(Serialize)]
+pub struct WorkspaceScanReport {
+    scan_id: String,
+    root_path: String,
+    scanned_at_unix: u64,
+    total_files: usize,
+    total_bytes: u64,
+    hashed_files: usize,
+    skipped_hash_files: usize,
+    scan_errors: usize,
+    truncated: bool,
+    files: Vec<WorkspaceFile>,
+}
+
+fn should_visit(entry: &DirEntry) -> bool {
+    let Some(file_type) = entry.file_type() else {
+        return true;
+    };
+
+    if !file_type.is_dir() {
+        return true;
+    }
+
+    let Some(name) = entry.file_name().to_str() else {
+        return true;
+    };
+
+    let name = name.to_ascii_lowercase();
+
+    !matches!(
+        name.as_str(),
+        ".git"
+            | "target"
+            | "node_modules"
+            | "build"
+            | "dist"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | ".next"
+            | ".turbo"
+            | "coverage"
+            | "backup"
+    )
+}
+
+fn calculate_sha256(path: &FsPath) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+
+    loop {
+        let read_bytes = file.read(&mut buffer)?;
+
+        if read_bytes == 0 {
+            break;
+        }
+
+        hasher.update(&buffer[..read_bytes]);
+    }
+
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport, String> {
+    let root =
+        fs::canonicalize(&root).map_err(|e| format!("Cannot access project directory: {e}"))?;
+
+    if !root.is_dir() {
+        return Err("Project root path is not a directory".to_string());
+    }
+
+    let root_string = root.to_string_lossy().to_string();
+
+    let mut builder = WalkBuilder::new(&root);
+    builder
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(false)
+        .parents(false)
+        .ignore(true)
+        .follow_links(false)
+        .filter_entry(should_visit);
+
+    let walker = builder.build();
+
+    let mut files = Vec::new();
+    let mut total_bytes = 0u64;
+    let mut hashed_files = 0usize;
+    let mut skipped_hash_files = 0usize;
+    let mut scan_errors = 0usize;
+    let mut total_hashed_bytes = 0u64;
+    let mut truncated = false;
+
+    for result in walker {
+        let entry = match result {
+            Ok(entry) => entry,
+            Err(_) => {
+                scan_errors += 1;
+                continue;
+            }
+        };
+
+        if entry.depth() == 0 {
+            continue;
+        }
+
+        let file_type = match entry.file_type() {
+            Some(file_type) => file_type,
+            None => {
+                scan_errors += 1;
+                continue;
+            }
+        };
+
+        if !file_type.is_file() || file_type.is_symlink() {
+            continue;
+        }
+
+        if files.len() >= MAX_FILES {
+            truncated = true;
+            break;
+        }
+
+        let metadata = match fs::metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                scan_errors += 1;
+                continue;
+            }
+        };
+
+        let relative_path = match entry.path().strip_prefix(&root) {
+            Ok(path) => path.to_string_lossy().replace('\\', "/"),
+            Err(_) => {
+                scan_errors += 1;
+                continue;
+            }
+        };
+
+        let size_bytes = metadata.len();
+        total_bytes = total_bytes.saturating_add(size_bytes);
+
+        let extension = entry
+            .path()
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase());
+
+        let modified_unix = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs());
+
+        let can_hash = size_bytes <= MAX_HASH_FILE_BYTES
+            && total_hashed_bytes.saturating_add(size_bytes) <= MAX_TOTAL_HASH_BYTES;
+
+        let (sha256, hash_skipped) = if can_hash {
+            match calculate_sha256(entry.path()) {
+                Ok(hash) => {
+                    hashed_files += 1;
+                    total_hashed_bytes = total_hashed_bytes.saturating_add(size_bytes);
+                    (Some(hash), false)
+                }
+                Err(_) => {
+                    scan_errors += 1;
+                    skipped_hash_files += 1;
+                    (None, true)
+                }
+            }
+        } else {
+            skipped_hash_files += 1;
+            (None, true)
+        };
+
+        files.push(WorkspaceFile {
+            path: relative_path,
+            extension,
+            size_bytes,
+            modified_unix,
+            sha256,
+            hash_skipped,
+        });
+    }
+
+    Ok(WorkspaceScanReport {
+        scan_id,
+        root_path: root_string,
+        scanned_at_unix: std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        total_files: files.len(),
+        total_bytes,
+        hashed_files,
+        skipped_hash_files,
+        scan_errors,
+        truncated,
+        files,
+    })
+}
+
+async fn persist_scan_report(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    report: &WorkspaceScanReport,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO workspace_scan_runs (
+            id,
+            project_id,
+            root_path,
+            scanned_at_unix,
+            total_files,
+            total_bytes,
+            hashed_files,
+            skipped_hash_files,
+            scan_errors,
+            truncated
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(&report.scan_id)
+    .bind(project_id)
+    .bind(&report.root_path)
+    .bind(report.scanned_at_unix.min(i64::MAX as u64) as i64)
+    .bind(report.total_files.min(i64::MAX as usize) as i64)
+    .bind(report.total_bytes.min(i64::MAX as u64) as i64)
+    .bind(report.hashed_files.min(i64::MAX as usize) as i64)
+    .bind(report.skipped_hash_files.min(i64::MAX as usize) as i64)
+    .bind(report.scan_errors.min(i64::MAX as usize) as i64)
+    .bind(i64::from(report.truncated))
+    .execute(&mut *tx)
+    .await?;
+
+    for file in &report.files {
+        sqlx::query(
+            r#"
+            INSERT INTO workspace_files (
+                scan_id,
+                path,
+                extension,
+                size_bytes,
+                modified_unix,
+                sha256,
+                hash_skipped
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            "#,
+        )
+        .bind(&report.scan_id)
+        .bind(&file.path)
+        .bind(file.extension.as_deref())
+        .bind(file.size_bytes.min(i64::MAX as u64) as i64)
+        .bind(
+            file.modified_unix
+                .map(|value| value.min(i64::MAX as u64) as i64),
+        )
+        .bind(file.sha256.as_deref())
+        .bind(i64::from(file.hash_skipped))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(())
+}
+fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (
+        status,
+        Json(serde_json::json!({
+            "error": message.to_string()
+        })),
+    )
+}
+
+pub async fn scan_project(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<WorkspaceScanReport>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    };
+
+    let root_path: Option<String> = row.get("root_path");
+
+    let Some(root_path) = root_path else {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project directory is not connected",
+        ));
+    };
+
+    let scan_id = Uuid::new_v4().to_string();
+
+    let result =
+        tokio::task::spawn_blocking(move || scan_workspace(PathBuf::from(root_path), scan_id))
+            .await
+            .map_err(|e| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Workspace scan task failed: {e}"),
+                )
+            })?;
+
+    let report = result.map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
+
+    persist_scan_report(&state.db, &id, &report)
+        .await
+        .map_err(|e| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to persist workspace scan: {e}"),
+            )
+        })?;
+
+    Ok(Json(report))
+}
