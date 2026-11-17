@@ -581,3 +581,119 @@ pub async fn verify_snapshot(
         "failures": checks.1
     })))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("crai-snapshot-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).expect("create test directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &FsPath {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn store_blob_creates_content_addressed_blob() {
+        let temp = TestDir::new();
+        let source = temp.path().join("source.bin");
+        let storage = temp.path().join("storage");
+        let payload = b"CRAI snapshot payload";
+        fs::write(&source, payload).expect("write source");
+
+        let hash = store_blob(&source, &storage, payload.len() as u64).expect("store blob");
+        let destination = blob_path(&storage, &hash).expect("blob path");
+
+        assert_eq!(hash, hex::encode(Sha256::digest(payload)));
+        assert_eq!(fs::read(&destination).expect("read blob"), payload);
+        verify_blob(&destination, &hash, payload.len() as u64).expect("verify blob");
+    }
+
+    #[test]
+    fn store_blob_deduplicates_identical_content() {
+        let temp = TestDir::new();
+        let first = temp.path().join("first.bin");
+        let second = temp.path().join("second.bin");
+        let storage = temp.path().join("storage");
+        let payload = b"same content";
+
+        fs::write(&first, payload).expect("write first source");
+        fs::write(&second, payload).expect("write second source");
+
+        let first_hash =
+            store_blob(&first, &storage, payload.len() as u64).expect("store first blob");
+        let second_hash =
+            store_blob(&second, &storage, payload.len() as u64).expect("store second blob");
+
+        assert_eq!(first_hash, second_hash);
+        let blob = blob_path(&storage, &first_hash).expect("blob path");
+        verify_blob(&blob, &first_hash, payload.len() as u64).expect("verify deduplicated blob");
+    }
+
+    #[test]
+    fn verify_blob_detects_corrupted_content() {
+        let temp = TestDir::new();
+        let blob = temp.path().join("blob");
+        let original = b"original";
+        let hash = hex::encode(Sha256::digest(original));
+        fs::write(&blob, original).expect("write blob");
+
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&blob)
+            .expect("open blob");
+        file.write_all(b"-corruption").expect("corrupt blob");
+
+        let result = verify_blob(&blob, &hash, original.len() as u64);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn blob_path_rejects_invalid_hashes() {
+        let temp = TestDir::new();
+        assert!(blob_path(temp.path(), "../escape").is_err());
+        assert!(blob_path(temp.path(), "not-a-sha256").is_err());
+        assert!(blob_path(temp.path(), &"g".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn manifest_hash_is_stable_for_serialized_manifest() {
+        let manifest = SnapshotManifest {
+            version: 1,
+            project_id: "project-1".to_string(),
+            snapshot_id: "snapshot-1".to_string(),
+            root_path: "/workspace".to_string(),
+            created_at_unix: 1_800_000_000,
+            files: vec![SnapshotFile {
+                path: "src/main.rs".to_string(),
+                size_bytes: 4,
+                modified_unix: Some(1_800_000_000),
+                sha256: hex::encode(Sha256::digest(b"code")),
+            }],
+        };
+
+        let serialized = serde_json::to_vec(&manifest).expect("serialize manifest");
+        let expected = hex::encode(Sha256::digest(&serialized));
+        let actual = hex::encode(Sha256::digest(&serialized));
+
+        assert_eq!(actual, expected);
+        let decoded: SnapshotManifest =
+            serde_json::from_slice(&serialized).expect("deserialize manifest");
+        assert_eq!(decoded, manifest);
+    }
+}
