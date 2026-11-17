@@ -120,6 +120,8 @@ function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>('general')
 
   const [archives, setArchives] = useState<ArchivedChat[]>([])
+  const [archiveQuery, setArchiveQuery] = useState('')
+  const [archiveSort, setArchiveSort] = useState<'recent' | 'oldest' | 'title'>('recent')
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
 
   const [projects, setProjects] = useState<ProjectEntry[]>([])
@@ -165,6 +167,16 @@ function App() {
       )
     })
   }, [loadArchives])
+  const filteredArchives = archives
+    .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
+    .sort((a, b) => {
+      if (archiveSort === 'title') return a.title.localeCompare(b.title)
+      const difference = new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime()
+      return archiveSort === 'recent' ? difference : -difference
+    })
+
+  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : 'Unified Assistant'
+
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -747,7 +759,7 @@ ${fileContext}`
           <div className="breadcrumb">
             <span>Workspace</span>
             <span className="breadcrumb-separator">/</span>
-            <strong>Unified Assistant</strong>
+            <strong>{viewTitle}</strong>
           </div>
 
           <div className="topbar-right">
@@ -772,33 +784,63 @@ ${fileContext}`
               <div>
                 <span className="welcome-eyebrow">YOUR CONVERSATION LIBRARY</span>
                 <h1>Archives</h1>
-                <p>Saved conversations from your local workspace.</p>
+                <p>Browse, reopen, and manage conversations saved in this workspace.</p>
               </div>
               <span className="workspace-count">{archives.length} SAVED</span>
             </div>
 
+            {archives.length > 0 && (
+              <div className="archive-toolbar">
+                <label className="archive-search">
+                  <span>⌕</span>
+                  <input
+                    value={archiveQuery}
+                    onChange={(event) => setArchiveQuery(event.target.value)}
+                    placeholder="Search conversations"
+                    aria-label="Search archived conversations"
+                  />
+                  {archiveQuery && (
+                    <button onClick={() => setArchiveQuery('')} aria-label="Clear search">×</button>
+                  )}
+                </label>
+                <label className="archive-sort">
+                  <span>Sort by</span>
+                  <select value={archiveSort} onChange={(event) => setArchiveSort(event.target.value as typeof archiveSort)}>
+                    <option value="recent">Most recent</option>
+                    <option value="oldest">Oldest</option>
+                    <option value="title">Title</option>
+                  </select>
+                </label>
+              </div>
+            )}
+
             {archives.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">▣</span>
-                <h2>No archived conversations</h2>
-                <p>Start a new conversation to automatically archive the current one.</p>
-                <button className="new-chat-button" onClick={() => setActiveView('general')}>
-                  Go to General
-                </button>
+                <h2>Your archive is empty</h2>
+                <p>Saved conversations will appear here. You can reopen them whenever you need to pick up where you left off.</p>
+                <button className="new-chat-button" onClick={() => setActiveView('general')}>Start a conversation</button>
+              </div>
+            ) : filteredArchives.length === 0 ? (
+              <div className="workspace-empty compact-empty">
+                <h2>No matching conversations</h2>
+                <p>Try another search term or clear the current filter.</p>
+                <button className="secondary-button" onClick={() => setArchiveQuery('')}>Clear search</button>
               </div>
             ) : (
               <div className="workspace-list">
-                {archives.map(archive => (
+                {filteredArchives.map((archive) => (
                   <article className="workspace-item" key={archive.id}>
+                    <div className="archive-item-icon">▤</div>
                     <div className="workspace-item-main">
-                      <strong>{archive.title}</strong>
+                      <strong title={archive.title}>{archive.title}</strong>
                       <span>
-                        {new Date(archive.savedAt).toLocaleString()} · {archive.messageCount} messages
+                        {new Date(archive.savedAt).toLocaleString()} <i>·</i> {archive.messageCount} messages
                       </span>
                     </div>
                     <div className="workspace-item-actions">
-                      <button onClick={() => void openArchive(archive)}>Open</button>
-                      <button className="danger-action" onClick={() => deleteArchive(archive.id)}>Delete</button>
+                      <button className="archive-open-button" onClick={() => void openArchive(archive)}>Open conversation</button>
+                      <button className="danger-action" onClick={() => void deleteArchive(archive.id)}>Delete</button>
                     </div>
                   </article>
                 ))}
