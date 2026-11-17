@@ -21,6 +21,7 @@ mod workspace;
 mod workspace_diff;
 mod workspace_scanner;
 
+use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use axum::{
     extract::State,
     http::{header, HeaderValue, Method, StatusCode},
@@ -28,7 +29,6 @@ use axum::{
     Json, Router,
 };
 use reqwest::Client;
-use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -462,15 +462,17 @@ async fn run_evaluation(
     let retriever = state.retriever.read().await.clone();
     let top_k = request.top_k;
 
-    let report = evaluation::run(&retriever, dataset, top_k).await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Evaluation run failed",
-                "details": error
-            })),
-        )
-    })?;
+    let report = evaluation::run(&retriever, dataset, top_k)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Evaluation run failed",
+                    "details": error
+                })),
+            )
+        })?;
 
     let result = tokio::task::spawn_blocking(move || {
         let output_dir = env::var("CRAI_EVALUATION_DIR")
