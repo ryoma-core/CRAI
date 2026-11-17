@@ -1,0 +1,29 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "ad-global-catalog-001",
+      "question": "Active Directory Global Catalog는 어떤 객체와 속성을 복제하는가?",
+      "expected_sources": [
+        "Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md",
+        "Windows/Win32/win32-docs/desktop-src/AD/attributes-included-in-the-global-catalog.md"
+      ]
+    },
+    {
+      "id": "ad-global-catalog-002",
+      "question": "Global Catalog를 이용하면 Forest 전체 검색이 가능한 이유와 검색 범위는 무엇인가?",
+      "expected_sources": [
+        "Windows/Win32/win32-docs/desktop-src/AD/binding-to-the-global-catalog.md",
+        "Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md"
+      ]
+    },
+    {
+      "id": "ad-global-catalog-003",
+      "question": "Global Catalog에 포함되지 않은 속성을 검색하거나 읽으려면 어떻게 해야 하는가?",
+      "expected_sources": [
+        "Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md",
+        "Windows/Win32/win32-docs/desktop-src/AD/attributes-included-in-the-global-catalog.md"
+      ]
+    }
+  ]
+}

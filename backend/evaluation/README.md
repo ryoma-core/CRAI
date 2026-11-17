@@ -1,9 +1,11 @@
 # CRAI Retrieval Evaluation
 
 The Evaluation Harness measures retrieval quality against a labeled dataset. Each
-case contains a question and one or more relevant source paths. Source paths must
-match the `source_path` values stored in the active generation's `chunks.jsonl`
-(case and slash differences are normalized).
+case contains a question and one or more relevant source paths. Dataset labels should use paths relative to `Knowledge/Sources`. The evaluator
+normalizes case and slash differences and strips an absolute
+`Knowledge/Sources` prefix from indexed paths, including Windows extended-length
+paths such as `\\?\\D:\\...\\Knowledge\\Sources\\Windows\\...`. This keeps
+committed datasets portable across machines.
 
 ## Dataset format
 

@@ -499,7 +499,17 @@ fn evaluate_case(
 }
 
 fn normalize_source(source: &str) -> String {
-    source.replace('\\', "/").trim_matches('/').to_lowercase()
+    let normalized = source.replace('\\', "/").trim_matches('/').to_lowercase();
+
+    // Knowledge chunk records may store absolute Windows paths (including the
+    // extended-length \\?\\ prefix), while committed datasets should remain
+    // portable and use paths relative to Knowledge/Sources.
+    const SOURCES_MARKER: &str = "/knowledge/sources/";
+    if let Some(index) = normalized.find(SOURCES_MARKER) {
+        return normalized[index + SOURCES_MARKER.len()..].to_string();
+    }
+
+    normalized
 }
 
 #[cfg(test)]
@@ -557,6 +567,19 @@ mod tests {
             5,
         );
 
+        assert!((result.recall_at_k - 1.0).abs() < f64::EPSILON);
+        assert!((result.precision_at_k - 0.2).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn absolute_knowledge_source_paths_match_portable_dataset_paths() {
+        let result = evaluate_case(
+            case(&["Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md"]),
+            vec![r"\\?\D:\RYOMA-AI\Knowledge\Sources\Windows\Win32\win32-docs\desktop-src\AD\searching-global-catalog-contents.md".to_string()],
+            5,
+        );
+
+        assert_eq!(result.relevant_sources_found, 1);
         assert!((result.recall_at_k - 1.0).abs() < f64::EPSILON);
         assert!((result.precision_at_k - 0.2).abs() < f64::EPSILON);
     }
