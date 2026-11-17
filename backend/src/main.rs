@@ -280,7 +280,7 @@ async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Val
 fn evaluation_report_dir() -> PathBuf {
     env::var("CRAI_EVALUATION_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"D:\\RYOMA-AI\\Data\\Evaluations"))
+        .unwrap_or_else(|_| PathBuf::from(r"D:\RYOMA-AI\Data\Evaluations"))
         .join("Reports")
 }
 
@@ -392,7 +392,7 @@ async fn run_evaluation(
         let report = evaluation::run(&retriever, dataset, top_k)?;
         let output_dir = env::var("CRAI_EVALUATION_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"D:\\RYOMA-AI\\Data\\Evaluations"));
+            .unwrap_or_else(|_| PathBuf::from(r"D:\RYOMA-AI\Data\Evaluations"));
 
         let reports_dir = output_dir.join("Reports");
         std::fs::create_dir_all(&reports_dir)
