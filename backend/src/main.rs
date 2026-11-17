@@ -3,8 +3,8 @@ mod completeness_validator;
 mod config;
 mod context_builder;
 mod database;
-mod extractor;
 mod evaluation;
+mod extractor;
 mod pipeline;
 mod response_planner;
 mod response_prompt;
@@ -286,11 +286,7 @@ async fn run_evaluation(
         std::fs::create_dir_all(&reports_dir)
             .map_err(|error| format!("Failed to create evaluation report directory: {error}"))?;
 
-        let filename = format!(
-            "{}_{}.json",
-            report.created_at_unix,
-            report.run_id
-        );
+        let filename = format!("{}_{}.json", report.created_at_unix, report.run_id);
         let report_path = reports_dir.join(filename);
         let temporary_path = report_path.with_extension("json.tmp");
 

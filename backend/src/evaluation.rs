@@ -82,11 +82,7 @@ pub fn run(
     let metrics = EvaluationMetrics {
         recall_at_k: cases.iter().map(|case| case.recall_at_k).sum::<f64>() / count,
         precision_at_k: cases.iter().map(|case| case.precision_at_k).sum::<f64>() / count,
-        mean_reciprocal_rank: cases
-            .iter()
-            .map(|case| case.reciprocal_rank)
-            .sum::<f64>()
-            / count,
+        mean_reciprocal_rank: cases.iter().map(|case| case.reciprocal_rank).sum::<f64>() / count,
         ndcg_at_k: cases.iter().map(|case| case.ndcg_at_k).sum::<f64>() / count,
     };
 
@@ -134,7 +130,11 @@ fn validate_dataset(dataset: &EvaluationDataset) -> Result<(), String> {
                 case.id
             ));
         }
-        if case.expected_sources.iter().any(|source| source.trim().is_empty()) {
+        if case
+            .expected_sources
+            .iter()
+            .any(|source| source.trim().is_empty())
+        {
             return Err(format!(
                 "case {} contains an empty expected source",
                 case.id
@@ -225,7 +225,10 @@ mod tests {
         EvaluationCase {
             id: "case-1".to_string(),
             question: "sample question".to_string(),
-            expected_sources: expected_sources.iter().map(|value| value.to_string()).collect(),
+            expected_sources: expected_sources
+                .iter()
+                .map(|value| value.to_string())
+                .collect(),
         }
     }
 
