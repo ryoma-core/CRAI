@@ -419,7 +419,8 @@ mod tests {
         std::fs::write(
             &chunks_path,
             r#"{"chunk_id":"semantic","document_id":"doc-1","source_path":"docs/semantic.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"vector retrieval target"}"#.to_string() + "\n",
-        )        .unwrap();
+        )
+        .unwrap();
 
         let mut store = EmbeddingStore::new("test-model").unwrap();
         store
