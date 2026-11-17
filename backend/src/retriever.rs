@@ -401,7 +401,9 @@ impl Retriever {
     }
 
     pub fn embedding_model_id(&self) -> Option<&str> {
-        self.embedding_provider.as_ref().map(|provider| provider.model_id())
+        self.embedding_provider
+            .as_ref()
+            .map(|provider| provider.model_id())
     }
 
     pub fn document_count(&self) -> usize {

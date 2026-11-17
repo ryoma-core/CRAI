@@ -138,7 +138,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let embedding_provider = configured_embedding_provider();
     if let Some(provider) = embedding_provider.as_ref() {
-        println!("Embedding provider configured: model={}", provider.model_id());
+        println!(
+            "Embedding provider configured: model={}",
+            provider.model_id()
+        );
     } else {
         println!("Embedding provider unavailable; semantic retrieval is disabled.");
     }
@@ -315,9 +318,7 @@ struct EmbeddingTestRequest {
     text: Option<String>,
 }
 
-async fn embedding_status(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let retriever = state.retriever.read().await.clone();
     let provider = state.embedding_provider.as_ref();
 
