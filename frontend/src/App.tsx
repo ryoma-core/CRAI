@@ -49,14 +49,48 @@ type ProjectEntry = {
   name: string
   description: string | null
   createdAt: string
+  rootPath: string | null
 }
 
 type ProjectApiResponse = {
   id: string
   name: string
   description: string | null
+  root_path: string | null
   created_at: string
   updated_at: string
+}
+
+type ProjectScan = {
+  scan_id: string
+  scanned_at_unix: number
+  total_files: number
+  total_bytes: number
+  hashed_files: number
+  skipped_hash_files: number
+  scan_errors: number
+  truncated: boolean
+}
+
+type ProjectSnapshot = {
+  id: string
+  name: string
+  created_at_unix: number
+  file_count: number
+  total_bytes: number
+  status: string
+}
+
+type ProjectDiff = {
+  summary: {
+    added: number
+    deleted: number
+    modified: number
+    unchanged: number
+    unverified: number
+  }
+  from_complete: boolean
+  to_complete: boolean
 }
 type RuntimeStatus = {
   status: string
@@ -125,6 +159,12 @@ function App() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
 
   const [projects, setProjects] = useState<ProjectEntry[]>([])
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+  const [projectSnapshots, setProjectSnapshots] = useState<ProjectSnapshot[]>([])
+  const [projectScans, setProjectScans] = useState<Record<string, ProjectScan[]>>({})
+  const [projectDiff, setProjectDiff] = useState<ProjectDiff | null>(null)
+  const [projectBusy, setProjectBusy] = useState(false)
+  const [projectNotice, setProjectNotice] = useState('')
 
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
@@ -216,6 +256,7 @@ function App() {
           name: project.name,
           description: project.description,
           createdAt: project.created_at,
+          rootPath: project.root_path,
         })),
       )
     } catch (err) {
@@ -560,6 +601,151 @@ ${fileContext}`
     }
   }
 
+  const projectRequest = async <T,>(url: string, init?: RequestInit): Promise<T> => {
+    const response = await fetch(url, init)
+    const data = await response.json().catch(() => null)
+    if (!response.ok) {
+      throw new Error(data?.error || data?.details || `Request failed: HTTP ${response.status}`)
+    }
+    return data as T
+  }
+
+  const connectProject = async (project: ProjectEntry) => {
+    const rootPath = window.prompt('Enter the absolute project directory path')
+    if (!rootPath?.trim()) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      await projectRequest(`${API_BASE}/projects/${project.id}/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root_path: rootPath.trim() }),
+      })
+      await loadProjects()
+      setProjectNotice(`${project.name} connected successfully.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Project connection failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const loadProjectSnapshots = async (projectId: string) => {
+    const snapshots = await projectRequest<ProjectSnapshot[]>(`${API_BASE}/projects/${projectId}/snapshots`)
+    setProjectSnapshots(snapshots)
+  }
+
+  const selectProject = async (project: ProjectEntry) => {
+    setSelectedProjectId(project.id)
+    setProjectDiff(null)
+    setProjectNotice('')
+    try {
+      await loadProjectSnapshots(project.id)
+    } catch (err) {
+      setProjectSnapshots([])
+      setError(err instanceof Error ? err.message : 'Snapshot 목록을 불러오지 못했습니다.')
+    }
+  }
+
+  const scanProject = async (project: ProjectEntry) => {
+    setProjectBusy(true)
+    setProjectNotice('')
+    setProjectDiff(null)
+    try {
+      const report = await projectRequest<ProjectScan>(`${API_BASE}/projects/${project.id}/scan`, { method: 'POST' })
+      setProjectScans((previous) => ({
+        ...previous,
+        [project.id]: [report, ...(previous[project.id] || [])].slice(0, 2),
+      }))
+      setProjectNotice(`Scan complete: ${report.total_files.toLocaleString()} files indexed.${report.scan_errors ? ` ${report.scan_errors} scan errors.` : ''}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Workspace scan failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const compareProjectScans = async (projectId: string) => {
+    const scans = projectScans[projectId] || []
+    if (scans.length < 2) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      const report = await projectRequest<ProjectDiff>(
+        `${API_BASE}/projects/${projectId}/diff?from=${encodeURIComponent(scans[1].scan_id)}&to=${encodeURIComponent(scans[0].scan_id)}`,
+      )
+      setProjectDiff(report)
+      setProjectNotice('Workspace comparison completed.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Workspace comparison failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const createProjectSnapshot = async (project: ProjectEntry) => {
+    const name = window.prompt('Snapshot name', `${project.name} Snapshot`)
+    if (!name?.trim()) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      await projectRequest(`${API_BASE}/projects/${project.id}/snapshots`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() }),
+      })
+      await loadProjectSnapshots(project.id)
+      setProjectNotice('Snapshot created and stored.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Snapshot creation failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const verifyProjectSnapshot = async (projectId: string, snapshotId: string) => {
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      const result = await projectRequest<{ success: boolean; verified_files: number; failures: unknown[] }>(
+        `${API_BASE}/projects/${projectId}/snapshots/${snapshotId}/verify`,
+        { method: 'POST' },
+      )
+      setProjectNotice(result.success
+        ? `Snapshot verified: ${result.verified_files} files checked.`
+        : `Snapshot verification reported ${result.failures?.length || 0} issue(s).`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Snapshot verification failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const restoreProjectSnapshot = async (project: ProjectEntry, snapshot: ProjectSnapshot) => {
+    const confirmed = window.confirm(
+      `Restore "${snapshot.name}" to the connected project directory?\n\nExisting files may be replaced. Files absent from the snapshot are preserved. A backup directory will be created.`,
+    )
+    if (!confirmed) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      const result = await projectRequest<{ restored_files: number; backup_path: string }>(
+        `${API_BASE}/projects/${project.id}/snapshots/${snapshot.id}/restore`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: true }),
+        },
+      )
+      setProjectNotice(`Restored ${result.restored_files} files. Backup: ${result.backup_path}`)
+      await scanProject(project)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Snapshot restore failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
   const deleteProject = async (id: string) => {
     if (!window.confirm('Delete this project?')) return
 
@@ -862,7 +1048,7 @@ ${fileContext}`
               </button>
             </div>
 
-            {projects.length === 0 ? (
+            {projectNotice && <div className="project-notice">{projectNotice}</div>}\n\n            {projects.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">⬡</span>
                 <h2>No projects yet</h2>
@@ -873,17 +1059,84 @@ ${fileContext}`
               </div>
             ) : (
               <div className="project-grid">
-                {projects.map(project => (
-                  <article className="project-card" key={project.id}>
-                    <span className="project-card-icon">⬡</span>
-                    <strong>{project.name}</strong>
-                    <span>Created {new Date(project.createdAt).toLocaleDateString()}</span>
-                    <small>Project sessions will be connected in the next phase.</small>
-                    <button className="danger-action" onClick={() => deleteProject(project.id)}>
-                      Delete project
-                    </button>
-                  </article>
-                ))}
+                {projects.map((project) => {
+                  const selected = selectedProjectId === project.id
+                  const scans = projectScans[project.id] || []
+                  return (
+                    <article className={`project-card ${selected ? 'selected-project-card' : ''}`} key={project.id}>
+                      <div className="project-card-heading">
+                        <span className="project-card-icon">⬡</span>
+                        <span className={`project-connection-state ${project.rootPath ? 'connected' : ''}`}>
+                          {project.rootPath ? 'CONNECTED' : 'NOT CONNECTED'}
+                        </span>
+                      </div>
+                      <strong>{project.name}</strong>
+                      <span>Created {new Date(project.createdAt).toLocaleDateString()}</span>
+                      {project.rootPath && <small className="project-root-path" title={project.rootPath}>{project.rootPath}</small>}
+                      <div className="project-card-actions">
+                        <button onClick={() => void connectProject(project)} disabled={projectBusy}>
+                          {project.rootPath ? 'Change directory' : 'Connect directory'}
+                        </button>
+                        {project.rootPath && (
+                          <button onClick={() => void selectProject(project)} disabled={projectBusy}>
+                            {selected ? 'Refresh details' : 'Manage'}
+                          </button>
+                        )}
+                        <button className="danger-action" onClick={() => deleteProject(project.id)} disabled={projectBusy}>
+                          Delete
+                        </button>
+                      </div>
+                      {selected && project.rootPath && (
+                        <div className="project-management">
+                          <div className="project-management-heading">WORKSPACE OPERATIONS</div>
+                          <div className="project-card-actions">
+                            <button onClick={() => void scanProject(project)} disabled={projectBusy}>Scan workspace</button>
+                            <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>Create snapshot</button>
+                            <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>Compare scans</button>
+                          </div>
+                          {scans.length > 0 && (
+                            <div className="project-scan-summary">
+                              <strong>Latest scan</strong>
+                              <span>{scans[0].total_files.toLocaleString()} files · {(scans[0].total_bytes / (1024 * 1024)).toFixed(1)} MB</span>
+                              <small>{new Date(scans[0].scanned_at_unix * 1000).toLocaleString()} · {scans[0].hashed_files} hashed · {scans[0].skipped_hash_files} skipped</small>
+                              {(scans[0].scan_errors > 0 || scans[0].truncated) && (
+                                <small className="project-warning">Scan incomplete: {scans[0].scan_errors} errors{scans[0].truncated ? ' · file limit reached' : ''}. Diff may be unverified.</small>
+                              )}
+                            </div>
+                          )}
+                          {projectDiff && (
+                            <div className="project-diff-summary">
+                              <strong>Scan comparison</strong>
+                              <div className="project-diff-stats">
+                                <span>Added <b>{projectDiff.summary.added}</b></span>
+                                <span>Modified <b>{projectDiff.summary.modified}</b></span>
+                                <span>Deleted <b>{projectDiff.summary.deleted}</b></span>
+                                <span>Unchanged <b>{projectDiff.summary.unchanged}</b></span>
+                                <span>Unverified <b>{projectDiff.summary.unverified}</b></span>
+                              </div>
+                              {(!projectDiff.from_complete || !projectDiff.to_complete) && <small className="project-warning">At least one scan was incomplete. Added/deleted classifications may be unverified.</small>}
+                            </div>
+                          )}
+                          <div className="project-management-heading">SNAPSHOTS · {projectSnapshots.length}</div>
+                          {projectSnapshots.length === 0 ? (
+                            <small>No snapshots yet. Create one after connecting the workspace.</small>
+                          ) : projectSnapshots.map((snapshot) => (
+                            <div className="project-snapshot-row" key={snapshot.id}>
+                              <div>
+                                <strong>{snapshot.name}</strong>
+                                <small>{snapshot.file_count.toLocaleString()} files · {(snapshot.total_bytes / (1024 * 1024)).toFixed(1)} MB</small>
+                              </div>
+                              <div className="project-card-actions">
+                                <button onClick={() => void verifyProjectSnapshot(project.id, snapshot.id)} disabled={projectBusy}>Verify</button>
+                                <button className="restore-action" onClick={() => void restoreProjectSnapshot(project, snapshot)} disabled={projectBusy}>Restore</button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  )
+                })}
               </div>
             )}
           </section>

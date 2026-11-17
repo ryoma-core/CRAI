@@ -218,3 +218,28 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   .workspace-item { flex-wrap: wrap; }
   .workspace-item-actions { width: 100%; margin-left: 43px; }
 }
+
+/* Project integration workflow */
+.project-card-heading { display: flex; align-items: center; justify-content: space-between; }
+.project-connection-state { color: #d9b66b; font-size: 8px; font-weight: 800; letter-spacing: .7px; }
+.project-connection-state.connected { color: #65cda4; }
+.project-root-path { display: block; overflow: hidden; color: #9eacc0 !important; text-overflow: ellipsis; white-space: nowrap; }
+.project-card-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.project-card-actions button { min-height: 31px; }
+.selected-project-card { border-color: #5977b6; }
+.project-management { display: flex; flex-direction: column; gap: 11px; margin-top: 5px; padding-top: 14px; border-top: 1px solid var(--border); }
+.project-management-heading { color: #91a9df; font-size: 9px; font-weight: 800; letter-spacing: .9px; }
+.project-scan-summary, .project-diff-summary { display: flex; flex-direction: column; gap: 5px; padding: 10px; border: 1px solid #2d405a; border-radius: 9px; background: #101a28; }
+.project-scan-summary strong, .project-diff-summary strong { font-size: 10px; }
+.project-scan-summary span, .project-scan-summary small, .project-diff-summary small { color: #8999af; font-size: 9px; line-height: 1.5; }
+.project-warning { color: #e6bd72 !important; }
+.project-diff-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-diff-stats span { padding: 4px 6px; border-radius: 5px; color: #aebbd0; background: #1b2b40; font-size: 9px; }
+.project-diff-stats b { color: #e4ebf5; }
+.project-snapshot-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid #253449; }
+.project-snapshot-row > div:first-child { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.project-snapshot-row strong { overflow: hidden; color: #dce5f2; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.project-snapshot-row small { color: #8392a8; font-size: 9px; }
+.project-snapshot-row .project-card-actions { flex-shrink: 0; }
+.project-card-actions .restore-action { border-color: #74534a; color: #f3c0a9; background: #352821; }
+.project-notice { width: min(940px,100%); margin: 0 auto 14px; padding: 10px 12px; border: 1px solid #315c50; border-radius: 8px; color: #9ce0c4; background: #142a27; font-size: 10px; line-height: 1.5; }
