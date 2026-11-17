@@ -1,0 +1,445 @@
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use ignore::{DirEntry, WalkBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+use crate::AppState;
+
+const MAX_FILES: usize = 50_000;
+const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SnapshotFile {
+    path: String,
+    size_bytes: u64,
+    modified_unix: Option<u64>,
+    sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SnapshotManifest {
+    version: u32,
+    project_id: String,
+    snapshot_id: String,
+    root_path: String,
+    created_at_unix: u64,
+    files: Vec<SnapshotFile>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSnapshotRequest {
+    name: Option<String>,
+    description: Option<String>,
+}
+
+fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": message.to_string() })))
+}
+
+fn storage_root() -> PathBuf {
+    std::env::var_os("CRAI_STORAGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"D:\RYOMA-AI\Data\AgentStorage"))
+}
+
+fn should_visit(entry: &DirEntry) -> bool {
+    let Some(file_type) = entry.file_type() else {
+        return true;
+    };
+    if !file_type.is_dir() {
+        return true;
+    }
+    let Some(name) = entry.file_name().to_str() else {
+        return true;
+    };
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        ".git" | "target" | "node_modules" | "build" | "dist" | ".venv"
+            | "venv" | "__pycache__" | ".next" | ".turbo" | "coverage" | "backup"
+    )
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn blob_path(root: &FsPath, hash: &str) -> Result<PathBuf, String> {
+    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Invalid SHA-256 blob identifier".to_string());
+    }
+    Ok(root.join("Blobs").join(&hash[..2]).join(hash))
+}
+
+fn verify_blob(path: &FsPath, expected_hash: &str, expected_size: u64) -> Result<(), String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("Blob metadata read failed: {error}"))?;
+    if !metadata.is_file() || metadata.len() != expected_size {
+        return Err("Existing blob has an unexpected file type or size".to_string());
+    }
+    let mut file = File::open(path).map_err(|error| format!("Blob open failed: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| format!("Blob read failed: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    if actual != expected_hash {
+        return Err("Existing blob failed SHA-256 verification".to_string());
+    }
+    Ok(())
+}
+
+fn store_blob(source: &FsPath, root: &FsPath, expected_size: u64) -> Result<String, String> {
+    let temp_dir = root.join(".tmp");
+    fs::create_dir_all(&temp_dir).map_err(|error| format!("Blob staging directory creation failed: {error}"))?;
+    let temp_path = temp_dir.join(Uuid::new_v4().to_string());
+    let mut input = File::open(source).map_err(|error| format!("Source file open failed: {error}"))?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .map_err(|error| format!("Blob staging file creation failed: {error}"))?;
+
+    let result = (|| {
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let count = input.read(&mut buffer).map_err(|error| format!("Source read failed: {error}"))?;
+            if count == 0 {
+                break;
+            }
+            total = total.saturating_add(count as u64);
+            if total > MAX_FILE_BYTES {
+                return Err("File exceeded the Snapshot per-file size limit".to_string());
+            }
+            hasher.update(&buffer[..count]);
+            output.write_all(&buffer[..count]).map_err(|error| format!("Blob write failed: {error}"))?;
+        }
+        output.sync_all().map_err(|error| format!("Blob flush failed: {error}"))?;
+        if total != expected_size {
+            return Err("Source file changed while Snapshot was being created".to_string());
+        }
+        let hash = hex::encode(hasher.finalize());
+        let destination = blob_path(root, &hash)?;
+        let parent = destination.parent().ok_or_else(|| "Invalid blob destination".to_string())?;
+        fs::create_dir_all(parent).map_err(|error| format!("Blob directory creation failed: {error}"))?;
+
+        if destination.exists() {
+            verify_blob(&destination, &hash, total)?;
+        } else {
+            match fs::hard_link(&temp_path, &destination) {
+                Ok(()) => {}
+                Err(error) if destination.exists() => verify_blob(&destination, &hash, total)?,
+                Err(error) => return Err(format!("Blob finalization failed: {error}")),
+            }
+        }
+        Ok(hash)
+    })();
+
+    let _ = fs::remove_file(&temp_path);
+    result
+}
+
+fn build_snapshot(
+    project_id: &str,
+    snapshot_id: &str,
+    root_path: &str,
+    storage: &FsPath,
+    name: Option<String>,
+    description: Option<String>,
+) -> Result<(SnapshotManifest, String, u64), String> {
+    let root = fs::canonicalize(root_path).map_err(|error| format!("Project directory unavailable: {error}"))?;
+    if !root.is_dir() {
+        return Err("Project root is not a directory".to_string());
+    }
+
+    let mut builder = WalkBuilder::new(&root);
+    builder.hidden(false).git_ignore(true).git_global(false).git_exclude(false)
+        .parents(false).ignore(true).follow_links(false).filter_entry(should_visit);
+
+    let mut files = Vec::new();
+    let mut total_bytes = 0u64;
+
+    for item in builder.build() {
+        let entry = item.map_err(|error| format!("Workspace traversal failed: {error}"))?;
+        if entry.depth() == 0 {
+            continue;
+        }
+        let Some(kind) = entry.file_type() else {
+            return Err(format!("Unable to determine file type: {}", entry.path().display()));
+        };
+        if !kind.is_file() || kind.is_symlink() {
+            continue;
+        }
+        if files.len() >= MAX_FILES {
+            return Err("Workspace exceeds the Snapshot file-count limit".to_string());
+        }
+
+        let metadata_before = fs::metadata(entry.path())
+            .map_err(|error| format!("File metadata read failed: {error}"))?;
+        let size = metadata_before.len();
+        if size > MAX_FILE_BYTES {
+            return Err(format!("File exceeds the Snapshot per-file limit: {}", entry.path().display()));
+        }
+        total_bytes = total_bytes.saturating_add(size);
+        if total_bytes > MAX_TOTAL_BYTES {
+            return Err("Workspace exceeds the Snapshot total-size limit".to_string());
+        }
+
+        let relative = entry.path().strip_prefix(&root)
+            .map_err(|_| "Workspace entry escaped the project root".to_string())?
+            .to_string_lossy().replace('\\', "/");
+        if relative.is_empty() || relative.starts_with('/') || relative.split('/').any(|part| part == "..") {
+            return Err("Unsafe relative path encountered during Snapshot".to_string());
+        }
+
+        let modified_unix = metadata_before.modified().ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs());
+
+        let hash = store_blob(entry.path(), storage, size)?;
+        let metadata_after = fs::metadata(entry.path())
+            .map_err(|error| format!("File metadata recheck failed: {error}"))?;
+        if metadata_after.len() != size || metadata_after.modified().ok() != metadata_before.modified().ok() {
+            return Err(format!("File changed during Snapshot creation: {relative}"));
+        }
+
+        files.push(SnapshotFile {
+            path: relative,
+            size_bytes: size,
+            modified_unix,
+            sha256: hash,
+        });
+    }
+
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    let created_at_unix = unix_now();
+    let manifest = SnapshotManifest {
+        version: 1,
+        project_id: project_id.to_string(),
+        snapshot_id: snapshot_id.to_string(),
+        root_path: root.to_string_lossy().to_string(),
+        created_at_unix,
+        files,
+    };
+    let serialized = serde_json::to_vec(&manifest).map_err(|error| format!("Manifest serialization failed: {error}"))?;
+    let manifest_hash = hex::encode(Sha256::digest(serialized));
+    let total_bytes = manifest.files.iter().map(|file| file.size_bytes).sum();
+    let _ = (name, description);
+    Ok((manifest, manifest_hash, total_bytes))
+}
+
+pub async fn create_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<CreateSnapshotRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let project = sqlx::query("SELECT root_path, name FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let Some(project) = project else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    };
+    let root_path: Option<String> = project.get("root_path");
+    let Some(root_path) = root_path else {
+        return Err(api_error(StatusCode::CONFLICT, "Project directory is not connected"));
+    };
+    let project_name: String = project.get("name");
+
+    let name = request.name.as_deref().map(str::trim).filter(|value| !value.is_empty())
+        .map(str::to_string).unwrap_or_else(|| format!("{project_name} Snapshot"));
+    if name.len() > 200 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Snapshot name must be 200 characters or fewer"));
+    }
+    let description = request.description.filter(|value| !value.trim().is_empty());
+    if description.as_ref().is_some_and(|value| value.len() > 2000) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Snapshot description must be 2000 characters or fewer"));
+    }
+
+    let snapshot_id = Uuid::new_v4().to_string();
+    let storage = storage_root();
+    let build_id = snapshot_id.clone();
+    let build_project = project_id.clone();
+    let build_root = root_path.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&storage).map_err(|error| format!("Storage directory creation failed: {error}"))?;
+        build_snapshot(&build_project, &build_id, &build_root, &storage, None, None)
+    }).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Snapshot task failed: {error}")))?
+      .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+
+    let (manifest, manifest_hash, total_bytes) = result;
+    let manifest_json = serde_json::to_string(&manifest)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let mut tx = state.db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    sqlx::query(
+        "INSERT INTO snapshots (id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')"
+    )
+    .bind(&snapshot_id).bind(&project_id).bind(&name).bind(&description)
+    .bind(&manifest.root_path).bind(manifest.created_at_unix as i64)
+    .bind(manifest.files.len() as i64).bind(total_bytes as i64).bind(&manifest_hash)
+    .execute(&mut *tx).await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    for file in &manifest.files {
+        sqlx::query(
+            "INSERT INTO snapshot_blobs (sha256, size_bytes) VALUES (?, ?) ON CONFLICT(sha256) DO NOTHING"
+        )
+        .bind(&file.sha256).bind(file.size_bytes as i64)
+        .execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+        sqlx::query(
+            "INSERT INTO snapshot_files (snapshot_id, path, size_bytes, modified_unix, blob_sha256) VALUES (?, ?, ?, ?, ?)"
+        )
+        .bind(&snapshot_id).bind(&file.path).bind(file.size_bytes as i64)
+        .bind(file.modified_unix.map(|value| value as i64)).bind(&file.sha256)
+        .execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+
+    tx.commit().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let _ = manifest_json;
+    Ok(Json(json!({
+        "id": snapshot_id,
+        "project_id": project_id,
+        "name": name,
+        "file_count": manifest.files.len(),
+        "total_bytes": total_bytes,
+        "manifest_sha256": manifest_hash,
+        "status": "complete"
+    })))
+}
+
+pub async fn list_snapshots(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE project_id = ? ORDER BY created_at_unix DESC"
+    )
+    .bind(&project_id).fetch_all(&state.db).await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items = rows.into_iter().map(|row| json!({
+        "id": row.get::<String, _>("id"),
+        "project_id": row.get::<String, _>("project_id"),
+        "name": row.get::<String, _>("name"),
+        "description": row.get::<Option<String>, _>("description"),
+        "root_path": row.get::<String, _>("root_path"),
+        "created_at_unix": row.get::<i64, _>("created_at_unix"),
+        "file_count": row.get::<i64, _>("file_count"),
+        "total_bytes": row.get::<i64, _>("total_bytes"),
+        "manifest_sha256": row.get::<String, _>("manifest_sha256"),
+        "status": row.get::<String, _>("status")
+    })).collect();
+    Ok(Json(items))
+}
+
+pub async fn get_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, snapshot_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let snapshot = sqlx::query(
+        "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE id = ? AND project_id = ?"
+    )
+    .bind(&snapshot_id).bind(&project_id).fetch_optional(&state.db).await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let Some(snapshot) = snapshot else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Snapshot not found"));
+    };
+    let rows = sqlx::query(
+        "SELECT path, size_bytes, modified_unix, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path"
+    )
+    .bind(&snapshot_id).fetch_all(&state.db).await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let files: Vec<Value> = rows.into_iter().map(|row| json!({
+        "path": row.get::<String, _>("path"),
+        "size_bytes": row.get::<i64, _>("size_bytes"),
+        "modified_unix": row.get::<Option<i64>, _>("modified_unix"),
+        "sha256": row.get::<String, _>("blob_sha256")
+    })).collect();
+    Ok(Json(json!({
+        "snapshot": {
+            "id": snapshot.get::<String, _>("id"),
+            "project_id": snapshot.get::<String, _>("project_id"),
+            "name": snapshot.get::<String, _>("name"),
+            "description": snapshot.get::<Option<String>, _>("description"),
+            "root_path": snapshot.get::<String, _>("root_path"),
+            "created_at_unix": snapshot.get::<i64, _>("created_at_unix"),
+            "file_count": snapshot.get::<i64, _>("file_count"),
+            "total_bytes": snapshot.get::<i64, _>("total_bytes"),
+            "manifest_sha256": snapshot.get::<String, _>("manifest_sha256"),
+            "status": snapshot.get::<String, _>("status")
+        },
+        "files": files
+    })))
+}
+
+pub async fn verify_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, snapshot_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let exists = sqlx::query("SELECT id FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'")
+        .bind(&snapshot_id).bind(&project_id).fetch_optional(&state.db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists.is_none() {
+        return Err(api_error(StatusCode::NOT_FOUND, "Complete Snapshot not found"));
+    }
+    let rows = sqlx::query("SELECT path, size_bytes, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path")
+        .bind(&snapshot_id).fetch_all(&state.db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let storage = storage_root();
+    let checks = tokio::task::spawn_blocking(move || {
+        let mut verified = 0usize;
+        let mut failures = Vec::new();
+        for row in rows {
+            let path: String = row.get("path");
+            let size: i64 = row.get("size_bytes");
+            let hash: String = row.get("blob_sha256");
+            match blob_path(&storage, &hash).and_then(|path_on_disk| {
+                verify_blob(&path_on_disk, &hash, size.max(0) as u64)?;
+                Ok(())
+            }) {
+                Ok(()) => verified += 1,
+                Err(error) => failures.push(json!({ "path": path, "sha256": hash, "error": error })),
+            }
+        }
+        (verified, failures)
+    }).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Verification task failed: {error}")))?;
+
+    Ok(Json(json!({
+        "snapshot_id": snapshot_id,
+        "verified_files": checks.0,
+        "failed_files": checks.1.len(),
+        "valid": checks.1.is_empty(),
+        "failures": checks.1
+    })))
+}

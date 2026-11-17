@@ -11,6 +11,7 @@ mod response_prompt;
 mod retriever;
 mod scanner;
 mod source_filter;
+mod snapshot;
 mod workspace;
 mod workspace_diff;
 mod workspace_scanner;
@@ -189,6 +190,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(workspace_scanner::scan_project),
         )
         .route("/api/projects/{id}/diff", get(workspace_diff::diff_project))
+        .route(
+            "/api/projects/{id}/snapshots",
+            get(snapshot::list_snapshots).post(snapshot::create_snapshot),
+        )
+        .route(
+            "/api/projects/{project_id}/snapshots/{snapshot_id}",
+            get(snapshot::get_snapshot),
+        )
+        .route(
+            "/api/projects/{project_id}/snapshots/{snapshot_id}/verify",
+            post(snapshot::verify_snapshot),
+        )
         .route(
             "/api/projects/{id}/connect",
             post(workspace::connect_project),
