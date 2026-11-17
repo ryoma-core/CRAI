@@ -172,6 +172,9 @@ function App() {
   const [runtime, setRuntime] = useState<
     'connected' | 'disconnected' | 'checking'
   >('checking')
+  const [backendStatus, setBackendStatus] = useState<
+    'connected' | 'disconnected' | 'checking'
+  >('checking')
 
   const [error, setError] = useState('')
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
@@ -199,6 +202,8 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (backendStatus !== 'connected') return
+
     void loadArchives().catch((err) => {
       setError(
         err instanceof Error
@@ -206,7 +211,7 @@ function App() {
           : 'Archive 목록을 불러오지 못했습니다.',
       )
     })
-  }, [loadArchives])
+  }, [backendStatus, loadArchives])
   const filteredArchives = archives
     .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
     .sort((a, b) => {
@@ -268,24 +273,44 @@ function App() {
     }
   }, [])
 
-  useEffect(() => {
-    void loadProjects()
-  }, [loadProjects])
+  const checkBackend = useCallback(async () => {
+    try {
+      const response = await fetch('/health', { cache: 'no-store' })
+      setBackendStatus(response.ok ? 'connected' : 'disconnected')
+    } catch {
+      setBackendStatus('disconnected')
+    }
+  }, [])
 
   useEffect(() => {
     const initialCheck = window.setTimeout(() => {
-      void checkRuntime()
+      void checkBackend()
     }, 0)
-
     const timer = window.setInterval(() => {
-      void checkRuntime()
+      void checkBackend()
     }, 15000)
-
     return () => {
       window.clearTimeout(initialCheck)
       window.clearInterval(timer)
     }
-  }, [checkRuntime])
+  }, [checkBackend])
+
+  useEffect(() => {
+    if (backendStatus !== 'connected') {
+      setProjects([])
+      setArchives([])
+      setRuntime('disconnected')
+      return
+    }
+    void loadProjects()
+    void checkRuntime()
+  }, [backendStatus, loadProjects, checkRuntime])
+
+  useEffect(() => {
+    if (backendStatus !== 'connected') return
+    const timer = window.setInterval(() => void checkRuntime(), 15000)
+    return () => window.clearInterval(timer)
+  }, [backendStatus, checkRuntime])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
