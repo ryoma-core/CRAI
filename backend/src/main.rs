@@ -11,6 +11,7 @@ mod query_planner;
 mod response_planner;
 mod response_prompt;
 mod retriever;
+mod vector_search;
 mod scanner;
 mod snapshot;
 mod source_filter;
