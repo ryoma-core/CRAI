@@ -757,35 +757,37 @@ async fn run_knowledge_pipeline(
     let generation_dir = knowledge_root
         .join("Generations")
         .join(&stats.generation_id);
-    let embedding_stats =
-        match embedding_pipeline::build_generation_embeddings(&generation_dir, &knowledge_root)
-            .await
-        {
-            Ok(result) => {
-                if result.enabled {
-                    println!(
-                        "Knowledge embeddings prepared: {} generated, {} reused, {} total (model: {})",
-                        result.generated_embeddings,
-                        result.reused_embeddings,
-                        result.total_chunks,
-                        result.model_id.as_deref().unwrap_or("unknown")
-                    );
-                } else {
-                    println!("Knowledge embeddings disabled; BM25 remains active.");
-                }
-                result
+    let embedding_stats = match embedding_pipeline::build_generation_embeddings(
+        &generation_dir,
+        &knowledge_root,
+    )
+    .await
+    {
+        Ok(result) => {
+            if result.enabled {
+                println!(
+                    "Knowledge embeddings prepared: {} generated, {} reused, {} total (model: {})",
+                    result.generated_embeddings,
+                    result.reused_embeddings,
+                    result.total_chunks,
+                    result.model_id.as_deref().unwrap_or("unknown")
+                );
+            } else {
+                println!("Knowledge embeddings disabled; BM25 remains active.");
             }
-            Err(error) => {
-                eprintln!("Knowledge embedding preparation failed; continuing with BM25: {error}");
-                embedding_pipeline::EmbeddingPipelineStats {
-                    enabled: false,
-                    model_id: None,
-                    total_chunks: 0,
-                    reused_embeddings: 0,
-                    generated_embeddings: 0,
-                }
+            result
+        }
+        Err(error) => {
+            eprintln!("Knowledge embedding preparation failed; continuing with BM25: {error}");
+            embedding_pipeline::EmbeddingPipelineStats {
+                enabled: false,
+                model_id: None,
+                total_chunks: 0,
+                reused_embeddings: 0,
+                generated_embeddings: 0,
             }
-        };
+        }
+    };
 
     // Load the new Retriever before changing the active generation.
     let chunk_path = knowledge_root
