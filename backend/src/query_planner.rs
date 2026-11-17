@@ -60,7 +60,8 @@ fn extract_list_item(line: &str) -> Option<String> {
         return None;
     }
 
-    let without_marker = if let Some(rest) = trimmed.strip_prefix("• ")
+    let without_marker = if let Some(rest) = trimmed
+        .strip_prefix("• ")
         .or_else(|| trimmed.strip_prefix("- "))
         .or_else(|| trimmed.strip_prefix("* "))
     {
@@ -101,7 +102,10 @@ mod tests {
 
         assert_eq!(plan.queries.len(), 4);
         assert_eq!(plan.queries[0], question);
-        assert_eq!(plan.queries[1..], ["Rust ownership", "C++ RAII", "borrow checker"]);
+        assert_eq!(
+            plan.queries[1..],
+            ["Rust ownership", "C++ RAII", "borrow checker"]
+        );
         assert!(plan.decomposed);
     }
 

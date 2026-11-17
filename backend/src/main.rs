@@ -7,9 +7,9 @@ mod database;
 mod evaluation;
 mod extractor;
 mod pipeline;
+mod query_planner;
 mod response_planner;
 mod response_prompt;
-mod query_planner;
 mod retriever;
 mod scanner;
 mod snapshot;
@@ -599,8 +599,7 @@ async fn chat(
 
         println!(
             "Query Planner: {} search queries, decomposed={}",
-            query_count,
-            query_plan.decomposed
+            query_count, query_plan.decomposed
         );
         println!(
             "Knowledge Retrieval: {} chunks found, {} citation sources injected",
