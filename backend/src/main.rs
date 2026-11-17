@@ -1,5 +1,6 @@
 mod bm25;
 mod completeness_validator;
+mod cognitive_core;
 mod config;
 mod context_builder;
 mod database;
@@ -526,6 +527,12 @@ async fn chat(
         .filter(|query| !query.is_empty())
         .map(str::to_string);
 
+    // Build the first-stage Cognitive Core plan without changing the
+    // established retrieval budget or response-planning behavior.
+    let cognitive_plan = user_query
+        .as_deref()
+        .map(cognitive_core::CognitivePlan::from_question);
+
     // Apply permanent configuration.
     context_builder::apply_to_payload(&mut payload, &state.system_prompt).map_err(|error| {
         (
@@ -540,10 +547,15 @@ async fn chat(
     // Retrieve local Knowledge and build a citation registry.
     let mut citation_sources: Vec<context_builder::CitationSource> = Vec::new();
 
-    if let Some(query) = user_query {
+    if let Some(query) = user_query.as_deref() {
         let retriever = state.retriever.read().await.clone();
+        let retrieval_top_k = cognitive_plan
+            .as_ref()
+            .map(|plan| plan.retrieval_top_k)
+            .unwrap_or(20);
+        let query = query.to_string();
 
-        let chunks = tokio::task::spawn_blocking(move || retriever.search(&query, 20))
+        let chunks = tokio::task::spawn_blocking(move || retriever.search(&query, retrieval_top_k))
             .await
             .map_err(|error| {
                 eprintln!("Knowledge search task failed: {error}");
@@ -588,7 +600,15 @@ async fn chat(
         .map(str::to_owned)
         .unwrap_or_default();
 
-    let plan = response_planner::ResponsePlan::from_question(&question);
+    let cognitive_plan = cognitive_plan
+        .unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(&question));
+    let plan = cognitive_plan.response.clone();
+
+    println!(
+        "Cognitive Core: intent={}, retrieval_top_k={}",
+        cognitive_plan.intent.as_str(),
+        cognitive_plan.retrieval_top_k
+    );
 
     let requested_tokens = payload
         .get("max_tokens")
