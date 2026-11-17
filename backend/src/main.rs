@@ -276,7 +276,6 @@ async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Val
     Ok(Json(json!({ "datasets": result })))
 }
 
-
 fn evaluation_report_dir() -> PathBuf {
     env::var("CRAI_EVALUATION_DIR")
         .map(PathBuf::from)
@@ -288,14 +287,20 @@ async fn list_evaluation_reports() -> Result<Json<Value>, (StatusCode, Json<Valu
     let report_dir = evaluation_report_dir();
     let reports = tokio::task::spawn_blocking(move || evaluation::list_reports(&report_dir))
         .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Report listing task failed", "details": error.to_string() })),
-        ))?
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Report listing failed", "details": error })),
-        ))?;
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({ "error": "Report listing task failed", "details": error.to_string() }),
+                ),
+            )
+        })?
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Report listing failed", "details": error })),
+            )
+        })?;
 
     Ok(Json(json!({ "reports": reports })))
 }
@@ -326,14 +331,18 @@ async fn compare_evaluations(
         evaluation::compare_reports(&baseline, &candidate)
     })
     .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Comparison task failed", "details": error.to_string() })),
-    ))?
-    .map_err(|error| (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "error": "Evaluation comparison failed", "details": error })),
-    ))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Comparison task failed", "details": error.to_string() })),
+        )
+    })?
+    .map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Evaluation comparison failed", "details": error })),
+        )
+    })?;
 
     Ok(Json(json!({ "comparison": comparison })))
 }

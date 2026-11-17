@@ -149,7 +149,6 @@ pub fn list_datasets(directory: &std::path::Path) -> Result<Vec<EvaluationDatase
     Ok(datasets)
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 pub struct EvaluationReportSummary {
     pub file_name: String,
@@ -213,10 +212,7 @@ pub fn compare_reports(
     }
 
     let metrics = EvaluationComparisonMetrics {
-        recall_at_k: metric_delta(
-            baseline.metrics.recall_at_k,
-            candidate.metrics.recall_at_k,
-        ),
+        recall_at_k: metric_delta(baseline.metrics.recall_at_k, candidate.metrics.recall_at_k),
         precision_at_k: metric_delta(
             baseline.metrics.precision_at_k,
             candidate.metrics.precision_at_k,
@@ -225,10 +221,7 @@ pub fn compare_reports(
             baseline.metrics.mean_reciprocal_rank,
             candidate.metrics.mean_reciprocal_rank,
         ),
-        ndcg_at_k: metric_delta(
-            baseline.metrics.ndcg_at_k,
-            candidate.metrics.ndcg_at_k,
-        ),
+        ndcg_at_k: metric_delta(baseline.metrics.ndcg_at_k, candidate.metrics.ndcg_at_k),
     };
     let regression_detected = metrics.recall_at_k.regressed
         || metrics.precision_at_k.regressed
@@ -545,7 +538,6 @@ mod tests {
         assert_eq!(result.reciprocal_rank, 0.0);
         assert_eq!(result.ndcg_at_k, 0.0);
     }
-
 
     fn sample_report(run_id: &str, recall: f64) -> EvaluationReport {
         EvaluationReport {
