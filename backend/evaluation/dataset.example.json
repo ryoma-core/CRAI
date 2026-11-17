@@ -1,0 +1,12 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "EXAMPLE-001",
+      "question": "Replace this with a question answerable from your local Knowledge corpus.",
+      "expected_sources": [
+        "relative/path/from/Knowledge/Sources/example.md"
+      ]
+    }
+  ]
+}

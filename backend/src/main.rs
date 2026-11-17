@@ -4,6 +4,7 @@ mod config;
 mod context_builder;
 mod database;
 mod extractor;
+mod evaluation;
 mod pipeline;
 mod response_planner;
 mod response_prompt;
@@ -170,6 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
+        .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/chat", post(chat))
         .route(
             "/api/projects",
@@ -233,6 +235,100 @@ async fn health() -> Json<Value> {
         "status": "ok",
         "service": "crai-backend"
     }))
+}
+
+// Evaluation Harness
+
+#[derive(Deserialize)]
+struct EvaluationRunRequest {
+    dataset: evaluation::EvaluationDataset,
+    #[serde(default = "default_evaluation_top_k")]
+    top_k: usize,
+}
+
+fn default_evaluation_top_k() -> usize {
+    5
+}
+
+async fn run_evaluation(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<EvaluationRunRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if request.top_k == 0 || request.top_k > 100 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "top_k must be between 1 and 100"
+            })),
+        ));
+    }
+
+    if request.dataset.cases.is_empty() || request.dataset.cases.len() > 1000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "dataset must contain between 1 and 1000 cases"
+            })),
+        ));
+    }
+
+    let retriever = state.retriever.read().await.clone();
+    let top_k = request.top_k;
+    let dataset = request.dataset;
+
+    let result = tokio::task::spawn_blocking(move || {
+        let report = evaluation::run(&retriever, dataset, top_k)?;
+        let output_dir = env::var("CRAI_EVALUATION_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(r"D:\\RYOMA-AI\\Data\\Evaluations"));
+
+        let reports_dir = output_dir.join("Reports");
+        std::fs::create_dir_all(&reports_dir)
+            .map_err(|error| format!("Failed to create evaluation report directory: {error}"))?;
+
+        let filename = format!(
+            "{}_{}.json",
+            report.created_at_unix,
+            report.run_id
+        );
+        let report_path = reports_dir.join(filename);
+        let temporary_path = report_path.with_extension("json.tmp");
+
+        let serialized = serde_json::to_vec_pretty(&report)
+            .map_err(|error| format!("Failed to serialize evaluation report: {error}"))?;
+        std::fs::write(&temporary_path, serialized)
+            .map_err(|error| format!("Failed to write evaluation report: {error}"))?;
+        std::fs::rename(&temporary_path, &report_path)
+            .map_err(|error| format!("Failed to finalize evaluation report: {error}"))?;
+
+        Ok::<_, String>((report, report_path))
+    })
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Evaluation task failed",
+                "details": error.to_string()
+            })),
+        )
+    })?
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Evaluation run failed",
+                "details": error
+            })),
+        )
+    })?;
+
+    let (report, report_path) = result;
+    Ok(Json(json!({
+        "success": true,
+        "report": report,
+        "report_path": report_path
+    })))
 }
 
 // Runtime Status

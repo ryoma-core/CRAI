@@ -1,0 +1,287 @@
+use crate::retriever::{RetrievedChunk, Retriever};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EvaluationDataset {
+    pub version: String,
+    pub cases: Vec<EvaluationCase>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EvaluationCase {
+    pub id: String,
+    pub question: String,
+    pub expected_sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationMetrics {
+    pub recall_at_k: f64,
+    pub precision_at_k: f64,
+    pub mean_reciprocal_rank: f64,
+    pub ndcg_at_k: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationCaseResult {
+    pub id: String,
+    pub question: String,
+    pub expected_sources: Vec<String>,
+    pub retrieved_sources: Vec<String>,
+    pub relevant_sources_found: usize,
+    pub recall_at_k: f64,
+    pub precision_at_k: f64,
+    pub reciprocal_rank: f64,
+    pub ndcg_at_k: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationReport {
+    pub run_id: String,
+    pub created_at_unix: u64,
+    pub dataset_version: String,
+    pub generation_id: Option<String>,
+    pub top_k: usize,
+    pub case_count: usize,
+    pub metrics: EvaluationMetrics,
+    pub cases: Vec<EvaluationCaseResult>,
+}
+
+pub fn run(
+    retriever: &Retriever,
+    dataset: EvaluationDataset,
+    top_k: usize,
+) -> Result<EvaluationReport, String> {
+    validate_dataset(&dataset)?;
+
+    if top_k == 0 || top_k > 100 {
+        return Err("top_k must be between 1 and 100".to_string());
+    }
+
+    let generation_id = retriever
+        .source_path()
+        .and_then(|path| path.parent())
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .map(str::to_string);
+
+    let mut cases = Vec::with_capacity(dataset.cases.len());
+
+    for case in dataset.cases {
+        let candidates = retriever.search(&case.question, top_k.saturating_mul(10).max(top_k));
+        let retrieved_sources = unique_sources(&candidates, top_k);
+        cases.push(evaluate_case(case, retrieved_sources, top_k));
+    }
+
+    let count = cases.len() as f64;
+    let metrics = EvaluationMetrics {
+        recall_at_k: cases.iter().map(|case| case.recall_at_k).sum::<f64>() / count,
+        precision_at_k: cases.iter().map(|case| case.precision_at_k).sum::<f64>() / count,
+        mean_reciprocal_rank: cases
+            .iter()
+            .map(|case| case.reciprocal_rank)
+            .sum::<f64>()
+            / count,
+        ndcg_at_k: cases.iter().map(|case| case.ndcg_at_k).sum::<f64>() / count,
+    };
+
+    let created_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+        .as_secs();
+
+    Ok(EvaluationReport {
+        run_id: Uuid::new_v4().to_string(),
+        created_at_unix,
+        dataset_version: dataset.version,
+        generation_id,
+        top_k,
+        case_count: cases.len(),
+        metrics,
+        cases,
+    })
+}
+
+fn validate_dataset(dataset: &EvaluationDataset) -> Result<(), String> {
+    if dataset.version.trim().is_empty() {
+        return Err("dataset version must not be empty".to_string());
+    }
+
+    if dataset.cases.is_empty() || dataset.cases.len() > 1000 {
+        return Err("dataset must contain between 1 and 1000 cases".to_string());
+    }
+
+    let mut ids = HashSet::new();
+
+    for case in &dataset.cases {
+        if case.id.trim().is_empty() {
+            return Err("case id must not be empty".to_string());
+        }
+        if !ids.insert(case.id.as_str()) {
+            return Err(format!("duplicate evaluation case id: {}", case.id));
+        }
+        if case.question.trim().is_empty() {
+            return Err(format!("case {} has an empty question", case.id));
+        }
+        if case.expected_sources.is_empty() {
+            return Err(format!(
+                "case {} must contain at least one expected source",
+                case.id
+            ));
+        }
+        if case.expected_sources.iter().any(|source| source.trim().is_empty()) {
+            return Err(format!(
+                "case {} contains an empty expected source",
+                case.id
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn unique_sources(chunks: &[RetrievedChunk], top_k: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut sources = Vec::new();
+
+    for chunk in chunks {
+        let normalized = normalize_source(&chunk.source_path);
+        if !normalized.is_empty() && seen.insert(normalized) {
+            sources.push(chunk.source_path.clone());
+            if sources.len() == top_k {
+                break;
+            }
+        }
+    }
+
+    sources
+}
+
+fn evaluate_case(
+    case: EvaluationCase,
+    retrieved_sources: Vec<String>,
+    top_k: usize,
+) -> EvaluationCaseResult {
+    let expected: HashSet<String> = case
+        .expected_sources
+        .iter()
+        .map(|source| normalize_source(source))
+        .collect();
+    let retrieved: Vec<String> = retrieved_sources
+        .iter()
+        .map(|source| normalize_source(source))
+        .collect();
+
+    let mut relevant_sources_found = 0usize;
+    let mut reciprocal_rank = 0.0;
+    let mut dcg = 0.0;
+
+    for (index, source) in retrieved.iter().enumerate() {
+        if expected.contains(source) {
+            relevant_sources_found += 1;
+            let rank = index + 1;
+            if reciprocal_rank == 0.0 {
+                reciprocal_rank = 1.0 / rank as f64;
+            }
+            dcg += 1.0 / ((rank + 1) as f64).log2();
+        }
+    }
+
+    let recall_at_k = relevant_sources_found as f64 / expected.len() as f64;
+    let precision_at_k = relevant_sources_found as f64 / top_k as f64;
+    let ideal_relevant = expected.len().min(top_k);
+    let idcg: f64 = (0..ideal_relevant)
+        .map(|index| 1.0 / ((index + 2) as f64).log2())
+        .sum();
+    let ndcg_at_k = if idcg > 0.0 { dcg / idcg } else { 0.0 };
+
+    EvaluationCaseResult {
+        id: case.id,
+        question: case.question,
+        expected_sources: case.expected_sources,
+        retrieved_sources,
+        relevant_sources_found,
+        recall_at_k,
+        precision_at_k,
+        reciprocal_rank,
+        ndcg_at_k,
+    }
+}
+
+fn normalize_source(source: &str) -> String {
+    source.replace('\\', "/").trim_matches('/').to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(expected_sources: &[&str]) -> EvaluationCase {
+        EvaluationCase {
+            id: "case-1".to_string(),
+            question: "sample question".to_string(),
+            expected_sources: expected_sources.iter().map(|value| value.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn metrics_are_calculated_for_ranked_document_sources() {
+        let result = evaluate_case(
+            case(&["docs/a.md", "docs/b.md"]),
+            vec![
+                "docs/a.md".to_string(),
+                "docs/unrelated.md".to_string(),
+                "docs/b.md".to_string(),
+            ],
+            3,
+        );
+
+        assert!((result.recall_at_k - 1.0).abs() < f64::EPSILON);
+        assert!((result.precision_at_k - (2.0 / 3.0)).abs() < f64::EPSILON);
+        assert!((result.reciprocal_rank - 1.0).abs() < f64::EPSILON);
+        assert!(result.ndcg_at_k > 0.0 && result.ndcg_at_k <= 1.0);
+    }
+
+    #[test]
+    fn source_comparison_is_case_and_separator_insensitive() {
+        let result = evaluate_case(
+            case(&["Windows/Security/LSASS.md"]),
+            vec!["windows\\security\\lsass.md".to_string()],
+            5,
+        );
+
+        assert!((result.recall_at_k - 1.0).abs() < f64::EPSILON);
+        assert!((result.precision_at_k - 0.2).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn missing_relevant_sources_produce_zero_metrics() {
+        let result = evaluate_case(
+            case(&["docs/expected.md"]),
+            vec!["docs/other.md".to_string()],
+            5,
+        );
+
+        assert_eq!(result.recall_at_k, 0.0);
+        assert_eq!(result.precision_at_k, 0.0);
+        assert_eq!(result.reciprocal_rank, 0.0);
+        assert_eq!(result.ndcg_at_k, 0.0);
+    }
+
+    #[test]
+    fn dataset_validation_rejects_duplicate_ids() {
+        let dataset = EvaluationDataset {
+            version: "1".to_string(),
+            cases: vec![case(&["a.md"]), case(&["b.md"])],
+        };
+        let mut duplicate = dataset.clone();
+        duplicate.cases[1].id = duplicate.cases[0].id.clone();
+
+        assert!(validate_dataset(&duplicate).is_err());
+    }
+}
