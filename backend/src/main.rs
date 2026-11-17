@@ -171,6 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
+        .route("/api/evaluation/datasets", get(list_evaluation_datasets))
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/chat", post(chat))
         .route(
@@ -241,13 +242,36 @@ async fn health() -> Json<Value> {
 
 #[derive(Deserialize)]
 struct EvaluationRunRequest {
-    dataset: evaluation::EvaluationDataset,
+    dataset: Option<evaluation::EvaluationDataset>,
+    dataset_file: Option<String>,
     #[serde(default = "default_evaluation_top_k")]
     top_k: usize,
 }
 
 fn default_evaluation_top_k() -> usize {
     5
+}
+
+async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dataset_dir = evaluation_dataset_dir();
+    let result = tokio::task::spawn_blocking(move || evaluation::list_datasets(&dataset_dir))
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Dataset listing task failed", "details": error.to_string() })),
+        ))?
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Dataset listing failed", "details": error })),
+        ))?;
+
+    Ok(Json(json!({ "datasets": result })))
+}
+
+fn evaluation_dataset_dir() -> PathBuf {
+    env::var("CRAI_EVALUATION_DATASET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"D:\\RYOMA-AI\\Data\\Evaluations\\Datasets"))
 }
 
 async fn run_evaluation(
@@ -263,18 +287,34 @@ async fn run_evaluation(
         ));
     }
 
-    if request.dataset.cases.is_empty() || request.dataset.cases.len() > 1000 {
+    if request.dataset.is_some() == request.dataset_file.is_some() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({
-                "error": "dataset must contain between 1 and 1000 cases"
+                "error": "Provide exactly one of dataset or dataset_file"
             })),
         ));
     }
 
+    let dataset = if let Some(dataset) = request.dataset {
+        dataset
+    } else {
+        let dataset_dir = evaluation_dataset_dir();
+        let filename = request.dataset_file.expect("validated dataset_file presence");
+        tokio::task::spawn_blocking(move || evaluation::load_dataset(&dataset_dir, &filename))
+            .await
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Dataset loading task failed", "details": error.to_string() })),
+            ))?
+            .map_err(|error| (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Dataset loading failed", "details": error })),
+            ))?
+    };
+
     let retriever = state.retriever.read().await.clone();
     let top_k = request.top_k;
-    let dataset = request.dataset;
 
     let result = tokio::task::spawn_blocking(move || {
         let report = evaluation::run(&retriever, dataset, top_k)?;

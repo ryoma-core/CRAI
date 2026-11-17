@@ -52,6 +52,87 @@ pub struct EvaluationReport {
     pub cases: Vec<EvaluationCaseResult>,
 }
 
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationDatasetSummary {
+    pub file_name: String,
+    pub version: String,
+    pub case_count: usize,
+}
+
+pub fn validate_dataset_file_name(file_name: &str) -> Result<(), String> {
+    if file_name.trim().is_empty()
+        || file_name != file_name.trim()
+        || file_name.contains('/')
+        || file_name.contains('\\\\')
+        || file_name.contains("..")
+        || file_name.contains(':')
+        || file_name.contains('\0')
+        || !file_name.to_ascii_lowercase().ends_with(".json")
+        || std::path::Path::new(file_name).file_name().and_then(|name| name.to_str()) != Some(file_name)
+    {
+        return Err("dataset_file must be a plain .json filename without path components".to_string());
+    }
+    Ok(())
+}
+
+pub fn load_dataset(directory: &std::path::Path, file_name: &str) -> Result<EvaluationDataset, String> {
+    validate_dataset_file_name(file_name)?;
+    let root = directory.canonicalize()
+        .map_err(|error| format!("Dataset directory is unavailable: {error}"))?;
+    let candidate = root.join(file_name).canonicalize()
+        .map_err(|error| format!("Dataset file could not be opened: {error}"))?;
+    if !candidate.starts_with(&root) || !candidate.is_file() {
+        return Err("Dataset file is outside the configured dataset directory".to_string());
+    }
+    let metadata = std::fs::metadata(&candidate)
+        .map_err(|error| format!("Dataset metadata could not be read: {error}"))?;
+    if metadata.len() > 2 * 1024 * 1024 {
+        return Err("Dataset file exceeds the 2 MiB size limit".to_string());
+    }
+    let bytes = std::fs::read(&candidate)
+        .map_err(|error| format!("Dataset file could not be read: {error}"))?;
+    let dataset: EvaluationDataset = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Dataset JSON is invalid: {error}"))?;
+    validate_dataset(&dataset)?;
+    Ok(dataset)
+}
+
+pub fn list_datasets(directory: &std::path::Path) -> Result<Vec<EvaluationDatasetSummary>, String> {
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let root = directory.canonicalize()
+        .map_err(|error| format!("Dataset directory could not be resolved: {error}"))?;
+    let entries = std::fs::read_dir(&root)
+        .map_err(|error| format!("Dataset directory could not be listed: {error}"))?;
+    let mut datasets = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Dataset entry could not be read: {error}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()).map(|value| value.eq_ignore_ascii_case("json")) != Some(true) {
+            continue;
+        }
+        let canonical = match path.canonicalize() {
+            Ok(path) if path.starts_with(&root) && path.is_file() => path,
+            _ => continue,
+        };
+        let file_name = match canonical.file_name().and_then(|name| name.to_str()) {
+            Some(name) => name.to_string(),
+            None => continue,
+        };
+        if let Ok(dataset) = load_dataset(&root, &file_name) {
+            datasets.push(EvaluationDatasetSummary {
+                file_name,
+                version: dataset.version,
+                case_count: dataset.cases.len(),
+            });
+        }
+    }
+    datasets.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+    Ok(datasets)
+}
+
 pub fn run(
     retriever: &Retriever,
     dataset: EvaluationDataset,
@@ -103,7 +184,7 @@ pub fn run(
     })
 }
 
-fn validate_dataset(dataset: &EvaluationDataset) -> Result<(), String> {
+pub fn validate_dataset(dataset: &EvaluationDataset) -> Result<(), String> {
     if dataset.version.trim().is_empty() {
         return Err("dataset version must not be empty".to_string());
     }
@@ -274,6 +355,14 @@ mod tests {
         assert_eq!(result.precision_at_k, 0.0);
         assert_eq!(result.reciprocal_rank, 0.0);
         assert_eq!(result.ndcg_at_k, 0.0);
+    }
+
+    #[test]
+    fn dataset_file_name_rejects_traversal_and_non_json_paths() {
+        for name in ["../secret.json", "..\\\\secret.json", "folder/data.json", "C:secret.json", "dataset.txt", ""] {
+            assert!(validate_dataset_file_name(name).is_err(), "accepted {name:?}");
+        }
+        assert!(validate_dataset_file_name("golden-v1.json").is_ok());
     }
 
     #[test]
