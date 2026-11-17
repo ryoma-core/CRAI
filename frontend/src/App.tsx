@@ -15,7 +15,7 @@ type ArchivedChat = {
   id: string
   title: string
   savedAt: string
-  messages: Message[]
+  messageCount: number
 }
 
 type ArchiveApiResponse = {
@@ -25,6 +25,7 @@ type ArchiveApiResponse = {
   is_archived: boolean
   created_at: string
   updated_at: string
+  message_count: number
 }
 
 type ConversationApiResponse = {
@@ -119,6 +120,7 @@ function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>('general')
 
   const [archives, setArchives] = useState<ArchivedChat[]>([])
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
 
   const [projects, setProjects] = useState<ProjectEntry[]>([])
 
@@ -149,7 +151,7 @@ function App() {
         id: item.id,
         title: item.title,
         savedAt: item.updated_at || item.created_at,
-        messages: [],
+        messageCount: item.message_count,
       })),
     )
   }, [])
@@ -360,11 +362,19 @@ ${fileContext}`
       }
 
       const assistantMessage = createMessage('assistant', answer)
+      const updatedMessages = [...messages, userMessage, assistantMessage]
 
-      setMessages((previous) => [
-        ...previous,
-        assistantMessage,
-      ])
+      setMessages(updatedMessages)
+
+      try {
+        await persistConversation(updatedMessages, false)
+      } catch (saveError) {
+        setError(
+          saveError instanceof Error
+            ? `대화는 생성됐지만 저장하지 못했습니다: ${saveError.message}`
+            : '대화는 생성됐지만 저장하지 못했습니다.',
+        )
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -386,52 +396,50 @@ ${fileContext}`
     }
   }
 
-  const saveCurrentArchive = async () => {
-    if (messages.length === 0 || loading) return
+  const persistConversation = async (
+    conversationMessages: Message[],
+    isArchived: boolean,
+  ) => {
+    if (conversationMessages.length === 0) return
 
-    const firstUserMessage = messages.find(
+    const firstUserMessage = conversationMessages.find(
       (message) => message.role === 'user',
     )
-
     const title = (
       firstUserMessage?.content || 'Untitled conversation'
     ).slice(0, 60)
 
-    const saveResponse = await fetch(`${API_BASE}/conversations`, {
+    const response = await fetch(`${API_BASE}/conversations`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        id: activeConversationId,
         title,
-        messages: messages.map((message) => ({
+        is_archived: isArchived,
+        messages: conversationMessages.map((message) => ({
           role: message.role,
           content: message.content,
         })),
       }),
     })
 
-    if (!saveResponse.ok) {
-      throw new Error(`Conversation save failed: HTTP ${saveResponse.status}`)
+    if (!response.ok) {
+      throw new Error(`Conversation save failed: HTTP ${response.status}`)
     }
 
-    const saved = await saveResponse.json()
-
+    const saved: { id?: string } = await response.json()
     if (!saved.id) {
       throw new Error('Backend did not return conversation ID.')
     }
 
-    const archiveResponse = await fetch(
-      `${API_BASE}/conversations/${saved.id}/archive`,
-      {
-        method: 'POST',
-      },
-    )
+    setActiveConversationId(saved.id)
+    return saved.id
+  }
 
-    if (!archiveResponse.ok) {
-      throw new Error(`Archive operation failed: HTTP ${archiveResponse.status}`)
-    }
+  const saveCurrentArchive = async () => {
+    if (messages.length === 0 || loading) return
 
+    await persistConversation(messages, true)
     await loadArchives()
   }
 
@@ -449,6 +457,16 @@ ${fileContext}`
 
       const data: ConversationApiResponse = await response.json()
 
+      const restoreResponse = await fetch(
+        `${API_BASE}/archives/${archive.id}/restore`,
+        { method: 'POST' },
+      )
+      if (!restoreResponse.ok) {
+        throw new Error(`Archive restore failed: HTTP ${restoreResponse.status}`)
+      }
+
+      setActiveConversationId(archive.id)
+      await loadArchives()
       setMessages(
         data.messages.map((message) => ({
           id: ++messageIdRef.current,
@@ -565,6 +583,7 @@ ${fileContext}`
         await saveCurrentArchive()
 
         setMessages([])
+        setActiveConversationId(null)
         setInput('')
         setSelectedFiles([])
         setError('')
@@ -689,7 +708,10 @@ ${fileContext}`
 
           <button
             className={`nav-item ${activeView === 'archives' ? 'active' : ''}`}
-            onClick={() => setActiveView('archives')}
+            onClick={() => {
+              setActiveView('archives')
+              void loadArchives().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
+            }}
           >
             <span>▣</span> Archives
             <span className="nav-count">{archives.length}</span>
@@ -771,7 +793,7 @@ ${fileContext}`
                     <div className="workspace-item-main">
                       <strong>{archive.title}</strong>
                       <span>
-                        {new Date(archive.savedAt).toLocaleString()} · {archive.messages.length} messages
+                        {new Date(archive.savedAt).toLocaleString()} · {archive.messageCount} messages
                       </span>
                     </div>
                     <div className="workspace-item-actions">

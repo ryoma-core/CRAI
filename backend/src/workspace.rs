@@ -467,10 +467,11 @@ pub async fn list_archives(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
     let rows = sqlx::query(
-        "SELECT id, project_id, title, is_archived, created_at, updated_at
-         FROM conversations
-         WHERE is_archived = 1
-         ORDER BY updated_at DESC",
+        "SELECT c.id, c.project_id, c.title, c.is_archived, c.created_at, c.updated_at,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
+         FROM conversations c
+         WHERE c.is_archived = 1
+         ORDER BY c.updated_at DESC",
     )
     .fetch_all(&state.db)
     .await
@@ -485,7 +486,8 @@ pub async fn list_archives(
                 "title": row.get::<String, _>("title"),
                 "is_archived": row.get::<i64, _>("is_archived") != 0,
                 "created_at": row.get::<String, _>("created_at"),
-                "updated_at": row.get::<String, _>("updated_at")
+                "updated_at": row.get::<String, _>("updated_at"),
+                "message_count": row.get::<i64, _>("message_count")
             })
         })
         .collect();
