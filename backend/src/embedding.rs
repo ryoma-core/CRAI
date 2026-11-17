@@ -232,7 +232,10 @@ impl EmbeddingStore {
             })?;
 
             store.insert(record).map_err(|error| {
-                format!("Invalid embedding record at line {}: {error}", line_index + 1)
+                format!(
+                    "Invalid embedding record at line {}: {error}",
+                    line_index + 1
+                )
             })?;
         }
 
@@ -495,10 +498,8 @@ mod tests {
 
     #[test]
     fn store_round_trips_jsonl_records() {
-        let path = std::env::temp_dir().join(format!(
-            "crai-embeddings-{}.jsonl",
-            uuid::Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("crai-embeddings-{}.jsonl", uuid::Uuid::new_v4()));
         let mut store = EmbeddingStore::new("test-model").unwrap();
         store
             .upsert([record("chunk-a", "test-model", &[0.1, 0.2])])
