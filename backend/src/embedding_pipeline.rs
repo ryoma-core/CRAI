@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{BufRead, BufReader},
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
@@ -114,13 +114,18 @@ pub async fn build_generation_embeddings(
 }
 
 fn read_chunks(path: &Path) -> Result<Vec<ChunkInput>, String> {
-    let file = File::open(path)
-        .map_err(|error| format!("Failed to open generation chunks {}: {error}", path.display()))?;
+    let file = File::open(path).map_err(|error| {
+        format!(
+            "Failed to open generation chunks {}: {error}",
+            path.display()
+        )
+    })?;
     let reader = BufReader::new(file);
     let mut chunks = Vec::new();
 
     for (index, line) in reader.lines().enumerate() {
-        let line = line.map_err(|error| format!("Failed to read chunk line {}: {error}", index + 1))?;
+        let line =
+            line.map_err(|error| format!("Failed to read chunk line {}: {error}", index + 1))?;
         if line.trim().is_empty() {
             continue;
         }
@@ -128,7 +133,10 @@ fn read_chunks(path: &Path) -> Result<Vec<ChunkInput>, String> {
         let chunk: ChunkInput = serde_json::from_str(&line)
             .map_err(|error| format!("Invalid chunk JSON at line {}: {error}", index + 1))?;
         if chunk.chunk_id.trim().is_empty() || chunk.content.trim().is_empty() {
-            return Err(format!("Chunk at line {} has an empty ID or content", index + 1));
+            return Err(format!(
+                "Chunk at line {} has an empty ID or content",
+                index + 1
+            ));
         }
         chunks.push(chunk);
     }
@@ -136,10 +144,7 @@ fn read_chunks(path: &Path) -> Result<Vec<ChunkInput>, String> {
     Ok(chunks)
 }
 
-fn load_previous_store(
-    knowledge_root: &Path,
-    model_id: &str,
-) -> Result<EmbeddingStore, String> {
+fn load_previous_store(knowledge_root: &Path, model_id: &str) -> Result<EmbeddingStore, String> {
     let pointer = knowledge_root.join("State").join("active-generation.txt");
     if !pointer.exists() {
         return EmbeddingStore::new(model_id);
