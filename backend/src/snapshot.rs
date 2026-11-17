@@ -723,7 +723,10 @@ mod tests {
 
         let failures = rollback_restore(&entries);
         assert!(failures.is_empty());
-        assert_eq!(fs::read(&target).expect("read restored original"), b"original");
+        assert_eq!(
+            fs::read(&target).expect("read restored original"),
+            b"original"
+        );
         assert!(!backup.exists());
     }
 
@@ -744,7 +747,10 @@ mod tests {
 
         let failures = rollback_restore(&entries);
         assert_eq!(failures.len(), 1);
-        assert!(backup.exists(), "backup must remain available for manual recovery");
+        assert!(
+            backup.exists(),
+            "backup must remain available for manual recovery"
+        );
     }
 
     #[test]
