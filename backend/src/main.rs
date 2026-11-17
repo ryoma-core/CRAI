@@ -600,18 +600,11 @@ async fn chat(
         let queries = query_plan.queries.clone();
         let query_count = queries.len();
 
-        let mut chunks = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-
-        // Keep the original full-query ranking first. Explicit list items
-        // expand recall while each query uses the same hybrid retrieval path.
-        for planned_query in queries {
-            for chunk in retriever.search_hybrid(&planned_query, retrieval_top_k).await {
-                if seen.insert(chunk.chunk_id.clone()) {
-                    chunks.push(chunk);
-                }
-            }
-        }
+        // Each planned query gets hybrid retrieval; RRF then combines the
+        // independently ranked query lists without comparing raw BM25/vector scores.
+        let chunks = retriever
+            .search_hybrid_queries(&queries, retrieval_top_k)
+            .await;
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {

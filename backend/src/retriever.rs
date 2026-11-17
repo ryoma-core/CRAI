@@ -196,7 +196,79 @@ impl Retriever {
         Ok(loaded_count)
     }
 
-    /// Uses the configured embedding provider for a query vector. Any provider
+    /// Searches several planned queries in one embedding request, then fuses
+    /// their already-hybrid rankings with RRF.
+    pub async fn search_hybrid_queries(
+        &self,
+        queries: &[String],
+        top_k: usize,
+    ) -> Vec<RetrievedChunk> {
+        if top_k == 0 || queries.is_empty() {
+            return Vec::new();
+        }
+
+        let candidate_k = top_k.saturating_mul(4).max(top_k);
+        let ranked_lists = if let Some(provider) = self.embedding_provider.as_ref() {
+            match provider.embed(queries).await {
+                Ok(vectors) if vectors.len() == queries.len() => queries
+                    .iter()
+                    .zip(vectors.iter())
+                    .map(|(query, vector)| {
+                        self.search_with_embedding(query, candidate_k, Some(vector))
+                            .into_iter()
+                            .map(|chunk| chunk.chunk_id)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>(),
+                Ok(_) => {
+                    eprintln!("Query embedding batch count mismatch; falling back to BM25.");
+                    queries
+                        .iter()
+                        .map(|query| {
+                            self.search(query, candidate_k)
+                                .into_iter()
+                                .map(|chunk| chunk.chunk_id)
+                                .collect()
+                        })
+                        .collect()
+                }
+                Err(error) => {
+                    eprintln!("Query embedding batch failed; falling back to BM25: {error}");
+                    queries
+                        .iter()
+                        .map(|query| {
+                            self.search(query, candidate_k)
+                                .into_iter()
+                                .map(|chunk| chunk.chunk_id)
+                                .collect()
+                        })
+                        .collect()
+                }
+            }
+        } else {
+            queries
+                .iter()
+                .map(|query| {
+                    self.search(query, candidate_k)
+                        .into_iter()
+                        .map(|chunk| chunk.chunk_id)
+                        .collect()
+                })
+                .collect()
+        };
+
+        reciprocal_rank_fusion(&ranked_lists, top_k, 60)
+            .into_iter()
+            .filter_map(|result| {
+                let index = self.chunk_lookup.get(&result.document_id)?;
+                let mut chunk = self.chunks.get(*index)?.clone();
+                chunk.score = result.score as f64;
+                Some(chunk)
+            })
+            .collect()
+    }
+
+    /// Uses the configured embedding provider for a single query. Any provider
     /// error is non-fatal and falls back to the established BM25 path.
     pub async fn search_hybrid(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
         let Some(provider) = self.embedding_provider.as_ref() else {
@@ -313,5 +385,67 @@ impl Retriever {
 impl Default for Retriever {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedding::EmbeddingRecord;
+    use std::{future::Future, pin::Pin, time::Duration};
+
+    struct FixedEmbeddingProvider;
+
+    impl EmbeddingProvider for FixedEmbeddingProvider {
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+            Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn hybrid_retrieval_finds_semantic_match_without_bm25_match() {
+        let root = std::env::temp_dir().join(format!("crai-hybrid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+
+        std::fs::write(
+            &chunks_path,
+            concat!(
+                "{\\"chunk_id\\":\\"semantic\\",\\"document_id\\":\\"doc-1\\",",
+                "\\"source_path\\":\\"docs/semantic.md\\",\\"extension\\":\\"md\\",",
+                "\\"source_size_bytes\\":10,\\"chunk_index\\":0,",
+                "\\"content\\":\\"vector retrieval target\\"}\n"
+            ),
+        )
+        .unwrap();
+
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store
+            .upsert([EmbeddingRecord {
+                chunk_id: "semantic".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![1.0, 0.0],
+            }])
+            .unwrap();
+        store.save(&embeddings_path).unwrap();
+
+        let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
+        let retriever =
+            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        let results = retriever.search_hybrid("unrelated query tokens", 1).await;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].chunk_id, "semantic");
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
