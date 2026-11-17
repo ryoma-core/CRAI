@@ -829,10 +829,7 @@ mod tests {
 
         assert!(result.is_err(), "invalid later target must fail Restore");
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"original-a");
-        assert_eq!(
-            fs::read(root.join("blocked")).unwrap(),
-            b"not-a-directory"
-        );
+        assert_eq!(fs::read(root.join("blocked")).unwrap(), b"not-a-directory");
     }
 
     #[test]
