@@ -9,6 +9,7 @@ mod extractor;
 mod pipeline;
 mod response_planner;
 mod response_prompt;
+mod query_planner;
 mod retriever;
 mod scanner;
 mod snapshot;
@@ -553,20 +554,37 @@ async fn chat(
             .as_ref()
             .map(|plan| plan.retrieval_top_k)
             .unwrap_or(20);
-        let query = query.to_string();
+        let query_plan = query_planner::QueryPlan::from_question(query);
+        let queries = query_plan.queries.clone();
+        let query_count = queries.len();
 
-        let chunks = tokio::task::spawn_blocking(move || retriever.search(&query, retrieval_top_k))
-            .await
-            .map_err(|error| {
-                eprintln!("Knowledge search task failed: {error}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": "Knowledge search task failed",
-                        "details": error.to_string()
-                    })),
-                )
-            })?;
+        let chunks = tokio::task::spawn_blocking(move || {
+            let mut merged = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+
+            // Keep the original full-query ranking first. Explicit list items
+            // only expand recall; they do not replace the primary search.
+            for planned_query in queries {
+                for chunk in retriever.search(&planned_query, retrieval_top_k) {
+                    if seen.insert(chunk.chunk_id.clone()) {
+                        merged.push(chunk);
+                    }
+                }
+            }
+
+            merged
+        })
+        .await
+        .map_err(|error| {
+            eprintln!("Knowledge search task failed: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Knowledge search task failed",
+                    "details": error.to_string()
+                })),
+            )
+        })?;
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {
@@ -579,6 +597,11 @@ async fn chat(
                 )
             })?;
 
+        println!(
+            "Query Planner: {} search queries, decomposed={}",
+            query_count,
+            query_plan.decomposed
+        );
         println!(
             "Knowledge Retrieval: {} chunks found, {} citation sources injected",
             chunks.len(),
