@@ -256,14 +256,20 @@ async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Val
     let dataset_dir = evaluation_dataset_dir();
     let result = tokio::task::spawn_blocking(move || evaluation::list_datasets(&dataset_dir))
         .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Dataset listing task failed", "details": error.to_string() })),
-        ))?
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Dataset listing failed", "details": error })),
-        ))?;
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({ "error": "Dataset listing task failed", "details": error.to_string() }),
+                ),
+            )
+        })?
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Dataset listing failed", "details": error })),
+            )
+        })?;
 
     Ok(Json(json!({ "datasets": result })))
 }
@@ -300,7 +306,9 @@ async fn run_evaluation(
         dataset
     } else {
         let dataset_dir = evaluation_dataset_dir();
-        let filename = request.dataset_file.expect("validated dataset_file presence");
+        let filename = request
+            .dataset_file
+            .expect("validated dataset_file presence");
         tokio::task::spawn_blocking(move || evaluation::load_dataset(&dataset_dir, &filename))
             .await
             .map_err(|error| (
