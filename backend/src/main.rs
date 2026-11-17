@@ -92,12 +92,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if cfg!(windows) { r"D:\RYOMA-AI\Data".to_string() }
         else { "/opt/crai/data".to_string() }
     });
+    let data_root = PathBuf::from(&data_dir);
     let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
-        .unwrap_or_else(|_| format!("{data_dir}\\crai_user.db"));
+        .map(PathBuf::from).unwrap_or_else(|_| data_root.join("crai_user.db"))
+        .to_string_lossy().to_string();
     let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
-        .unwrap_or_else(|_| format!("{data_dir}\\crai_agent.db"));
+        .map(PathBuf::from).unwrap_or_else(|_| data_root.join("crai_agent.db"))
+        .to_string_lossy().to_string();
     let legacy_database_path = env::var("CRAI_DATABASE_PATH")
-        .unwrap_or_else(|_| format!("{data_dir}\\crai.db"));
+        .map(PathBuf::from).unwrap_or_else(|_| data_root.join("crai.db"))
+        .to_string_lossy().to_string();
     let databases = database::initialize_split(
         &user_database_path,
         &agent_database_path,

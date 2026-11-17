@@ -15,6 +15,7 @@ use crate::AppState;
 pub struct CreateProject {
     pub name: String,
     pub description: Option<String>,
+    pub root_path: String,
 }
 
 #[derive(Deserialize)]
@@ -48,30 +49,33 @@ pub async fn create_project(
     Json(payload): Json<CreateProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let name = payload.name.trim();
-
-    if name.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Project name cannot be empty",
-        ));
+    let input_path = payload.root_path.trim();
+    if name.is_empty() || input_path.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Project name and root_path are required"));
     }
-
+    let canonical_path = tokio::fs::canonicalize(input_path).await.map_err(|_| {
+        api_error(StatusCode::BAD_REQUEST, "Project directory does not exist or is inaccessible")
+    })?;
+    let metadata = tokio::fs::metadata(&canonical_path).await
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    if !metadata.is_dir() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Project path must be a directory"));
+    }
+    let root_path = canonical_path.to_string_lossy().to_string();
+    let duplicate = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM projects WHERE root_path = ?"
+    ).bind(&root_path).fetch_one(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if duplicate > 0 {
+        return Err(api_error(StatusCode::CONFLICT, "This directory is already registered to a project"));
+    }
     let id = Uuid::new_v4().to_string();
-
-    sqlx::query("INSERT INTO projects (id, name, description) VALUES (?, ?, ?)")
-        .bind(&id)
-        .bind(name)
-        .bind(&payload.description)
-        .execute(&state.agent_db)
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    Ok(Json(json!({
-        "id": id,
-        "name": name,
-                "description": payload.description,
-        "root_path": null
-    })))
+    sqlx::query("INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)")
+        .bind(&id).bind(name).bind(&payload.description).bind(&root_path)
+        .execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({ "id": id, "name": name, "description": payload.description,
+        "root_path": root_path, "connected": true })))
 }
 
 pub async fn list_projects(

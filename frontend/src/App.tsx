@@ -593,36 +593,21 @@ ${fileContext}`
   }
   const createProject = async () => {
     const name = window.prompt('Project name')
-
     if (!name?.trim()) return
-
+    const rootPath = window.prompt('Absolute project directory path')
+    if (!rootPath?.trim()) return
     try {
       const response = await fetch(`${API_BASE}/projects`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          name: name.trim(),
-          description: null,
-        }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), root_path: rootPath.trim() }),
       })
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => null)
-
-        throw new Error(
-          data?.error || `Failed to create project: HTTP ${response.status}`,
-        )
-      }
-
+      const data = await response.json()
+      if (!response.ok) throw new Error(data?.error || `Failed to create project: HTTP ${response.status}`)
       await loadProjects()
+      setProjectNotice(`${name.trim()} connected successfully.`)
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to create project.',
-      )
+      setError(err instanceof Error ? err.message : 'Failed to create project.')
     }
   }
 
