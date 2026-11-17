@@ -582,7 +582,6 @@ pub async fn verify_snapshot(
     })))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,8 +591,7 @@ mod tests {
 
     impl TestDir {
         fn new() -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("crai-snapshot-test-{}", Uuid::new_v4()));
+            let path = std::env::temp_dir().join(format!("crai-snapshot-test-{}", Uuid::new_v4()));
             fs::create_dir_all(&path).expect("create test directory");
             Self(path)
         }
@@ -790,7 +788,10 @@ fn rollback_restore(applied: &[(PathBuf, Option<PathBuf>)]) -> Vec<String> {
     for (target, previous) in applied.iter().rev() {
         if let Err(error) = fs::remove_file(target) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                failures.push(format!("Could not remove restored file {}: {error}", target.display()));
+                failures.push(format!(
+                    "Could not remove restored file {}: {error}",
+                    target.display()
+                ));
                 continue;
             }
         }
@@ -831,8 +832,7 @@ fn restore_snapshot_files(
     let staging = parent.join(format!(".crai-restore-staging-{restore_id}"));
     let backup = parent.join(format!(".crai-restore-backup-{restore_id}"));
 
-    fs::create_dir(&staging)
-        .map_err(|error| format!("Staging creation failed: {error}"))?;
+    fs::create_dir(&staging).map_err(|error| format!("Staging creation failed: {error}"))?;
     if let Err(error) = fs::create_dir(&backup) {
         let _ = fs::remove_dir_all(&staging);
         return Err(format!("Backup creation failed: {error}"));
@@ -860,8 +860,8 @@ fn restore_snapshot_files(
             )
             .map_err(|error| format!("Staging directory creation failed: {error}"))?;
 
-            let mut input = File::open(&blob)
-                .map_err(|error| format!("Blob open failed: {error}"))?;
+            let mut input =
+                File::open(&blob).map_err(|error| format!("Blob open failed: {error}"))?;
             let mut output = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -1079,18 +1079,17 @@ pub async fn restore_snapshot(
 
     let storage = storage_root();
     let restore_root = root_path.clone();
-    let (restored_files, backup_path) =
-        tokio::task::spawn_blocking(move || {
-            restore_snapshot_files(&restore_root, &storage, &db_files)
-        })
-        .await
-        .map_err(|error| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Restore task failed: {error}"),
-            )
-        })?
-        .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    let (restored_files, backup_path) = tokio::task::spawn_blocking(move || {
+        restore_snapshot_files(&restore_root, &storage, &db_files)
+    })
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Restore task failed: {error}"),
+        )
+    })?
+    .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
 
     Ok(Json(json!({
         "success": true,
