@@ -62,7 +62,7 @@ pub async fn create_project(
         .bind(&id)
         .bind(name)
         .bind(&payload.description)
-        .execute(&state.db)
+        .execute(&state.agent_db)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -81,7 +81,7 @@ pub async fn list_projects(
         "SELECT id, name, description, root_path, created_at, updated_at
          FROM projects ORDER BY updated_at DESC",
     )
-    .fetch_all(&state.db)
+    .fetch_all(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -148,7 +148,7 @@ pub async fn connect_project(
     )
     .bind(&root_path)
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -185,7 +185,7 @@ pub async fn update_project(
     .bind(name)
     .bind(&payload.description)
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -198,7 +198,7 @@ pub async fn update_project(
          FROM projects WHERE id = ?",
     )
     .bind(&id)
-    .fetch_one(&state.db)
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -217,7 +217,7 @@ pub async fn delete_project(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let result = sqlx::query("DELETE FROM projects WHERE id = ?")
         .bind(&id)
-        .execute(&state.db)
+        .execute(&state.agent_db)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -351,7 +351,7 @@ pub async fn list_conversations(
          WHERE is_archived = 0
          ORDER BY updated_at DESC",
     )
-    .fetch_all(&state.db)
+    .fetch_all(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -381,7 +381,7 @@ pub async fn get_conversation(
          FROM conversations WHERE id = ?",
     )
     .bind(&id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -403,7 +403,7 @@ pub async fn get_conversation(
          FROM messages WHERE conversation_id = ? ORDER BY rowid ASC",
     )
     .bind(&id)
-    .fetch_all(&state.db)
+    .fetch_all(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -431,7 +431,7 @@ pub async fn delete_conversation(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let result = sqlx::query("DELETE FROM conversations WHERE id = ?")
         .bind(&id)
-        .execute(&state.db)
+        .execute(&state.user_db)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -452,7 +452,7 @@ pub async fn archive_conversation(
          WHERE id = ?",
     )
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -473,7 +473,7 @@ pub async fn list_archives(
          WHERE c.is_archived = 1
          ORDER BY c.updated_at DESC",
     )
-    .fetch_all(&state.db)
+    .fetch_all(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -505,7 +505,7 @@ pub async fn restore_archive(
          WHERE id = ? AND is_archived = 1",
     )
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -531,7 +531,7 @@ pub async fn delete_archive(
          WHERE id = ? AND is_archived = 1",
     )
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 

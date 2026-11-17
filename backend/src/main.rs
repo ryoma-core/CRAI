@@ -40,7 +40,8 @@ pub struct AppState {
     runtime_url: String,
     system_prompt: String,
     retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
-    pub db: sqlx::SqlitePool,
+    pub user_db: sqlx::SqlitePool,
+    pub agent_db: sqlx::SqlitePool,
     pipeline_lock: tokio::sync::Mutex<()>,
 }
 
@@ -87,16 +88,24 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let database_path = env::var("CRAI_DATABASE_PATH").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            r"D:\RYOMA-AI\Data\crai.db".to_string()
-        } else {
-            "/opt/crai/data/crai.db".to_string()
-        }
+    let data_dir = env::var("CRAI_DATA_DIR").unwrap_or_else(|_| {
+        if cfg!(windows) { r"D:\RYOMA-AI\Data".to_string() }
+        else { "/opt/crai/data".to_string() }
     });
-    let db = database::initialize(&database_path).await?;
+    let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
+        .unwrap_or_else(|_| format!("{data_dir}\\crai_user.db"));
+    let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
+        .unwrap_or_else(|_| format!("{data_dir}\\crai_agent.db"));
+    let legacy_database_path = env::var("CRAI_DATABASE_PATH")
+        .unwrap_or_else(|_| format!("{data_dir}\\crai.db"));
+    let databases = database::initialize_split(
+        &user_database_path,
+        &agent_database_path,
+        Some(&legacy_database_path),
+    ).await?;
 
-    println!("CRAI Database initialized.");
+    println!("CRAI User Database initialized: {user_database_path}");
+    println!("CRAI Agent Database initialized: {agent_database_path}");
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
@@ -200,7 +209,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime_url,
         system_prompt,
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
-        db: db.clone(),
+        user_db: databases.user,
+        agent_db: databases.agent,
         pipeline_lock: tokio::sync::Mutex::new(()),
     });
 

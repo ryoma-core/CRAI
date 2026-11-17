@@ -310,7 +310,7 @@ pub async fn create_snapshot(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let project = sqlx::query("SELECT root_path, name FROM projects WHERE id = ?")
         .bind(&project_id)
-        .fetch_optional(&state.db)
+        .fetch_optional(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let Some(project) = project else {
@@ -423,7 +423,7 @@ pub async fn list_snapshots(
     let rows = sqlx::query(
         "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE project_id = ? ORDER BY created_at_unix DESC"
     )
-    .bind(&project_id).fetch_all(&state.db).await
+    .bind(&project_id).fetch_all(&state.agent_db).await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items = rows
         .into_iter()
@@ -452,7 +452,7 @@ pub async fn get_snapshot(
     let snapshot = sqlx::query(
         "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE id = ? AND project_id = ?"
     )
-    .bind(&snapshot_id).bind(&project_id).fetch_optional(&state.db).await
+    .bind(&snapshot_id).bind(&project_id).fetch_optional(&state.agent_db).await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let Some(snapshot) = snapshot else {
         return Err(api_error(StatusCode::NOT_FOUND, "Snapshot not found"));
@@ -460,7 +460,7 @@ pub async fn get_snapshot(
     let rows = sqlx::query(
         "SELECT path, size_bytes, modified_unix, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path"
     )
-    .bind(&snapshot_id).fetch_all(&state.db).await
+    .bind(&snapshot_id).fetch_all(&state.agent_db).await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let files: Vec<Value> = rows
         .into_iter()
@@ -499,7 +499,7 @@ pub async fn verify_snapshot(
     )
     .bind(&snapshot_id)
     .bind(&project_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let Some(snapshot) = snapshot else {
@@ -511,7 +511,7 @@ pub async fn verify_snapshot(
     let expected_manifest_hash: String = snapshot.get("manifest_sha256");
     let manifest_json: Option<String> = snapshot.get("manifest_json");
     let rows = sqlx::query("SELECT path, size_bytes, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path")
-        .bind(&snapshot_id).fetch_all(&state.db).await
+        .bind(&snapshot_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let storage = storage_root();
     let checks = tokio::task::spawn_blocking(move || {
@@ -1111,7 +1111,7 @@ pub async fn restore_snapshot(
 
     let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(&project_id)
-        .fetch_optional(&state.db)
+        .fetch_optional(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let Some(project) = project else {
@@ -1131,7 +1131,7 @@ pub async fn restore_snapshot(
     )
     .bind(&snapshot_id)
     .bind(&project_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let Some(snapshot) = snapshot else {
@@ -1192,7 +1192,7 @@ pub async fn restore_snapshot(
         "SELECT path, size_bytes, modified_unix, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path",
     )
     .bind(&snapshot_id)
-    .fetch_all(&state.db)
+    .fetch_all(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 

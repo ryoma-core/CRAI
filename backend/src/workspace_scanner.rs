@@ -322,7 +322,7 @@ pub async fn scan_project(
 ) -> Result<Json<WorkspaceScanReport>, (StatusCode, Json<Value>)> {
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(&id)
-        .fetch_optional(&state.db)
+        .fetch_optional(&state.agent_db)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -353,7 +353,7 @@ pub async fn scan_project(
 
     let report = result.map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
 
-    persist_scan_report(&state.db, &id, &report)
+    persist_scan_report(&state.agent_db, &id, &report)
         .await
         .map_err(|e| {
             api_error(
