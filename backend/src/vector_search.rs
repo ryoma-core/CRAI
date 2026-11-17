@@ -26,20 +26,14 @@ impl VectorIndex {
     }
 
     /// Replaces the index contents after validating every embedding.
-    pub fn add_documents(
-        &mut self,
-        documents: Vec<VectorDocument>,
-    ) -> Result<(), String> {
+    pub fn add_documents(&mut self, documents: Vec<VectorDocument>) -> Result<(), String> {
         let mut dimensions = None;
         let mut embeddings = HashMap::with_capacity(documents.len());
 
         for document in documents {
             let current_dimensions = document.embedding.len();
             if current_dimensions == 0 {
-                return Err(format!(
-                    "Embedding for '{}' is empty",
-                    document.id
-                ));
+                return Err(format!("Embedding for '{}' is empty", document.id));
             }
 
             if !document.embedding.iter().all(|value| value.is_finite()) {
@@ -132,11 +126,7 @@ fn cosine_similarity(left: &[f32], left_norm: f32, right: &[f32]) -> Option<f32>
         return None;
     }
 
-    let dot = left
-        .iter()
-        .zip(right)
-        .map(|(a, b)| a * b)
-        .sum::<f32>();
+    let dot = left.iter().zip(right).map(|(a, b)| a * b).sum::<f32>();
 
     let score = dot / (left_norm * right_norm);
     score.is_finite().then_some(score)
@@ -273,11 +263,7 @@ mod tests {
 
     #[test]
     fn reciprocal_rank_fusion_ignores_duplicates_per_list() {
-        let results = reciprocal_rank_fusion(
-            &[vec!["a".into(), "a".into(), "b".into()]],
-            5,
-            60,
-        );
+        let results = reciprocal_rank_fusion(&[vec!["a".into(), "a".into(), "b".into()]], 5, 60);
 
         assert_eq!(results.len(), 2);
         assert!(results[0].score > results[1].score);
