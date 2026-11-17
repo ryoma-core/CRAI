@@ -15,7 +15,7 @@ type ArchivedChat = {
   id: string
   title: string
   savedAt: string
-  messages: Message[]
+  messageCount: number
 }
 
 type ArchiveApiResponse = {
@@ -25,6 +25,7 @@ type ArchiveApiResponse = {
   is_archived: boolean
   created_at: string
   updated_at: string
+  message_count: number
 }
 
 type ConversationApiResponse = {
@@ -48,14 +49,48 @@ type ProjectEntry = {
   name: string
   description: string | null
   createdAt: string
+  rootPath: string | null
 }
 
 type ProjectApiResponse = {
   id: string
   name: string
   description: string | null
+  root_path: string | null
   created_at: string
   updated_at: string
+}
+
+type ProjectScan = {
+  scan_id: string
+  scanned_at_unix: number
+  total_files: number
+  total_bytes: number
+  hashed_files: number
+  skipped_hash_files: number
+  scan_errors: number
+  truncated: boolean
+}
+
+type ProjectSnapshot = {
+  id: string
+  name: string
+  created_at_unix: number
+  file_count: number
+  total_bytes: number
+  status: string
+}
+
+type ProjectDiff = {
+  summary: {
+    added: number
+    deleted: number
+    modified: number
+    unchanged: number
+    unverified: number
+  }
+  from_complete: boolean
+  to_complete: boolean
 }
 type RuntimeStatus = {
   status: string
@@ -119,13 +154,25 @@ function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>('general')
 
   const [archives, setArchives] = useState<ArchivedChat[]>([])
+  const [archiveQuery, setArchiveQuery] = useState('')
+  const [archiveSort, setArchiveSort] = useState<'recent' | 'oldest' | 'title'>('recent')
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
 
   const [projects, setProjects] = useState<ProjectEntry[]>([])
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+  const [projectSnapshots, setProjectSnapshots] = useState<ProjectSnapshot[]>([])
+  const [projectScans, setProjectScans] = useState<Record<string, ProjectScan[]>>({})
+  const [projectDiff, setProjectDiff] = useState<ProjectDiff | null>(null)
+  const [projectBusy, setProjectBusy] = useState(false)
+  const [projectNotice, setProjectNotice] = useState('')
 
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
 
   const [runtime, setRuntime] = useState<
+    'connected' | 'disconnected' | 'checking'
+  >('checking')
+  const [backendStatus, setBackendStatus] = useState<
     'connected' | 'disconnected' | 'checking'
   >('checking')
 
@@ -149,12 +196,14 @@ function App() {
         id: item.id,
         title: item.title,
         savedAt: item.updated_at || item.created_at,
-        messages: [],
+        messageCount: item.message_count,
       })),
     )
   }, [])
 
   useEffect(() => {
+    if (backendStatus !== 'connected') return
+
     void loadArchives().catch((err) => {
       setError(
         err instanceof Error
@@ -162,7 +211,17 @@ function App() {
           : 'Archive 목록을 불러오지 못했습니다.',
       )
     })
-  }, [loadArchives])
+  }, [backendStatus, loadArchives])
+  const filteredArchives = archives
+    .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
+    .sort((a, b) => {
+      if (archiveSort === 'title') return a.title.localeCompare(b.title)
+      const difference = new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime()
+      return archiveSort === 'recent' ? difference : -difference
+    })
+
+  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : 'Unified Assistant'
+
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -202,6 +261,7 @@ function App() {
           name: project.name,
           description: project.description,
           createdAt: project.created_at,
+          rootPath: project.root_path,
         })),
       )
     } catch (err) {
@@ -213,24 +273,44 @@ function App() {
     }
   }, [])
 
-  useEffect(() => {
-    void loadProjects()
-  }, [loadProjects])
+  const checkBackend = useCallback(async () => {
+    try {
+      const response = await fetch('/health', { cache: 'no-store' })
+      setBackendStatus(response.ok ? 'connected' : 'disconnected')
+    } catch {
+      setBackendStatus('disconnected')
+    }
+  }, [])
 
   useEffect(() => {
     const initialCheck = window.setTimeout(() => {
-      void checkRuntime()
+      void checkBackend()
     }, 0)
-
     const timer = window.setInterval(() => {
-      void checkRuntime()
+      void checkBackend()
     }, 15000)
-
     return () => {
       window.clearTimeout(initialCheck)
       window.clearInterval(timer)
     }
-  }, [checkRuntime])
+  }, [checkBackend])
+
+  useEffect(() => {
+    if (backendStatus !== 'connected') {
+      setProjects([])
+      setArchives([])
+      setRuntime('disconnected')
+      return
+    }
+    void loadProjects()
+    void checkRuntime()
+  }, [backendStatus, loadProjects, checkRuntime])
+
+  useEffect(() => {
+    if (backendStatus !== 'connected') return
+    const timer = window.setInterval(() => void checkRuntime(), 15000)
+    return () => window.clearInterval(timer)
+  }, [backendStatus, checkRuntime])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -360,11 +440,19 @@ ${fileContext}`
       }
 
       const assistantMessage = createMessage('assistant', answer)
+      const updatedMessages = [...messages, userMessage, assistantMessage]
 
-      setMessages((previous) => [
-        ...previous,
-        assistantMessage,
-      ])
+      setMessages(updatedMessages)
+
+      try {
+        await persistConversation(updatedMessages, false)
+      } catch (saveError) {
+        setError(
+          saveError instanceof Error
+            ? `대화는 생성됐지만 저장하지 못했습니다: ${saveError.message}`
+            : '대화는 생성됐지만 저장하지 못했습니다.',
+        )
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -386,52 +474,50 @@ ${fileContext}`
     }
   }
 
-  const saveCurrentArchive = async () => {
-    if (messages.length === 0 || loading) return
+  const persistConversation = async (
+    conversationMessages: Message[],
+    isArchived: boolean,
+  ) => {
+    if (conversationMessages.length === 0) return
 
-    const firstUserMessage = messages.find(
+    const firstUserMessage = conversationMessages.find(
       (message) => message.role === 'user',
     )
-
     const title = (
       firstUserMessage?.content || 'Untitled conversation'
     ).slice(0, 60)
 
-    const saveResponse = await fetch(`${API_BASE}/conversations`, {
+    const response = await fetch(`${API_BASE}/conversations`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        id: activeConversationId,
         title,
-        messages: messages.map((message) => ({
+        is_archived: isArchived,
+        messages: conversationMessages.map((message) => ({
           role: message.role,
           content: message.content,
         })),
       }),
     })
 
-    if (!saveResponse.ok) {
-      throw new Error(`Conversation save failed: HTTP ${saveResponse.status}`)
+    if (!response.ok) {
+      throw new Error(`Conversation save failed: HTTP ${response.status}`)
     }
 
-    const saved = await saveResponse.json()
-
+    const saved: { id?: string } = await response.json()
     if (!saved.id) {
       throw new Error('Backend did not return conversation ID.')
     }
 
-    const archiveResponse = await fetch(
-      `${API_BASE}/conversations/${saved.id}/archive`,
-      {
-        method: 'POST',
-      },
-    )
+    setActiveConversationId(saved.id)
+    return saved.id
+  }
 
-    if (!archiveResponse.ok) {
-      throw new Error(`Archive operation failed: HTTP ${archiveResponse.status}`)
-    }
+  const saveCurrentArchive = async () => {
+    if (messages.length === 0 || loading) return
 
+    await persistConversation(messages, true)
     await loadArchives()
   }
 
@@ -449,6 +535,16 @@ ${fileContext}`
 
       const data: ConversationApiResponse = await response.json()
 
+      const restoreResponse = await fetch(
+        `${API_BASE}/archives/${archive.id}/restore`,
+        { method: 'POST' },
+      )
+      if (!restoreResponse.ok) {
+        throw new Error(`Archive restore failed: HTTP ${restoreResponse.status}`)
+      }
+
+      setActiveConversationId(archive.id)
+      await loadArchives()
       setMessages(
         data.messages.map((message) => ({
           id: ++messageIdRef.current,
@@ -530,6 +626,151 @@ ${fileContext}`
     }
   }
 
+  const projectRequest = async <T,>(url: string, init?: RequestInit): Promise<T> => {
+    const response = await fetch(url, init)
+    const data = await response.json().catch(() => null)
+    if (!response.ok) {
+      throw new Error(data?.error || data?.details || `Request failed: HTTP ${response.status}`)
+    }
+    return data as T
+  }
+
+  const connectProject = async (project: ProjectEntry) => {
+    const rootPath = window.prompt('Enter the absolute project directory path')
+    if (!rootPath?.trim()) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      await projectRequest(`${API_BASE}/projects/${project.id}/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root_path: rootPath.trim() }),
+      })
+      await loadProjects()
+      setProjectNotice(`${project.name} connected successfully.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Project connection failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const loadProjectSnapshots = async (projectId: string) => {
+    const snapshots = await projectRequest<ProjectSnapshot[]>(`${API_BASE}/projects/${projectId}/snapshots`)
+    setProjectSnapshots(snapshots)
+  }
+
+  const selectProject = async (project: ProjectEntry) => {
+    setSelectedProjectId(project.id)
+    setProjectDiff(null)
+    setProjectNotice('')
+    try {
+      await loadProjectSnapshots(project.id)
+    } catch (err) {
+      setProjectSnapshots([])
+      setError(err instanceof Error ? err.message : 'Snapshot 목록을 불러오지 못했습니다.')
+    }
+  }
+
+  const scanProject = async (project: ProjectEntry) => {
+    setProjectBusy(true)
+    setProjectNotice('')
+    setProjectDiff(null)
+    try {
+      const report = await projectRequest<ProjectScan>(`${API_BASE}/projects/${project.id}/scan`, { method: 'POST' })
+      setProjectScans((previous) => ({
+        ...previous,
+        [project.id]: [report, ...(previous[project.id] || [])].slice(0, 2),
+      }))
+      setProjectNotice(`Scan complete: ${report.total_files.toLocaleString()} files indexed.${report.scan_errors ? ` ${report.scan_errors} scan errors.` : ''}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Workspace scan failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const compareProjectScans = async (projectId: string) => {
+    const scans = projectScans[projectId] || []
+    if (scans.length < 2) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      const report = await projectRequest<ProjectDiff>(
+        `${API_BASE}/projects/${projectId}/diff?from=${encodeURIComponent(scans[1].scan_id)}&to=${encodeURIComponent(scans[0].scan_id)}`,
+      )
+      setProjectDiff(report)
+      setProjectNotice('Workspace comparison completed.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Workspace comparison failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const createProjectSnapshot = async (project: ProjectEntry) => {
+    const name = window.prompt('Snapshot name', `${project.name} Snapshot`)
+    if (!name?.trim()) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      await projectRequest(`${API_BASE}/projects/${project.id}/snapshots`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() }),
+      })
+      await loadProjectSnapshots(project.id)
+      setProjectNotice('Snapshot created and stored.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Snapshot creation failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const verifyProjectSnapshot = async (projectId: string, snapshotId: string) => {
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      const result = await projectRequest<{ valid: boolean; verified_files: number; failed_files: number; failures: unknown[] }>(
+        `${API_BASE}/projects/${projectId}/snapshots/${snapshotId}/verify`,
+        { method: 'POST' },
+      )
+      setProjectNotice(result.valid
+        ? `Snapshot verified: ${result.verified_files} files checked.`
+        : `Snapshot verification failed: ${result.failed_files} issue(s).`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Snapshot verification failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const restoreProjectSnapshot = async (project: ProjectEntry, snapshot: ProjectSnapshot) => {
+    const confirmed = window.confirm(
+      `Restore "${snapshot.name}" to the connected project directory?\n\nExisting files may be replaced. Files absent from the snapshot are preserved. A backup directory will be created.`,
+    )
+    if (!confirmed) return
+    setProjectBusy(true)
+    setProjectNotice('')
+    try {
+      const result = await projectRequest<{ restored_files: number; backup_path: string }>(
+        `${API_BASE}/projects/${project.id}/snapshots/${snapshot.id}/restore`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: true }),
+        },
+      )
+      setProjectNotice(`Restored ${result.restored_files} files. Backup: ${result.backup_path}`)
+      await scanProject(project)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Snapshot restore failed.')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
   const deleteProject = async (id: string) => {
     if (!window.confirm('Delete this project?')) return
 
@@ -565,6 +806,7 @@ ${fileContext}`
         await saveCurrentArchive()
 
         setMessages([])
+        setActiveConversationId(null)
         setInput('')
         setSelectedFiles([])
         setError('')
@@ -689,7 +931,10 @@ ${fileContext}`
 
           <button
             className={`nav-item ${activeView === 'archives' ? 'active' : ''}`}
-            onClick={() => setActiveView('archives')}
+            onClick={() => {
+              setActiveView('archives')
+              void loadArchives().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
+            }}
           >
             <span>▣</span> Archives
             <span className="nav-count">{archives.length}</span>
@@ -725,7 +970,7 @@ ${fileContext}`
           <div className="breadcrumb">
             <span>Workspace</span>
             <span className="breadcrumb-separator">/</span>
-            <strong>Unified Assistant</strong>
+            <strong>{viewTitle}</strong>
           </div>
 
           <div className="topbar-right">
@@ -750,33 +995,63 @@ ${fileContext}`
               <div>
                 <span className="welcome-eyebrow">YOUR CONVERSATION LIBRARY</span>
                 <h1>Archives</h1>
-                <p>Saved conversations from your local workspace.</p>
+                <p>Browse, reopen, and manage conversations saved in this workspace.</p>
               </div>
               <span className="workspace-count">{archives.length} SAVED</span>
             </div>
 
+            {archives.length > 0 && (
+              <div className="archive-toolbar">
+                <label className="archive-search">
+                  <span>⌕</span>
+                  <input
+                    value={archiveQuery}
+                    onChange={(event) => setArchiveQuery(event.target.value)}
+                    placeholder="Search conversations"
+                    aria-label="Search archived conversations"
+                  />
+                  {archiveQuery && (
+                    <button onClick={() => setArchiveQuery('')} aria-label="Clear search">×</button>
+                  )}
+                </label>
+                <label className="archive-sort">
+                  <span>Sort by</span>
+                  <select value={archiveSort} onChange={(event) => setArchiveSort(event.target.value as typeof archiveSort)}>
+                    <option value="recent">Most recent</option>
+                    <option value="oldest">Oldest</option>
+                    <option value="title">Title</option>
+                  </select>
+                </label>
+              </div>
+            )}
+
             {archives.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">▣</span>
-                <h2>No archived conversations</h2>
-                <p>Start a new conversation to automatically archive the current one.</p>
-                <button className="new-chat-button" onClick={() => setActiveView('general')}>
-                  Go to General
-                </button>
+                <h2>Your archive is empty</h2>
+                <p>Saved conversations will appear here. You can reopen them whenever you need to pick up where you left off.</p>
+                <button className="new-chat-button" onClick={() => setActiveView('general')}>Start a conversation</button>
+              </div>
+            ) : filteredArchives.length === 0 ? (
+              <div className="workspace-empty compact-empty">
+                <h2>No matching conversations</h2>
+                <p>Try another search term or clear the current filter.</p>
+                <button className="secondary-button" onClick={() => setArchiveQuery('')}>Clear search</button>
               </div>
             ) : (
               <div className="workspace-list">
-                {archives.map(archive => (
+                {filteredArchives.map((archive) => (
                   <article className="workspace-item" key={archive.id}>
+                    <div className="archive-item-icon">▤</div>
                     <div className="workspace-item-main">
-                      <strong>{archive.title}</strong>
+                      <strong title={archive.title}>{archive.title}</strong>
                       <span>
-                        {new Date(archive.savedAt).toLocaleString()} · {archive.messages.length} messages
+                        {new Date(archive.savedAt).toLocaleString()} <i>·</i> {archive.messageCount} messages
                       </span>
                     </div>
                     <div className="workspace-item-actions">
-                      <button onClick={() => void openArchive(archive)}>Open</button>
-                      <button className="danger-action" onClick={() => deleteArchive(archive.id)}>Delete</button>
+                      <button className="archive-open-button" onClick={() => void openArchive(archive)}>Open conversation</button>
+                      <button className="danger-action" onClick={() => void deleteArchive(archive.id)}>Delete</button>
                     </div>
                   </article>
                 ))}
@@ -798,7 +1073,7 @@ ${fileContext}`
               </button>
             </div>
 
-            {projects.length === 0 ? (
+            {projectNotice && <div className="project-notice">{projectNotice}</div>}\n\n            {projects.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">⬡</span>
                 <h2>No projects yet</h2>
@@ -809,17 +1084,84 @@ ${fileContext}`
               </div>
             ) : (
               <div className="project-grid">
-                {projects.map(project => (
-                  <article className="project-card" key={project.id}>
-                    <span className="project-card-icon">⬡</span>
-                    <strong>{project.name}</strong>
-                    <span>Created {new Date(project.createdAt).toLocaleDateString()}</span>
-                    <small>Project sessions will be connected in the next phase.</small>
-                    <button className="danger-action" onClick={() => deleteProject(project.id)}>
-                      Delete project
-                    </button>
-                  </article>
-                ))}
+                {projects.map((project) => {
+                  const selected = selectedProjectId === project.id
+                  const scans = projectScans[project.id] || []
+                  return (
+                    <article className={`project-card ${selected ? 'selected-project-card' : ''}`} key={project.id}>
+                      <div className="project-card-heading">
+                        <span className="project-card-icon">⬡</span>
+                        <span className={`project-connection-state ${project.rootPath ? 'connected' : ''}`}>
+                          {project.rootPath ? 'CONNECTED' : 'NOT CONNECTED'}
+                        </span>
+                      </div>
+                      <strong>{project.name}</strong>
+                      <span>Created {new Date(project.createdAt).toLocaleDateString()}</span>
+                      {project.rootPath && <small className="project-root-path" title={project.rootPath}>{project.rootPath}</small>}
+                      <div className="project-card-actions">
+                        <button onClick={() => void connectProject(project)} disabled={projectBusy}>
+                          {project.rootPath ? 'Change directory' : 'Connect directory'}
+                        </button>
+                        {project.rootPath && (
+                          <button onClick={() => void selectProject(project)} disabled={projectBusy}>
+                            {selected ? 'Refresh details' : 'Manage'}
+                          </button>
+                        )}
+                        <button className="danger-action" onClick={() => deleteProject(project.id)} disabled={projectBusy}>
+                          Delete
+                        </button>
+                      </div>
+                      {selected && project.rootPath && (
+                        <div className="project-management">
+                          <div className="project-management-heading">WORKSPACE OPERATIONS</div>
+                          <div className="project-card-actions">
+                            <button onClick={() => void scanProject(project)} disabled={projectBusy}>Scan workspace</button>
+                            <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>Create snapshot</button>
+                            <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>Compare scans</button>
+                          </div>
+                          {scans.length > 0 && (
+                            <div className="project-scan-summary">
+                              <strong>Latest scan</strong>
+                              <span>{scans[0].total_files.toLocaleString()} files · {(scans[0].total_bytes / (1024 * 1024)).toFixed(1)} MB</span>
+                              <small>{new Date(scans[0].scanned_at_unix * 1000).toLocaleString()} · {scans[0].hashed_files} hashed · {scans[0].skipped_hash_files} skipped</small>
+                              {(scans[0].scan_errors > 0 || scans[0].truncated) && (
+                                <small className="project-warning">Scan incomplete: {scans[0].scan_errors} errors{scans[0].truncated ? ' · file limit reached' : ''}. Diff may be unverified.</small>
+                              )}
+                            </div>
+                          )}
+                          {projectDiff && (
+                            <div className="project-diff-summary">
+                              <strong>Scan comparison</strong>
+                              <div className="project-diff-stats">
+                                <span>Added <b>{projectDiff.summary.added}</b></span>
+                                <span>Modified <b>{projectDiff.summary.modified}</b></span>
+                                <span>Deleted <b>{projectDiff.summary.deleted}</b></span>
+                                <span>Unchanged <b>{projectDiff.summary.unchanged}</b></span>
+                                <span>Unverified <b>{projectDiff.summary.unverified}</b></span>
+                              </div>
+                              {(!projectDiff.from_complete || !projectDiff.to_complete) && <small className="project-warning">At least one scan was incomplete. Added/deleted classifications may be unverified.</small>}
+                            </div>
+                          )}
+                          <div className="project-management-heading">SNAPSHOTS · {projectSnapshots.length}</div>
+                          {projectSnapshots.length === 0 ? (
+                            <small>No snapshots yet. Create one after connecting the workspace.</small>
+                          ) : projectSnapshots.map((snapshot) => (
+                            <div className="project-snapshot-row" key={snapshot.id}>
+                              <div>
+                                <strong>{snapshot.name}</strong>
+                                <small>{snapshot.file_count.toLocaleString()} files · {(snapshot.total_bytes / (1024 * 1024)).toFixed(1)} MB</small>
+                              </div>
+                              <div className="project-card-actions">
+                                <button onClick={() => void verifyProjectSnapshot(project.id, snapshot.id)} disabled={projectBusy}>Verify</button>
+                                <button className="restore-action" onClick={() => void restoreProjectSnapshot(project, snapshot)} disabled={projectBusy}>Restore</button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  )
+                })}
               </div>
             )}
           </section>

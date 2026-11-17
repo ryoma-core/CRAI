@@ -1,5 +1,6 @@
 stages:
   - verify
+  - deploy
 
 variables:
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
@@ -69,7 +70,51 @@ frontend_verify:
     - echo "========== FRONTEND PRODUCTION BUILD =========="
     - npm run build
 
+  artifacts:
+    paths:
+      - frontend/dist/
+    expire_in: 1 day
+
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "api"'
+
+# ==========================================
+# CRAI Preview Deployment
+# ==========================================
+# Configure these GitLab CI/CD variables before enabling deployment:
+#   CRAI_PREVIEW_HOST             server public IP / DNS name
+#   CRAI_PREVIEW_USER             SSH user (normally ubuntu)
+#   CRAI_PREVIEW_SSH_PRIVATE_KEY  File-type variable containing private key
+#   CRAI_PREVIEW_KNOWN_HOSTS      verified known_hosts entry for the server
+#
+# Deployment is restricted to pushes on the ChatGPT branch. The preview
+# client IP allowlist is enforced separately by OCI and the server firewall.
+frontend_deploy:
+  stage: deploy
+  image: alpine:3.21
+
+  needs:
+    - job: frontend_verify
+      artifacts: true
+
+  before_script:
+    - apk add --no-cache openssh-client
+    - install -m 700 -d ~/.ssh
+    - install -m 600 "$CRAI_PREVIEW_SSH_PRIVATE_KEY" ~/.ssh/id_ed25519
+    - printf '%s\n' "$CRAI_PREVIEW_KNOWN_HOSTS" > ~/.ssh/known_hosts
+    - chmod 600 ~/.ssh/known_hosts
+
+  script:
+    - test -d frontend/dist
+    - set -o pipefail
+    - tar -C frontend/dist -czf - . | ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$CRAI_PREVIEW_USER@$CRAI_PREVIEW_HOST" "mkdir -p /home/$CRAI_PREVIEW_USER/crai-preview-dist && tar -xzf - -C /home/$CRAI_PREVIEW_USER/crai-preview-dist"
+    - ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$CRAI_PREVIEW_USER@$CRAI_PREVIEW_HOST" "sudo docker cp /home/$CRAI_PREVIEW_USER/crai-preview-dist/. crai-preview:/usr/share/nginx/html/ && sudo docker exec crai-preview nginx -t && sudo docker exec crai-preview nginx -s reload"
+
+  environment:
+    name: preview
+    url: http://$CRAI_PREVIEW_HOST:1869
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "ChatGPT" && $CRAI_PREVIEW_HOST && $CRAI_PREVIEW_USER && $CRAI_PREVIEW_SSH_PRIVATE_KEY && $CRAI_PREVIEW_KNOWN_HOSTS'

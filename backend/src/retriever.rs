@@ -1,10 +1,15 @@
-use crate::bm25::{Bm25Document, Bm25Index, SearchResult};
+use crate::{
+    bm25::{Bm25Document, Bm25Index, SearchResult},
+    embedding::{EmbeddingProvider, EmbeddingStore},
+    vector_search::{reciprocal_rank_fusion, VectorDocument, VectorIndex},
+};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +37,8 @@ pub struct RetrievedChunk {
 
 pub struct Retriever {
     index: Bm25Index,
+    vector_index: Option<VectorIndex>,
+    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     chunks: Vec<RetrievedChunk>,
     chunk_lookup: HashMap<String, usize>,
     source_path: Option<PathBuf>,
@@ -41,6 +48,8 @@ impl Retriever {
     pub fn new() -> Self {
         Self {
             index: Bm25Index::new(),
+            vector_index: None,
+            embedding_provider: None,
             chunks: Vec::new(),
             chunk_lookup: HashMap::new(),
             source_path: None,
@@ -81,6 +90,58 @@ impl Retriever {
         Ok(retriever)
     }
 
+    /// Loads one immutable generation. Vector retrieval is enabled only when
+    /// both the configured provider and a matching, valid embedding store exist.
+    pub fn load_generation(
+        chunks_path: &Path,
+        embeddings_path: &Path,
+        provider: Option<Arc<dyn EmbeddingProvider>>,
+    ) -> Result<Self, String> {
+        let mut retriever = Self::new();
+        retriever.load(chunks_path)?;
+
+        let Some(provider) = provider else {
+            return Ok(retriever);
+        };
+
+        let store = match EmbeddingStore::load(embeddings_path, provider.model_id()) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!("Hybrid retrieval disabled; embedding store unavailable: {error}");
+                return Ok(retriever);
+            }
+        };
+
+        let documents = store
+            .records()
+            .filter(|record| retriever.chunk_lookup.contains_key(&record.chunk_id))
+            .map(|record| VectorDocument {
+                id: record.chunk_id.clone(),
+                embedding: record.embedding.clone(),
+            })
+            .collect::<Vec<_>>();
+
+        if documents.is_empty() {
+            eprintln!("Hybrid retrieval disabled; no matching chunk embeddings were found.");
+            return Ok(retriever);
+        }
+
+        let mut vector_index = VectorIndex::new();
+        if let Err(error) = vector_index.add_documents(documents) {
+            eprintln!("Hybrid retrieval disabled; vector index validation failed: {error}");
+            return Ok(retriever);
+        }
+
+        eprintln!(
+            "Hybrid retrieval ready: {} vectors, model={}",
+            vector_index.document_count(),
+            provider.model_id()
+        );
+        retriever.vector_index = Some(vector_index);
+        retriever.embedding_provider = Some(provider);
+        Ok(retriever)
+    }
+
     pub fn source_path(&self) -> Option<&Path> {
         self.source_path.as_deref()
     }
@@ -104,20 +165,15 @@ impl Retriever {
             let record: ChunkRecord = serde_json::from_str(&line)
                 .map_err(|e| format!("Invalid Chunk JSON at line {}: {e}", line_number + 1))?;
 
-            // Skip duplicate chunk IDs before indexing.
             if lookup.contains_key(&record.chunk_id) {
                 continue;
             }
 
             let index = chunks.len();
-
             documents.push(Bm25Document {
                 id: record.chunk_id.clone(),
                 content: record.content.clone(),
             });
-
-            // Preserve the previous behavior for duplicate IDs:
-            // the first occurrence is used for result lookup.
             lookup.entry(record.chunk_id.clone()).or_insert(index);
 
             chunks.push(RetrievedChunk {
@@ -133,18 +189,123 @@ impl Retriever {
         }
 
         let loaded_count = documents.len();
-
         self.index.add_documents(documents);
         self.chunks = chunks;
         self.chunk_lookup = lookup;
         self.source_path = Some(path.to_path_buf());
-
         Ok(loaded_count)
     }
 
-    pub fn search(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
-        let query_lower = query.to_ascii_lowercase();
+    /// Searches several planned queries in one embedding request, then fuses
+    /// their already-hybrid rankings with RRF.
+    pub async fn search_hybrid_queries(
+        &self,
+        queries: &[String],
+        top_k: usize,
+    ) -> Vec<RetrievedChunk> {
+        if top_k == 0 || queries.is_empty() {
+            return Vec::new();
+        }
 
+        let candidate_k = top_k.saturating_mul(4).max(top_k);
+        let ranked_lists = if let Some(provider) = self.embedding_provider.as_ref() {
+            match provider.embed(queries).await {
+                Ok(vectors) if vectors.len() == queries.len() => queries
+                    .iter()
+                    .zip(vectors.iter())
+                    .map(|(query, vector)| {
+                        self.search_with_embedding(query, candidate_k, Some(vector))
+                            .into_iter()
+                            .map(|chunk| chunk.chunk_id)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>(),
+                Ok(_) => {
+                    eprintln!("Query embedding batch count mismatch; falling back to BM25.");
+                    queries
+                        .iter()
+                        .map(|query| {
+                            self.search(query, candidate_k)
+                                .into_iter()
+                                .map(|chunk| chunk.chunk_id)
+                                .collect()
+                        })
+                        .collect()
+                }
+                Err(error) => {
+                    eprintln!("Query embedding batch failed; falling back to BM25: {error}");
+                    queries
+                        .iter()
+                        .map(|query| {
+                            self.search(query, candidate_k)
+                                .into_iter()
+                                .map(|chunk| chunk.chunk_id)
+                                .collect()
+                        })
+                        .collect()
+                }
+            }
+        } else {
+            queries
+                .iter()
+                .map(|query| {
+                    self.search(query, candidate_k)
+                        .into_iter()
+                        .map(|chunk| chunk.chunk_id)
+                        .collect()
+                })
+                .collect()
+        };
+
+        reciprocal_rank_fusion(&ranked_lists, top_k, 60)
+            .into_iter()
+            .filter_map(|result| {
+                let index = self.chunk_lookup.get(&result.document_id)?;
+                let mut chunk = self.chunks.get(*index)?.clone();
+                chunk.score = result.score as f64;
+                Some(chunk)
+            })
+            .collect()
+    }
+
+    /// Uses the configured embedding provider for a single query. Any provider
+    /// error is non-fatal and falls back to the established BM25 path.
+    pub async fn search_hybrid(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
+        let Some(provider) = self.embedding_provider.as_ref() else {
+            return self.search(query, top_k);
+        };
+
+        let input = vec![query.to_string()];
+        match provider.embed(&input).await {
+            Ok(vectors) if vectors.len() == 1 => {
+                self.search_with_embedding(query, top_k, Some(&vectors[0]))
+            }
+            Ok(_) => {
+                eprintln!("Query embedding result count mismatch; falling back to BM25.");
+                self.search(query, top_k)
+            }
+            Err(error) => {
+                eprintln!("Query embedding failed; falling back to BM25: {error}");
+                self.search(query, top_k)
+            }
+        }
+    }
+
+    pub fn search(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
+        self.search_with_embedding(query, top_k, None)
+    }
+
+    fn search_with_embedding(
+        &self,
+        query: &str,
+        top_k: usize,
+        query_embedding: Option<&[f32]>,
+    ) -> Vec<RetrievedChunk> {
+        if top_k == 0 {
+            return Vec::new();
+        }
+
+        let query_lower = query.to_ascii_lowercase();
         let windows_query = [
             "windows", "win32", "win64", "ntdll", "ntoskrnl", "ntquery", "ntstatus", "wow64",
             "kisystem",
@@ -155,31 +316,65 @@ impl Retriever {
         let candidate_k = if windows_query {
             top_k.saturating_mul(10)
         } else {
-            top_k
+            top_k.saturating_mul(4).max(top_k)
         };
 
-        let results: Vec<SearchResult> = self.index.search(query, candidate_k);
+        let bm25_results: Vec<SearchResult> = self.index.search(query, candidate_k);
+        let bm25_ids = bm25_results
+            .iter()
+            .filter(|result| self.is_allowed_chunk(&result.document_id, windows_query))
+            .map(|result| result.document_id.clone())
+            .collect::<Vec<_>>();
 
-        results
+        let vector_results = query_embedding
+            .zip(self.vector_index.as_ref())
+            .map(|(query_vector, index)| index.search(query_vector, candidate_k))
+            .unwrap_or_default();
+        let vector_ids = vector_results
+            .iter()
+            .filter(|result| self.is_allowed_chunk(&result.document_id, windows_query))
+            .map(|result| result.document_id.clone())
+            .collect::<Vec<_>>();
+
+        let fused = if vector_ids.is_empty() {
+            bm25_ids
+                .into_iter()
+                .enumerate()
+                .map(|(rank, document_id)| (document_id, 1.0 / (60.0 + rank as f64 + 1.0)))
+                .collect::<Vec<_>>()
+        } else {
+            reciprocal_rank_fusion(&[bm25_ids, vector_ids], candidate_k, 60)
+                .into_iter()
+                .map(|result| (result.document_id, result.score as f64))
+                .collect()
+        };
+
+        fused
             .into_iter()
-            .filter_map(|result| {
-                let index = self.chunk_lookup.get(&result.document_id)?;
+            .filter_map(|(document_id, score)| {
+                let index = self.chunk_lookup.get(&document_id)?;
                 let mut retrieved = self.chunks.get(*index)?.clone();
-
-                if windows_query
-                    && !retrieved
-                        .source_path
-                        .to_ascii_lowercase()
-                        .contains("\\sources\\windows\\")
-                {
-                    return None;
-                }
-
-                retrieved.score = result.score;
+                retrieved.score = score;
                 Some(retrieved)
             })
             .take(top_k)
             .collect()
+    }
+
+    fn is_allowed_chunk(&self, chunk_id: &str, windows_query: bool) -> bool {
+        if !windows_query {
+            return self.chunk_lookup.contains_key(chunk_id);
+        }
+        self.chunk_lookup
+            .get(chunk_id)
+            .and_then(|index| self.chunks.get(*index))
+            .map(|chunk| {
+                chunk
+                    .source_path
+                    .to_ascii_lowercase()
+                    .contains("\\sources\\windows\\")
+            })
+            .unwrap_or(false)
     }
 
     pub fn document_count(&self) -> usize {
@@ -190,5 +385,62 @@ impl Retriever {
 impl Default for Retriever {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedding::EmbeddingRecord;
+    use std::{future::Future, pin::Pin};
+
+    struct FixedEmbeddingProvider;
+
+    impl EmbeddingProvider for FixedEmbeddingProvider {
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+            Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn hybrid_retrieval_finds_semantic_match_without_bm25_match() {
+        let root = std::env::temp_dir().join(format!("crai-hybrid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+
+        std::fs::write(
+            &chunks_path,
+            r#"{"chunk_id":"semantic","document_id":"doc-1","source_path":"docs/semantic.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"vector retrieval target"}"#.to_string() + "\n",
+        )
+        .unwrap();
+
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store
+            .upsert([EmbeddingRecord {
+                chunk_id: "semantic".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![1.0, 0.0],
+            }])
+            .unwrap();
+        store.save(&embeddings_path).unwrap();
+
+        let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
+        let retriever =
+            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        let results = retriever.search_hybrid("unrelated query tokens", 1).await;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].chunk_id, "semantic");
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
