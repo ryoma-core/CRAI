@@ -754,6 +754,88 @@ mod tests {
     }
 
     #[test]
+    fn restore_preflight_rejects_corrupt_blob_without_modifying_project() {
+        let temp = TestDir::new();
+        let root = temp.path().join("project");
+        let storage = temp.path().join("storage");
+        fs::create_dir_all(&root).expect("create project");
+        fs::write(root.join("a.txt"), b"original-a").expect("write original a");
+        fs::write(root.join("b.txt"), b"original-b").expect("write original b");
+
+        let first_source = temp.path().join("snapshot-a.txt");
+        let second_source = temp.path().join("snapshot-b.txt");
+        fs::write(&first_source, b"snapshot-a").expect("write snapshot a");
+        fs::write(&second_source, b"snapshot-b").expect("write snapshot b");
+
+        let first_hash = store_blob(&first_source, &storage, 10).expect("store blob a");
+        let second_hash = store_blob(&second_source, &storage, 10).expect("store blob b");
+        let second_blob = blob_path(&storage, &second_hash).expect("blob b path");
+        fs::write(&second_blob, b"tampered").expect("corrupt blob b");
+
+        let files = vec![
+            SnapshotFile {
+                path: "a.txt".to_string(),
+                size_bytes: 10,
+                modified_unix: None,
+                sha256: first_hash,
+            },
+            SnapshotFile {
+                path: "b.txt".to_string(),
+                size_bytes: 10,
+                modified_unix: None,
+                sha256: second_hash,
+            },
+        ];
+
+        let result = restore_snapshot_files(root.to_str().unwrap(), &storage, &files);
+
+        assert!(result.is_err(), "corrupt blob must abort Restore");
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"original-a");
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"original-b");
+    }
+
+    #[test]
+    fn restore_rolls_back_earlier_files_when_a_later_target_is_invalid() {
+        let temp = TestDir::new();
+        let root = temp.path().join("project");
+        let storage = temp.path().join("storage");
+        fs::create_dir_all(&root).expect("create project");
+        fs::write(root.join("a.txt"), b"original-a").expect("write original a");
+        fs::write(root.join("blocked"), b"not-a-directory").expect("write blocking file");
+
+        let first_source = temp.path().join("snapshot-a.txt");
+        let second_source = temp.path().join("snapshot-child.txt");
+        fs::write(&first_source, b"snapshot-a").expect("write snapshot a");
+        fs::write(&second_source, b"snapshot-child").expect("write snapshot child");
+
+        let first_hash = store_blob(&first_source, &storage, 10).expect("store blob a");
+        let second_hash = store_blob(&second_source, &storage, 14).expect("store blob child");
+        let files = vec![
+            SnapshotFile {
+                path: "a.txt".to_string(),
+                size_bytes: 10,
+                modified_unix: None,
+                sha256: first_hash,
+            },
+            SnapshotFile {
+                path: "blocked/child.txt".to_string(),
+                size_bytes: 14,
+                modified_unix: None,
+                sha256: second_hash,
+            },
+        ];
+
+        let result = restore_snapshot_files(root.to_str().unwrap(), &storage, &files);
+
+        assert!(result.is_err(), "invalid later target must fail Restore");
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"original-a");
+        assert_eq!(
+            fs::read(root.join("blocked")).unwrap(),
+            b"not-a-directory"
+        );
+    }
+
+    #[test]
     fn restore_overlay_preserves_untracked_files_and_backs_up_overwritten_files() {
         let temp = TestDir::new();
         let root = temp.path().join("project");
