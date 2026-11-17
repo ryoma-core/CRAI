@@ -1,6 +1,6 @@
 mod bm25;
-mod completeness_validator;
 mod cognitive_core;
+mod completeness_validator;
 mod config;
 mod context_builder;
 mod database;
@@ -600,8 +600,8 @@ async fn chat(
         .map(str::to_owned)
         .unwrap_or_default();
 
-    let cognitive_plan = cognitive_plan
-        .unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(&question));
+    let cognitive_plan =
+        cognitive_plan.unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(&question));
     let plan = cognitive_plan.response.clone();
 
     println!(

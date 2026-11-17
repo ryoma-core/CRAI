@@ -39,23 +39,62 @@ impl CognitivePlan {
         let normalized = question.to_lowercase();
 
         let troubleshooting_terms = [
-            "오류", "에러", "장애", "실패", "문제 해결", "원인 분석", "troubleshoot",
-            "error", "exception", "failed", "failure", "crash",
+            "오류",
+            "에러",
+            "장애",
+            "실패",
+            "문제 해결",
+            "원인 분석",
+            "troubleshoot",
+            "error",
+            "exception",
+            "failed",
+            "failure",
+            "crash",
         ];
         let code_terms = [
-            "코드 수정", "코드 작성", "구현해", "구현 방법", "리팩터링", "리팩토링",
-            "함수 작성", "코드 분석", "implement", "refactor", "write code",
+            "코드 수정",
+            "코드 작성",
+            "구현해",
+            "구현 방법",
+            "리팩터링",
+            "리팩토링",
+            "함수 작성",
+            "코드 분석",
+            "implement",
+            "refactor",
+            "write code",
         ];
         let technical_terms = [
-            "아키텍처", "내부 동작", "원리", "구조", "메모리", "동시성", "성능",
-            "architecture", "internals", "memory", "concurrency", "performance",
+            "아키텍처",
+            "내부 동작",
+            "원리",
+            "구조",
+            "메모리",
+            "동시성",
+            "성능",
+            "architecture",
+            "internals",
+            "memory",
+            "concurrency",
+            "performance",
         ];
         let knowledge_terms = [
-            "설명해", "알려줘", "무엇인가", "무엇이야", "차이점", "비교",
-            "explain", "what is", "difference", "compare",
+            "설명해",
+            "알려줘",
+            "무엇인가",
+            "무엇이야",
+            "차이점",
+            "비교",
+            "explain",
+            "what is",
+            "difference",
+            "compare",
         ];
 
-        let contains_any = |terms: &[&str]| terms.iter().any(|term| normalized.contains(term));
+        let contains_any = |terms: &[&str]| {
+            terms.iter().any(|term| normalized.contains(term))
+        };
 
         let intent = if contains_any(&troubleshooting_terms) {
             TaskIntent::Troubleshooting
