@@ -134,7 +134,10 @@ impl EmbeddingProvider for OpenAiCompatibleEmbeddingProvider {
 
             for item in parsed.data {
                 if item.index >= texts.len() {
-                    return Err(format!("Embedding response index out of range: {}", item.index));
+                    return Err(format!(
+                        "Embedding response index out of range: {}",
+                        item.index
+                    ));
                 }
 
                 if item.embedding.is_empty()
@@ -222,7 +225,10 @@ impl EmbeddingStore {
             }
 
             let record: EmbeddingRecord = serde_json::from_str(line).map_err(|error| {
-                format!("Invalid embedding record at line {}: {error}", line_index + 1)
+                format!(
+                    "Invalid embedding record at line {}: {error}",
+                    line_index + 1
+                )
             })?;
 
             store.insert(record).map_err(|error| {
@@ -270,7 +276,10 @@ impl EmbeddingStore {
 
         for record in &batch {
             if !seen.insert(record.chunk_id.as_str()) {
-                return Err(format!("Duplicate chunk ID in embedding batch: {}", record.chunk_id));
+                return Err(format!(
+                    "Duplicate chunk ID in embedding batch: {}",
+                    record.chunk_id
+                ));
             }
             self.validate_record(record)?;
         }
@@ -290,10 +299,10 @@ impl EmbeddingStore {
 
         let temporary = temporary_path(path);
         let result = (|| {
-            let mut writer = std::io::BufWriter::new(
-                std::fs::File::create(&temporary)
-                    .map_err(|error| format!("Embedding store temp file creation failed: {error}"))?,
-            );
+            let mut writer =
+                std::io::BufWriter::new(std::fs::File::create(&temporary).map_err(|error| {
+                    format!("Embedding store temp file creation failed: {error}")
+                })?);
 
             for record in self.records.values() {
                 serde_json::to_writer(&mut writer, record)
