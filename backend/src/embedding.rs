@@ -262,6 +262,10 @@ impl EmbeddingStore {
         self.records.get(chunk_id)
     }
 
+    pub fn records(&self) -> impl Iterator<Item = &EmbeddingRecord> {
+        self.records.values()
+    }
+
     pub fn missing_ids<'a>(&self, chunk_ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         chunk_ids
             .into_iter()

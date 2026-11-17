@@ -28,6 +28,7 @@ use axum::{
     Json, Router,
 };
 use reqwest::Client;
+use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -58,6 +59,30 @@ struct SearchRequest {
 
 fn default_top_k() -> usize {
     5
+}
+
+fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
+    let base_url = env::var("CRAI_EMBEDDING_URL").ok()?;
+    let model_id = env::var("CRAI_EMBEDDING_MODEL").ok()?;
+    let api_key = env::var("CRAI_EMBEDDING_API_KEY").ok();
+    let timeout_seconds = env::var("CRAI_EMBEDDING_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(120);
+
+    match OpenAiCompatibleEmbeddingProvider::new(
+        base_url,
+        model_id,
+        api_key,
+        Duration::from_secs(timeout_seconds),
+    ) {
+        Ok(provider) => Some(Arc::new(provider)),
+        Err(error) => {
+            eprintln!("Embedding provider configuration invalid; BM25 remains active: {error}");
+            None
+        }
+    }
 }
 
 #[tokio::main]
@@ -110,6 +135,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
 
+    let embedding_provider = configured_embedding_provider();
     let initial_retriever = tokio::task::spawn_blocking(move || {
         let pointer = knowledge_root.join("State").join("active-generation.txt");
 
@@ -136,8 +162,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .join(generation_id)
                 .join("chunks.jsonl");
 
-            let mut retriever = retriever::Retriever::new();
-            retriever.load(&chunk_path)?;
+            let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
+            let retriever = retriever::Retriever::load_generation(
+                &chunk_path,
+                &embeddings_path,
+                embedding_provider,
+            )?;
 
             println!("Active Knowledge Generation: {}", generation_id);
 
@@ -432,8 +462,17 @@ async fn run_evaluation(
     let retriever = state.retriever.read().await.clone();
     let top_k = request.top_k;
 
+    let report = evaluation::run(&retriever, dataset, top_k).await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Evaluation run failed",
+                "details": error
+            })),
+        )
+    })?;
+
     let result = tokio::task::spawn_blocking(move || {
-        let report = evaluation::run(&retriever, dataset, top_k)?;
         let output_dir = env::var("CRAI_EVALUATION_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(r"D:\RYOMA-AI\Data\Evaluations"));
@@ -561,33 +600,18 @@ async fn chat(
         let queries = query_plan.queries.clone();
         let query_count = queries.len();
 
-        let chunks = tokio::task::spawn_blocking(move || {
-            let mut merged = Vec::new();
-            let mut seen = std::collections::HashSet::new();
+        let mut chunks = Vec::new();
+        let mut seen = std::collections::HashSet::new();
 
-            // Keep the original full-query ranking first. Explicit list items
-            // only expand recall; they do not replace the primary search.
-            for planned_query in queries {
-                for chunk in retriever.search(&planned_query, retrieval_top_k) {
-                    if seen.insert(chunk.chunk_id.clone()) {
-                        merged.push(chunk);
-                    }
+        // Keep the original full-query ranking first. Explicit list items
+        // expand recall while each query uses the same hybrid retrieval path.
+        for planned_query in queries {
+            for chunk in retriever.search_hybrid(&planned_query, retrieval_top_k).await {
+                if seen.insert(chunk.chunk_id.clone()) {
+                    chunks.push(chunk);
                 }
             }
-
-            merged
-        })
-        .await
-        .map_err(|error| {
-            eprintln!("Knowledge search task failed: {error}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "Knowledge search task failed",
-                    "details": error.to_string()
-                })),
-            )
-        })?;
+        }
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {
@@ -793,9 +817,19 @@ async fn run_knowledge_pipeline(
         .join(&stats.generation_id)
         .join("chunks.jsonl");
 
+    let embedding_provider = if embedding_stats.enabled {
+        configured_embedding_provider()
+    } else {
+        None
+    };
+    let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
     let new_retriever = tokio::task::spawn_blocking(move || {
-        let mut retriever = retriever::Retriever::new();
-        let count = retriever.load(&chunk_path)?;
+        let retriever = retriever::Retriever::load_generation(
+            &chunk_path,
+            &embeddings_path,
+            embedding_provider,
+        )?;
+        let count = retriever.document_count();
         Ok::<_, String>((retriever, count))
     })
     .await
@@ -1040,32 +1074,14 @@ async fn search_knowledge(
     }
 
     let top_k = request.top_k;
-    let search_query = query.clone();
 
-    // Use the same active Retriever as Chat.
+    // Use the same active hybrid Retriever as Chat and Evaluation.
     let retriever = state.retriever.read().await.clone();
-
-    let (indexed_chunks, chunks_file, results) = tokio::task::spawn_blocking(move || {
-        let indexed_chunks = retriever.document_count();
-
-        let chunks_file = retriever
-            .source_path()
-            .map(|path| path.to_string_lossy().to_string());
-
-        let results = retriever.search(&search_query, top_k);
-
-        (indexed_chunks, chunks_file, results)
-    })
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Search task failed",
-                "details": error.to_string()
-            })),
-        )
-    })?;
+    let indexed_chunks = retriever.document_count();
+    let chunks_file = retriever
+        .source_path()
+        .map(|path| path.to_string_lossy().to_string());
+    let results = retriever.search_hybrid(&query, top_k).await;
 
     let total_results = results.len();
 

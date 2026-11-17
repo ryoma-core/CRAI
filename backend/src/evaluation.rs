@@ -315,7 +315,7 @@ pub fn load_report(
     serde_json::from_slice(&bytes).map_err(|error| format!("Report JSON is invalid: {error}"))
 }
 
-pub fn run(
+pub async fn run(
     retriever: &Retriever,
     dataset: EvaluationDataset,
     top_k: usize,
@@ -336,7 +336,9 @@ pub fn run(
     let mut cases = Vec::with_capacity(dataset.cases.len());
 
     for case in dataset.cases {
-        let candidates = retriever.search(&case.question, top_k.saturating_mul(10).max(top_k));
+        let candidates = retriever
+            .search_hybrid(&case.question, top_k.saturating_mul(10).max(top_k))
+            .await;
         let retrieved_sources = unique_sources(&candidates, top_k);
         cases.push(evaluate_case(case, retrieved_sources, top_k));
     }
