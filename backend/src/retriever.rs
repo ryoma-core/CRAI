@@ -392,7 +392,7 @@ impl Default for Retriever {
 mod tests {
     use super::*;
     use crate::embedding::EmbeddingRecord;
-    use std::{future::Future, pin::Pin, time::Duration};
+    use std::{future::Future, pin::Pin};
 
     struct FixedEmbeddingProvider;
 
@@ -418,14 +418,8 @@ mod tests {
 
         std::fs::write(
             &chunks_path,
-            concat!(
-                "{\\"chunk_id\\":\\"semantic\\",\\"document_id\\":\\"doc-1\\",",
-                "\\"source_path\\":\\"docs/semantic.md\\",\\"extension\\":\\"md\\",",
-                "\\"source_size_bytes\\":10,\\"chunk_index\\":0,",
-                "\\"content\\":\\"vector retrieval target\\"}\n"
-            ),
-        )
-        .unwrap();
+            r#"{"chunk_id":"semantic","document_id":"doc-1","source_path":"docs/semantic.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"vector retrieval target"}"#.to_string() + "\n",
+        )        .unwrap();
 
         let mut store = EmbeddingStore::new("test-model").unwrap();
         store
