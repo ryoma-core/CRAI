@@ -229,7 +229,10 @@ pub async fn delete_project(
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
 
-    Ok(Json(json!({ "deleted": true, "id": id })))
+    let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({ "deleted": true, "id": id, "orphaned_blobs_reclaimed": reclaimed_blobs })))
 }
 
 pub async fn save_conversation(

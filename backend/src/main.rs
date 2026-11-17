@@ -110,6 +110,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
+    match snapshot::collect_orphaned_blobs(&databases.agent).await {
+        Ok(reclaimed) if reclaimed > 0 => println!("Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed."),
+        Ok(_) => {},
+        Err(error) => eprintln!("Snapshot storage cleanup deferred: {error}"),
+    }
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());

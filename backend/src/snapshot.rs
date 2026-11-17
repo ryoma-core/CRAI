@@ -1241,3 +1241,31 @@ pub async fn restore_snapshot(
         "message": "Snapshot files restored. Files absent from the Snapshot were left unchanged."
     })))
 }
+
+
+/// Remove content-addressed Snapshot blobs that are no longer referenced by any
+/// Snapshot. Database rows are deleted only after the corresponding file has
+/// been removed (or confirmed absent), so an interrupted cleanup is retryable.
+pub async fn collect_orphaned_blobs(pool: &sqlx::SqlitePool) -> Result<u64, String> {
+    let rows = sqlx::query(
+        "SELECT sha256 FROM snapshot_blobs
+         WHERE NOT EXISTS (
+             SELECT 1 FROM snapshot_files WHERE snapshot_files.blob_sha256 = snapshot_blobs.sha256
+         )"
+    ).fetch_all(pool).await.map_err(|error| error.to_string())?;
+    let storage = storage_root();
+    let mut reclaimed = 0u64;
+    for row in rows {
+        let hash: String = row.get("sha256");
+        let path = blob_path(&storage, &hash)?;
+        match fs::remove_file(&path) {
+            Ok(()) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(format!("Failed to remove orphaned Snapshot blob {hash}: {error}")),
+        }
+        sqlx::query("DELETE FROM snapshot_blobs WHERE sha256 = ? AND NOT EXISTS (SELECT 1 FROM snapshot_files WHERE blob_sha256 = ?)")
+            .bind(&hash).bind(&hash).execute(pool).await.map_err(|error| error.to_string())?;
+        reclaimed = reclaimed.saturating_add(1);
+    }
+    Ok(reclaimed)
+}
