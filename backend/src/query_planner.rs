@@ -90,8 +90,9 @@ mod tests {
 
     #[test]
     fn keeps_full_question_as_primary_query() {
-        let plan = QueryPlan::from_question("Rust 메모리 모델을 설명해 줘.");
-        assert_eq!(plan.queries, vec!["Rust 메모리 모델을 설명해 줘."]);
+        let question = "Rust 메모리 모델을 설명해 줘.";
+        let plan = QueryPlan::from_question(question);
+        assert_eq!(plan.queries, vec![question]);
         assert!(!plan.decomposed);
     }
 
@@ -114,7 +115,10 @@ mod tests {
         let question = "비교해 줘.\n- BM25\n- Vector Search\n- bm25";
         let plan = QueryPlan::from_question(question);
 
-        assert_eq!(plan.queries, ["비교해 줘.", "BM25", "Vector Search"]);
+        assert_eq!(plan.queries[0], question);
+        assert_eq!(plan.queries[1..], ["BM25", "Vector Search"]);
+        assert_eq!(plan.queries.len(), 3);
+        assert!(plan.decomposed);
     }
 
     #[test]
