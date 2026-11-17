@@ -203,6 +203,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(snapshot::verify_snapshot),
         )
         .route(
+            "/api/projects/{project_id}/snapshots/{snapshot_id}/restore",
+            post(snapshot::restore_snapshot),
+        )
+        .route(
             "/api/projects/{id}/connect",
             post(workspace::connect_project),
         )

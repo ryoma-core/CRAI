@@ -697,3 +697,171 @@ mod tests {
         assert_eq!(decoded, manifest);
     }
 }
+
+
+#[derive(Debug, Deserialize)]
+pub struct RestoreSnapshotRequest {
+    confirm: bool,
+}
+
+fn safe_relative_path(value: &str) -> Result<PathBuf, String> {
+    let path = FsPath::new(value);
+    if value.is_empty() || path.is_absolute() || value.contains('\0')
+        || path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(format!("Unsafe Snapshot path: {value}"));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn check_restore_path(root: &FsPath, target: &FsPath) -> Result<(), String> {
+    let relative = target.strip_prefix(root).map_err(|_| "Restore target escaped project root".to_string())?;
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("Restore refuses symlink: {}", current.display())),
+            Ok(meta) if index + 1 < components.len() && !meta.is_dir() => return Err(format!("Restore parent is not a directory: {}", current.display())),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Restore path inspection failed: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn restore_snapshot_files(root_path: &str, storage: &FsPath, files: &[SnapshotFile]) -> Result<(usize, PathBuf), String> {
+    let root = fs::canonicalize(root_path).map_err(|e| format!("Project directory unavailable: {e}"))?;
+    if !root.is_dir() { return Err("Project root is not a directory".into()); }
+    let parent = root.parent().ok_or_else(|| "Project root has no safe parent".to_string())?;
+    let id = Uuid::new_v4();
+    let staging = parent.join(format!(".crai-restore-staging-{id}"));
+    let backup = parent.join(format!(".crai-restore-backup-{id}"));
+    fs::create_dir(&staging).map_err(|e| format!("Staging creation failed: {e}"))?;
+    if let Err(e) = fs::create_dir(&backup) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("Backup creation failed: {e}"));
+    }
+
+    let result = (|| {
+        let mut staged = Vec::with_capacity(files.len());
+        let mut total = 0u64;
+        for file in files {
+            let relative = safe_relative_path(&file.path)?;
+            total = total.saturating_add(file.size_bytes);
+            if total > MAX_TOTAL_BYTES || files.len() > MAX_FILES { return Err("Snapshot exceeds Restore limits".into()); }
+            let blob = blob_path(storage, &file.sha256)?;
+            verify_blob(&blob, &file.sha256, file.size_bytes)?;
+            let staged_file = staging.join(&relative);
+            fs::create_dir_all(staged_file.parent().ok_or("Invalid staging path")?)
+                .map_err(|e| format!("Staging directory creation failed: {e}"))?;
+            let mut input = File::open(&blob).map_err(|e| format!("Blob open failed: {e}"))?;
+            let mut output = OpenOptions::new().write(true).create_new(true).open(&staged_file)
+                .map_err(|e| format!("Staging file creation failed: {e}"))?;
+            std::io::copy(&mut input, &mut output).map_err(|e| format!("Staging copy failed: {e}"))?;
+            output.sync_all().map_err(|e| format!("Staging flush failed: {e}"))?;
+            staged.push((relative, staged_file));
+        }
+
+        let mut applied: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        for (relative, staged_file) in &staged {
+            let target = root.join(relative);
+            check_restore_path(&root, &target)?;
+            fs::create_dir_all(target.parent().ok_or("Invalid restore target")?)
+                .map_err(|e| format!("Target directory creation failed: {e}"))?;
+            check_restore_path(&root, &target)?;
+
+            let saved = match fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if !meta.is_file() || meta.file_type().is_symlink() {
+                        return Err(format!("Restore target is not a regular file: {}", target.display()));
+                    }
+                    let backup_file = backup.join(relative);
+                    fs::create_dir_all(backup_file.parent().ok_or("Invalid backup path")?)
+                        .map_err(|e| format!("Backup directory creation failed: {e}"))?;
+                    fs::rename(&target, &backup_file).map_err(|e| format!("Existing file backup failed: {e}"))?;
+                    Some(backup_file)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("Target inspection failed: {e}")),
+            };
+
+            if let Err(e) = fs::rename(staged_file, &target) {
+                if let Some(path) = &saved { let _ = fs::rename(path, &target); }
+                for (done, previous) in applied.iter().rev() {
+                    let _ = fs::remove_file(done);
+                    if let Some(path) = previous { let _ = fs::rename(path, done); }
+                }
+                return Err(format!("Restore placement failed: {e}"));
+            }
+            applied.push((target, saved));
+        }
+        Ok(staged.len())
+    })();
+
+    let _ = fs::remove_dir_all(&staging);
+    match result {
+        Ok(count) => Ok((count, backup)),
+        Err(error) => { let _ = fs::remove_dir_all(&backup); Err(error) }
+    }
+}
+
+pub async fn restore_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, snapshot_id)): Path<(String, String)>,
+    Json(request): Json<RestoreSnapshotRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !request.confirm {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Restore requires confirm=true"));
+    }
+    let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?").bind(&project_id)
+        .fetch_optional(&state.db).await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let Some(project) = project else { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); };
+    let root_path: Option<String> = project.get("root_path");
+    let Some(root_path) = root_path else { return Err(api_error(StatusCode::CONFLICT, "Project directory is not connected")); };
+
+    let snapshot = sqlx::query("SELECT root_path, manifest_sha256, manifest_json FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'")
+        .bind(&snapshot_id).bind(&project_id).fetch_optional(&state.db).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let Some(snapshot) = snapshot else { return Err(api_error(StatusCode::NOT_FOUND, "Complete Snapshot not found")); };
+    let snapshot_root: String = snapshot.get("root_path");
+    let manifest_hash: String = snapshot.get("manifest_sha256");
+    let manifest_json: Option<String> = snapshot.get("manifest_json");
+    let Some(manifest_json) = manifest_json else { return Err(api_error(StatusCode::CONFLICT, "Snapshot manifest is missing")); };
+    if hex::encode(Sha256::digest(manifest_json.as_bytes())) != manifest_hash {
+        return Err(api_error(StatusCode::CONFLICT, "Snapshot manifest SHA-256 mismatch"));
+    }
+    let manifest: SnapshotManifest = serde_json::from_str(&manifest_json)
+        .map_err(|e| api_error(StatusCode::CONFLICT, format!("Invalid Snapshot manifest: {e}")))?;
+    let canonical_root = fs::canonicalize(&root_path).map_err(|e| api_error(StatusCode::CONFLICT, format!("Project directory unavailable: {e}")))?;
+    let manifest_root = fs::canonicalize(&snapshot_root).map_err(|e| api_error(StatusCode::CONFLICT, format!("Snapshot root unavailable: {e}")))?;
+    if canonical_root != manifest_root || manifest.project_id != project_id || manifest.snapshot_id != snapshot_id
+        || manifest.root_path != manifest_root.to_string_lossy() {
+        return Err(api_error(StatusCode::CONFLICT, "Snapshot identity or project root does not match"));
+    }
+
+    let rows = sqlx::query("SELECT path, size_bytes, modified_unix, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path")
+        .bind(&snapshot_id).fetch_all(&state.db).await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let db_files: Vec<SnapshotFile> = rows.into_iter().map(|row| SnapshotFile {
+        path: row.get("path"),
+        size_bytes: row.get::<i64, _>("size_bytes").max(0) as u64,
+        modified_unix: row.get::<Option<i64>, _>("modified_unix").map(|v| v.max(0) as u64),
+        sha256: row.get("blob_sha256"),
+    }).collect();
+    let mut manifest_files = manifest.files.clone();
+    manifest_files.sort_by(|a, b| a.path.cmp(&b.path));
+    if manifest_files != db_files {
+        return Err(api_error(StatusCode::CONFLICT, "Snapshot manifest does not match database metadata"));
+    }
+
+    let storage = storage_root();
+    let restore_root = root_path.clone();
+    let (restored_files, backup_path) = tokio::task::spawn_blocking(move || restore_snapshot_files(&restore_root, &storage, &db_files))
+        .await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Restore task failed: {e}")))?
+        .map_err(|e| api_error(StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({
+        "success": true, "snapshot_id": snapshot_id, "restored_files": restored_files,
+        "mode": "overlay", "preserved_untracked_files": true, "backup_path": backup_path,
+        "message": "Snapshot files restored. Files absent from the Snapshot were left unchanged."
+    })))
+}
