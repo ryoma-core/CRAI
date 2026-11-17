@@ -100,7 +100,7 @@ frontend_deploy:
       artifacts: true
 
   before_script:
-    - apk add --no-cache openssh-client rsync
+    - apk add --no-cache openssh-client
     - install -m 700 -d ~/.ssh
     - install -m 600 "$CRAI_PREVIEW_SSH_PRIVATE_KEY" ~/.ssh/id_ed25519
     - printf '%s\n' "$CRAI_PREVIEW_KNOWN_HOSTS" > ~/.ssh/known_hosts
@@ -108,7 +108,8 @@ frontend_deploy:
 
   script:
     - test -d frontend/dist
-    - rsync -az --delete -e "ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" frontend/dist/ "$CRAI_PREVIEW_USER@$CRAI_PREVIEW_HOST:/home/$CRAI_PREVIEW_USER/crai-preview-dist/"
+    - set -o pipefail
+    - tar -C frontend/dist -czf - . | ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$CRAI_PREVIEW_USER@$CRAI_PREVIEW_HOST" "mkdir -p /home/$CRAI_PREVIEW_USER/crai-preview-dist && tar -xzf - -C /home/$CRAI_PREVIEW_USER/crai-preview-dist"
     - ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$CRAI_PREVIEW_USER@$CRAI_PREVIEW_HOST" "sudo docker cp /home/$CRAI_PREVIEW_USER/crai-preview-dist/. crai-preview:/usr/share/nginx/html/ && sudo docker exec crai-preview nginx -t && sudo docker exec crai-preview nginx -s reload"
 
   environment:
