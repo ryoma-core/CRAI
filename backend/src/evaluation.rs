@@ -356,9 +356,7 @@ pub async fn run(
         let candidate_k = top_k.saturating_mul(10).max(top_k);
         let candidates = match retrieval_mode {
             RetrievalMode::Bm25 => retriever.search(&case.question, candidate_k),
-            RetrievalMode::Hybrid => {
-                retriever.search_hybrid(&case.question, candidate_k).await
-            }
+            RetrievalMode::Hybrid => retriever.search_hybrid(&case.question, candidate_k).await,
         };
         let retrieved_sources = unique_sources(&candidates, top_k);
         cases.push(evaluate_case(case, retrieved_sources, top_k));
