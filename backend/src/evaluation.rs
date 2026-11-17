@@ -6,6 +6,14 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalMode {
+    Bm25,
+    #[default]
+    Hybrid,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct EvaluationDataset {
     pub version: String,
@@ -45,6 +53,8 @@ pub struct EvaluationReport {
     pub run_id: String,
     pub created_at_unix: u64,
     pub dataset_version: String,
+    #[serde(default)]
+    pub retrieval_mode: RetrievalMode,
     pub generation_id: Option<String>,
     pub top_k: usize,
     pub case_count: usize,
@@ -155,6 +165,7 @@ pub struct EvaluationReportSummary {
     pub run_id: String,
     pub created_at_unix: u64,
     pub dataset_version: String,
+    pub retrieval_mode: RetrievalMode,
     pub generation_id: Option<String>,
     pub top_k: usize,
     pub case_count: usize,
@@ -173,6 +184,8 @@ pub struct EvaluationMetricDelta {
 pub struct EvaluationComparison {
     pub baseline_run_id: String,
     pub candidate_run_id: String,
+    pub baseline_mode: RetrievalMode,
+    pub candidate_mode: RetrievalMode,
     pub dataset_version: String,
     pub top_k: usize,
     pub metrics: EvaluationComparisonMetrics,
@@ -231,6 +244,8 @@ pub fn compare_reports(
     Ok(EvaluationComparison {
         baseline_run_id: baseline.run_id.clone(),
         candidate_run_id: candidate.run_id.clone(),
+        baseline_mode: baseline.retrieval_mode,
+        candidate_mode: candidate.retrieval_mode,
         dataset_version: baseline.dataset_version.clone(),
         top_k: baseline.top_k,
         metrics,
@@ -279,6 +294,7 @@ pub fn list_reports(directory: &std::path::Path) -> Result<Vec<EvaluationReportS
             run_id: report.run_id,
             created_at_unix: report.created_at_unix,
             dataset_version: report.dataset_version,
+            retrieval_mode: report.retrieval_mode,
             generation_id: report.generation_id,
             top_k: report.top_k,
             case_count: report.case_count,
@@ -319,6 +335,7 @@ pub async fn run(
     retriever: &Retriever,
     dataset: EvaluationDataset,
     top_k: usize,
+    retrieval_mode: RetrievalMode,
 ) -> Result<EvaluationReport, String> {
     validate_dataset(&dataset)?;
 
@@ -336,9 +353,13 @@ pub async fn run(
     let mut cases = Vec::with_capacity(dataset.cases.len());
 
     for case in dataset.cases {
-        let candidates = retriever
-            .search_hybrid(&case.question, top_k.saturating_mul(10).max(top_k))
-            .await;
+        let candidate_k = top_k.saturating_mul(10).max(top_k);
+        let candidates = match retrieval_mode {
+            RetrievalMode::Bm25 => retriever.search(&case.question, candidate_k),
+            RetrievalMode::Hybrid => {
+                retriever.search_hybrid(&case.question, candidate_k).await
+            }
+        };
         let retrieved_sources = unique_sources(&candidates, top_k);
         cases.push(evaluate_case(case, retrieved_sources, top_k));
     }
@@ -360,6 +381,7 @@ pub async fn run(
         run_id: Uuid::new_v4().to_string(),
         created_at_unix,
         dataset_version: dataset.version,
+        retrieval_mode,
         generation_id,
         top_k,
         case_count: cases.len(),
@@ -546,6 +568,7 @@ mod tests {
             run_id: run_id.to_string(),
             created_at_unix: 1,
             dataset_version: "1.0".to_string(),
+            retrieval_mode: RetrievalMode::Hybrid,
             generation_id: Some("generation".to_string()),
             top_k: 5,
             case_count: 2,

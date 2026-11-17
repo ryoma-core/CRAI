@@ -313,6 +313,8 @@ struct EvaluationRunRequest {
     dataset_file: Option<String>,
     #[serde(default = "default_evaluation_top_k")]
     top_k: usize,
+    #[serde(default)]
+    retrieval_mode: evaluation::RetrievalMode,
 }
 
 fn default_evaluation_top_k() -> usize {
@@ -461,8 +463,9 @@ async fn run_evaluation(
 
     let retriever = state.retriever.read().await.clone();
     let top_k = request.top_k;
+    let retrieval_mode = request.retrieval_mode;
 
-    let report = evaluation::run(&retriever, dataset, top_k)
+    let report = evaluation::run(&retriever, dataset, top_k, retrieval_mode)
         .await
         .map_err(|error| {
             (
