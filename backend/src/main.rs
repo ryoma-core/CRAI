@@ -5,6 +5,7 @@ mod config;
 mod context_builder;
 mod database;
 mod evaluation;
+mod embedding;
 mod extractor;
 mod pipeline;
 mod query_planner;

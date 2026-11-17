@@ -1,0 +1,534 @@
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+    time::Duration,
+};
+
+/// Model-independent asynchronous embedding interface.
+pub trait EmbeddingProvider: Send + Sync {
+    fn model_id(&self) -> &str;
+
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>>;
+}
+
+/// Client for servers exposing the OpenAI-compatible /v1/embeddings endpoint.
+pub struct OpenAiCompatibleEmbeddingProvider {
+    client: Client,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+}
+
+impl OpenAiCompatibleEmbeddingProvider {
+    pub fn new(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        api_key: Option<String>,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let base_url = base_url.into().trim_end_matches('/').to_string();
+        let model = model.into();
+
+        if base_url.is_empty() || model.trim().is_empty() {
+            return Err("Embedding base URL and model must not be empty".into());
+        }
+
+        let client = Client::builder()
+            .timeout(timeout)
+            .build()
+            .map_err(|error| format!("Embedding HTTP client creation failed: {error}"))?;
+
+        Ok(Self {
+            client,
+            base_url,
+            model,
+            api_key,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct EmbeddingRequest<'a> {
+    model: &'a str,
+    input: &'a [String],
+}
+
+#[derive(Deserialize)]
+struct EmbeddingResponse {
+    data: Vec<EmbeddingResponseItem>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingResponseItem {
+    index: usize,
+    embedding: Vec<f32>,
+}
+
+impl EmbeddingProvider for OpenAiCompatibleEmbeddingProvider {
+    fn model_id(&self) -> &str {
+        &self.model
+    }
+
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            if texts.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            if texts.iter().any(|text| text.trim().is_empty()) {
+                return Err("Embedding input contains an empty text".into());
+            }
+
+            let url = format!("{}/v1/embeddings", self.base_url);
+            let mut request = self.client.post(url).json(&EmbeddingRequest {
+                model: &self.model,
+                input: texts,
+            });
+
+            if let Some(api_key) = &self.api_key {
+                request = request.bearer_auth(api_key);
+            }
+
+            let response = request
+                .send()
+                .await
+                .map_err(|error| format!("Embedding request failed: {error}"))?;
+
+            let status = response.status();
+            let body = response
+                .text()
+                .await
+                .map_err(|error| format!("Embedding response read failed: {error}"))?;
+
+            if !status.is_success() {
+                return Err(format!(
+                    "Embedding server returned HTTP {}: {}",
+                    status.as_u16(),
+                    body.chars().take(1000).collect::<String>()
+                ));
+            }
+
+            let parsed: EmbeddingResponse = serde_json::from_str(&body)
+                .map_err(|error| format!("Invalid embedding response: {error}"))?;
+
+            if parsed.data.len() != texts.len() {
+                return Err(format!(
+                    "Embedding result count mismatch: expected {}, got {}",
+                    texts.len(),
+                    parsed.data.len()
+                ));
+            }
+
+            let mut ordered: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
+            let mut dimensions = None;
+
+            for item in parsed.data {
+                if item.index >= texts.len() {
+                    return Err(format!("Embedding response index out of range: {}", item.index));
+                }
+
+                if item.embedding.is_empty()
+                    || !item.embedding.iter().all(|value| value.is_finite())
+                {
+                    return Err(format!(
+                        "Embedding at index {} is empty or contains non-finite values",
+                        item.index
+                    ));
+                }
+
+                match dimensions {
+                    Some(expected) if expected != item.embedding.len() => {
+                        return Err(format!(
+                            "Embedding dimension mismatch: expected {expected}, got {}",
+                            item.embedding.len()
+                        ));
+                    }
+                    None => dimensions = Some(item.embedding.len()),
+                    _ => {}
+                }
+
+                if ordered[item.index].replace(item.embedding).is_some() {
+                    return Err(format!(
+                        "Duplicate embedding response index: {}",
+                        item.index
+                    ));
+                }
+            }
+
+            ordered
+                .into_iter()
+                .enumerate()
+                .map(|(index, embedding)| {
+                    embedding.ok_or_else(|| format!("Missing embedding result at index {index}"))
+                })
+                .collect()
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EmbeddingRecord {
+    pub chunk_id: String,
+    pub model_id: String,
+    pub dimensions: usize,
+    pub embedding: Vec<f32>,
+}
+
+/// JSONL-backed embedding cache. A store must be scoped to one model ID.
+#[derive(Debug)]
+pub struct EmbeddingStore {
+    model_id: String,
+    dimensions: Option<usize>,
+    records: BTreeMap<String, EmbeddingRecord>,
+}
+
+impl EmbeddingStore {
+    pub fn new(model_id: impl Into<String>) -> Result<Self, String> {
+        let model_id = model_id.into();
+        if model_id.trim().is_empty() {
+            return Err("Embedding model ID must not be empty".into());
+        }
+
+        Ok(Self {
+            model_id,
+            dimensions: None,
+            records: BTreeMap::new(),
+        })
+    }
+
+    pub fn load(path: &Path, model_id: impl Into<String>) -> Result<Self, String> {
+        let mut store = Self::new(model_id)?;
+
+        if !path.exists() {
+            return Ok(store);
+        }
+
+        let contents = std::fs::read_to_string(path)
+            .map_err(|error| format!("Embedding store read failed: {error}"))?;
+
+        for (line_index, line) in contents.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+
+            let record: EmbeddingRecord = serde_json::from_str(line).map_err(|error| {
+                format!("Invalid embedding record at line {}: {error}", line_index + 1)
+            })?;
+
+            store.insert(record).map_err(|error| {
+                format!("Invalid embedding record at line {}: {error}", line_index + 1)
+            })?;
+        }
+
+        Ok(store)
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    pub fn dimensions(&self) -> Option<usize> {
+        self.dimensions
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    pub fn get(&self, chunk_id: &str) -> Option<&EmbeddingRecord> {
+        self.records.get(chunk_id)
+    }
+
+    pub fn missing_ids<'a>(&self, chunk_ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        chunk_ids
+            .into_iter()
+            .filter(|chunk_id| !self.records.contains_key(*chunk_id))
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn upsert(
+        &mut self,
+        records: impl IntoIterator<Item = EmbeddingRecord>,
+    ) -> Result<(), String> {
+        let batch: Vec<EmbeddingRecord> = records.into_iter().collect();
+        let mut seen = HashSet::with_capacity(batch.len());
+
+        for record in &batch {
+            if !seen.insert(record.chunk_id.as_str()) {
+                return Err(format!("Duplicate chunk ID in embedding batch: {}", record.chunk_id));
+            }
+            self.validate_record(record)?;
+        }
+
+        for record in batch {
+            self.insert(record)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Embedding store directory creation failed: {error}"))?;
+        }
+
+        let temporary = temporary_path(path);
+        let result = (|| {
+            let mut writer = std::io::BufWriter::new(
+                std::fs::File::create(&temporary)
+                    .map_err(|error| format!("Embedding store temp file creation failed: {error}"))?,
+            );
+
+            for record in self.records.values() {
+                serde_json::to_writer(&mut writer, record)
+                    .map_err(|error| format!("Embedding serialization failed: {error}"))?;
+                use std::io::Write;
+                writer
+                    .write_all(b"\n")
+                    .map_err(|error| format!("Embedding store write failed: {error}"))?;
+            }
+
+            use std::io::Write;
+            writer
+                .flush()
+                .map_err(|error| format!("Embedding store flush failed: {error}"))?;
+
+            replace_file(&temporary, path)
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+
+        result
+    }
+
+    fn insert(&mut self, record: EmbeddingRecord) -> Result<(), String> {
+        self.validate_record(&record)?;
+
+        match self.dimensions {
+            Some(expected) if expected != record.dimensions => {
+                return Err(format!(
+                    "Embedding dimension mismatch: expected {expected}, got {}",
+                    record.dimensions
+                ));
+            }
+            None => self.dimensions = Some(record.dimensions),
+            _ => {}
+        }
+
+        self.records.insert(record.chunk_id.clone(), record);
+        Ok(())
+    }
+
+    fn validate_record(&self, record: &EmbeddingRecord) -> Result<(), String> {
+        if record.chunk_id.trim().is_empty() {
+            return Err("Embedding chunk ID must not be empty".into());
+        }
+        if record.model_id != self.model_id {
+            return Err(format!(
+                "Embedding model mismatch: expected '{}', got '{}'",
+                self.model_id, record.model_id
+            ));
+        }
+        if record.dimensions == 0 || record.embedding.len() != record.dimensions {
+            return Err(format!(
+                "Invalid embedding dimensions for '{}': declared {}, actual {}",
+                record.chunk_id,
+                record.dimensions,
+                record.embedding.len()
+            ));
+        }
+        if !record.embedding.iter().all(|value| value.is_finite()) {
+            return Err(format!(
+                "Embedding for '{}' contains a non-finite value",
+                record.chunk_id
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn temporary_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("embeddings.jsonl");
+    path.with_file_name(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4()))
+}
+
+#[cfg(windows)]
+fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+
+    let result = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            target_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+
+    if result == 0 {
+        Err(format!(
+            "Embedding store replacement failed: {}",
+            std::io::Error::last_os_error()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
+    std::fs::rename(source, target)
+        .map_err(|error| format!("Embedding store replacement failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(chunk_id: &str, model_id: &str, embedding: &[f32]) -> EmbeddingRecord {
+        EmbeddingRecord {
+            chunk_id: chunk_id.into(),
+            model_id: model_id.into(),
+            dimensions: embedding.len(),
+            embedding: embedding.to_vec(),
+        }
+    }
+
+    #[test]
+    fn store_reuses_existing_chunk_embeddings() {
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store
+            .upsert([record("chunk-a", "test-model", &[0.1, 0.2])])
+            .unwrap();
+
+        assert_eq!(
+            store.missing_ids(["chunk-a", "chunk-b"]),
+            vec!["chunk-b".to_string()]
+        );
+        assert_eq!(store.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+    }
+
+    #[test]
+    fn store_rejects_wrong_model_and_invalid_dimensions() {
+        let mut store = EmbeddingStore::new("model-a").unwrap();
+        assert!(store
+            .upsert([record("chunk-a", "model-b", &[0.1, 0.2])])
+            .is_err());
+        assert!(store
+            .upsert([EmbeddingRecord {
+                chunk_id: "chunk-a".into(),
+                model_id: "model-a".into(),
+                dimensions: 3,
+                embedding: vec![0.1, 0.2],
+            }])
+            .is_err());
+    }
+
+    #[test]
+    fn store_rejects_mixed_dimensions_and_non_finite_values() {
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        assert!(store
+            .upsert([
+                record("chunk-a", "test-model", &[0.1, 0.2]),
+                record("chunk-b", "test-model", &[0.1, 0.2, 0.3]),
+            ])
+            .is_err());
+        assert!(store
+            .upsert([record("chunk-c", "test-model", &[f32::NAN])])
+            .is_err());
+    }
+
+    #[test]
+    fn store_rejects_duplicate_ids_in_one_batch() {
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        assert!(store
+            .upsert([
+                record("chunk-a", "test-model", &[0.1, 0.2]),
+                record("chunk-a", "test-model", &[0.3, 0.4]),
+            ])
+            .is_err());
+    }
+
+    #[test]
+    fn store_round_trips_jsonl_records() {
+        let path = std::env::temp_dir().join(format!(
+            "crai-embeddings-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store
+            .upsert([record("chunk-a", "test-model", &[0.1, 0.2])])
+            .unwrap();
+        store.save(&path).unwrap();
+
+        let loaded = EmbeddingStore::load(&path, "test-model").unwrap();
+        assert_eq!(loaded.get("chunk-a"), store.get("chunk-a"));
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn store_rejects_corrupt_jsonl() {
+        let path = std::env::temp_dir().join(format!(
+            "crai-embeddings-corrupt-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, "{invalid json}\n").unwrap();
+
+        assert!(EmbeddingStore::load(&path, "test-model").is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn provider_validates_configuration() {
+        assert!(OpenAiCompatibleEmbeddingProvider::new(
+            "",
+            "test-model",
+            None,
+            Duration::from_secs(10),
+        )
+        .is_err());
+        assert!(OpenAiCompatibleEmbeddingProvider::new(
+            "http://127.0.0.1:8081",
+            "",
+            None,
+            Duration::from_secs(10),
+        )
+        .is_err());
+    }
+}
