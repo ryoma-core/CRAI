@@ -707,13 +707,13 @@ ${fileContext}`
     setProjectBusy(true)
     setProjectNotice('')
     try {
-      const result = await projectRequest<{ success: boolean; verified_files: number; failures: unknown[] }>(
+      const result = await projectRequest<{ valid: boolean; verified_files: number; failed_files: number; failures: unknown[] }>(
         `${API_BASE}/projects/${projectId}/snapshots/${snapshotId}/verify`,
         { method: 'POST' },
       )
-      setProjectNotice(result.success
+      setProjectNotice(result.valid
         ? `Snapshot verified: ${result.verified_files} files checked.`
-        : `Snapshot verification reported ${result.failures?.length || 0} issue(s).`)
+        : `Snapshot verification failed: ${result.failed_files} issue(s).`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Snapshot verification failed.')
     } finally {
