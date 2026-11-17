@@ -707,6 +707,47 @@ mod tests {
     }
 
     #[test]
+    fn rollback_restores_original_when_replacement_was_never_placed() {
+        let temp = TestDir::new();
+        let target = temp.path().join("project/file.txt");
+        let backup = temp.path().join("backup/file.txt");
+        fs::create_dir_all(target.parent().unwrap()).expect("create target directory");
+        fs::create_dir_all(backup.parent().unwrap()).expect("create backup directory");
+        fs::write(&backup, b"original").expect("write backed-up original");
+
+        let entries = vec![RestoreEntry {
+            target: target.clone(),
+            backup: Some(backup.clone()),
+            placed: false,
+        }];
+
+        let failures = rollback_restore(&entries);
+        assert!(failures.is_empty());
+        assert_eq!(fs::read(&target).expect("read restored original"), b"original");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn rollback_keeps_backup_when_original_cannot_be_restored() {
+        let temp = TestDir::new();
+        let target = temp.path().join("project");
+        let backup = temp.path().join("backup/file.txt");
+        fs::create_dir_all(&target).expect("create conflicting target directory");
+        fs::create_dir_all(backup.parent().unwrap()).expect("create backup directory");
+        fs::write(&backup, b"original").expect("write backed-up original");
+
+        let entries = vec![RestoreEntry {
+            target: target.clone(),
+            backup: Some(backup.clone()),
+            placed: false,
+        }];
+
+        let failures = rollback_restore(&entries);
+        assert_eq!(failures.len(), 1);
+        assert!(backup.exists(), "backup must remain available for manual recovery");
+    }
+
+    #[test]
     fn restore_overlay_preserves_untracked_files_and_backs_up_overwritten_files() {
         let temp = TestDir::new();
         let root = temp.path().join("project");
@@ -782,25 +823,34 @@ fn check_restore_path(root: &FsPath, target: &FsPath) -> Result<(), String> {
     Ok(())
 }
 
-fn rollback_restore(applied: &[(PathBuf, Option<PathBuf>)]) -> Vec<String> {
+#[derive(Debug)]
+struct RestoreEntry {
+    target: PathBuf,
+    backup: Option<PathBuf>,
+    placed: bool,
+}
+
+fn rollback_restore(applied: &[RestoreEntry]) -> Vec<String> {
     let mut failures = Vec::new();
 
-    for (target, previous) in applied.iter().rev() {
-        if let Err(error) = fs::remove_file(target) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                failures.push(format!(
-                    "Could not remove restored file {}: {error}",
-                    target.display()
-                ));
-                continue;
+    for entry in applied.iter().rev() {
+        if entry.placed {
+            if let Err(error) = fs::remove_file(&entry.target) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    failures.push(format!(
+                        "Could not remove restored file {}: {error}",
+                        entry.target.display()
+                    ));
+                    continue;
+                }
             }
         }
 
-        if let Some(backup_path) = previous {
-            if let Err(error) = fs::rename(backup_path, target) {
+        if let Some(backup_path) = &entry.backup {
+            if let Err(error) = fs::rename(backup_path, &entry.target) {
                 failures.push(format!(
                     "Could not restore original file {} from {}: {error}",
-                    target.display(),
+                    entry.target.display(),
                     backup_path.display()
                 ));
             }
@@ -883,7 +933,7 @@ fn restore_snapshot_files(
         return Err(error);
     }
 
-    let mut applied: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut applied: Vec<RestoreEntry> = Vec::new();
     let apply_result = (|| {
         for (relative, staged_file) in &staged {
             let target = root.join(relative);
@@ -922,19 +972,18 @@ fn restore_snapshot_files(
                 }
             };
 
-            if let Err(error) = fs::rename(staged_file, &target) {
-                if let Some(backup_file) = &saved {
-                    if let Err(rollback_error) = fs::rename(backup_file, &target) {
-                        return Err(format!(
-                            "Restore placement failed: {error}; immediate backup rollback failed: {rollback_error}; backup retained at {}",
-                            backup.display()
-                        ));
-                    }
-                }
-                return Err(format!("Restore placement failed: {error}"));
-            }
+            // Record the transaction immediately after the original is backed up,
+            // before attempting to place the replacement file.
+            let entry_index = applied.len();
+            applied.push(RestoreEntry {
+                target: target.clone(),
+                backup: saved,
+                placed: false,
+            });
 
-            applied.push((target, saved));
+            fs::rename(staged_file, &target)
+                .map_err(|error| format!("Restore placement failed: {error}"))?;
+            applied[entry_index].placed = true;
         }
         Ok(())
     })();
