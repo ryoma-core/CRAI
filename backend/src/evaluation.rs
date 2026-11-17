@@ -19,7 +19,7 @@ pub struct EvaluationCase {
     pub expected_sources: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvaluationMetrics {
     pub recall_at_k: f64,
     pub precision_at_k: f64,
@@ -27,7 +27,7 @@ pub struct EvaluationMetrics {
     pub ndcg_at_k: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvaluationCaseResult {
     pub id: String,
     pub question: String,
@@ -40,7 +40,7 @@ pub struct EvaluationCaseResult {
     pub ndcg_at_k: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvaluationReport {
     pub run_id: String,
     pub created_at_unix: u64,
@@ -147,6 +147,179 @@ pub fn list_datasets(directory: &std::path::Path) -> Result<Vec<EvaluationDatase
     }
     datasets.sort_by(|left, right| left.file_name.cmp(&right.file_name));
     Ok(datasets)
+}
+
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationReportSummary {
+    pub file_name: String,
+    pub run_id: String,
+    pub created_at_unix: u64,
+    pub dataset_version: String,
+    pub generation_id: Option<String>,
+    pub top_k: usize,
+    pub case_count: usize,
+    pub metrics: EvaluationMetrics,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationMetricDelta {
+    pub baseline: f64,
+    pub candidate: f64,
+    pub delta: f64,
+    pub regressed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationComparison {
+    pub baseline_run_id: String,
+    pub candidate_run_id: String,
+    pub dataset_version: String,
+    pub top_k: usize,
+    pub metrics: EvaluationComparisonMetrics,
+    pub regression_detected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvaluationComparisonMetrics {
+    pub recall_at_k: EvaluationMetricDelta,
+    pub precision_at_k: EvaluationMetricDelta,
+    pub mean_reciprocal_rank: EvaluationMetricDelta,
+    pub ndcg_at_k: EvaluationMetricDelta,
+}
+
+fn metric_delta(baseline: f64, candidate: f64) -> EvaluationMetricDelta {
+    let delta = candidate - baseline;
+    EvaluationMetricDelta {
+        baseline,
+        candidate,
+        delta,
+        regressed: delta < -f64::EPSILON,
+    }
+}
+
+pub fn compare_reports(
+    baseline: &EvaluationReport,
+    candidate: &EvaluationReport,
+) -> Result<EvaluationComparison, String> {
+    if baseline.dataset_version != candidate.dataset_version {
+        return Err("Cannot compare reports from different dataset versions".to_string());
+    }
+    if baseline.top_k != candidate.top_k {
+        return Err("Cannot compare reports with different top_k values".to_string());
+    }
+    if baseline.case_count != candidate.case_count {
+        return Err("Cannot compare reports with different case counts".to_string());
+    }
+
+    let metrics = EvaluationComparisonMetrics {
+        recall_at_k: metric_delta(
+            baseline.metrics.recall_at_k,
+            candidate.metrics.recall_at_k,
+        ),
+        precision_at_k: metric_delta(
+            baseline.metrics.precision_at_k,
+            candidate.metrics.precision_at_k,
+        ),
+        mean_reciprocal_rank: metric_delta(
+            baseline.metrics.mean_reciprocal_rank,
+            candidate.metrics.mean_reciprocal_rank,
+        ),
+        ndcg_at_k: metric_delta(
+            baseline.metrics.ndcg_at_k,
+            candidate.metrics.ndcg_at_k,
+        ),
+    };
+    let regression_detected = metrics.recall_at_k.regressed
+        || metrics.precision_at_k.regressed
+        || metrics.mean_reciprocal_rank.regressed
+        || metrics.ndcg_at_k.regressed;
+
+    Ok(EvaluationComparison {
+        baseline_run_id: baseline.run_id.clone(),
+        candidate_run_id: candidate.run_id.clone(),
+        dataset_version: baseline.dataset_version.clone(),
+        top_k: baseline.top_k,
+        metrics,
+        regression_detected,
+    })
+}
+
+pub fn list_reports(directory: &std::path::Path) -> Result<Vec<EvaluationReportSummary>, String> {
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let root = directory
+        .canonicalize()
+        .map_err(|error| format!("Report directory could not be resolved: {error}"))?;
+    let entries = std::fs::read_dir(&root)
+        .map_err(|error| format!("Report directory could not be listed: {error}"))?;
+    let mut reports = Vec::new();
+
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Report entry could not be read: {error}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let canonical = match path.canonicalize() {
+            Ok(path) if path.starts_with(&root) && path.is_file() => path,
+            _ => continue,
+        };
+        let metadata = std::fs::metadata(&canonical)
+            .map_err(|error| format!("Report metadata could not be read: {error}"))?;
+        if metadata.len() > 5 * 1024 * 1024 {
+            continue;
+        }
+        let bytes = std::fs::read(&canonical)
+            .map_err(|error| format!("Report could not be read: {error}"))?;
+        let report: EvaluationReport = match serde_json::from_slice(&bytes) {
+            Ok(report) => report,
+            Err(_) => continue,
+        };
+        reports.push(EvaluationReportSummary {
+            file_name: canonical
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_string(),
+            run_id: report.run_id,
+            created_at_unix: report.created_at_unix,
+            dataset_version: report.dataset_version,
+            generation_id: report.generation_id,
+            top_k: report.top_k,
+            case_count: report.case_count,
+            metrics: report.metrics,
+        });
+    }
+
+    reports.sort_by(|left, right| right.created_at_unix.cmp(&left.created_at_unix));
+    Ok(reports)
+}
+
+pub fn load_report(
+    directory: &std::path::Path,
+    file_name: &str,
+) -> Result<EvaluationReport, String> {
+    validate_dataset_file_name(file_name)?;
+    let root = directory
+        .canonicalize()
+        .map_err(|error| format!("Report directory is unavailable: {error}"))?;
+    let candidate = root
+        .join(file_name)
+        .canonicalize()
+        .map_err(|error| format!("Report file could not be opened: {error}"))?;
+    if !candidate.starts_with(&root) || !candidate.is_file() {
+        return Err("Report file is outside the configured report directory".to_string());
+    }
+    let metadata = std::fs::metadata(&candidate)
+        .map_err(|error| format!("Report metadata could not be read: {error}"))?;
+    if metadata.len() > 5 * 1024 * 1024 {
+        return Err("Report file exceeds the 5 MiB size limit".to_string());
+    }
+    let bytes = std::fs::read(&candidate)
+        .map_err(|error| format!("Report file could not be read: {error}"))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("Report JSON is invalid: {error}"))
 }
 
 pub fn run(
@@ -371,6 +544,45 @@ mod tests {
         assert_eq!(result.precision_at_k, 0.0);
         assert_eq!(result.reciprocal_rank, 0.0);
         assert_eq!(result.ndcg_at_k, 0.0);
+    }
+
+
+    fn sample_report(run_id: &str, recall: f64) -> EvaluationReport {
+        EvaluationReport {
+            run_id: run_id.to_string(),
+            created_at_unix: 1,
+            dataset_version: "1.0".to_string(),
+            generation_id: Some("generation".to_string()),
+            top_k: 5,
+            case_count: 2,
+            metrics: EvaluationMetrics {
+                recall_at_k: recall,
+                precision_at_k: 0.5,
+                mean_reciprocal_rank: 0.7,
+                ndcg_at_k: 0.6,
+            },
+            cases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn report_comparison_detects_metric_regression() {
+        let baseline = sample_report("baseline", 0.9);
+        let candidate = sample_report("candidate", 0.8);
+        let comparison = compare_reports(&baseline, &candidate).unwrap();
+
+        assert!(comparison.regression_detected);
+        assert!(comparison.metrics.recall_at_k.regressed);
+        assert!((comparison.metrics.recall_at_k.delta + 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn report_comparison_rejects_different_dataset_versions() {
+        let baseline = sample_report("baseline", 0.9);
+        let mut candidate = sample_report("candidate", 0.8);
+        candidate.dataset_version = "2.0".to_string();
+
+        assert!(compare_reports(&baseline, &candidate).is_err());
     }
 
     #[test]

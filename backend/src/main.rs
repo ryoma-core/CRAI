@@ -172,6 +172,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
         .route("/api/evaluation/datasets", get(list_evaluation_datasets))
+        .route("/api/evaluation/reports", get(list_evaluation_reports))
+        .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/chat", post(chat))
         .route(
@@ -272,6 +274,68 @@ async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Val
         })?;
 
     Ok(Json(json!({ "datasets": result })))
+}
+
+
+fn evaluation_report_dir() -> PathBuf {
+    env::var("CRAI_EVALUATION_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"D:\\RYOMA-AI\\Data\\Evaluations"))
+        .join("Reports")
+}
+
+async fn list_evaluation_reports() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let report_dir = evaluation_report_dir();
+    let reports = tokio::task::spawn_blocking(move || evaluation::list_reports(&report_dir))
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Report listing task failed", "details": error.to_string() })),
+        ))?
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Report listing failed", "details": error })),
+        ))?;
+
+    Ok(Json(json!({ "reports": reports })))
+}
+
+#[derive(Deserialize)]
+struct EvaluationCompareRequest {
+    baseline_file: String,
+    candidate_file: String,
+}
+
+async fn compare_evaluations(
+    Json(request): Json<EvaluationCompareRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let report_dir = evaluation_report_dir();
+    let baseline_file = request.baseline_file;
+    let candidate_file = request.candidate_file;
+
+    if baseline_file == candidate_file {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "baseline_file and candidate_file must be different" })),
+        ));
+    }
+
+    let comparison = tokio::task::spawn_blocking(move || {
+        let baseline = evaluation::load_report(&report_dir, &baseline_file)?;
+        let candidate = evaluation::load_report(&report_dir, &candidate_file)?;
+        evaluation::compare_reports(&baseline, &candidate)
+    })
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Comparison task failed", "details": error.to_string() })),
+    ))?
+    .map_err(|error| (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": "Evaluation comparison failed", "details": error })),
+    ))?;
+
+    Ok(Json(json!({ "comparison": comparison })))
 }
 
 fn evaluation_dataset_dir() -> PathBuf {
