@@ -57,9 +57,14 @@ fn default_top_k() -> usize {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = database::initialize(r"D:\RYOMA-AI\Data\crai.db")
-        .await
-        .expect("CRAI database initialization failed");
+    let database_path = env::var("CRAI_DATABASE_PATH").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            r"D:\RYOMA-AI\Data\crai.db".to_string()
+        } else {
+            "/opt/crai/data/crai.db".to_string()
+        }
+    });
+    let db = database::initialize(&database_path).await?;
 
     println!("CRAI Database initialized.");
     // Runtime URL
@@ -69,12 +74,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Configuration directory
     let config_dir = env::var("CRAI_CONFIG_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\RYOMA-AI\Config"));
+        .unwrap_or_else(|_| {
+            if cfg!(windows) {
+                PathBuf::from(r"C:\RYOMA-AI\Config")
+            } else {
+                PathBuf::from("/opt/crai/config")
+            }
+        });
 
     // Load permanent configuration
-    let config = config::load_config(&config_dir).unwrap_or_else(|error| {
-        panic!("CRAI Configuration loading failed: {error}");
-    });
+    let config = config::load_config(&config_dir)
+        .map_err(|error| std::io::Error::other(format!("CRAI Configuration loading failed: {error}")))?;
 
     // Build permanent system context
     let system_prompt = context_builder::build_system_prompt(&config);
@@ -84,7 +94,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("CRAI System Context initialized.");
 
     // Initialize local Knowledge Retriever.
-    let knowledge_root = PathBuf::from(r"D:\RYOMA-AI\Knowledge");
+    let knowledge_root = env::var("CRAI_KNOWLEDGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            if cfg!(windows) {
+                PathBuf::from(r"D:\RYOMA-AI\Knowledge")
+            } else {
+                PathBuf::from("/opt/crai/knowledge")
+            }
+        });
 
     let initial_retriever = tokio::task::spawn_blocking(move || {
         let pointer = knowledge_root.join("State").join("active-generation.txt");
@@ -142,8 +160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState {
         client: Client::builder()
             .timeout(Duration::from_secs(300))
-            .build()
-            .expect("Failed to create HTTP client"),
+            .build()?,
         runtime_url,
         system_prompt,
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
@@ -234,17 +251,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(state)
         .layer(cors);
 
-    let address = "127.0.0.1:8080";
+    let address = env::var("CRAI_BIND_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:8080".to_string());
 
     println!("CRAI Backend starting at http://{address}");
 
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .expect("Failed to bind backend port");
-
-    axum::serve(listener, app)
-        .await
-        .expect("Backend server failed");
+    let listener = tokio::net::TcpListener::bind(&address).await?;
+    axum::serve(listener, app).await?;
 
     Ok(())
 }
@@ -532,10 +545,16 @@ async fn chat(
 
         let chunks = tokio::task::spawn_blocking(move || retriever.search(&query, 20))
             .await
-            .unwrap_or_else(|error| {
+            .map_err(|error| {
                 eprintln!("Knowledge search task failed: {error}");
-                Vec::new()
-            });
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Knowledge search task failed",
+                        "details": error.to_string()
+                    })),
+                )
+            })?;
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {

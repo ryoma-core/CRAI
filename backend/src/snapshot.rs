@@ -54,7 +54,13 @@ fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Va
 fn storage_root() -> PathBuf {
     std::env::var_os("CRAI_STORAGE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"D:\RYOMA-AI\Data\AgentStorage"))
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from(r"D:\RYOMA-AI\Data\AgentStorage")
+            } else {
+                PathBuf::from("/opt/crai/data/agent-storage")
+            }
+        })
 }
 
 fn should_visit(entry: &DirEntry) -> bool {
