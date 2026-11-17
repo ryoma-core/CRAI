@@ -520,6 +520,20 @@ mod tests {
     }
 
     #[test]
+    fn retrieval_mode_deserializes_supported_modes_and_defaults_to_hybrid() {
+        assert_eq!(
+            serde_json::from_str::<RetrievalMode>(r#""bm25""#).unwrap(),
+            RetrievalMode::Bm25
+        );
+        assert_eq!(
+            serde_json::from_str::<RetrievalMode>(r#""hybrid""#).unwrap(),
+            RetrievalMode::Hybrid
+        );
+        assert_eq!(RetrievalMode::default(), RetrievalMode::Hybrid);
+        assert!(serde_json::from_str::<RetrievalMode>(r#""vector_only""#).is_err());
+    }
+
+    #[test]
     fn metrics_are_calculated_for_ranked_document_sources() {
         let result = evaluate_case(
             case(&["docs/a.md", "docs/b.md"]),
@@ -586,8 +600,12 @@ mod tests {
     fn report_comparison_detects_metric_regression() {
         let baseline = sample_report("baseline", 0.9);
         let candidate = sample_report("candidate", 0.8);
+        let mut candidate = candidate;
+        candidate.retrieval_mode = RetrievalMode::Bm25;
         let comparison = compare_reports(&baseline, &candidate).unwrap();
 
+        assert_eq!(comparison.baseline_mode, RetrievalMode::Hybrid);
+        assert_eq!(comparison.candidate_mode, RetrievalMode::Bm25);
         assert!(comparison.regression_detected);
         assert!(comparison.metrics.recall_at_k.regressed);
         assert!((comparison.metrics.recall_at_k.delta + 0.1).abs() < 1e-9);
