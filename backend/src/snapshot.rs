@@ -23,7 +23,7 @@ const MAX_FILES: usize = 50_000;
 const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct SnapshotFile {
     path: String,
     size_bytes: u64,
@@ -31,7 +31,7 @@ struct SnapshotFile {
     sha256: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct SnapshotManifest {
     version: u32,
     project_id: String,
@@ -175,7 +175,7 @@ fn store_blob(source: &FsPath, root: &FsPath, expected_size: u64) -> Result<Stri
         } else {
             match fs::hard_link(&temp_path, &destination) {
                 Ok(()) => {}
-                Err(error) if destination.exists() => verify_blob(&destination, &hash, total)?,
+                Err(_) if destination.exists() => verify_blob(&destination, &hash, total)?,
                 Err(error) => return Err(format!("Blob finalization failed: {error}")),
             }
         }
@@ -191,8 +191,6 @@ fn build_snapshot(
     snapshot_id: &str,
     root_path: &str,
     storage: &FsPath,
-    name: Option<String>,
-    description: Option<String>,
 ) -> Result<(SnapshotManifest, String, u64), String> {
     let root = fs::canonicalize(root_path)
         .map_err(|error| format!("Project directory unavailable: {error}"))?;
@@ -296,7 +294,6 @@ fn build_snapshot(
         .map_err(|error| format!("Manifest serialization failed: {error}"))?;
     let manifest_hash = hex::encode(Sha256::digest(serialized));
     let total_bytes = manifest.files.iter().map(|file| file.size_bytes).sum();
-    let _ = (name, description);
     Ok((manifest, manifest_hash, total_bytes))
 }
 
@@ -351,7 +348,7 @@ pub async fn create_snapshot(
     let result = tokio::task::spawn_blocking(move || {
         fs::create_dir_all(&storage)
             .map_err(|error| format!("Storage directory creation failed: {error}"))?;
-        build_snapshot(&build_project, &build_id, &build_root, &storage, None, None)
+        build_snapshot(&build_project, &build_id, &build_root, &storage)
     })
     .await
     .map_err(|error| {
@@ -373,11 +370,11 @@ pub async fn create_snapshot(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     sqlx::query(
-        "INSERT INTO snapshots (id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')"
+        "INSERT INTO snapshots (id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, manifest_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')"
     )
     .bind(&snapshot_id).bind(&project_id).bind(&name).bind(&description)
     .bind(&manifest.root_path).bind(manifest.created_at_unix as i64)
-    .bind(manifest.files.len() as i64).bind(total_bytes as i64).bind(&manifest_hash)
+    .bind(manifest.files.len() as i64).bind(total_bytes as i64).bind(&manifest_hash).bind(&manifest_json)
     .execute(&mut *tx).await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -402,7 +399,6 @@ pub async fn create_snapshot(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let _ = manifest_json;
     Ok(Json(json!({
         "id": snapshot_id,
         "project_id": project_id,
@@ -492,20 +488,22 @@ pub async fn verify_snapshot(
     State(state): State<Arc<AppState>>,
     Path((project_id, snapshot_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let exists = sqlx::query(
-        "SELECT id FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'",
+    let snapshot = sqlx::query(
+        "SELECT manifest_sha256, manifest_json FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'",
     )
     .bind(&snapshot_id)
     .bind(&project_id)
     .fetch_optional(&state.db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists.is_none() {
+    let Some(snapshot) = snapshot else {
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "Complete Snapshot not found",
         ));
-    }
+    };
+    let expected_manifest_hash: String = snapshot.get("manifest_sha256");
+    let manifest_json: Option<String> = snapshot.get("manifest_json");
     let rows = sqlx::query("SELECT path, size_bytes, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path")
         .bind(&snapshot_id).fetch_all(&state.db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -513,18 +511,56 @@ pub async fn verify_snapshot(
     let checks = tokio::task::spawn_blocking(move || {
         let mut verified = 0usize;
         let mut failures = Vec::new();
-        for row in rows {
+        let Some(manifest_json) = manifest_json else {
+            failures.push(json!({ "error": "Snapshot manifest is missing; this legacy snapshot cannot be fully verified" }));
+            return (verified, failures);
+        };
+        let actual_manifest_hash = hex::encode(Sha256::digest(manifest_json.as_bytes()));
+        if actual_manifest_hash != expected_manifest_hash {
+            failures.push(json!({
+                "error": "Snapshot manifest SHA-256 mismatch",
+                "expected": expected_manifest_hash,
+                "actual": actual_manifest_hash
+            }));
+            return (verified, failures);
+        }
+        let manifest: SnapshotManifest = match serde_json::from_str(&manifest_json) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                failures.push(json!({ "error": format!("Snapshot manifest is invalid JSON: {error}") }));
+                return (verified, failures);
+            }
+        };
+        let mut manifest_files = manifest.files.clone();
+        manifest_files.sort_by(|left, right| left.path.cmp(&right.path));
+        if manifest_files.len() != rows.len() {
+            failures.push(json!({
+                "error": "Snapshot manifest file count does not match database metadata",
+                "manifest_files": manifest_files.len(),
+                "database_files": rows.len()
+            }));
+            return (verified, failures);
+        }
+        for (manifest_file, row) in manifest_files.iter().zip(rows.iter()) {
             let path: String = row.get("path");
             let size: i64 = row.get("size_bytes");
             let hash: String = row.get("blob_sha256");
+            if manifest_file.path != path
+                || manifest_file.size_bytes != size.max(0) as u64
+                || manifest_file.sha256 != hash
+            {
+                failures.push(json!({
+                    "path": path,
+                    "error": "Manifest entry does not match database metadata"
+                }));
+                continue;
+            }
             match blob_path(&storage, &hash).and_then(|path_on_disk| {
                 verify_blob(&path_on_disk, &hash, size.max(0) as u64)?;
                 Ok(())
             }) {
                 Ok(()) => verified += 1,
-                Err(error) => {
-                    failures.push(json!({ "path": path, "sha256": hash, "error": error }))
-                }
+                Err(error) => failures.push(json!({ "path": path, "sha256": hash, "error": error })),
             }
         }
         (verified, failures)

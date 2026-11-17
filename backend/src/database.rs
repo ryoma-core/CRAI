@@ -120,6 +120,7 @@ pub async fn initialize(path: &str) -> Result<SqlitePool, sqlx::Error> {
             file_count INTEGER NOT NULL,
             total_bytes INTEGER NOT NULL,
             manifest_sha256 TEXT NOT NULL,
+            manifest_json TEXT,
             status TEXT NOT NULL CHECK(status IN ('complete')),
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
@@ -156,6 +157,20 @@ pub async fn initialize(path: &str) -> Result<SqlitePool, sqlx::Error> {
 
     if !has_root_path {
         sqlx::query("ALTER TABLE projects ADD COLUMN root_path TEXT")
+            .execute(&pool)
+            .await?;
+    }
+
+    let snapshot_columns = sqlx::query("PRAGMA table_info(snapshots)")
+        .fetch_all(&pool)
+        .await?;
+
+    let has_manifest_json = snapshot_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "manifest_json");
+
+    if !has_manifest_json {
+        sqlx::query("ALTER TABLE snapshots ADD COLUMN manifest_json TEXT")
             .execute(&pool)
             .await?;
     }
