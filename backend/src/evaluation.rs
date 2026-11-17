@@ -64,12 +64,15 @@ pub fn validate_dataset_file_name(file_name: &str) -> Result<(), String> {
     if file_name.trim().is_empty()
         || file_name != file_name.trim()
         || file_name.contains('/')
-        || file_name.contains('\\\\')
+        || file_name.contains('\\')
         || file_name.contains("..")
         || file_name.contains(':')
         || file_name.contains('\0')
         || !file_name.to_ascii_lowercase().ends_with(".json")
-        || std::path::Path::new(file_name).file_name().and_then(|name| name.to_str()) != Some(file_name)
+        || std::path::Path::new(file_name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            != Some(file_name)
     {
         return Err("dataset_file must be a plain .json filename without path components".to_string());
     }
@@ -78,7 +81,8 @@ pub fn validate_dataset_file_name(file_name: &str) -> Result<(), String> {
 
 pub fn load_dataset(directory: &std::path::Path, file_name: &str) -> Result<EvaluationDataset, String> {
     validate_dataset_file_name(file_name)?;
-    let root = directory.canonicalize()
+    let root = directory
+        .canonicalize()
         .map_err(|error| format!("Dataset directory is unavailable: {error}"))?;
     let candidate = root.join(file_name).canonicalize()
         .map_err(|error| format!("Dataset file could not be opened: {error}"))?;

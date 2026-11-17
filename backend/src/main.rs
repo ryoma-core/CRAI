@@ -271,7 +271,7 @@ async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Val
 fn evaluation_dataset_dir() -> PathBuf {
     env::var("CRAI_EVALUATION_DATASET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"D:\\RYOMA-AI\\Data\\Evaluations\\Datasets"))
+        .unwrap_or_else(|_| PathBuf::from(r"D:\RYOMA-AI\Data\Evaluations\Datasets"))
 }
 
 async fn run_evaluation(
