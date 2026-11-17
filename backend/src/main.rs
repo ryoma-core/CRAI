@@ -83,8 +83,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
 
     // Load permanent configuration
-    let config = config::load_config(&config_dir)
-        .map_err(|error| std::io::Error::other(format!("CRAI Configuration loading failed: {error}")))?;
+    let config = config::load_config(&config_dir).map_err(|error| {
+        std::io::Error::other(format!("CRAI Configuration loading failed: {error}"))
+    })?;
 
     // Build permanent system context
     let system_prompt = context_builder::build_system_prompt(&config);
@@ -251,8 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(state)
         .layer(cors);
 
-    let address = env::var("CRAI_BIND_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8080".to_string());
+    let address = env::var("CRAI_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
 
     println!("CRAI Backend starting at http://{address}");
 
