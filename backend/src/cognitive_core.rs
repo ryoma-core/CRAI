@@ -92,9 +92,7 @@ impl CognitivePlan {
             "compare",
         ];
 
-        let contains_any = |terms: &[&str]| {
-            terms.iter().any(|term| normalized.contains(term))
-        };
+        let contains_any = |terms: &[&str]| terms.iter().any(|term| normalized.contains(term));
 
         let intent = if contains_any(&troubleshooting_terms) {
             TaskIntent::Troubleshooting
