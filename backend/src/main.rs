@@ -71,18 +71,6 @@ fn default_top_k() -> usize {
     5
 }
 
-fn configured_knowledge_root() -> PathBuf {
-    env::var("CRAI_KNOWLEDGE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            if cfg!(windows) {
-                PathBuf::from(r"D:\RYOMA-AI\Knowledge")
-            } else {
-                PathBuf::from("/opt/crai/knowledge")
-            }
-        })
-}
-
 fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
     let base_url = env::var("CRAI_EMBEDDING_URL").ok()?;
     let model_id = env::var("CRAI_EMBEDDING_MODEL").ok()?;
@@ -183,7 +171,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("CRAI System Context initialized.");
 
     // Initialize local Knowledge Retriever.
-    let knowledge_root = configured_knowledge_root();
+    let knowledge_root = env::var("CRAI_KNOWLEDGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            if cfg!(windows) {
+                PathBuf::from(r"D:\RYOMA-AI\Knowledge")
+            } else {
+                PathBuf::from("/opt/crai/knowledge")
+            }
+        });
 
     let embedding_provider = configured_embedding_provider();
     let initial_retriever = tokio::task::spawn_blocking(move || {
@@ -3215,8 +3211,8 @@ async fn run_knowledge_pipeline(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _guard = state.pipeline_lock.lock().await;
 
-    let knowledge_root = configured_knowledge_root();
-    let source_root = knowledge_root.join("Sources");
+    let source_root = PathBuf::from(r"D:\RYOMA-AI\Knowledge\Sources");
+    let knowledge_root = PathBuf::from(r"D:\RYOMA-AI\Knowledge");
 
     let build_source = source_root.clone();
     let build_knowledge = knowledge_root.clone();
@@ -3365,7 +3361,7 @@ async fn rebuild_knowledge(
 }
 
 async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = configured_knowledge_root();
+    let root = PathBuf::from(r"D:\RYOMA-AI\Knowledge");
 
     let pointer = root.join("State").join("active-generation.txt");
 
@@ -3438,11 +3434,11 @@ async fn scan_knowledge() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
 async fn extract_knowledge(
     body: Option<Json<ExtractRequest>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let knowledge_root = configured_knowledge_root();
+    let knowledge_root = PathBuf::from(r"D:\RYOMA-AI\Knowledge");
 
     let requested_source = body
         .map(|Json(request)| request.source)
-        .unwrap_or_else(|| knowledge_root.join("TestSources").to_string_lossy().to_string());
+        .unwrap_or_else(|| r"D:\RYOMA-AI\Knowledge\TestSources".to_string());
 
     let source = PathBuf::from(&requested_source)
         .canonicalize()
