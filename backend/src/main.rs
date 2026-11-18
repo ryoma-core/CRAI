@@ -2577,9 +2577,11 @@ async fn create_evaluation_dataset(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let dataset_dir = evaluation_dataset_dir();
     let file_name = request.file_name;
+    let dataset_file_name = file_name.clone();
     let dataset = request.dataset;
     let result = tokio::task::spawn_blocking(move || {
-        let fingerprint = evaluation::save_dataset(&dataset_dir, &file_name, &dataset)?;
+        let fingerprint =
+            evaluation::save_dataset(&dataset_dir, &dataset_file_name, &dataset)?;
         Ok::<_, String>((fingerprint, dataset.version, dataset.cases.len()))
     })
     .await
