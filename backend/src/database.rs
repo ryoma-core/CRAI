@@ -445,6 +445,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acquisition_schema_is_created_only_in_agent_database() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let databases = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("initialize split databases");
+
+        for table in [
+            "knowledge_research_requests",
+            "knowledge_sources",
+            "knowledge_source_versions",
+            "knowledge_artifacts",
+            "knowledge_claims",
+        ] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&databases.agent)
+            .await
+            .expect("query Agent schema");
+            assert_eq!(count, 1, "missing Agent table {table}");
+
+            let user_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&databases.user)
+            .await
+            .expect("query User schema");
+            assert_eq!(user_count, 0, "acquisition table {table} leaked into User DB");
+        }
+
+        databases.user.close().await;
+        databases.agent.close().await;
+    }
+
+    #[tokio::test]
     async fn legacy_import_is_idempotent_and_supports_older_columns() {
         let temp = TestDatabaseDir::new();
         let legacy_path = temp.0.join("crai.db");
