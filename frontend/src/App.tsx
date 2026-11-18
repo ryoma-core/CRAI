@@ -316,12 +316,44 @@ function App() {
     }
   }, [])
 
-  const loadKnowledgeSources = async () => {
-    const response = await fetch(`${API_BASE}/knowledge/acquisition/sources`)
-    if (!response.ok) throw new Error(`Knowledge source load failed: HTTP ${response.status}`)
+  const loadKnowledgeSources = useCallback(async () => {
+    const response = await fetch(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
     const data = await response.json()
-    setKnowledgeSources(data.sources ?? [])
-  }
+    if (!response.ok) throw new Error(data.details || data.error || `Knowledge source load failed: HTTP ${response.status}`)
+    setKnowledgeSources(Array.isArray(data.sources) ? data.sources : [])
+  }, [])
+
+  const loadKnowledgeArtifacts = useCallback(async () => {
+    const response = await fetch(`${API_BASE}/knowledge/acquisition/artifacts`, { cache: 'no-store' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.details || data.error || `Knowledge artifact load failed: HTTP ${response.status}`)
+    setKnowledgeArtifacts(Array.isArray(data.artifacts) ? data.artifacts.map((artifact: {
+      artifact_id: string
+      title: string | null
+      canonical_url: string
+      source_version_id: string
+      unverified_claim_count: number
+    }) => ({
+      artifactId: artifact.artifact_id,
+      title: artifact.title || artifact.canonical_url,
+      sourceVersionId: artifact.source_version_id,
+      claimCount: artifact.unverified_claim_count,
+    })) : [])
+  }, [])
+
+  useEffect(() => {
+    if (backendStatus !== 'connected' || activeView !== 'knowledge') return
+    let cancelled = false
+    setKnowledgeNotice('저장된 Knowledge를 불러오는 중...')
+    void Promise.all([loadKnowledgeSources(), loadKnowledgeArtifacts()])
+      .then(() => {
+        if (!cancelled) setKnowledgeNotice('')
+      })
+      .catch((err) => {
+        if (!cancelled) setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 불러오지 못했습니다.')
+      })
+    return () => { cancelled = true }
+  }, [backendStatus, activeView, loadKnowledgeSources, loadKnowledgeArtifacts])
 
   const compareKnowledgeSourceVersions = async (source: KnowledgeSource) => {
     if (knowledgeBusy) return

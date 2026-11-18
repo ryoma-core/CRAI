@@ -292,6 +292,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/claims", get(list_knowledge_claims).post(create_knowledge_claim))
         .route("/api/knowledge/acquisition/claims/{claim_id}/review", post(review_knowledge_claim))
         .route("/api/knowledge/acquisition/claims/{claim_id}/reviews", get(list_knowledge_claim_reviews))
+        .route("/api/knowledge/acquisition/artifacts", get(list_knowledge_acquisition_artifacts))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}", get(get_knowledge_artifact))
         .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
         .route("/api/chat", post(chat))
@@ -734,6 +735,43 @@ async fn list_knowledge_sources(
         "latest_acquired_at_unix": sqlx::Row::get::<Option<i64>, _>(&row, "latest_acquired_at_unix")
     })).collect();
     Ok(Json(json!({ "sources": sources })))
+}
+
+async fn list_knowledge_acquisition_artifacts(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT a.id AS artifact_id, a.source_version_id,
+                s.title, s.canonical_url,
+                COUNT(c.id) AS unverified_claim_count,
+                a.created_at_unix
+         FROM knowledge_artifacts a
+         JOIN knowledge_source_versions v ON v.id = a.source_version_id
+         JOIN knowledge_sources s ON s.id = v.source_id
+         LEFT JOIN knowledge_claims c
+           ON c.artifact_id = a.id AND c.validation_status = 'unverified'
+         WHERE a.artifact_type = 'structured_knowledge'
+         GROUP BY a.id
+         ORDER BY a.created_at_unix DESC
+         LIMIT 100",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Knowledge artifacts could not be listed", "details": error.to_string() })),
+    ))?;
+
+    let artifacts: Vec<Value> = rows.into_iter().map(|row| json!({
+        "artifact_id": sqlx::Row::get::<String, _>(&row, "artifact_id"),
+        "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
+        "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
+        "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
+        "unverified_claim_count": sqlx::Row::get::<i64, _>(&row, "unverified_claim_count"),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
+    })).collect();
+
+    Ok(Json(json!({ "artifacts": artifacts })))
 }
 
 fn unix_timestamp() -> Result<i64, (StatusCode, Json<Value>)> {
