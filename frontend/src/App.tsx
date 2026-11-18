@@ -323,6 +323,22 @@ function App() {
     setKnowledgeSources(data.sources ?? [])
   }
 
+  const compareKnowledgeSourceVersions = async (source: KnowledgeSource) => {
+    if (knowledgeBusy) return
+    setKnowledgeBusy(true)
+    try {
+      const response = await fetch(`${API_BASE}/knowledge/acquisition/sources/${source.source_id}/diff`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
+      const summary = data.summary
+      setKnowledgeNotice(`버전 비교 완료: 추가 ${summary.added}, 삭제 ${summary.removed}, 수정 ${summary.modified}, 동일 ${summary.unchanged}. 현재 비교는 Section 위치 기준의 정확한 텍스트 비교야.`)
+    } catch (err) {
+      setKnowledgeNotice(err instanceof Error ? err.message : '문서 버전 비교에 실패했어.')
+    } finally {
+      setKnowledgeBusy(false)
+    }
+  }
+
   const refreshKnowledgeSource = async (source: KnowledgeSource) => {
     if (knowledgeBusy) return
     setKnowledgeBusy(true)
@@ -1288,7 +1304,10 @@ ${fileContext}`
                     <span>{source.publisher || 'Unknown publisher'} · {source.version_count} version(s)</span>
                     <a href={source.canonical_url} target="_blank" rel="noreferrer">{source.canonical_url}</a>
                   </div>
-                  <button className="archive-open-button" onClick={() => void refreshKnowledgeSource(source)} disabled={knowledgeBusy}>Check updates</button>
+                  <div className="workspace-item-actions">
+                    <button className="archive-open-button" onClick={() => void compareKnowledgeSourceVersions(source)} disabled={knowledgeBusy || source.version_count < 2}>Compare versions</button>
+                    <button className="archive-open-button" onClick={() => void refreshKnowledgeSource(source)} disabled={knowledgeBusy}>Check updates</button>
+                  </div>
                 </article>
               ))}
             </div>
