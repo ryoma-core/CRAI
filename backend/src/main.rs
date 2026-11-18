@@ -1555,6 +1555,31 @@ async fn structure_knowledge_artifact(
         Json(json!({ "error": "Structured knowledge artifact could not be loaded", "details": error.to_string() })),
     ))?;
 
+    let structured_terms = tokenize_acquisition_query(
+        &normalized.get("knowledge").cloned().unwrap_or(Value::Null).to_string(),
+    );
+    let mut structured_frequencies = std::collections::HashMap::<String, i64>::new();
+    for term in structured_terms {
+        *structured_frequencies.entry(term).or_default() += 1;
+    }
+    let structured_entries: Vec<(String, i64)> = structured_frequencies.into_iter().collect();
+    for batch in structured_entries.chunks(200) {
+        let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "INSERT OR IGNORE INTO knowledge_artifact_terms
+             (artifact_id, section_index, term, term_frequency) ",
+        );
+        builder.push_values(batch, |mut row, (term, frequency)| {
+            row.push_bind(&persisted_id)
+                .push_bind(0_i64)
+                .push_bind(term)
+                .push_bind(*frequency);
+        });
+        builder.build().execute(&state.agent_db).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Structured knowledge index could not be updated", "details": error.to_string() })),
+        ))?;
+    }
+
     let mut saved_claims = 0usize;
     if let Some(claims) = normalized.pointer("/knowledge/claims").and_then(Value::as_array) {
         for claim in claims {
