@@ -10,7 +10,7 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `POST /api/knowledge/acquisition/search-sources` searches a configured SearXNG `/search` JSON endpoint. Configure it with `CRAI_SEARCH_ENDPOINT`. If it is absent, CRAI returns an explicit `503` configuration error rather than fabricating results.
 - `GET /api/knowledge/acquisition/sources` lists archived sources and version counts.
 - `GET /api/knowledge/acquisition/sources/{source_id}/versions` lists immutable versions and their extraction artifact counts.
-- `POST /api/knowledge/acquisition/sources` fetches and archives a selected HTTPS URL. It accepts optional `research_request_id` and `candidate_id`; when a candidate ID is supplied, the submitted URL must exactly match that candidate.
+- `POST /api/knowledge/acquisition/sources` fetches and archives a selected HTTPS URL. It accepts optional `research_request_id` and `candidate_id`; when a candidate ID is supplied, `research_request_id` is required and the candidate, request, and submitted URL must match.
 - `POST /api/knowledge/acquisition/versions/{version_id}/extract` verifies the archived SHA-256 and stores an extracted artifact.
 - `POST /api/knowledge/acquisition/search` searches the separate acquisition lexical index and returns source URL plus matching section headings, anchors, and snippets.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}` returns the extracted artifact with source and version provenance.
