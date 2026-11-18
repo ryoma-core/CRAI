@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 import EvaluationWorkspace from './EvaluationWorkspace'
+import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
 
 type Message = {
   id: number
@@ -1307,6 +1308,7 @@ ${fileContext}`
               </button>
             </div>
             {knowledgeNotice && <div className="project-notice">{knowledgeNotice}</div>}
+            <KnowledgeRefreshSchedules sources={knowledgeSources} />
 
             {knowledgeCandidates.length > 0 && (
               <div className="knowledge-section">
