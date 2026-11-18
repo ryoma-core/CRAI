@@ -1246,13 +1246,17 @@ pub async fn restore_snapshot(
 /// Snapshot. Database rows are deleted only after the corresponding file has
 /// been removed (or confirmed absent), so an interrupted cleanup is retryable.
 pub async fn collect_orphaned_blobs(pool: &sqlx::SqlitePool) -> Result<u64, String> {
+    // Keep the single Agent DB connection for the entire select/delete sequence.
+    // This serializes cleanup against snapshot creation on this pool and prevents
+    // deleting a blob after a concurrent request has attached a new reference.
+    let mut conn = pool.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT sha256 FROM snapshot_blobs
          WHERE NOT EXISTS (
              SELECT 1 FROM snapshot_files WHERE snapshot_files.blob_sha256 = snapshot_blobs.sha256
          )",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(|error| error.to_string())?;
     let storage = storage_root();
@@ -1266,11 +1270,18 @@ pub async fn collect_orphaned_blobs(pool: &sqlx::SqlitePool) -> Result<u64, Stri
             Err(error) => {
                 return Err(format!(
                     "Failed to remove orphaned Snapshot blob {hash}: {error}"
-                ))
+                ));
             }
         }
-        sqlx::query("DELETE FROM snapshot_blobs WHERE sha256 = ? AND NOT EXISTS (SELECT 1 FROM snapshot_files WHERE blob_sha256 = ?)")
-            .bind(&hash).bind(&hash).execute(pool).await.map_err(|error| error.to_string())?;
+        sqlx::query(
+            "DELETE FROM snapshot_blobs WHERE sha256 = ?
+             AND NOT EXISTS (SELECT 1 FROM snapshot_files WHERE blob_sha256 = ?)",
+        )
+        .bind(&hash)
+        .bind(&hash)
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| error.to_string())?;
         reclaimed = reclaimed.saturating_add(1);
     }
     Ok(reclaimed)

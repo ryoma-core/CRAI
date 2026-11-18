@@ -240,23 +240,31 @@ pub async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&id)
-        .execute(&state.agent_db)
+        .fetch_one(&state.agent_db)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    if result.rows_affected() == 0 {
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
 
-    // Conversation history belongs to the User DB. Keep it, but detach the
-    // deleted project reference because cross-database foreign keys are unavailable.
+    // Detach first: if the Agent DB deletion later fails, no conversation can
+    // retain a dangling cross-database project reference.
     sqlx::query("UPDATE conversations SET project_id = NULL WHERE project_id = ?")
         .bind(&id)
         .execute(&state.user_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+        .bind(&id)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::CONFLICT, "Project disappeared during deletion"));
+    }
 
     let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
         .await
