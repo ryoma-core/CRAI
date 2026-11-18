@@ -284,6 +284,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/structure", post(structure_knowledge_artifact))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/evaluate", post(evaluate_knowledge_artifact))
+        .route("/api/knowledge/acquisition/artifacts/{artifact_id}/evaluations", get(list_knowledge_artifact_evaluations))
         .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/claims", get(list_knowledge_claims).post(create_knowledge_claim))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}", get(get_knowledge_artifact))
@@ -1290,6 +1291,32 @@ async fn search_acquired_knowledge(
 #[derive(Deserialize)]
 struct KnowledgeAcquisitionEvaluationRequest {
     cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
+}
+
+async fn list_knowledge_artifact_evaluations(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(artifact_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, report_json, created_at_unix
+         FROM knowledge_acquisition_evaluations
+         WHERE artifact_id = ?
+         ORDER BY created_at_unix DESC LIMIT 100",
+    )
+    .bind(&artifact_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Acquisition evaluation history could not be loaded", "details": error.to_string() })),
+    ))?;
+    let evaluations: Vec<Value> = rows.into_iter().map(|row| json!({
+        "evaluation_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "report": sqlx::Row::get::<String, _>(&row, "report_json")
+            .and_then(|value| serde_json::from_str::<Value>(&value).ok()),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
+    })).collect();
+    Ok(Json(json!({ "artifact_id": artifact_id, "evaluations": evaluations })))
 }
 
 async fn evaluate_knowledge_artifact(
