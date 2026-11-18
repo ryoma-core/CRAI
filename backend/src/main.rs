@@ -12,6 +12,7 @@ mod pipeline;
 mod query_planner;
 mod response_planner;
 mod response_prompt;
+mod semantic_analysis;
 mod retriever;
 mod scanner;
 mod snapshot;

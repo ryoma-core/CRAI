@@ -1,0 +1,322 @@
+use std::path::Path;
+
+use serde::Serialize;
+use syn::visit::{self, Visit};
+use syn::UseTree;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceLanguage {
+    Rust,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolKind {
+    Function,
+    Struct,
+    Enum,
+    Trait,
+    Module,
+    TypeAlias,
+    Constant,
+    Static,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SemanticSymbol {
+    pub name: String,
+    pub qualified_name: String,
+    pub kind: SymbolKind,
+    pub public: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModuleDependency {
+    pub source_module: String,
+    pub target: String,
+    pub dependency_kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SemanticAnalysis {
+    pub path: String,
+    pub language: SourceLanguage,
+    pub symbols: Vec<SemanticSymbol>,
+    pub dependencies: Vec<ModuleDependency>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalysisError {
+    UnsupportedLanguage,
+    InvalidUtf8,
+    Parse(String),
+}
+
+impl std::fmt::Display for AnalysisError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedLanguage => write!(formatter, "unsupported source language"),
+            Self::InvalidUtf8 => write!(formatter, "source is not valid UTF-8"),
+            Self::Parse(message) => write!(formatter, "Rust syntax parse failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for AnalysisError {}
+
+struct RustSemanticVisitor {
+    module_stack: Vec<String>,
+    symbols: Vec<SemanticSymbol>,
+    dependencies: Vec<ModuleDependency>,
+}
+
+impl RustSemanticVisitor {
+    fn new() -> Self {
+        Self {
+            module_stack: Vec::new(),
+            symbols: Vec::new(),
+            dependencies: Vec::new(),
+        }
+    }
+
+    fn current_module(&self) -> String {
+        if self.module_stack.is_empty() {
+            "crate".to_string()
+        } else {
+            format!("crate::{}", self.module_stack.join("::"))
+        }
+    }
+
+    fn add_symbol(&mut self, name: String, kind: SymbolKind, public: bool) {
+        let qualified_name = format!("{}::{name}", self.current_module());
+        self.symbols.push(SemanticSymbol {
+            name,
+            qualified_name,
+            kind,
+            public,
+        });
+    }
+
+    fn add_use_tree(&mut self, tree: &UseTree, prefix: &str) {
+        match tree {
+            UseTree::Path(path) => {
+                let next = if prefix.is_empty() {
+                    path.ident.to_string()
+                } else {
+                    format!("{prefix}::{}", path.ident)
+                };
+                self.add_use_tree(&path.tree, &next);
+            }
+            UseTree::Name(name) => {
+                let target = if prefix.is_empty() {
+                    name.ident.to_string()
+                } else {
+                    format!("{prefix}::{}", name.ident)
+                };
+                self.dependencies.push(ModuleDependency {
+                    source_module: self.current_module(),
+                    target,
+                    dependency_kind: "use".to_string(),
+                });
+            }
+            UseTree::Rename(rename) => {
+                let target = if prefix.is_empty() {
+                    rename.ident.to_string()
+                } else {
+                    format!("{prefix}::{}", rename.ident)
+                };
+                self.dependencies.push(ModuleDependency {
+                    source_module: self.current_module(),
+                    target,
+                    dependency_kind: "use".to_string(),
+                });
+            }
+            UseTree::Glob(_) => self.dependencies.push(ModuleDependency {
+                source_module: self.current_module(),
+                target: format!("{prefix}::*"),
+                dependency_kind: "glob_use".to_string(),
+            }),
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.add_use_tree(item, prefix);
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for RustSemanticVisitor {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.add_symbol(
+            item.sig.ident.to_string(),
+            SymbolKind::Function,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.add_symbol(
+            item.ident.to_string(),
+            SymbolKind::Struct,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        visit::visit_item_struct(self, item);
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        self.add_symbol(
+            item.ident.to_string(),
+            SymbolKind::Enum,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        visit::visit_item_enum(self, item);
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.add_symbol(
+            item.ident.to_string(),
+            SymbolKind::Trait,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        visit::visit_item_trait(self, item);
+    }
+
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        self.add_symbol(
+            item.ident.to_string(),
+            SymbolKind::TypeAlias,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        visit::visit_item_type(self, item);
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.add_symbol(
+            item.ident.to_string(),
+            SymbolKind::Constant,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.add_symbol(
+            item.ident.to_string(),
+            SymbolKind::Static,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let name = item.ident.to_string();
+        self.add_symbol(
+            name.clone(),
+            SymbolKind::Module,
+            matches!(item.vis, syn::Visibility::Public(_)),
+        );
+        if let Some((_, items)) = &item.content {
+            self.module_stack.push(name);
+            for child in items {
+                self.visit_item(child);
+            }
+            self.module_stack.pop();
+        }
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        self.add_use_tree(&item.tree, "");
+    }
+}
+
+pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, AnalysisError> {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension != "rs" {
+        return Err(AnalysisError::UnsupportedLanguage);
+    }
+
+    let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
+    let syntax = syn::parse_file(source).map_err(|error| AnalysisError::Parse(error.to_string()))?;
+    let mut visitor = RustSemanticVisitor::new();
+    for item in &syntax.items {
+        visitor.visit_item(item);
+    }
+
+    visitor.symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    visitor.dependencies.sort_by(|a, b| {
+        (&a.source_module, &a.target, &a.dependency_kind)
+            .cmp(&(&b.source_module, &b.target, &b.dependency_kind))
+    });
+    visitor.dependencies.dedup();
+
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language: SourceLanguage::Rust,
+        symbols: visitor.symbols,
+        dependencies: visitor.dependencies,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_symbols_and_nested_module_names() {
+        let source = br#"
+            pub struct Engine;
+            enum State { Ready, Running }
+            pub mod audio {
+                pub trait Processor {}
+                pub fn render() {}
+                type Buffer = Vec<u8>;
+            }
+            const LIMIT: usize = 8;
+            static ENABLED: bool = true;
+        "#;
+        let result = analyze_source("src/lib.rs", source).expect("valid Rust source");
+        assert!(result.symbols.iter().any(|s| {
+            s.qualified_name == "crate::Engine" && s.kind == SymbolKind::Struct && s.public
+        }));
+        assert!(result.symbols.iter().any(|s| {
+            s.qualified_name == "crate::audio::render" && s.kind == SymbolKind::Function
+        }));
+        assert!(result.symbols.iter().any(|s| {
+            s.qualified_name == "crate::audio::Processor" && s.kind == SymbolKind::Trait
+        }));
+        assert!(result.symbols.iter().any(|s| {
+            s.qualified_name == "crate::State" && s.kind == SymbolKind::Enum
+        }));
+    }
+
+    #[test]
+    fn extracts_use_dependencies() {
+        let source = br#"
+            use crate::audio::{Mixer, effects::Reverb};
+            use std::sync::*;
+        "#;
+        let result = analyze_source("src/main.rs", source).expect("valid Rust source");
+        assert!(result.dependencies.iter().any(|d| d.target == "crate::audio::Mixer"));
+        assert!(result.dependencies.iter().any(|d| {
+            d.target == "std::sync::*" && d.dependency_kind == "glob_use"
+        }));
+    }
+
+    #[test]
+    fn rejects_invalid_rust_and_unsupported_extensions() {
+        assert!(matches!(
+            analyze_source("src/lib.rs", b"pub fn {"),
+            Err(AnalysisError::Parse(_))
+        ));
+        assert_eq!(
+            analyze_source("src/main.cpp", b"int main() {}").unwrap_err(),
+            AnalysisError::UnsupportedLanguage
+        );
+    }
+}

@@ -20,3 +20,4 @@ csv = "1"
 sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "sqlite"] }
 uuid = { version = "1.26.1", features = ["v4"] }
 ignore = "0.4"
+syn = { version = "2", features = ["full", "visit"] }
