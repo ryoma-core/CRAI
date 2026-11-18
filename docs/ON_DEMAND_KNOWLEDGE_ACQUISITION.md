@@ -10,16 +10,20 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `POST /api/knowledge/acquisition/search-sources` searches a configured SearXNG `/search` JSON endpoint. Configure it with `CRAI_SEARCH_ENDPOINT`. If it is absent, CRAI returns an explicit `503` configuration error rather than fabricating results.
 - `GET /api/knowledge/acquisition/sources` lists archived sources and version counts.
 - `GET /api/knowledge/acquisition/sources/{source_id}/versions` lists immutable versions and their extraction artifact counts.
+- `POST /api/knowledge/acquisition/sources/{source_id}/refresh` re-fetches the canonical URL. An identical SHA-256 reuses the existing version; changed bytes create a new immutable version linked to its predecessor.
 - `POST /api/knowledge/acquisition/sources` fetches and archives a selected HTTPS URL. It accepts optional `research_request_id` and `candidate_id`; when a candidate ID is supplied, `research_request_id` is required and the candidate, request, and submitted URL must match.
 - `POST /api/knowledge/acquisition/versions/{version_id}/extract` verifies the archived SHA-256 and stores an extracted artifact.
+- `POST /api/knowledge/acquisition/artifacts/{artifact_id}/structure` asks the configured local llama.cpp runtime to produce concepts, definitions, procedures, constraints, examples, and claims. Input is bounded to 80 sections / 60,000 characters. Every retained item must include an exact source quote found in the cited section. This is evidence matching, not proof of semantic truth; generated claims remain `unverified`.
 - `POST /api/knowledge/acquisition/search` searches the separate acquisition lexical index and returns source URL plus matching section headings, anchors, and snippets.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}` returns the extracted artifact with source and version provenance.
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/claims` stores a claim only when it points to an existing extracted section. Claims are always created as `unverified`.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}/claims` lists claims and their evidence references.
+- `POST /api/knowledge/acquisition/artifacts/{artifact_id}/evaluate` evaluates caller-supplied evidence cases against exact section quotes and persists the report.
+- `GET /api/knowledge/acquisition/artifacts/{artifact_id}/evaluations` lists prior evidence evaluation reports.
 
-The first extractor supports UTF-8 plain text, Markdown, HTML/XHTML, XML, and JSON. PDF and office-document extraction are not implemented yet; these formats must return an explicit unsupported-content error rather than silently producing empty knowledge. HTML extraction is a bounded lightweight text/heading parser, not a full browser DOM implementation.
+The first extractor supports UTF-8 plain text, Markdown, HTML/XHTML, XML, and JSON. PDF and Office extraction are intentionally not enabled until a maintained parser dependency and its security/resource limits can be added to the locked build. Unsupported formats return an explicit error rather than silently producing empty knowledge. HTML extraction is a bounded lightweight text/heading parser, not a full browser DOM implementation. Markdown headings receive generated anchors; HTML headings preserve their element IDs where present.
 
-The acquisition lexical index is stored in `knowledge_artifact_terms` in the Agent database. It is queried independently and does not touch the primary BM25/vector generation or the existing Knowledge corpus. Search results are lexical candidates with source evidence, not yet a calibrated semantic ranking or claim-verification result.
+The acquisition lexical index is stored in `knowledge_artifact_terms` in the Agent database. It is queried independently and does not touch the primary BM25/vector generation or the existing Knowledge corpus. Search results are lexical candidates with source evidence, not yet a calibrated semantic ranking. Acquired retrieval is now also queried during `/api/chat` and is returned separately as `crai_acquisition_grounding` with `[A#]` citation validation. The existing local Knowledge citations `[K#]` remain separate. Structured knowledge is generated through the local runtime, but quote matching only proves that the quoted substring exists in the cited section. It does not independently verify the truth or interpretation of the claim.
 
 ## Goal
 
