@@ -309,6 +309,16 @@ mod tests {
     }
 
     #[test]
+    fn original_archive_detects_tampered_existing_content() {
+        let temp = TempDir::new();
+        let source_id = Uuid::new_v4().to_string();
+        let archived = store_original(&temp.0, &source_id, b"original", "text/plain").unwrap();
+        let path = temp.0.join(&archived.relative_path);
+        fs::write(&path, b"tampered").unwrap();
+        assert!(store_original(&temp.0, &source_id, b"original", "text/plain").is_err());
+    }
+
+    #[test]
     fn original_archive_rejects_invalid_ids_and_oversized_payloads() {
         let temp = TempDir::new();
         assert!(store_original(&temp.0, "../escape", b"data", "text/plain").is_err());

@@ -303,6 +303,16 @@ mod tests {
     }
 
     #[test]
+    fn extracts_json_as_normalized_source_content() {
+        let result = extract_document(
+            br#"{ "service": "CRAI", "enabled": true }"#,
+            "application/json",
+        ).unwrap();
+        assert_eq!(result.sections[0].heading.as_deref(), Some("JSON document"));
+        assert!(result.sections[0].text.contains("\"service\""));
+    }
+
+    #[test]
     fn rejects_binary_and_unsupported_content_types() {
         assert!(extract_document(&[0xff, 0xfe], "text/plain").is_err());
         assert!(extract_document(b"data", "application/pdf").is_err());

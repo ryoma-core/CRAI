@@ -143,6 +143,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn candidate_scoring_rewards_query_matches() {
+        assert!(candidate_score("Kerberos ticket", "example.com", "Kerberos", "ticket handling")
+            > candidate_score("Kerberos ticket", "example.com", "Unrelated", "generic documentation"));
+    }
+
+    #[test]
     fn candidate_scoring_prefers_documentation_subdomains() {
         assert!(candidate_score("API", "docs.example.com", "Reference", "API details")
             > candidate_score("API", "example.com", "Reference", "API details"));
