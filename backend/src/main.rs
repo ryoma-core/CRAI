@@ -2122,12 +2122,15 @@ async fn structure_knowledge_artifact(
                 "evidence_quote": claim.get("evidence_quote").cloned().unwrap_or(Value::Null)
             });
             if claim_text.is_empty() { continue; }
+            let quote = claim.get("evidence_quote").and_then(Value::as_str).unwrap_or("");
+            let claim_key = format!("{persisted_id}:{section_index}:{claim_text}:{quote}");
+            let generated_claim_id = hex::encode(sha2::Sha256::digest(claim_key.as_bytes()));
             sqlx::query(
-                "INSERT INTO knowledge_claims
+                "INSERT OR IGNORE INTO knowledge_claims
                  (id, artifact_id, claim_text, evidence_reference, validation_status, validation_notes, created_at_unix)
                  VALUES (?, ?, ?, ?, 'unverified', 'LLM extracted; exact quote matched source section. Human/independent validation remains required.', ?)",
             )
-            .bind(Uuid::new_v4().to_string())
+            .bind(generated_claim_id)
             .bind(&artifact_id)
             .bind(claim_text)
             .bind(evidence.to_string())
