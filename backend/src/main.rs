@@ -845,14 +845,18 @@ struct KnowledgeRefreshScheduleRequest {
     enabled: bool,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
+
 fn validate_refresh_interval(interval_seconds: i64) -> Result<(), String> {
     if !(3600..=2_592_000).contains(&interval_seconds) {
-        return Err("interval_seconds must be between 3600 (1 hour) and 2592000 (30 days)".to_string());
+        return Err(
+            "interval_seconds must be between 3600 (1 hour) and 2592000 (30 days)".to_string(),
+        );
     }
     Ok(())
 }
-
 
 async fn set_knowledge_refresh_schedule(
     State(state): State<Arc<AppState>>,
@@ -861,12 +865,29 @@ async fn set_knowledge_refresh_schedule(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     validate_refresh_interval(request.interval_seconds)
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id = ?")
-        .bind(&source_id).fetch_one(&state.agent_db).await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Source lookup failed","details":error.to_string()}))))?;
+
+    let exists: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id = ?")
+            .bind(&source_id)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Source lookup failed",
+                        "details": error.to_string()
+                    })),
+                )
+            })?;
+
     if exists == 0 {
-        return Err((StatusCode::NOT_FOUND, Json(json!({"error":"Knowledge source was not found"}))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Knowledge source was not found" })),
+        ));
     }
+
     sqlx::query(
         "INSERT INTO knowledge_refresh_schedules
          (source_id, interval_seconds, enabled, next_refresh_at_unix, created_at_unix, updated_at_unix)
@@ -876,12 +897,29 @@ async fn set_knowledge_refresh_schedule(
            enabled = excluded.enabled,
            next_refresh_at_unix = excluded.next_refresh_at_unix,
            last_error = NULL,
-           updated_at_unix = excluded.updated_at_unix"
+           updated_at_unix = excluded.updated_at_unix",
     )
-    .bind(&source_id).bind(request.interval_seconds).bind(request.enabled).bind(request.interval_seconds)
-    .execute(&state.agent_db).await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Refresh schedule could not be saved","details":error.to_string()}))))?;
-    Ok(Json(json!({"source_id":source_id,"interval_seconds":request.interval_seconds,"enabled":request.enabled})))
+    .bind(&source_id)
+    .bind(request.interval_seconds)
+    .bind(request.enabled)
+    .bind(request.interval_seconds)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Refresh schedule could not be saved",
+                "details": error.to_string()
+            })),
+        )
+    })?;
+
+    Ok(Json(json!({
+        "source_id": source_id,
+        "interval_seconds": request.interval_seconds,
+        "enabled": request.enabled
+    })))
 }
 
 async fn delete_knowledge_refresh_schedule(
@@ -889,9 +927,23 @@ async fn delete_knowledge_refresh_schedule(
     axum::extract::Path(source_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let result = sqlx::query("DELETE FROM knowledge_refresh_schedules WHERE source_id = ?")
-        .bind(&source_id).execute(&state.agent_db).await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Refresh schedule could not be deleted","details":error.to_string()}))))?;
-    Ok(Json(json!({"source_id":source_id,"deleted":result.rows_affected() > 0})))
+        .bind(&source_id)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Refresh schedule could not be deleted",
+                    "details": error.to_string()
+                })),
+            )
+        })?;
+
+    Ok(Json(json!({
+        "source_id": source_id,
+        "deleted": result.rows_affected() > 0
+    })))
 }
 
 async fn list_knowledge_refresh_schedules(
@@ -902,51 +954,84 @@ async fn list_knowledge_refresh_schedules(
                 r.next_refresh_at_unix, r.last_refresh_at_unix, r.last_error
          FROM knowledge_refresh_schedules r
          JOIN knowledge_sources s ON s.id = r.source_id
-         ORDER BY r.next_refresh_at_unix"
-    ).fetch_all(&state.agent_db).await
-      .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Refresh schedules could not be listed","details":error.to_string()}))))?;
-    let schedules = rows.into_iter().map(|row| json!({
-        "source_id": sqlx::Row::get::<String,_>(&row,"source_id"),
-        "canonical_url": sqlx::Row::get::<String,_>(&row,"canonical_url"),
-        "title": sqlx::Row::get::<Option<String>,_>(&row,"title"),
-        "interval_seconds": sqlx::Row::get::<i64,_>(&row,"interval_seconds"),
-        "enabled": sqlx::Row::get::<i64,_>(&row,"enabled") != 0,
-        "next_refresh_at_unix": sqlx::Row::get::<i64,_>(&row,"next_refresh_at_unix"),
-        "last_refresh_at_unix": sqlx::Row::get::<Option<i64>,_>(&row,"last_refresh_at_unix"),
-        "last_error": sqlx::Row::get::<Option<String>,_>(&row,"last_error")
-    })).collect::<Vec<_>>();
-    Ok(Json(json!({"schedules":schedules})))
+         ORDER BY r.next_refresh_at_unix",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Refresh schedules could not be listed",
+                "details": error.to_string()
+            })),
+        )
+    })?;
+
+    let schedules = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
+                "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
+                "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
+                "interval_seconds": sqlx::Row::get::<i64, _>(&row, "interval_seconds"),
+                "enabled": sqlx::Row::get::<i64, _>(&row, "enabled") != 0,
+                "next_refresh_at_unix": sqlx::Row::get::<i64, _>(&row, "next_refresh_at_unix"),
+                "last_refresh_at_unix": sqlx::Row::get::<Option<i64>, _>(&row, "last_refresh_at_unix"),
+                "last_error": sqlx::Row::get::<Option<String>, _>(&row, "last_error")
+            })
+        })
+        .collect::<Vec<_>>();
+
+    Ok(Json(json!({ "schedules": schedules })))
 }
 
 fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
+
         loop {
             ticker.tick().await;
+
             let due = sqlx::query(
                 "SELECT source_id, interval_seconds FROM knowledge_refresh_schedules
                  WHERE enabled = 1 AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)
-                 ORDER BY next_refresh_at_unix LIMIT 10"
-            ).fetch_all(&state.agent_db).await;
+                 ORDER BY next_refresh_at_unix LIMIT 10",
+            )
+            .fetch_all(&state.agent_db)
+            .await;
+
             let Ok(rows) = due else {
                 eprintln!("Knowledge refresh scheduler: due schedule query failed");
                 continue;
             };
+
             for row in rows {
-                let source_id: String = sqlx::Row::get(&row,"source_id");
-                let interval_seconds: i64 = sqlx::Row::get(&row,"interval_seconds");
+                let source_id: String = sqlx::Row::get(&row, "source_id");
+                let interval_seconds: i64 = sqlx::Row::get(&row, "interval_seconds");
+
                 let claimed = sqlx::query(
                     "UPDATE knowledge_refresh_schedules
                      SET next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER) + interval_seconds,
                          updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
                      WHERE source_id = ? AND enabled = 1
-                       AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)"
-                ).bind(&source_id).execute(&state.agent_db).await;
-                if !matches!(claimed, Ok(result) if result.rows_affected() == 1) { continue; }
+                       AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)",
+                )
+                .bind(&source_id)
+                .execute(&state.agent_db)
+                .await;
+
+                if !matches!(claimed, Ok(result) if result.rows_affected() == 1) {
+                    continue;
+                }
+
                 let refresh = refresh_knowledge_source(
                     State(state.clone()),
-                    axum::extract::Path(source_id.clone())
-                ).await;
+                    axum::extract::Path(source_id.clone()),
+                )
+                .await;
+
                 match refresh {
                     Ok(_) => {
                         let _ = sqlx::query(
@@ -955,20 +1040,34 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
                                  next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER) + ?,
                                  last_error = NULL,
                                  updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
-                             WHERE source_id = ?"
-                        ).bind(interval_seconds).bind(&source_id).execute(&state.agent_db).await;
+                             WHERE source_id = ?",
+                        )
+                        .bind(interval_seconds)
+                        .bind(&source_id)
+                        .execute(&state.agent_db)
+                        .await;
                     }
                     Err((status, body)) => {
-                        let details = body.0.get("details").and_then(Value::as_str)
+                        let details = body
+                            .0
+                            .get("details")
+                            .and_then(Value::as_str)
                             .or_else(|| body.0.get("error").and_then(Value::as_str))
                             .unwrap_or("scheduled refresh failed");
+
                         let _ = sqlx::query(
                             "UPDATE knowledge_refresh_schedules SET last_error = ?,
                              updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
-                             WHERE source_id = ?"
-                        ).bind(format!("HTTP {}: {}", status.as_u16(), details))
-                         .bind(&source_id).execute(&state.agent_db).await;
-                        eprintln!("Scheduled Knowledge refresh failed for {source_id}: {details}");
+                             WHERE source_id = ?",
+                        )
+                        .bind(format!("HTTP {}: {}", status.as_u16(), details))
+                        .bind(&source_id)
+                        .execute(&state.agent_db)
+                        .await;
+
+                        eprintln!(
+                            "Scheduled Knowledge refresh failed for {source_id}: {details}"
+                        );
                     }
                 }
             }
