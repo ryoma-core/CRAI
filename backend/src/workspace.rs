@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
@@ -15,6 +15,7 @@ use crate::AppState;
 pub struct CreateProject {
     pub name: String,
     pub description: Option<String>,
+    pub root_path: String,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +40,283 @@ pub struct SaveMessage {
     pub content: String,
 }
 
+#[derive(Deserialize)]
+pub struct ProjectListQuery {
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+fn pagination(query: &ProjectListQuery) -> (i64, i64) {
+    (
+        query.limit.unwrap_or(50).clamp(1, 100),
+        query.offset.unwrap_or(0).max(0),
+    )
+}
+
+fn valid_task_title(title: &str) -> bool {
+    let character_count = title.trim().chars().count();
+    (1..=200).contains(&character_count)
+}
+
+#[derive(Deserialize)]
+pub struct CreateProjectTask {
+    title: String,
+    details: Option<Value>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProjectTask {
+    status: String,
+}
+
+pub async fn list_project_tasks(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
+    let rows = sqlx::query(
+        "SELECT id, title, status, details_json, created_at, updated_at
+         FROM project_tasks WHERE project_id = ? ORDER BY updated_at DESC, id",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let details: Option<String> = row.get("details_json");
+            json!({
+                "id": row.get::<String, _>("id"),
+                "title": row.get::<String, _>("title"),
+                "status": row.get::<String, _>("status"),
+                "details": details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+                "created_at": row.get::<String, _>("created_at"),
+                "updated_at": row.get::<String, _>("updated_at")
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "project_id": project_id, "items": items })))
+}
+
+pub async fn create_project_task(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<CreateProjectTask>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let title = payload.title.trim();
+    if !valid_task_title(title) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Task title must contain 1 to 200 characters",
+        ));
+    }
+    if payload
+        .details
+        .as_ref()
+        .is_some_and(|details| details.to_string().len() > 64 * 1024)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Task details must be 64 KiB or smaller",
+        ));
+    }
+
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
+    let id = Uuid::new_v4().to_string();
+    let details = payload.details.map(|value| value.to_string());
+    sqlx::query(
+        "INSERT INTO project_tasks (id, project_id, title, details_json)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&project_id)
+    .bind(title)
+    .bind(&details)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    Ok(Json(json!({
+        "id": id,
+        "project_id": project_id,
+        "title": title,
+        "status": "planned"
+    })))
+}
+
+pub async fn update_project_task(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(payload): Json<UpdateProjectTask>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !matches!(
+        payload.status.as_str(),
+        "planned" | "in_progress" | "blocked" | "completed" | "cancelled"
+    ) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid task status",
+        ));
+    }
+
+    let result = sqlx::query(
+        "UPDATE project_tasks SET status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND project_id = ?",
+    )
+    .bind(&payload.status)
+    .bind(&task_id)
+    .bind(&project_id)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if result.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Project task not found",
+        ));
+    }
+
+    Ok(Json(json!({
+        "id": task_id,
+        "project_id": project_id,
+        "status": payload.status
+    })))
+}
+
+pub async fn list_project_memory(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Query(query): Query<ProjectListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
+    let (limit, offset) = pagination(&query);
+    let total = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM project_memory WHERE project_id = ?",
+    )
+    .bind(&project_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let rows = sqlx::query(
+        "SELECT id, memory_type, memory_key, content_json, source_scan_id, created_at, updated_at
+         FROM project_memory WHERE project_id = ?
+         ORDER BY updated_at DESC, id LIMIT ? OFFSET ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let raw: String = row.get("content_json");
+            let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+            json!({
+                "id": row.get::<String, _>("id"),
+                "memory_type": row.get::<String, _>("memory_type"),
+                "memory_key": row.get::<String, _>("memory_key"),
+                "content": content,
+                "source_scan_id": row.get::<Option<String>, _>("source_scan_id"),
+                "created_at": row.get::<String, _>("created_at"),
+                "updated_at": row.get::<String, _>("updated_at")
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "project_id": project_id,
+        "items": items,
+        "pagination": { "total": total, "limit": limit, "offset": offset }
+    })))
+}
+
+pub async fn list_project_changes(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Query(query): Query<ProjectListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
+    let (limit, offset) = pagination(&query);
+    let total = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM project_file_changes WHERE project_id = ?",
+    )
+    .bind(&project_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let rows = sqlx::query(
+        "SELECT id, scan_id, path, change_type, before_sha256, after_sha256, origin, created_at
+         FROM project_file_changes WHERE project_id = ?
+         ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String, _>("id"),
+                "scan_id": row.get::<Option<String>, _>("scan_id"),
+                "path": row.get::<String, _>("path"),
+                "change_type": row.get::<String, _>("change_type"),
+                "before_sha256": row.get::<Option<String>, _>("before_sha256"),
+                "after_sha256": row.get::<Option<String>, _>("after_sha256"),
+                "origin": row.get::<String, _>("origin"),
+                "created_at": row.get::<String, _>("created_at")
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "project_id": project_id,
+        "items": items,
+        "pagination": { "total": total, "limit": limit, "offset": offset }
+    })))
+}
+
 fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({ "error": message.to_string() })))
 }
@@ -48,30 +326,55 @@ pub async fn create_project(
     Json(payload): Json<CreateProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let name = payload.name.trim();
-
-    if name.is_empty() {
+    let input_path = payload.root_path.trim();
+    if name.is_empty() || input_path.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
-            "Project name cannot be empty",
+            "Project name and root_path are required",
         ));
     }
-
-    let id = Uuid::new_v4().to_string();
-
-    sqlx::query("INSERT INTO projects (id, name, description) VALUES (?, ?, ?)")
-        .bind(&id)
-        .bind(name)
-        .bind(&payload.description)
-        .execute(&state.db)
+    let canonical_path = tokio::fs::canonicalize(input_path).await.map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Project directory does not exist or is inaccessible",
+        )
+    })?;
+    let metadata = tokio::fs::metadata(&canonical_path)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    Ok(Json(json!({
-        "id": id,
-        "name": name,
-                "description": payload.description,
-        "root_path": null
-    })))
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    if !metadata.is_dir() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project path must be a directory",
+        ));
+    }
+    let root_path = canonical_path.to_string_lossy().to_string();
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let duplicate = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM projects WHERE root_path = ?",
+    )
+    .bind(&root_path)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if duplicate > 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This directory is already registered to a project",
+        ));
+    }
+    let id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)")
+        .bind(&id).bind(name).bind(&payload.description).bind(&root_path)
+        .execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({ "id": id, "name": name, "description": payload.description,
+        "root_path": root_path, "connected": true }),
+    ))
 }
 
 pub async fn list_projects(
@@ -81,7 +384,7 @@ pub async fn list_projects(
         "SELECT id, name, description, root_path, created_at, updated_at
          FROM projects ORDER BY updated_at DESC",
     )
-    .fetch_all(&state.db)
+    .fetch_all(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -141,20 +444,42 @@ pub async fn connect_project(
 
     let root_path = canonical_path.to_string_lossy().to_string();
 
-    let result = sqlx::query(
-        "UPDATE projects
-         SET root_path = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?",
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let project_exists = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM projects WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if project_exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+    let duplicate = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM projects WHERE root_path = ? AND id <> ?",
     )
     .bind(&root_path)
     .bind(&id)
-    .execute(&state.db)
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    if result.rows_affected() == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if duplicate > 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This directory is already registered to another project",
+        ));
     }
+    sqlx::query(
+        "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    )
+    .bind(&root_path)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
         "id": id,
@@ -185,7 +510,7 @@ pub async fn update_project(
     .bind(name)
     .bind(&payload.description)
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -198,7 +523,7 @@ pub async fn update_project(
          FROM projects WHERE id = ?",
     )
     .bind(&id)
-    .fetch_one(&state.db)
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -215,17 +540,43 @@ pub async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+    // Serialize project deletion and blob reclamation with Snapshot creation.
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&id)
-        .execute(&state.db)
+        .fetch_one(&state.agent_db)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    if result.rows_affected() == 0 {
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
 
-    Ok(Json(json!({ "deleted": true, "id": id })))
+    // Detach first: if the Agent DB deletion later fails, no conversation can
+    // retain a dangling cross-database project reference.
+    sqlx::query("UPDATE conversations SET project_id = NULL WHERE project_id = ?")
+        .bind(&id)
+        .execute(&state.user_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+        .bind(&id)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if result.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project disappeared during deletion",
+        ));
+    }
+
+    let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({ "deleted": true, "id": id, "orphaned_blobs_reclaimed": reclaimed_blobs }),
+    ))
 }
 
 pub async fn save_conversation(
@@ -255,7 +606,7 @@ pub async fn save_conversation(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
     let mut tx = state
-        .db
+        .user_db
         .begin()
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -263,7 +614,7 @@ pub async fn save_conversation(
     if let Some(project_id) = &payload.project_id {
         let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
             .bind(project_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&state.agent_db)
             .await
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -351,7 +702,7 @@ pub async fn list_conversations(
          WHERE is_archived = 0
          ORDER BY updated_at DESC",
     )
-    .fetch_all(&state.db)
+    .fetch_all(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -381,7 +732,7 @@ pub async fn get_conversation(
          FROM conversations WHERE id = ?",
     )
     .bind(&id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -403,7 +754,7 @@ pub async fn get_conversation(
          FROM messages WHERE conversation_id = ? ORDER BY rowid ASC",
     )
     .bind(&id)
-    .fetch_all(&state.db)
+    .fetch_all(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -431,7 +782,7 @@ pub async fn delete_conversation(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let result = sqlx::query("DELETE FROM conversations WHERE id = ?")
         .bind(&id)
-        .execute(&state.db)
+        .execute(&state.user_db)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -452,7 +803,7 @@ pub async fn archive_conversation(
          WHERE id = ?",
     )
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -473,7 +824,7 @@ pub async fn list_archives(
          WHERE c.is_archived = 1
          ORDER BY c.updated_at DESC",
     )
-    .fetch_all(&state.db)
+    .fetch_all(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -505,7 +856,7 @@ pub async fn restore_archive(
          WHERE id = ? AND is_archived = 1",
     )
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -531,7 +882,7 @@ pub async fn delete_archive(
          WHERE id = ? AND is_archived = 1",
     )
     .bind(&id)
-    .execute(&state.db)
+    .execute(&state.user_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -546,4 +897,25 @@ pub async fn delete_archive(
         "deleted": true,
         "id": id
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_task_title;
+
+    #[test]
+    fn task_title_accepts_200_korean_characters() {
+        assert!(valid_task_title(&"가".repeat(200)));
+    }
+
+    #[test]
+    fn task_title_rejects_more_than_200_characters() {
+        assert!(!valid_task_title(&"가".repeat(201)));
+    }
+
+    #[test]
+    fn task_title_rejects_empty_or_whitespace_only_values() {
+        assert!(!valid_task_title(""));
+        assert!(!valid_task_title("   \t\n"));
+    }
 }

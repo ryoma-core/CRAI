@@ -40,8 +40,10 @@ pub struct AppState {
     runtime_url: String,
     system_prompt: String,
     retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
-    pub db: sqlx::SqlitePool,
+    pub user_db: sqlx::SqlitePool,
+    pub agent_db: sqlx::SqlitePool,
     pipeline_lock: tokio::sync::Mutex<()>,
+    snapshot_storage_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Deserialize)]
@@ -87,16 +89,52 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let database_path = env::var("CRAI_DATABASE_PATH").unwrap_or_else(|_| {
+    let data_dir = env::var("CRAI_DATA_DIR").unwrap_or_else(|_| {
         if cfg!(windows) {
-            r"D:\RYOMA-AI\Data\crai.db".to_string()
+            r"D:\RYOMA-AI\Data".to_string()
         } else {
-            "/opt/crai/data/crai.db".to_string()
+            "/opt/crai/data".to_string()
         }
     });
-    let db = database::initialize(&database_path).await?;
+    let data_root = PathBuf::from(&data_dir);
+    let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai_user.db"))
+        .to_string_lossy()
+        .to_string();
+    let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai_agent.db"))
+        .to_string_lossy()
+        .to_string();
+    let legacy_database_path = env::var("CRAI_DATABASE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai.db"))
+        .to_string_lossy()
+        .to_string();
+    let databases = database::initialize_split(
+        &user_database_path,
+        &agent_database_path,
+        Some(&legacy_database_path),
+    )
+    .await?;
 
-    println!("CRAI Database initialized.");
+    println!("CRAI User Database initialized: {user_database_path}");
+    println!("CRAI Agent Database initialized: {agent_database_path}");
+    match snapshot::collect_orphaned_blobs(&databases.agent).await {
+        Ok(reclaimed) if reclaimed > 0 => {
+            println!("Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed.")
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("Snapshot storage cleanup deferred: {error}"),
+    }
+    match snapshot::collect_unregistered_blob_files(&databases.agent).await {
+        Ok(reclaimed) if reclaimed > 0 => {
+            println!("Unregistered Snapshot blob cleanup: {reclaimed} files reclaimed.")
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("Unregistered Snapshot blob cleanup deferred: {error}"),
+    }
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
@@ -200,8 +238,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime_url,
         system_prompt,
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
-        db: db.clone(),
+        user_db: databases.user,
+        agent_db: databases.agent,
         pipeline_lock: tokio::sync::Mutex::new(()),
+        snapshot_storage_lock: tokio::sync::Mutex::new(()),
     });
 
     // CORS
@@ -242,7 +282,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/projects/{id}/scan",
             post(workspace_scanner::scan_project),
         )
-        .route("/api/projects/{id}/diff", get(workspace_diff::diff_project))
+        .route(
+            "/api/projects/{id}/memory",
+            get(workspace::list_project_memory),
+        )
+        .route(
+            "/api/projects/{id}/changes",
+            get(workspace::list_project_changes),
+        )
+        .route(
+            "/api/projects/{id}/tasks",
+            get(workspace::list_project_tasks).post(workspace::create_project_task),
+        )
+        .route(
+            "/api/projects/{project_id}/tasks/{task_id}",
+            axum::routing::put(workspace::update_project_task),
+        )
+        .route(
+            "/api/projects/{id}/diff",
+            get(workspace_diff::diff_project),
+        )
         .route(
             "/api/projects/{id}/snapshots",
             get(snapshot::list_snapshots).post(snapshot::create_snapshot),

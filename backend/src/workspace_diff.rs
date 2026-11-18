@@ -92,7 +92,7 @@ pub async fn diff_project(
     )
     .bind(&query.from)
     .bind(&project_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -109,7 +109,7 @@ pub async fn diff_project(
     )
     .bind(&query.to)
     .bind(&project_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -144,14 +144,14 @@ pub async fn diff_project(
     let from_rows =
         sqlx::query("SELECT path, size_bytes, sha256 FROM workspace_files WHERE scan_id = ?")
             .bind(&query.from)
-            .fetch_all(&state.db)
+            .fetch_all(&state.agent_db)
             .await
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let to_rows =
         sqlx::query("SELECT path, size_bytes, sha256 FROM workspace_files WHERE scan_id = ?")
             .bind(&query.to)
-            .fetch_all(&state.db)
+            .fetch_all(&state.agent_db)
             .await
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
