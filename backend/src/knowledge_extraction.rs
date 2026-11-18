@@ -85,7 +85,7 @@ fn extract_plain_text(input: &str) -> Result<Vec<ExtractedSection>, String> {
                 if !current.is_empty() {
                     sections.push(ExtractedSection {
                         heading: heading.take(),
-                        anchor: None,
+                        anchor: anchor.take(),
                         text: current.join("\n").trim().to_string(),
                     });
                     current.clear();
