@@ -343,6 +343,20 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_knowledge_acquisition_evaluations_artifact
             ON knowledge_acquisition_evaluations(artifact_id, created_at_unix DESC);
 
+        CREATE TABLE IF NOT EXISTS knowledge_refresh_schedules (
+            source_id TEXT PRIMARY KEY,
+            interval_seconds INTEGER NOT NULL CHECK(interval_seconds >= 3600 AND interval_seconds <= 2592000),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+            next_refresh_at_unix INTEGER NOT NULL,
+            last_refresh_at_unix INTEGER,
+            last_error TEXT,
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(source_id) REFERENCES knowledge_sources(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_refresh_schedules_due
+            ON knowledge_refresh_schedules(enabled, next_refresh_at_unix);
+
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP

@@ -29,7 +29,7 @@ pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDoc
     if bytes.starts_with(b"%PDF-") {
         return Err("PDF extraction is not enabled in this build; the original is preserved but text extraction is unsupported".to_string());
     }
-    if bytes.starts_with(b"PK\\x03\\x04") {
+    if bytes.starts_with(b"PK\x03\x04") {
         return Err("ZIP-based Office extraction is not enabled in this build; the original is preserved but text extraction is unsupported".to_string());
     }
     let text = std::str::from_utf8(bytes)
