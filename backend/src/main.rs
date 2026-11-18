@@ -1586,7 +1586,7 @@ struct KnowledgeAcquisitionDatasetRunRequest {
 
 async fn create_knowledge_acquisition_dataset(
     State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeAcquisitionDatasetCreateRequest>,
+    Json(mut request): Json<KnowledgeAcquisitionDatasetCreateRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let name = request.name.trim();
     let version = request.version.trim();
@@ -1598,6 +1598,13 @@ async fn create_knowledge_acquisition_dataset(
     if request.cases.is_empty() || request.cases.len() > 500 {
         return Err((StatusCode::BAD_REQUEST, Json(json!({
             "error": "Dataset must contain between 1 and 500 cases"
+        }))));
+    }
+    request.cases.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut case_ids = std::collections::HashSet::new();
+    if request.cases.iter().any(|case| !case_ids.insert(case.id.trim().to_string())) {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Dataset case IDs must be unique"
         }))));
     }
     let cases_json = serde_json::to_string(&request.cases).map_err(|error| (
@@ -1729,6 +1736,17 @@ async fn run_knowledge_acquisition_dataset(
             expected_quote: sqlx::Row::get(&row, "expected_quote"),
         }
     }).collect();
+    let cases_json = serde_json::to_string(&cases).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Stored evaluation cases could not be serialized", "details": error.to_string() })),
+    ))?;
+    let actual_fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
+    let expected_fingerprint: String = sqlx::Row::get(&dataset, "fingerprint");
+    if actual_fingerprint != expected_fingerprint {
+        return Err((StatusCode::CONFLICT, Json(json!({
+            "error": "Stored evaluation dataset failed its fingerprint verification"
+        }))));
+    }
     let content: String = sqlx::query_scalar(
         "SELECT content FROM knowledge_artifacts
          WHERE id = ? AND artifact_type = 'extracted_text'",
