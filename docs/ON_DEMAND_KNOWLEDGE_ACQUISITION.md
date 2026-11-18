@@ -78,9 +78,11 @@ Implement a separate incremental acquisition index and retrieval path first. Mer
 Use the Agent database for acquisition metadata, with additive tables only:
 
 - knowledge_research_requests: query, scope, status, timestamps, and errors.
+- knowledge_research_candidates: persisted search results and candidate lifecycle.
 - knowledge_sources: canonical URL, publisher, version/date metadata, content hash, archive path, and provenance.
 - knowledge_source_versions: immutable version history and predecessor relationships.
 - knowledge_artifacts: extracted text and structured knowledge artifacts linked to source/version.
+- knowledge_artifact_terms: isolated incremental lexical index, partitioned by artifact section.
 - knowledge_claims: atomic claims, evidence references, validation state, and conflicts.
 
 Raw source bytes live in the dedicated archive; SQLite stores metadata and relative paths, not large binary payloads.
