@@ -463,8 +463,7 @@ async fn search_knowledge_sources(
                         snippet = excluded.snippet,
                         search_engine = excluded.search_engine,
                         published_at = excluded.published_at,
-                        relevance_score = excluded.relevance_score,
-                        status = 'discovered'",
+                        relevance_score = excluded.relevance_score",
                 )
                 .bind(&candidate.candidate_id)
                 .bind(request_id.as_deref())
