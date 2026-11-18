@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::Digest;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EvidenceCase {
@@ -124,6 +125,24 @@ mod tests {
         assert_eq!(report.passed_cases, 1);
         assert_eq!(report.failed_cases, 2);
         assert!((report.evidence_precision - (1.0 / 3.0)).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn evidence_report_records_section_and_quote_fingerprint() {
+        let artifact = json!({
+            "source_sha256": "source-digest",
+            "sections": [{"text": "The KDC issues tickets."}]
+        });
+        let report = evaluate_extracted_artifact(&artifact, &[EvidenceCase {
+            id: "kdc".to_string(),
+            section_index: 0,
+            expected_quote: "issues tickets".to_string(),
+        }]).unwrap();
+        assert_eq!(report.cases[0].section_index, 0);
+        assert_eq!(
+            report.cases[0].evidence_quote_sha256,
+            hex::encode(sha2::Sha256::digest(b"issues tickets"))
+        );
     }
 
     #[test]

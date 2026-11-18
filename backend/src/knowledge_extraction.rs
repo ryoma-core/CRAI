@@ -329,6 +329,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_pdf_and_zip_office_payloads_explicitly() {
+        let pdf = extract_document(b"%PDF-1.7", "application/pdf").unwrap_err();
+        assert!(pdf.contains("PDF extraction is not enabled"));
+        let docx = extract_document(b"PK\\x03\\x04", "application/vnd.openxmlformats-officedocument.wordprocessingml.document").unwrap_err();
+        assert!(docx.contains("ZIP-based Office extraction is not enabled"));
+    }
+
+    #[test]
     fn extracts_markdown_headings_and_paragraphs() {
         let result = extract_document(
             b"# Overview\nIntro text.\n\n## Details\nMore text.",
