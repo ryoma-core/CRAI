@@ -293,7 +293,7 @@ pub async fn save_conversation(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
     let mut tx = state
-        .db
+        .user_db
         .begin()
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
