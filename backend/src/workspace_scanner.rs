@@ -240,34 +240,38 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             } else {
                 semantic_total_bytes = semantic_total_bytes.saturating_add(size_bytes);
                 match fs::read(entry.path()) {
-                    Ok(source) => match crate::semantic_analysis::analyze_source(&relative_path, &source) {
-                        Ok(analysis) => match serde_json::to_string(&analysis) {
-                            Ok(analysis_json) => {
-                                semantic_analyzed_files += 1;
-                                semantic_records.push(SemanticFileRecord {
-                                    path: relative_path.clone(),
-                                    analysis_json: Some(analysis_json),
-                                    analysis_error: None,
-                                });
-                            }
+                    Ok(source) => {
+                        match crate::semantic_analysis::analyze_source(&relative_path, &source) {
+                            Ok(analysis) => match serde_json::to_string(&analysis) {
+                                Ok(analysis_json) => {
+                                    semantic_analyzed_files += 1;
+                                    semantic_records.push(SemanticFileRecord {
+                                        path: relative_path.clone(),
+                                        analysis_json: Some(analysis_json),
+                                        analysis_error: None,
+                                    });
+                                }
+                                Err(error) => {
+                                    semantic_error_files += 1;
+                                    semantic_records.push(SemanticFileRecord {
+                                        path: relative_path.clone(),
+                                        analysis_json: None,
+                                        analysis_error: Some(format!(
+                                            "serialization failed: {error}"
+                                        )),
+                                    });
+                                }
+                            },
                             Err(error) => {
                                 semantic_error_files += 1;
                                 semantic_records.push(SemanticFileRecord {
                                     path: relative_path.clone(),
                                     analysis_json: None,
-                                    analysis_error: Some(format!("serialization failed: {error}")),
+                                    analysis_error: Some(error.to_string()),
                                 });
                             }
-                        },
-                        Err(error) => {
-                            semantic_error_files += 1;
-                            semantic_records.push(SemanticFileRecord {
-                                path: relative_path.clone(),
-                                analysis_json: None,
-                                analysis_error: Some(error.to_string()),
-                            });
                         }
-                    },
+                    }
                     Err(_) => semantic_skipped_files += 1,
                 }
             }
@@ -538,7 +542,10 @@ pub async fn get_project_semantic_analysis(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let Some(scan_id) = latest_scan else {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project has no workspace scan"));
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Project has no workspace scan",
+        ));
     };
 
     let rows = sqlx::query(
