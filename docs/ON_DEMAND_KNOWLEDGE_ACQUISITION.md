@@ -23,6 +23,9 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `GET /api/knowledge/acquisition/claims/{claim_id}/reviews` lists prior assessments. LLM reviews never change the claim status from `unverified`.
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/evaluate` evaluates caller-supplied evidence cases against exact section quotes and persists the report.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}/evaluations` lists prior evidence evaluation reports.
+- `POST /api/knowledge/acquisition/evaluation-datasets` creates a reusable, versioned evidence dataset with a canonical SHA-256 fingerprint.
+- `GET /api/knowledge/acquisition/evaluation-datasets` lists saved datasets.
+- `POST /api/knowledge/acquisition/evaluation-datasets/{dataset_id}/run` verifies the stored dataset fingerprint, evaluates its expected quotes against an extracted artifact, and persists the report.
 
 The first extractor supports UTF-8 plain text, Markdown, HTML/XHTML, XML, and JSON. PDF and Office extraction are intentionally not enabled until a maintained parser dependency and its security/resource limits can be added to the locked build. Unsupported formats return an explicit error rather than silently producing empty knowledge. HTML extraction is a bounded lightweight text/heading parser, not a full browser DOM implementation. Markdown headings receive generated anchors; HTML headings preserve their element IDs where present.
 
@@ -92,6 +95,7 @@ Use the Agent database for acquisition metadata, with additive tables only:
 - knowledge_artifact_terms: isolated incremental lexical index, partitioned by artifact section.
 - knowledge_claims: atomic claims, exact source quotes, validation state, and conflicts.
 - knowledge_claim_reviews: advisory local-LLM assessments kept separate from authoritative claim status.
+- knowledge_acquisition_evaluation_datasets / cases: reusable versioned evidence fixtures with deterministic fingerprints.
 - knowledge_acquisition_evaluations: persisted exact-quote evaluation reports.
 
 Raw source bytes live in the dedicated archive; SQLite stores metadata and relative paths, not large binary payloads.
