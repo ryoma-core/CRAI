@@ -146,6 +146,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
     let mut semantic_skipped_files = 0usize;
     let mut semantic_total_bytes = 0u64;
     let mut semantic_records = Vec::new();
+    let mut semantic_candidates = 0usize;
 
     for result in walker {
         let entry = match result {
@@ -230,9 +231,10 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
         };
 
         if extension.as_deref() == Some("rs") {
+            semantic_candidates += 1;
             if size_bytes > MAX_SEMANTIC_FILE_BYTES
                 || semantic_total_bytes.saturating_add(size_bytes) > MAX_TOTAL_SEMANTIC_BYTES
-                || semantic_records.len() >= MAX_SEMANTIC_FILES
+                || semantic_candidates > MAX_SEMANTIC_FILES
             {
                 semantic_skipped_files += 1;
             } else {
@@ -563,11 +565,12 @@ pub async fn get_project_semantic_analysis(
         })
         .collect();
 
+    let returned = items.len();
     Ok(Json(serde_json::json!({
         "project_id": id,
         "scan_id": scan_id,
         "items": items,
-        "returned": items.len(),
+        "returned": returned,
         "limit": 500
     })))
 }
