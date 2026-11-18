@@ -13,6 +13,7 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `POST /api/knowledge/acquisition/sources` fetches and archives a selected HTTPS URL. It accepts optional `research_request_id` and `candidate_id`; when a candidate ID is supplied, the submitted URL must exactly match that candidate.
 - `POST /api/knowledge/acquisition/versions/{version_id}/extract` verifies the archived SHA-256 and stores an extracted artifact.
 - `POST /api/knowledge/acquisition/search` searches the separate acquisition lexical index and returns source URL plus matching section headings, anchors, and snippets.
+- `GET /api/knowledge/acquisition/artifacts/{artifact_id}` returns the extracted artifact with source and version provenance.
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/claims` stores a claim only when it points to an existing extracted section. Claims are always created as `unverified`.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}/claims` lists claims and their evidence references.
 
