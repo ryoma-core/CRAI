@@ -53,6 +53,11 @@ fn pagination(query: &ProjectListQuery) -> (i64, i64) {
     )
 }
 
+fn valid_task_title(title: &str) -> bool {
+    let character_count = title.trim().chars().count();
+    (1..=200).contains(&character_count)
+}
+
 #[derive(Deserialize)]
 pub struct CreateProjectTask {
     title: String,
@@ -110,7 +115,7 @@ pub async fn create_project_task(
     Json(payload): Json<CreateProjectTask>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let title = payload.title.trim();
-    if title.is_empty() || title.len() > 200 {
+    if !valid_task_title(title) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "Task title must contain 1 to 200 characters",
@@ -892,4 +897,25 @@ pub async fn delete_archive(
         "deleted": true,
         "id": id
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_task_title;
+
+    #[test]
+    fn task_title_accepts_200_korean_characters() {
+        assert!(valid_task_title(&"가".repeat(200)));
+    }
+
+    #[test]
+    fn task_title_rejects_more_than_200_characters() {
+        assert!(!valid_task_title(&"가".repeat(201)));
+    }
+
+    #[test]
+    fn task_title_rejects_empty_or_whitespace_only_values() {
+        assert!(!valid_task_title(""));
+        assert!(!valid_task_title("   \t\n"));
+    }
 }
