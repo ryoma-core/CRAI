@@ -449,7 +449,8 @@ async fn search_knowledge_sources(
             }))));
         }
     }
-    match knowledge_search::search_searxng(&endpoint, query, request.limit).await {
+    let provider = knowledge_search::SearxngProvider::new(endpoint);
+    match knowledge_search::KnowledgeSearchProvider::search(&provider, query, request.limit).await {
         Ok(candidates) => {
             let now = unix_timestamp()?;
             for candidate in &candidates {
@@ -501,7 +502,7 @@ async fn search_knowledge_sources(
             }
             Ok(Json(json!({
                 "query": query,
-                "provider": "searxng",
+                "provider": provider.provider_name(),
                 "candidates": candidates
             })))
         }
