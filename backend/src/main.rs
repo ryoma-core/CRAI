@@ -874,13 +874,15 @@ fn default_acquisition_search_limit() -> usize {
 }
 
 fn tokenize_acquisition_query(input: &str) -> Vec<String> {
-    input
+    let mut terms: Vec<String> = input
         .split(|character: char| !character.is_alphanumeric() && character != '_')
         .filter(|token| token.chars().count() >= 2)
         .map(str::to_lowercase)
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
-        .collect()
+        .collect();
+    terms.sort_unstable();
+    terms
 }
 
 #[derive(Deserialize)]
@@ -993,12 +995,13 @@ async fn search_acquired_knowledge(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AcquiredKnowledgeSearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let terms = tokenize_acquisition_query(&request.query);
+    let mut terms = tokenize_acquisition_query(&request.query);
     if terms.is_empty() || request.query.len() > 2048 {
         return Err((StatusCode::BAD_REQUEST, Json(json!({
             "error": "Search query must contain searchable terms and be at most 2048 bytes"
         }))));
     }
+    terms.truncate(128);
     let limit = request.limit.clamp(1, 50);
     let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT t.artifact_id, SUM(t.term_frequency) AS lexical_score,
