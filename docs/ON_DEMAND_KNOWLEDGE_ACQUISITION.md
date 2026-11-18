@@ -18,6 +18,8 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}` returns the extracted artifact with source and version provenance.
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/claims` stores a claim only when it points to an existing extracted section. Claims are always created as `unverified`.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}/claims` lists claims and their evidence references.
+- `POST /api/knowledge/acquisition/claims/{claim_id}/review` requests an advisory local-LLM evidence assessment (`supported`, `contradicted`, `insufficient`, or `conflicted`).
+- `GET /api/knowledge/acquisition/claims/{claim_id}/reviews` lists prior assessments. LLM reviews never change the claim status from `unverified`.
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/evaluate` evaluates caller-supplied evidence cases against exact section quotes and persists the report.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}/evaluations` lists prior evidence evaluation reports.
 
