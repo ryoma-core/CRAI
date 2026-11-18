@@ -1731,3 +1731,103 @@ select:focus-visible {
   outline: 3px solid var(--lego-blue);
   outline-offset: 3px;
 }
+
+
+.knowledge-page {
+  overflow-y: auto;
+}
+
+.knowledge-search-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 24px 0;
+  padding: 16px;
+  border: 1px solid var(--border, #2b2d35);
+  border-radius: 14px;
+  background: var(--surface, rgba(255,255,255,.02));
+}
+
+.knowledge-search-panel input {
+  flex: 1 1 280px;
+  min-width: 180px;
+  padding: 12px 14px;
+  color: inherit;
+  background: var(--input, rgba(0,0,0,.16));
+  border: 1px solid var(--border, #343640);
+  border-radius: 9px;
+  outline: none;
+}
+
+.knowledge-search-panel button:disabled,
+.knowledge-candidate button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.knowledge-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 24px 0;
+}
+
+.knowledge-candidate,
+.knowledge-result {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px;
+  border: 1px solid var(--border, #2b2d35);
+  border-radius: 12px;
+  background: var(--surface, rgba(255,255,255,.02));
+}
+
+.knowledge-candidate-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.knowledge-candidate-main strong,
+.knowledge-result strong {
+  overflow-wrap: anywhere;
+}
+
+.knowledge-candidate-main span,
+.knowledge-result > span {
+  color: var(--muted, #9295a2);
+  font-size: 12px;
+}
+
+.knowledge-candidate-main p,
+.knowledge-result-section p {
+  margin: 4px 0;
+  color: var(--muted, #a4a6b0);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.knowledge-candidate-main a,
+.knowledge-result a {
+  color: var(--accent, #8b9cff);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-result {
+  flex-direction: column;
+  gap: 9px;
+}
+
+.knowledge-result-section {
+  width: 100%;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #2b2d35);
+}
+
+.knowledge-result-section b {
+  font-size: 13px;
+}
