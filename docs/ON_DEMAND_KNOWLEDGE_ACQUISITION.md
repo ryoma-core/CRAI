@@ -31,6 +31,29 @@ The first extractor supports UTF-8 plain text, Markdown, HTML/XHTML, XML, and JS
 
 The acquisition lexical index is stored in `knowledge_artifact_terms` in the Agent database. Both extracted sections and generated structured artifacts are indexed incrementally. It is queried independently and does not touch the primary BM25/vector generation or the existing Knowledge corpus. Search results are lexical candidates with source evidence, not yet a calibrated semantic ranking. Acquired retrieval is now also queried during `/api/chat` and is returned separately as `crai_acquisition_grounding` with `[A#]` citation validation. The React Knowledge workspace exposes web search, acquisition, extraction, structuring, source refresh, acquired search, and advisory claim review. The existing local Knowledge citations `[K#]` remain separate. Structured knowledge is generated through the local runtime, but quote matching only proves that the quoted substring exists in the cited section. It does not independently verify the truth or interpretation of the claim.
 
+## Delivery status and remaining boundaries
+
+### Implemented foundation
+- Agent DB schema and isolated persistence for requests, candidates, sources, versions, artifacts, claims, reviews, incremental terms, and evaluation datasets/reports.
+- Configurable SearXNG provider abstraction with official-domain preference and candidate persistence.
+- HTTPS source acquisition with DNS/IP checks, pinned resolution, proxy bypass, redirect denial, bounded body reads, immutable SHA-256 archive writes, and version refresh.
+- UTF-8 Plain Text, Markdown, HTML/XHTML, XML, and JSON extraction with section and anchor provenance.
+- Local-model structured knowledge generation with exact source-quote checks.
+- Advisory claim review that never marks a claim verified automatically.
+- Separate incremental lexical retrieval for extracted and structured artifacts, including /api/chat context and [A#] citation validation.
+- Version refresh and exact positional section-text diff.
+- Reusable acquisition evaluation datasets with fingerprints and persisted evidence-match reports.
+- React Knowledge workspace for search, acquisition, extraction, structuring, source refresh, version comparison, acquired search, and advisory claim review.
+
+### Still intentionally deferred
+- PDF and Office extraction. The current locked dependency set has no hardened PDF/ZIP/Office parser. Adding one requires a deliberate dependency and lockfile update plus resource limits and hostile-document tests; raw downloaded files must not be passed to arbitrary converters.
+- Independent semantic truth verification. Local-LLM assessments remain advisory and all claims stay unverified; authoritative verification needs human review or an independent trusted validation source.
+- A curated Golden Dataset with human-authored expected quotes and expected source/version labels. The reusable dataset API exists, but no expected answers are fabricated.
+- Heading-aware semantic version diff. Current diff is exact section-position text comparison.
+- Scheduled source refresh and change notifications. Refresh is currently explicit/on-demand.
+- True score-level fusion of acquisition retrieval with the existing BM25/vector RRF. Acquired results are injected as a separately cited context stream; the primary Knowledge generation remains untouched.
+- Frontend dataset authoring and report comparison UI. Dataset creation and execution are currently API-driven.
+
 ## Goal
 
 CRAI must acquire knowledge for any technology domain when a user needs it. It must not depend on a fixed, preloaded technology catalog or a language-specific analyzer. The workflow is:
