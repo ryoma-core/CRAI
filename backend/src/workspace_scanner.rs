@@ -580,3 +580,190 @@ pub async fn get_project_semantic_analysis(
         "limit": 500
     })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::initialize_split;
+
+    struct TestWorkspace {
+        path: PathBuf,
+    }
+
+    impl TestWorkspace {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("crai-workspace-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).expect("create temporary workspace");
+            Self { path }
+        }
+
+        fn write(&self, relative: &str, contents: &[u8]) {
+            let path = self.path.join(relative);
+            fs::create_dir_all(path.parent().expect("file parent")).expect("create parent");
+            fs::write(path, contents).expect("write workspace fixture");
+        }
+    }
+
+    impl Drop for TestWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    struct TestDatabases {
+        _dir: TestWorkspace,
+        pools: crate::database::DatabasePools,
+    }
+
+    async fn test_databases() -> TestDatabases {
+        let dir = TestWorkspace::new();
+        let user = dir.path.join("user.db");
+        let agent = dir.path.join("agent.db");
+        let pools = initialize_split(
+            user.to_str().expect("user database path"),
+            agent.to_str().expect("agent database path"),
+            None,
+        )
+        .await
+        .expect("initialize isolated test databases");
+
+        sqlx::query("INSERT INTO projects (id, name, root_path) VALUES ('project-1', 'Scanner test', ?)")
+            .bind(dir.path.to_string_lossy().to_string())
+            .execute(&pools.agent)
+            .await
+            .expect("insert test project");
+
+        TestDatabases { _dir: dir, pools }
+    }
+
+    #[test]
+    fn scanner_collects_rust_semantics_and_reports_invalid_or_skipped_files() {
+        let workspace = TestWorkspace::new();
+        workspace.write(
+            "src/lib.rs",
+            b"pub struct Engine;\npub fn start() {}\n",
+        );
+        workspace.write("src/broken.rs", b"pub fn broken( {");
+        workspace.write("README.md", b"not rust");
+
+        let oversized = vec![b' '; (MAX_SEMANTIC_FILE_BYTES + 1) as usize];
+        workspace.write("src/oversized.rs", &oversized);
+
+        let report = scan_workspace(workspace.path.clone(), "scan-test".to_string())
+            .expect("scan fixture workspace");
+
+        assert_eq!(report.total_files, 4);
+        assert_eq!(report.semantic_analyzed_files, 1);
+        assert_eq!(report.semantic_error_files, 1);
+        assert_eq!(report.semantic_skipped_files, 1);
+        assert_eq!(report.semantic_records.len(), 2);
+
+        let valid = report
+            .semantic_records
+            .iter()
+            .find(|record| record.path == "src/lib.rs")
+            .expect("valid Rust semantic record");
+        let analysis: Value = serde_json::from_str(valid.analysis_json.as_deref().unwrap())
+            .expect("serialized semantic analysis");
+        let symbols = analysis["symbols"].as_array().expect("symbols array");
+        assert!(symbols.iter().any(|symbol| symbol["name"] == "Engine"));
+        assert!(symbols.iter().any(|symbol| symbol["name"] == "start"));
+
+        let invalid = report
+            .semantic_records
+            .iter()
+            .find(|record| record.path == "src/broken.rs")
+            .expect("invalid Rust semantic record");
+        assert!(invalid.analysis_json.is_none());
+        assert!(invalid.analysis_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn scanner_persists_semantics_and_latest_scan_is_queryable() {
+        let databases = test_databases().await;
+        let workspace = TestWorkspace::new();
+        workspace.write("src/main.rs", b"pub fn boot() {}\n");
+
+        let first = scan_workspace(workspace.path.clone(), "scan-first".to_string())
+            .expect("first workspace scan");
+        assert_eq!(first.semantic_analyzed_files, 1);
+        persist_scan_report(&databases.pools.agent, "project-1", &first)
+            .await
+            .expect("persist first scan");
+
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workspace_semantic_files WHERE scan_id = 'scan-first'",
+        )
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("count persisted semantic rows");
+        assert_eq!(stored, 1);
+
+        let stored_json: String = sqlx::query_scalar(
+            "SELECT analysis_json FROM workspace_semantic_files WHERE scan_id = 'scan-first' AND path = 'src/main.rs'",
+        )
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("read persisted semantic analysis");
+        let stored_analysis: Value =
+            serde_json::from_str(&stored_json).expect("parse persisted analysis");
+        assert!(stored_analysis["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|symbol| symbol["name"] == "boot"));
+
+        workspace.write("src/main.rs", b"pub fn shutdown() {}\n");
+        let second = scan_workspace(workspace.path.clone(), "scan-second".to_string())
+            .expect("second workspace scan");
+        persist_scan_report(&databases.pools.agent, "project-1", &second)
+            .await
+            .expect("persist second scan");
+
+        let latest_scan: String = sqlx::query_scalar(
+            "SELECT id FROM workspace_scan_runs WHERE project_id = 'project-1' ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
+        )
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("read latest scan id");
+        assert_eq!(latest_scan, "scan-second");
+
+        let latest_path_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workspace_semantic_files WHERE scan_id = ?",
+        )
+        .bind(&latest_scan)
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("count latest semantic rows");
+        assert_eq!(latest_path_count, 1);
+
+        let latest_json: String = sqlx::query_scalar(
+            "SELECT analysis_json FROM workspace_semantic_files WHERE scan_id = ? AND path = 'src/main.rs'",
+        )
+        .bind(&latest_scan)
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("read latest semantic analysis");
+        let latest_analysis: Value =
+            serde_json::from_str(&latest_json).expect("parse latest semantic analysis");
+        assert!(latest_analysis["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|symbol| symbol["name"] == "shutdown"));
+
+        let memory_json: String = sqlx::query_scalar(
+            "SELECT content_json FROM project_memory WHERE project_id = 'project-1' AND memory_type = 'workspace_scan' AND memory_key = 'latest'",
+        )
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("read workspace scan memory");
+        let memory: Value =
+            serde_json::from_str(&memory_json).expect("parse workspace scan memory");
+        assert_eq!(memory["scan_id"], "scan-second");
+        assert_eq!(memory["semantic"]["analyzed"], 1);
+
+        databases.pools.user.close().await;
+        databases.pools.agent.close().await;
+    }
+}
