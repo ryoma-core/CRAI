@@ -671,7 +671,7 @@ async fn acquire_knowledge_source(
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| {
                     if cfg!(windows) {
-                        PathBuf::from(r"D:\\RYOMA-AI\\Data")
+                        PathBuf::from(r"D:\RYOMA-AI\Data")
                     } else {
                         PathBuf::from("/opt/crai/data")
                     }
@@ -1096,7 +1096,7 @@ async fn extract_knowledge_source_version(
             let data_root = env::var("CRAI_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| if cfg!(windows) {
-                    PathBuf::from(r"D:\\RYOMA-AI\\Data")
+                    PathBuf::from(r"D:\RYOMA-AI\Data")
                 } else {
                     PathBuf::from("/opt/crai/data")
                 });
