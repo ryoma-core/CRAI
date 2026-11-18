@@ -64,6 +64,7 @@ fn extract_plain_text(input: &str) -> Result<Vec<ExtractedSection>, String> {
     let mut sections = Vec::new();
     let mut current = Vec::new();
     let mut heading: Option<String> = None;
+    let mut anchor: Option<String> = None;
 
     for line in normalized.lines() {
         let trimmed = line.trim();
@@ -71,7 +72,7 @@ fn extract_plain_text(input: &str) -> Result<Vec<ExtractedSection>, String> {
             if !current.is_empty() {
                 sections.push(ExtractedSection {
                     heading: heading.take(),
-                    anchor: None,
+                    anchor: anchor.take(),
                     text: current.join("\n").trim().to_string(),
                 });
                 current.clear();
@@ -90,6 +91,7 @@ fn extract_plain_text(input: &str) -> Result<Vec<ExtractedSection>, String> {
                     current.clear();
                 }
                 heading = Some(candidate.to_string());
+                anchor = Some(slugify_heading(candidate));
                 continue;
             }
         }
@@ -99,7 +101,7 @@ fn extract_plain_text(input: &str) -> Result<Vec<ExtractedSection>, String> {
     if !current.is_empty() || heading.is_some() {
         sections.push(ExtractedSection {
             heading,
-            anchor: None,
+            anchor,
             text: current.join("\n").trim().to_string(),
         });
     }
@@ -107,6 +109,21 @@ fn extract_plain_text(input: &str) -> Result<Vec<ExtractedSection>, String> {
         return Err("No readable text was found in the source document".to_string());
     }
     Ok(sections)
+}
+
+fn slugify_heading(heading: &str) -> String {
+    let mut slug = String::new();
+    let mut previous_separator = false;
+    for character in heading.chars().flat_map(char::to_lowercase) {
+        if character.is_alphanumeric() || character == '_' {
+            slug.push(character);
+            previous_separator = false;
+        } else if !previous_separator && !slug.is_empty() {
+            slug.push('-');
+            previous_separator = true;
+        }
+    }
+    slug.trim_matches('-').to_string()
 }
 
 fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
@@ -120,6 +137,13 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
 
     while position < input.len() {
         let rest = &input[position..];
+        if rest.starts_with("<!--") {
+            if let Some(end) = rest.find("-->") {
+                position += end + 3;
+                continue;
+            }
+            break;
+        }
         if let Some(open) = rest.find('<') {
             if skip_tag.is_none() {
                 append_html_text(&mut current_text, &mut heading_buffer, &decode_entities(&rest[..open]));
@@ -287,6 +311,15 @@ mod tests {
         assert_eq!(result.sections.len(), 2);
         assert_eq!(result.sections[0].heading.as_deref(), Some("Overview"));
         assert_eq!(result.sections[1].heading.as_deref(), Some("Details"));
+    }
+
+    #[test]
+    fn markdown_heading_generates_stable_anchor_slug() {
+        let result = extract_document(
+            "# Active Directory / Kerberos\nTickets are used.",
+            "text/markdown",
+        ).unwrap();
+        assert_eq!(result.sections[0].anchor.as_deref(), Some("active-directory-kerberos"));
     }
 
     #[test]
