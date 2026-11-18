@@ -11,6 +11,7 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `GET /api/knowledge/acquisition/sources` lists archived sources and version counts.
 - `GET /api/knowledge/acquisition/sources/{source_id}/versions` lists immutable versions and their extraction artifact counts.
 - `POST /api/knowledge/acquisition/sources/{source_id}/refresh` re-fetches the canonical URL. An identical SHA-256 reuses the existing version; changed bytes create a new immutable version linked to its predecessor.
+- `GET /api/knowledge/acquisition/sources/{source_id}/diff` compares the latest two extracted versions by section position and exact text. This is a deterministic text diff, not semantic or heading-aligned analysis.
 - `POST /api/knowledge/acquisition/sources` fetches and archives a selected HTTPS URL. It accepts optional `research_request_id` and `candidate_id`; when a candidate ID is supplied, `research_request_id` is required and the candidate, request, and submitted URL must match.
 - `POST /api/knowledge/acquisition/versions/{version_id}/extract` verifies the archived SHA-256 and stores an extracted artifact.
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/structure` asks the configured local llama.cpp runtime to produce concepts, definitions, procedures, constraints, examples, and claims. Input is bounded to 80 sections / 60,000 characters. Every retained item must include an exact source quote found in the cited section. This is evidence matching, not proof of semantic truth; generated claims remain `unverified`.
