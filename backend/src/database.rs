@@ -312,6 +312,27 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_knowledge_claim_reviews_claim
             ON knowledge_claim_reviews(claim_id, created_at_unix DESC);
 
+        CREATE TABLE IF NOT EXISTS knowledge_acquisition_evaluation_datasets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(name, version)
+        );
+        CREATE TABLE IF NOT EXISTS knowledge_acquisition_evaluation_cases (
+            id TEXT PRIMARY KEY,
+            dataset_id TEXT NOT NULL,
+            case_key TEXT NOT NULL,
+            section_index INTEGER NOT NULL,
+            expected_quote TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(dataset_id) REFERENCES knowledge_acquisition_evaluation_datasets(id) ON DELETE CASCADE,
+            UNIQUE(dataset_id, case_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_acquisition_eval_cases_dataset
+            ON knowledge_acquisition_evaluation_cases(dataset_id, case_key);
+
         CREATE TABLE IF NOT EXISTS knowledge_acquisition_evaluations (
             id TEXT PRIMARY KEY,
             artifact_id TEXT NOT NULL,
@@ -520,6 +541,8 @@ mod tests {
             "knowledge_claims",
             "knowledge_artifact_terms",
             "knowledge_acquisition_evaluations",
+            "knowledge_acquisition_evaluation_datasets",
+            "knowledge_acquisition_evaluation_cases",
             "knowledge_claim_reviews",
         ] {
             let count: i64 = sqlx::query_scalar(

@@ -286,6 +286,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/structure", post(structure_knowledge_artifact))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/evaluate", post(evaluate_knowledge_artifact))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/evaluations", get(list_knowledge_artifact_evaluations))
+        .route("/api/knowledge/acquisition/evaluation-datasets", get(list_knowledge_acquisition_datasets).post(create_knowledge_acquisition_dataset))
+        .route("/api/knowledge/acquisition/evaluation-datasets/{dataset_id}/run", post(run_knowledge_acquisition_dataset))
         .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/claims", get(list_knowledge_claims).post(create_knowledge_claim))
         .route("/api/knowledge/acquisition/claims/{claim_id}/review", post(review_knowledge_claim))
@@ -1568,6 +1570,219 @@ async fn search_acquired_knowledge(
 #[derive(Deserialize)]
 struct KnowledgeAcquisitionEvaluationRequest {
     cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
+}
+
+#[derive(Deserialize)]
+struct KnowledgeAcquisitionDatasetCreateRequest {
+    name: String,
+    version: String,
+    cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
+}
+
+#[derive(Deserialize)]
+struct KnowledgeAcquisitionDatasetRunRequest {
+    artifact_id: String,
+}
+
+async fn create_knowledge_acquisition_dataset(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<KnowledgeAcquisitionDatasetCreateRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let name = request.name.trim();
+    let version = request.version.trim();
+    if name.is_empty() || name.len() > 200 || version.is_empty() || version.len() > 80 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Dataset name and version must be non-empty and within their length limits"
+        }))));
+    }
+    if request.cases.is_empty() || request.cases.len() > 500 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Dataset must contain between 1 and 500 cases"
+        }))));
+    }
+    let cases_json = serde_json::to_string(&request.cases).map_err(|error| (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": "Dataset cases could not be serialized", "details": error.to_string() })),
+    ))?;
+    let fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
+    let dataset_id = Uuid::new_v4().to_string();
+    let now = unix_timestamp()?;
+    let mut transaction = state.agent_db.begin().await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Dataset transaction could not start", "details": error.to_string() })),
+    ))?;
+    sqlx::query(
+        "INSERT INTO knowledge_acquisition_evaluation_datasets
+         (id, name, version, fingerprint, created_at_unix)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&dataset_id)
+    .bind(name)
+    .bind(version)
+    .bind(&fingerprint)
+    .bind(now)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| (
+        StatusCode::CONFLICT,
+        Json(json!({ "error": "Dataset name and version already exist or could not be saved", "details": error.to_string() })),
+    ))?;
+    for case in &request.cases {
+        if case.id.trim().is_empty() || case.expected_quote.trim().is_empty() {
+            return Err((StatusCode::BAD_REQUEST, Json(json!({
+                "error": "Every dataset case requires a non-empty ID and expected quote"
+            }))));
+        }
+        sqlx::query(
+            "INSERT INTO knowledge_acquisition_evaluation_cases
+             (id, dataset_id, case_key, section_index, expected_quote, created_at_unix)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&dataset_id)
+        .bind(&case.id)
+        .bind(case.section_index as i64)
+        .bind(&case.expected_quote)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Dataset case could not be saved; case IDs must be unique", "details": error.to_string() })),
+        ))?;
+    }
+    transaction.commit().await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Dataset transaction could not be committed", "details": error.to_string() })),
+    ))?;
+    Ok(Json(json!({
+        "dataset_id": dataset_id,
+        "name": name,
+        "version": version,
+        "fingerprint": fingerprint,
+        "case_count": request.cases.len()
+    })))
+}
+
+async fn list_knowledge_acquisition_datasets(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT d.id, d.name, d.version, d.fingerprint, d.created_at_unix,
+                COUNT(c.id) AS case_count
+         FROM knowledge_acquisition_evaluation_datasets d
+         LEFT JOIN knowledge_acquisition_evaluation_cases c ON c.dataset_id = d.id
+         GROUP BY d.id ORDER BY d.created_at_unix DESC LIMIT 100",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Acquisition evaluation datasets could not be listed", "details": error.to_string() })),
+    ))?;
+    let datasets: Vec<Value> = rows.into_iter().map(|row| json!({
+        "dataset_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "name": sqlx::Row::get::<String, _>(&row, "name"),
+        "version": sqlx::Row::get::<String, _>(&row, "version"),
+        "fingerprint": sqlx::Row::get::<String, _>(&row, "fingerprint"),
+        "case_count": sqlx::Row::get::<i64, _>(&row, "case_count"),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
+    })).collect();
+    Ok(Json(json!({ "datasets": datasets })))
+}
+
+async fn run_knowledge_acquisition_dataset(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(dataset_id): axum::extract::Path<String>,
+    Json(request): Json<KnowledgeAcquisitionDatasetRunRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dataset = sqlx::query(
+        "SELECT name, version, fingerprint
+         FROM knowledge_acquisition_evaluation_datasets WHERE id = ?",
+    )
+    .bind(&dataset_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Evaluation dataset lookup failed", "details": error.to_string() })),
+    ))?
+    .ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Evaluation dataset was not found" })),
+    ))?;
+    let rows = sqlx::query(
+        "SELECT case_key, section_index, expected_quote
+         FROM knowledge_acquisition_evaluation_cases WHERE dataset_id = ? ORDER BY case_key",
+    )
+    .bind(&dataset_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Evaluation cases could not be loaded", "details": error.to_string() })),
+    ))?;
+    let cases: Vec<knowledge_acquisition_eval::EvidenceCase> = rows.into_iter().map(|row| {
+        knowledge_acquisition_eval::EvidenceCase {
+            id: sqlx::Row::get(&row, "case_key"),
+            section_index: sqlx::Row::get::<i64, _>(&row, "section_index") as usize,
+            expected_quote: sqlx::Row::get(&row, "expected_quote"),
+        }
+    }).collect();
+    let content: String = sqlx::query_scalar(
+        "SELECT content FROM knowledge_artifacts
+         WHERE id = ? AND artifact_type = 'extracted_text'",
+    )
+    .bind(&request.artifact_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Evaluation artifact lookup failed", "details": error.to_string() })),
+    ))?
+    .ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Extracted artifact was not found" })),
+    ))?;
+    let artifact: Value = serde_json::from_str(&content).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Stored extracted artifact is invalid", "details": error.to_string() })),
+    ))?;
+    let report = knowledge_acquisition_eval::evaluate_extracted_artifact(&artifact, &cases)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let report_value = json!({
+        "dataset_id": dataset_id,
+        "dataset_name": sqlx::Row::get::<String, _>(&dataset, "name"),
+        "dataset_version": sqlx::Row::get::<String, _>(&dataset, "version"),
+        "dataset_fingerprint": sqlx::Row::get::<String, _>(&dataset, "fingerprint"),
+        "artifact_id": request.artifact_id,
+        "report": report
+    });
+    let report_json = serde_json::to_string(&report_value).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Evaluation report could not be serialized", "details": error.to_string() })),
+    ))?;
+    let evaluation_id = Uuid::new_v4().to_string();
+    let now = unix_timestamp()?;
+    sqlx::query(
+        "INSERT INTO knowledge_acquisition_evaluations
+         (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
+    )
+    .bind(&evaluation_id)
+    .bind(&request.artifact_id)
+    .bind(&report_json)
+    .bind(now)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Dataset evaluation report could not be saved", "details": error.to_string() })),
+    ))?;
+    Ok(Json(json!({
+        "evaluation_id": evaluation_id,
+        "created_at_unix": now,
+        "report": report_value
+    })))
 }
 
 async fn list_knowledge_artifact_evaluations(
