@@ -1177,19 +1177,19 @@ async fn extract_knowledge_source_version(
         )) {
             *frequencies.entry(term).or_default() += 1;
         }
-        for (term, frequency) in frequencies {
-            sqlx::query(
+        let entries: Vec<(String, i64)> = frequencies.into_iter().collect();
+        for batch in entries.chunks(200) {
+            let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
                 "INSERT OR IGNORE INTO knowledge_artifact_terms
-                 (artifact_id, section_index, term, term_frequency)
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(&persisted_artifact_id)
-            .bind(section_index as i64)
-            .bind(term)
-            .bind(frequency)
-            .execute(&state.agent_db)
-            .await
-            .map_err(|error| (
+                 (artifact_id, section_index, term, term_frequency) ",
+            );
+            builder.push_values(batch, |mut row, (term, frequency)| {
+                row.push_bind(&persisted_artifact_id)
+                    .push_bind(section_index as i64)
+                    .push_bind(term)
+                    .push_bind(*frequency);
+            });
+            builder.build().execute(&state.agent_db).await.map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "Incremental acquisition index could not be updated", "details": error.to_string() })),
             ))?;
