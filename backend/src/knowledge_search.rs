@@ -85,6 +85,7 @@ pub async fn search_searxng(
     url.query_pairs_mut().append_pair("q", query).append_pair("format", "json");
 
     let client = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(12))
         .connect_timeout(Duration::from_secs(5))
