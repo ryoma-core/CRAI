@@ -16,7 +16,7 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/structure` asks the configured local llama.cpp runtime to produce concepts, definitions, procedures, constraints, examples, and claims. Input is bounded to 80 sections / 60,000 characters. Every retained item must include an exact source quote found in the cited section. This is evidence matching, not proof of semantic truth; generated claims remain `unverified`.
 - `POST /api/knowledge/acquisition/search` searches the separate acquisition lexical index and returns source URL plus matching section headings, anchors, and snippets.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}` returns the extracted artifact with source and version provenance.
-- `POST /api/knowledge/acquisition/artifacts/{artifact_id}/claims` stores a claim only when it points to an existing extracted section. Claims are always created as `unverified`.
+- `POST /api/knowledge/acquisition/artifacts/{artifact_id}/claims` stores a claim only when it points to an existing extracted section and includes a non-empty exact quote from that section. Claims are always created as `unverified`.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}/claims` lists claims and their evidence references.
 - `POST /api/knowledge/acquisition/claims/{claim_id}/review` requests an advisory local-LLM evidence assessment (`supported`, `contradicted`, `insufficient`, or `conflicted`).
 - `GET /api/knowledge/acquisition/claims/{claim_id}/reviews` lists prior assessments. LLM reviews never change the claim status from `unverified`.
