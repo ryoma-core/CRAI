@@ -34,6 +34,7 @@ use axum::{
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::Digest;
 use std::path::PathBuf;
 use std::{env, sync::Arc, time::Duration};
 use uuid::Uuid;

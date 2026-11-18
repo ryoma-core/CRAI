@@ -150,13 +150,15 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
             }
 
             if !closing {
+                let is_heading = matches!(tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+                if is_heading {
+                    flush_html_section(&mut sections, &mut current_text, current_heading.take(), current_anchor.take());
+                    heading_buffer = Some(String::new());
+                }
                 if let Some(anchor) = attribute_value(tag_body, "id")
                     .or_else(|| attribute_value(tag_body, "name"))
                 {
                     current_anchor = Some(anchor);
-                }
-                if matches!(tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
-                    heading_buffer = Some(String::new());
                 }
             } else if matches!(tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
                 if let Some(value) = heading_buffer.take() {
