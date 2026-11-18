@@ -188,6 +188,86 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_file_changes_project
             ON project_file_changes(project_id, created_at DESC);
+
+        -- On-demand knowledge acquisition is isolated from the primary corpus.
+        -- Originals are represented by immutable, content-addressed versions.
+        CREATE TABLE IF NOT EXISTS knowledge_research_requests (
+            id TEXT PRIMARY KEY,
+            query TEXT NOT NULL,
+            scope_json TEXT,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending', 'searching', 'completed', 'failed', 'cancelled')),
+            error TEXT,
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_research_requests_status
+            ON knowledge_research_requests(status, updated_at_unix DESC);
+
+        CREATE TABLE IF NOT EXISTS knowledge_sources (
+            id TEXT PRIMARY KEY,
+            canonical_url TEXT NOT NULL,
+            title TEXT,
+            publisher TEXT,
+            domain TEXT,
+            document_type TEXT,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(canonical_url)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_sources_domain
+            ON knowledge_sources(domain);
+
+        CREATE TABLE IF NOT EXISTS knowledge_source_versions (
+            id TEXT PRIMARY KEY,
+            source_id TEXT NOT NULL,
+            research_request_id TEXT,
+            predecessor_version_id TEXT,
+            version_label TEXT,
+            published_at TEXT,
+            updated_at TEXT,
+            acquired_at_unix INTEGER NOT NULL,
+            content_type TEXT,
+            content_sha256 TEXT NOT NULL,
+            archive_relative_path TEXT NOT NULL,
+            acquisition_status TEXT NOT NULL
+                CHECK(acquisition_status IN ('complete', 'partial', 'failed')),
+            FOREIGN KEY(source_id) REFERENCES knowledge_sources(id) ON DELETE RESTRICT,
+            FOREIGN KEY(research_request_id) REFERENCES knowledge_research_requests(id) ON DELETE SET NULL,
+            FOREIGN KEY(predecessor_version_id) REFERENCES knowledge_source_versions(id) ON DELETE RESTRICT,
+            UNIQUE(source_id, content_sha256)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_source_versions_source
+            ON knowledge_source_versions(source_id, acquired_at_unix DESC);
+
+        CREATE TABLE IF NOT EXISTS knowledge_artifacts (
+            id TEXT PRIMARY KEY,
+            source_version_id TEXT NOT NULL,
+            artifact_type TEXT NOT NULL
+                CHECK(artifact_type IN ('extracted_text', 'structured_knowledge')),
+            format TEXT NOT NULL,
+            content TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(source_version_id) REFERENCES knowledge_source_versions(id) ON DELETE RESTRICT,
+            UNIQUE(source_version_id, artifact_type, content_sha256)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_artifacts_version
+            ON knowledge_artifacts(source_version_id, artifact_type);
+
+        CREATE TABLE IF NOT EXISTS knowledge_claims (
+            id TEXT PRIMARY KEY,
+            artifact_id TEXT NOT NULL,
+            claim_text TEXT NOT NULL,
+            evidence_reference TEXT,
+            validation_status TEXT NOT NULL DEFAULT 'unverified'
+                CHECK(validation_status IN ('unverified', 'verified', 'conflicted', 'rejected')),
+            validation_notes TEXT,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(artifact_id) REFERENCES knowledge_artifacts(id) ON DELETE RESTRICT
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_claims_validation
+            ON knowledge_claims(validation_status, created_at_unix DESC);
+
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
