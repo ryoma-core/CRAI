@@ -308,6 +308,10 @@ pub async fn create_snapshot(
     Path(project_id): Path<String>,
     Json(request): Json<CreateSnapshotRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Blob files are materialized before their DB references are committed.
+    // Hold this lock through the DB commit so orphan cleanup cannot delete them
+    // in the gap between filesystem creation and snapshot_files insertion.
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
     let project = sqlx::query("SELECT root_path, name FROM projects WHERE id = ?")
         .bind(&project_id)
         .fetch_optional(&state.agent_db)

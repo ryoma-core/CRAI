@@ -240,6 +240,8 @@ pub async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Serialize project deletion and blob reclamation with Snapshot creation.
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&id)
         .fetch_one(&state.agent_db)

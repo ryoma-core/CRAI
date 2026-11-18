@@ -43,6 +43,7 @@ pub struct AppState {
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
     pipeline_lock: tokio::sync::Mutex<()>,
+    snapshot_storage_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Deserialize)]
@@ -233,6 +234,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         user_db: databases.user,
         agent_db: databases.agent,
         pipeline_lock: tokio::sync::Mutex::new(()),
+        snapshot_storage_lock: tokio::sync::Mutex::new(()),
     });
 
     // CORS
