@@ -227,8 +227,13 @@ pub fn compare_reports(
     if baseline.case_count != candidate.case_count {
         return Err("Cannot compare reports with different case counts".to_string());
     }
+    if baseline.dataset_fingerprint.trim().is_empty()
+        || candidate.dataset_fingerprint.trim().is_empty()
+    {
+        return Err("Cannot compare reports without dataset content fingerprints".to_string());
+    }
     if baseline.dataset_fingerprint != candidate.dataset_fingerprint {
-        return Err("Cannot compare reports with different dataset contents".to_string());
+        return Err("Cannot compare reports from different dataset contents".to_string());
     }
     if baseline.generation_id != candidate.generation_id {
         return Err("Cannot compare reports from different Knowledge generations".to_string());
@@ -667,6 +672,18 @@ mod tests {
         assert!(compare_reports(&baseline, &candidate)
             .unwrap_err()
             .contains("different dataset contents"));
+    }
+
+    #[test]
+    fn report_comparison_rejects_legacy_reports_without_dataset_fingerprints() {
+        let mut baseline = sample_report("baseline", 0.9);
+        let mut candidate = sample_report("candidate", 0.8);
+        baseline.dataset_fingerprint.clear();
+        candidate.dataset_fingerprint.clear();
+
+        assert!(compare_reports(&baseline, &candidate)
+            .unwrap_err()
+            .contains("without dataset content fingerprints"));
     }
 
     #[test]
