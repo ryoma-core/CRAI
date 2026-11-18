@@ -315,6 +315,33 @@ function App() {
     setKnowledgeSources(data.sources ?? [])
   }
 
+  const refreshKnowledgeSource = async (source: KnowledgeSource) => {
+    if (knowledgeBusy) return
+    setKnowledgeBusy(true)
+    setKnowledgeNotice(`공식 문서의 새 버전을 확인하는 중: ${source.title || source.canonical_url}`)
+    try {
+      const response = await fetch(`${API_BASE}/knowledge/acquisition/sources/${source.source_id}/refresh`, { method: 'POST' })
+      const refreshed = await response.json()
+      if (!response.ok) throw new Error(refreshed.details || refreshed.error || `HTTP ${response.status}`)
+      if (refreshed.duplicate_content) {
+        setKnowledgeNotice('변경 없음: 원본 SHA-256이 기존 버전과 동일해. 새 버전을 만들지 않았어.')
+      } else {
+        const extractResponse = await fetch(`${API_BASE}/knowledge/acquisition/versions/${refreshed.source_version_id}/extract`, { method: 'POST' })
+        const extracted = await extractResponse.json()
+        if (!extractResponse.ok) throw new Error(extracted.details || extracted.error || `HTTP ${extractResponse.status}`)
+        const structureResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${extracted.artifact_id}/structure`, { method: 'POST' })
+        const structured = await structureResponse.json()
+        if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
+        setKnowledgeNotice(`새 문서 버전 보존 완료. ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개.`)
+      }
+      await loadKnowledgeSources()
+    } catch (err) {
+      setKnowledgeNotice(err instanceof Error ? err.message : '문서 버전 확인에 실패했어.')
+    } finally {
+      setKnowledgeBusy(false)
+    }
+  }
+
   const searchKnowledgeSources = async () => {
     const query = knowledgeQuery.trim()
     if (!query || knowledgeBusy) return
@@ -1200,6 +1227,7 @@ ${fileContext}`
                     <span>{source.publisher || 'Unknown publisher'} · {source.version_count} version(s)</span>
                     <a href={source.canonical_url} target="_blank" rel="noreferrer">{source.canonical_url}</a>
                   </div>
+                  <button className="archive-open-button" onClick={() => void refreshKnowledgeSource(source)} disabled={knowledgeBusy}>Check updates</button>
                 </article>
               ))}
             </div>
