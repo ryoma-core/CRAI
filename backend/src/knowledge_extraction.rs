@@ -1,0 +1,311 @@
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+const MAX_EXTRACTED_CHARS: usize = 2_000_000;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ExtractedSection {
+    pub heading: Option<String>,
+    pub anchor: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ExtractedDocument {
+    pub format: String,
+    pub source_sha256: String,
+    pub character_count: usize,
+    pub sections: Vec<ExtractedSection>,
+}
+
+pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDocument, String> {
+    if bytes.is_empty() {
+        return Err("Source document is empty".to_string());
+    }
+    let source_sha256 = hex::encode(Sha256::digest(bytes));
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| format!("Only UTF-8 text sources can be extracted currently: {error}"))?;
+    let media_type = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+
+    let sections = match media_type.as_str() {
+        "text/plain" | "text/markdown" | "text/x-markdown" => extract_plain_text(text)?,
+        "text/html" | "application/xhtml+xml" => extract_html(text)?,
+        "application/json" | "text/json" => {
+            let value: serde_json::Value = serde_json::from_str(text)
+                .map_err(|error| format!("JSON source is invalid: {error}"))?;
+            vec![ExtractedSection {
+                heading: Some("JSON document".to_string()),
+                anchor: None,
+                text: serde_json::to_string_pretty(&value)
+                    .map_err(|error| format!("JSON source could not be normalized: {error}"))?,
+            }]
+        }
+        _ => return Err(format!("Unsupported source content type for extraction: {media_type}")),
+    };
+
+    let character_count = sections.iter().map(|section| section.text.chars().count()).sum();
+    if character_count > MAX_EXTRACTED_CHARS {
+        return Err(format!("Extracted text exceeds the {MAX_EXTRACTED_CHARS}-character limit"));
+    }
+    if sections.iter().all(|section| section.text.trim().is_empty()) {
+        return Err("No readable text was found in the source document".to_string());
+    }
+
+    Ok(ExtractedDocument {
+        format: "crai-extracted-sections-v1".to_string(),
+        source_sha256,
+        character_count,
+        sections,
+    })
+}
+
+fn extract_plain_text(input: &str) -> Result<Vec<ExtractedSection>, String> {
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut sections = Vec::new();
+    let mut current = Vec::new();
+    let mut heading: Option<String> = None;
+
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !current.is_empty() {
+                sections.push(ExtractedSection {
+                    heading: heading.take(),
+                    anchor: None,
+                    text: current.join("\n").trim().to_string(),
+                });
+                current.clear();
+            }
+            continue;
+        }
+        if let Some(markdown_heading) = trimmed.strip_prefix('#') {
+            let candidate = markdown_heading.trim_start_matches('#').trim();
+            if !candidate.is_empty() {
+                if !current.is_empty() {
+                    sections.push(ExtractedSection {
+                        heading: heading.take(),
+                        anchor: None,
+                        text: current.join("\n").trim().to_string(),
+                    });
+                    current.clear();
+                }
+                heading = Some(candidate.to_string());
+                continue;
+            }
+        }
+        current.push(trimmed.to_string());
+    }
+
+    if !current.is_empty() || heading.is_some() {
+        sections.push(ExtractedSection {
+            heading,
+            anchor: None,
+            text: current.join("\n").trim().to_string(),
+        });
+    }
+    if sections.is_empty() {
+        return Err("No readable text was found in the source document".to_string());
+    }
+    Ok(sections)
+}
+
+fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
+    let mut sections = Vec::new();
+    let mut current_text = String::new();
+    let mut current_heading: Option<String> = None;
+    let mut current_anchor: Option<String> = None;
+    let mut heading_buffer: Option<String> = None;
+    let mut skip_tag: Option<String> = None;
+    let mut position = 0;
+
+    while position < input.len() {
+        let rest = &input[position..];
+        if let Some(open) = rest.find('<') {
+            if skip_tag.is_none() {
+                append_text(&mut current_text, &decode_entities(&rest[..open]));
+            }
+            position += open;
+            let Some(close) = input[position..].find('>') else {
+                break;
+            };
+            let raw_tag = input[position + 1..position + close].trim();
+            position += close + 1;
+            let closing = raw_tag.starts_with('/');
+            let tag_body = raw_tag.trim_start_matches('/').trim();
+            let tag_name = tag_body
+                .split(|character: char| character.is_whitespace() || character == '/')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            if skip_tag.is_some() {
+                if closing && skip_tag.as_deref() == Some(tag_name.as_str()) {
+                    skip_tag = None;
+                }
+                continue;
+            }
+            if !closing && matches!(tag_name.as_str(), "script" | "style" | "noscript" | "svg") {
+                skip_tag = Some(tag_name);
+                continue;
+            }
+
+            if !closing {
+                if let Some(anchor) = attribute_value(tag_body, "id")
+                    .or_else(|| attribute_value(tag_body, "name"))
+                {
+                    current_anchor = Some(anchor);
+                }
+                if matches!(tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+                    heading_buffer = Some(String::new());
+                }
+            } else if matches!(tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+                if let Some(value) = heading_buffer.take() {
+                    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !value.is_empty() {
+                        flush_html_section(&mut sections, &mut current_text, current_heading.take(), current_anchor.take());
+                        current_heading = Some(value);
+                    }
+                }
+            } else if matches!(tag_name.as_str(), "p" | "div" | "li" | "pre" | "br" | "tr" | "section" | "article") {
+                current_text.push('\n');
+            }
+        } else {
+            if skip_tag.is_none() {
+                append_text(&mut current_text, &decode_entities(rest));
+            }
+            break;
+        }
+    }
+
+    flush_html_section(&mut sections, &mut current_text, current_heading, current_anchor);
+    if sections.is_empty() {
+        return Err("No readable text was found in the HTML source".to_string());
+    }
+    Ok(sections)
+}
+
+fn flush_html_section(
+    sections: &mut Vec<ExtractedSection>,
+    text: &mut String,
+    heading: Option<String>,
+    anchor: Option<String>,
+) {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !normalized.is_empty() {
+        sections.push(ExtractedSection {
+            heading,
+            anchor,
+            text: normalized,
+        });
+    }
+    text.clear();
+}
+
+fn append_text(target: &mut String, value: &str) {
+    if let Some(heading) = target_heading_buffer_placeholder() {
+        let _ = heading;
+    }
+    target.push_str(value);
+}
+
+fn target_heading_buffer_placeholder() -> Option<()> {
+    None
+}
+
+fn attribute_value(tag: &str, name: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/') {
+            index += 1;
+        }
+        let start = index;
+        while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'-' || bytes[index] == b'_') {
+            index += 1;
+        }
+        if start == index {
+            index += 1;
+            continue;
+        }
+        let key = &tag[start..index];
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            continue;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let quote = bytes[index];
+        let value = if quote == b'\'' || quote == b'"' {
+            index += 1;
+            let value_start = index;
+            while index < bytes.len() && bytes[index] != quote {
+                index += 1;
+            }
+            let value = tag[value_start..index].to_string();
+            index = (index + 1).min(bytes.len());
+            value
+        } else {
+            let value_start = index;
+            while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+            tag[value_start..index].trim_end_matches('/').to_string()
+        };
+        if key.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn decode_entities(input: &str) -> String {
+    input
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_markdown_headings_and_paragraphs() {
+        let result = extract_document(
+            b"# Overview\nIntro text.\n\n## Details\nMore text.",
+            "text/markdown; charset=utf-8",
+        ).unwrap();
+        assert_eq!(result.sections.len(), 2);
+        assert_eq!(result.sections[0].heading.as_deref(), Some("Overview"));
+        assert_eq!(result.sections[1].heading.as_deref(), Some("Details"));
+    }
+
+    #[test]
+    fn extracts_html_without_script_or_style_content() {
+        let result = extract_document(
+            br#"<html><body><h1 id="intro">Intro</h1><p>Hello &amp; welcome</p><script>secret()</script></body></html>"#,
+            "text/html",
+        ).unwrap();
+        assert_eq!(result.sections.len(), 1);
+        assert_eq!(result.sections[0].heading.as_deref(), Some("Intro"));
+        assert!(result.sections[0].text.contains("Hello & welcome"));
+        assert!(!result.sections[0].text.contains("secret"));
+    }
+
+    #[test]
+    fn rejects_binary_and_unsupported_content_types() {
+        assert!(extract_document(&[0xff, 0xfe], "text/plain").is_err());
+        assert!(extract_document(b"data", "application/pdf").is_err());
+    }
+}

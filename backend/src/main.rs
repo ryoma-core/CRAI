@@ -8,6 +8,7 @@ mod embedding;
 mod embedding_pipeline;
 mod evaluation;
 mod knowledge_acquisition;
+mod knowledge_extraction;
 mod extractor;
 mod pipeline;
 mod query_planner;
@@ -274,6 +275,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
         .route("/api/knowledge/acquisition/sources", get(list_knowledge_sources).post(acquire_knowledge_source))
+        .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/chat", post(chat))
         .route(
             "/api/projects",
@@ -708,6 +710,118 @@ async fn acquire_knowledge_source(
         "content_type": archive.content_type,
         "duplicate_content": persisted_version_id != version_id,
         "status": "archived"
+    })))
+}
+
+async fn extract_knowledge_source_version(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(version_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query(
+        "SELECT archive_relative_path, content_sha256, content_type
+         FROM knowledge_source_versions WHERE id = ?",
+    )
+    .bind(&version_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Source version lookup failed", "details": error.to_string() })),
+    ))?
+    .ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Source version was not found" })),
+    ))?;
+
+    let relative_path: String = sqlx::Row::get(&row, "archive_relative_path");
+    let expected_hash: String = sqlx::Row::get(&row, "content_sha256");
+    let content_type: Option<String> = sqlx::Row::get(&row, "content_type");
+    let archive_root = env::var("CRAI_ACQUISITION_ARCHIVE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let data_root = env::var("CRAI_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| if cfg!(windows) {
+                    PathBuf::from(r"D:\\RYOMA-AI\\Data")
+                } else {
+                    PathBuf::from("/opt/crai/data")
+                });
+            data_root.join("KnowledgeAcquisition").join("Archive")
+        });
+    let root = archive_root.canonicalize().map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Acquisition archive is unavailable", "details": error.to_string() })),
+    ))?;
+    let candidate = root.join(&relative_path).canonicalize().map_err(|error| (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Archived source file is unavailable", "details": error.to_string() })),
+    ))?;
+    if !candidate.starts_with(&root) || !candidate.is_file() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Archive path is outside the configured acquisition archive"
+        }))));
+    }
+    let bytes = tokio::fs::read(&candidate).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Archived source could not be read", "details": error.to_string() })),
+    ))?;
+    let actual_hash = hex::encode(sha2::Sha256::digest(&bytes));
+    if actual_hash != expected_hash {
+        return Err((StatusCode::CONFLICT, Json(json!({
+            "error": "Archived source failed SHA-256 verification"
+        }))));
+    }
+    let extracted = knowledge_extraction::extract_document(
+        &bytes,
+        content_type.as_deref().unwrap_or("application/octet-stream"),
+    ).map_err(|error| (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({ "error": "Source extraction failed", "details": error })),
+    ))?;
+    let content = serde_json::to_string(&extracted).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Extracted content could not be serialized", "details": error.to_string() })),
+    ))?;
+    let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
+    let artifact_id = Uuid::new_v4().to_string();
+    let now = unix_timestamp()?;
+    sqlx::query(
+        "INSERT INTO knowledge_artifacts
+         (id, source_version_id, artifact_type, format, content, content_sha256, created_at_unix)
+         VALUES (?, ?, 'extracted_text', 'application/vnd.crai.extracted-sections+json', ?, ?, ?)
+         ON CONFLICT(source_version_id, artifact_type, content_sha256) DO NOTHING",
+    )
+    .bind(&artifact_id)
+    .bind(&version_id)
+    .bind(&content)
+    .bind(&content_hash)
+    .bind(now)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Extracted artifact could not be saved", "details": error.to_string() })),
+    ))?;
+    let persisted_artifact_id: String = sqlx::query_scalar(
+        "SELECT id FROM knowledge_artifacts
+         WHERE source_version_id = ? AND artifact_type = 'extracted_text' AND content_sha256 = ?",
+    )
+    .bind(&version_id)
+    .bind(&content_hash)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Extracted artifact could not be loaded", "details": error.to_string() })),
+    ))?;
+    Ok(Json(json!({
+        "artifact_id": persisted_artifact_id,
+        "source_version_id": version_id,
+        "format": extracted.format,
+        "source_sha256": extracted.source_sha256,
+        "character_count": extracted.character_count,
+        "section_count": extracted.sections.len(),
+        "status": "extracted"
     })))
 }
 
