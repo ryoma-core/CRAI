@@ -129,6 +129,7 @@ pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
     // Pin the validated DNS answers into this client to prevent a second,
     // attacker-controlled DNS resolution between validation and connection.
     let client = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(8))
