@@ -417,10 +417,11 @@ async fn acquire_knowledge_source(
     let content_type = fetched.content_type.clone();
     let archive_bytes = fetched.bytes;
     let source_id = Uuid::new_v4().to_string();
+    let archive_source_id = source_id.clone();
     let archive = tokio::task::spawn_blocking(move || {
         knowledge_acquisition::store_original(
             &archive_root,
-            &source_id,
+            &archive_source_id,
             &archive_bytes,
             &content_type,
         )
@@ -466,7 +467,7 @@ async fn acquire_knowledge_source(
     .bind(request.title.as_deref())
     .bind(request.publisher.as_deref())
     .bind(&domain)
-    .bind(request.document_type.as_deref().or(Some(&archive.content_type)))
+    .bind(request.document_type.as_deref().or(Some(archive.content_type.as_str())))
     .bind(now)
     .execute(&mut *transaction)
     .await
