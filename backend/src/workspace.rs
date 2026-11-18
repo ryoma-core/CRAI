@@ -229,6 +229,14 @@ pub async fn delete_project(
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
 
+    // Conversation history belongs to the User DB. Keep it, but detach the
+    // deleted project reference because cross-database foreign keys are unavailable.
+    sqlx::query("UPDATE conversations SET project_id = NULL WHERE project_id = ?")
+        .bind(&id)
+        .execute(&state.user_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -270,7 +278,7 @@ pub async fn save_conversation(
     if let Some(project_id) = &payload.project_id {
         let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
             .bind(project_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&state.agent_db)
             .await
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
