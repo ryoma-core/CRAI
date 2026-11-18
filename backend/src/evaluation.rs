@@ -115,10 +115,16 @@ pub fn save_dataset(
         .open(&target)
         .map_err(|error| format!("Dataset file could not be created without overwriting an existing file: {error}"))?;
     use std::io::Write;
-    file.write_all(&bytes)
-        .map_err(|error| format!("Dataset file could not be written: {error}"))?;
-    file.sync_all()
-        .map_err(|error| format!("Dataset file could not be synchronized: {error}"))?;
+    if let Err(error) = file.write_all(&bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
+        return Err(format!("Dataset file could not be written: {error}"));
+    }
+    if let Err(error) = file.sync_all() {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
+        return Err(format!("Dataset file could not be synchronized: {error}"));
+    }
     Ok(hex::encode(Sha256::digest(&bytes)))
 }
 

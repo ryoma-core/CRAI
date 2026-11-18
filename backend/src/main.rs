@@ -846,17 +846,21 @@ struct KnowledgeRefreshScheduleRequest {
 }
 
 fn default_true() -> bool { true }
+fn validate_refresh_interval(interval_seconds: i64) -> Result<(), String> {
+    if !(3600..=2_592_000).contains(&interval_seconds) {
+        return Err("interval_seconds must be between 3600 (1 hour) and 2592000 (30 days)".to_string());
+    }
+    Ok(())
+}
+
 
 async fn set_knowledge_refresh_schedule(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(source_id): axum::extract::Path<String>,
     Json(request): Json<KnowledgeRefreshScheduleRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !(3600..=2_592_000).contains(&request.interval_seconds) {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({
-            "error": "interval_seconds must be between 3600 (1 hour) and 2592000 (30 days)"
-        }))));
-    }
+    validate_refresh_interval(request.interval_seconds)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id = ?")
         .bind(&source_id).fetch_one(&state.agent_db).await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Source lookup failed","details":error.to_string()}))))?;
@@ -3465,4 +3469,23 @@ async fn search_knowledge(
         "chunks_file": chunks_file,
         "results": response_results
     })))
+}
+
+
+#[cfg(test)]
+mod refresh_schedule_tests {
+    use super::validate_refresh_interval;
+
+    #[test]
+    fn refresh_interval_accepts_one_hour_and_thirty_days() {
+        assert!(validate_refresh_interval(3600).is_ok());
+        assert!(validate_refresh_interval(2_592_000).is_ok());
+    }
+
+    #[test]
+    fn refresh_interval_rejects_values_outside_supported_range() {
+        assert!(validate_refresh_interval(3599).is_err());
+        assert!(validate_refresh_interval(2_592_001).is_err());
+        assert!(validate_refresh_interval(0).is_err());
+    }
 }
