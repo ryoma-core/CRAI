@@ -354,7 +354,10 @@ pub async fn create_project(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if duplicate > 0 {
-        return Err(api_error(StatusCode::CONFLICT, "This directory is already registered to a project"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This directory is already registered to a project",
+        ));
     }
     let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)")
@@ -457,7 +460,10 @@ pub async fn connect_project(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if duplicate > 0 {
-        return Err(api_error(StatusCode::CONFLICT, "This directory is already registered to another project"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This directory is already registered to another project",
+        ));
     }
     sqlx::query(
         "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
