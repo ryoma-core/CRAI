@@ -318,7 +318,7 @@ async fn persist_scan_report(
     let mut tx = pool.begin().await?;
     let previous_run = sqlx::query(
         "SELECT id, truncated, scan_errors FROM workspace_scan_runs
-         WHERE project_id = ? ORDER BY scanned_at_unix DESC LIMIT 1",
+         WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
     )
     .bind(project_id)
     .fetch_optional(&mut *tx)
@@ -533,7 +533,7 @@ pub async fn get_project_semantic_analysis(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let latest_scan = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC LIMIT 1",
+        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
     )
     .bind(&id)
     .fetch_optional(&state.agent_db)
@@ -627,11 +627,13 @@ mod tests {
         .await
         .expect("initialize isolated test databases");
 
-        sqlx::query("INSERT INTO projects (id, name, root_path) VALUES ('project-1', 'Scanner test', ?)")
-            .bind(dir.path.to_string_lossy().to_string())
-            .execute(&pools.agent)
-            .await
-            .expect("insert test project");
+        sqlx::query(
+            "INSERT INTO projects (id, name, root_path) VALUES ('project-1', 'Scanner test', ?)",
+        )
+        .bind(dir.path.to_string_lossy().to_string())
+        .execute(&pools.agent)
+        .await
+        .expect("insert test project");
 
         TestDatabases { _dir: dir, pools }
     }
@@ -639,10 +641,7 @@ mod tests {
     #[test]
     fn scanner_collects_rust_semantics_and_reports_invalid_or_skipped_files() {
         let workspace = TestWorkspace::new();
-        workspace.write(
-            "src/lib.rs",
-            b"pub struct Engine;\npub fn start() {}\n",
-        );
+        workspace.write("src/lib.rs", b"pub struct Engine;\npub fn start() {}\n");
         workspace.write("src/broken.rs", b"pub fn broken( {");
         workspace.write("README.md", b"not rust");
 
@@ -728,13 +727,12 @@ mod tests {
         .expect("read latest scan id");
         assert_eq!(latest_scan, "scan-second");
 
-        let latest_path_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM workspace_semantic_files WHERE scan_id = ?",
-        )
-        .bind(&latest_scan)
-        .fetch_one(&databases.pools.agent)
-        .await
-        .expect("count latest semantic rows");
+        let latest_path_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workspace_semantic_files WHERE scan_id = ?")
+                .bind(&latest_scan)
+                .fetch_one(&databases.pools.agent)
+                .await
+                .expect("count latest semantic rows");
         assert_eq!(latest_path_count, 1);
 
         let latest_json: String = sqlx::query_scalar(
