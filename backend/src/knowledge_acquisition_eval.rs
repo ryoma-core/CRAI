@@ -11,6 +11,8 @@ pub struct EvidenceCase {
 #[derive(Debug, Clone, Serialize)]
 pub struct EvidenceCaseResult {
     pub id: String,
+    pub section_index: usize,
+    pub evidence_quote_sha256: String,
     pub passed: bool,
     pub reason: String,
 }
@@ -51,6 +53,8 @@ pub fn evaluate_extracted_artifact(
         let result = match sections.get(case.section_index) {
             None => EvidenceCaseResult {
                 id: case.id.clone(),
+                section_index: case.section_index,
+                evidence_quote_sha256: hex::encode(sha2::Sha256::digest(case.expected_quote.trim().as_bytes())),
                 passed: false,
                 reason: "section_index_not_found".to_string(),
             },
@@ -60,6 +64,8 @@ pub fn evaluate_extracted_artifact(
                 let passed = !quote.is_empty() && text.contains(quote);
                 EvidenceCaseResult {
                     id: case.id.clone(),
+                    section_index: case.section_index,
+                    evidence_quote_sha256: hex::encode(sha2::Sha256::digest(quote.as_bytes())),
                     passed,
                     reason: if passed {
                         "exact_quote_found".to_string()

@@ -1209,9 +1209,11 @@ async fn review_knowledge_claim(
     axum::extract::Path(claim_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let row = sqlx::query(
-        "SELECT c.claim_text, c.evidence_reference, a.content
+        "SELECT c.claim_text, c.evidence_reference, a.content,
+                v.content_sha256 AS source_sha256
          FROM knowledge_claims c
          JOIN knowledge_artifacts a ON a.id = c.artifact_id
+         JOIN knowledge_source_versions v ON v.id = a.source_version_id
          WHERE c.id = ?",
     )
     .bind(&claim_id)
@@ -1228,9 +1230,18 @@ async fn review_knowledge_claim(
     let claim_text: String = sqlx::Row::get(&row, "claim_text");
     let evidence_reference: Option<String> = sqlx::Row::get(&row, "evidence_reference");
     let artifact_content: String = sqlx::Row::get(&row, "content");
+    let current_source_sha256: String = sqlx::Row::get(&row, "source_sha256");
     let evidence: Value = evidence_reference.as_deref()
         .and_then(|value| serde_json::from_str(value).ok())
         .unwrap_or(Value::Null);
+    let recorded_source_sha256 = evidence.get("source_sha256").and_then(Value::as_str).unwrap_or("");
+    if recorded_source_sha256.is_empty() || recorded_source_sha256 != current_source_sha256 {
+        return Err((StatusCode::CONFLICT, Json(json!({
+            "error": "Claim provenance does not match the immutable source version",
+            "recorded_source_sha256": recorded_source_sha256,
+            "current_source_sha256": current_source_sha256
+        }))));
+    }
     let section_index = evidence.get("section_index").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
     let artifact: Value = serde_json::from_str(&artifact_content).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -1304,7 +1315,12 @@ async fn review_knowledge_claim(
             "error": "Claim review returned an unsupported assessment"
         }))));
     }
-    let rationale = assessment_json.get("rationale").and_then(Value::as_str).unwrap_or("No rationale returned.");
+    let rationale = assessment_json.get("rationale").and_then(Value::as_str).unwrap_or("").trim();
+    if rationale.is_empty() || rationale.len() > 4096 {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({
+            "error": "Claim review rationale must contain 1 to 4096 bytes"
+        }))));
+    }
     let review_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
     sqlx::query(
@@ -1377,8 +1393,11 @@ async fn create_knowledge_claim(
             "error": "Claim text must contain 1 to 8192 bytes"
         }))));
     }
-    let artifact_content: String = sqlx::query_scalar(
-        "SELECT content FROM knowledge_artifacts WHERE id = ? AND artifact_type = 'extracted_text'",
+    let artifact_row = sqlx::query(
+        "SELECT a.content, v.content_sha256 AS source_sha256
+         FROM knowledge_artifacts a
+         JOIN knowledge_source_versions v ON v.id = a.source_version_id
+         WHERE a.id = ? AND a.artifact_type = 'extracted_text'",
     )
     .bind(&artifact_id)
     .fetch_optional(&state.agent_db)
@@ -1391,6 +1410,8 @@ async fn create_knowledge_claim(
         StatusCode::NOT_FOUND,
         Json(json!({ "error": "Extracted artifact was not found" })),
     ))?;
+    let artifact_content: String = sqlx::Row::get(&artifact_row, "content");
+    let source_sha256: String = sqlx::Row::get(&artifact_row, "source_sha256");
     let artifact: Value = serde_json::from_str(&artifact_content).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Stored extraction artifact is invalid", "details": error.to_string() })),
@@ -1411,6 +1432,7 @@ async fn create_knowledge_claim(
     }
     let evidence_reference = json!({
         "section_index": request.section_index,
+        "source_sha256": source_sha256,
         "heading": section.get("heading").cloned().unwrap_or(Value::Null),
         "anchor": section.get("anchor").cloned().unwrap_or(Value::Null),
         "evidence_quote": evidence_quote

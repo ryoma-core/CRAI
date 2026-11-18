@@ -22,7 +22,16 @@ pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDoc
     if bytes.is_empty() {
         return Err("Source document is empty".to_string());
     }
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("Source document exceeds the 8 MiB extraction input limit".to_string());
+    }
     let source_sha256 = hex::encode(Sha256::digest(bytes));
+    if bytes.starts_with(b"%PDF-") {
+        return Err("PDF extraction is not enabled in this build; the original is preserved but text extraction is unsupported".to_string());
+    }
+    if bytes.starts_with(b"PK\\x03\\x04") {
+        return Err("ZIP-based Office extraction is not enabled in this build; the original is preserved but text extraction is unsupported".to_string());
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("Only UTF-8 text sources can be extracted currently: {error}"))?;
     let declared_media_type = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
