@@ -276,6 +276,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
+        .route("/api/knowledge/acquisition/requests/{request_id}/candidates", get(list_knowledge_research_candidates))
         .route("/api/knowledge/acquisition/sources", get(list_knowledge_sources).post(acquire_knowledge_source))
         .route("/api/knowledge/acquisition/sources/{source_id}/versions", get(list_knowledge_source_versions))
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
@@ -396,6 +397,7 @@ struct KnowledgeSourceAcquireRequest {
     published_at: Option<String>,
     updated_at: Option<String>,
     research_request_id: Option<String>,
+    candidate_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -556,6 +558,40 @@ async fn create_knowledge_research_request(
     })))
 }
 
+async fn list_knowledge_research_candidates(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(request_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, title, canonical_url, domain, snippet, search_engine,
+                published_at, relevance_score, status, created_at_unix
+         FROM knowledge_research_candidates
+         WHERE research_request_id = ?
+         ORDER BY relevance_score DESC, created_at_unix DESC
+         LIMIT 200",
+    )
+    .bind(&request_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Research candidates could not be listed", "details": error.to_string() })),
+    ))?;
+    let candidates: Vec<Value> = rows.into_iter().map(|row| json!({
+        "candidate_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "title": sqlx::Row::get::<String, _>(&row, "title"),
+        "url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
+        "domain": sqlx::Row::get::<String, _>(&row, "domain"),
+        "snippet": sqlx::Row::get::<Option<String>, _>(&row, "snippet"),
+        "engine": sqlx::Row::get::<Option<String>, _>(&row, "search_engine"),
+        "published_at": sqlx::Row::get::<Option<String>, _>(&row, "published_at"),
+        "relevance_score": sqlx::Row::get::<i64, _>(&row, "relevance_score"),
+        "status": sqlx::Row::get::<String, _>(&row, "status"),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
+    })).collect();
+    Ok(Json(json!({ "request_id": request_id, "candidates": candidates })))
+}
+
 async fn list_knowledge_research_requests(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -681,6 +717,29 @@ async fn acquire_knowledge_source(
     State(state): State<Arc<AppState>>,
     Json(request): Json<KnowledgeSourceAcquireRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if let Some(candidate_id) = request.candidate_id.as_deref() {
+        let candidate_url: Option<String> = sqlx::query_scalar(
+            "SELECT canonical_url FROM knowledge_research_candidates WHERE id = ?",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Search candidate lookup failed", "details": error.to_string() })),
+        ))?;
+        let candidate_url = candidate_url.ok_or_else(|| (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Search candidate was not found" })),
+        ))?;
+        let submitted_url = knowledge_acquisition::validate_source_url(&request.url)
+            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+        if submitted_url.to_string() != candidate_url {
+            return Err((StatusCode::CONFLICT, Json(json!({
+                "error": "Submitted source URL does not match the selected search candidate"
+            }))));
+        }
+    }
     if let Some(request_id) = request.research_request_id.as_deref() {
         let exists: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM knowledge_research_requests WHERE id = ?",
@@ -865,6 +924,19 @@ async fn acquire_knowledge_source(
         .map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "Research request status could not be updated", "details": error.to_string() })),
+        ))?;
+    }
+
+    if let Some(candidate_id) = request.candidate_id.as_deref() {
+        sqlx::query(
+            "UPDATE knowledge_research_candidates SET status = 'acquired' WHERE id = ?",
+        )
+        .bind(candidate_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Search candidate status could not be updated", "details": error.to_string() })),
         ))?;
     }
 
