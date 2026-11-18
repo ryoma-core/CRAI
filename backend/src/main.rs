@@ -282,6 +282,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/claims", get(list_knowledge_claims).post(create_knowledge_claim))
+        .route("/api/knowledge/acquisition/artifacts/{artifact_id}", get(get_knowledge_artifact))
         .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
         .route("/api/chat", post(chat))
         .route(
@@ -996,6 +997,49 @@ struct KnowledgeClaimCreateRequest {
     claim_text: String,
     section_index: usize,
     validation_notes: Option<String>,
+}
+
+async fn get_knowledge_artifact(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(artifact_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query(
+        "SELECT a.id, a.source_version_id, a.artifact_type, a.format,
+                a.content, a.content_sha256, a.created_at_unix,
+                v.source_id, v.content_sha256 AS source_sha256,
+                s.canonical_url, s.title, s.publisher
+         FROM knowledge_artifacts a
+         JOIN knowledge_source_versions v ON v.id = a.source_version_id
+         JOIN knowledge_sources s ON s.id = v.source_id
+         WHERE a.id = ?",
+    )
+    .bind(&artifact_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Knowledge artifact lookup failed", "details": error.to_string() })),
+    ))?
+    .ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Knowledge artifact was not found" })),
+    ))?;
+    let content: String = sqlx::Row::get(&row, "content");
+    let parsed_content: Value = serde_json::from_str(&content).unwrap_or(Value::String(content));
+    Ok(Json(json!({
+        "artifact_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
+        "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
+        "artifact_type": sqlx::Row::get::<String, _>(&row, "artifact_type"),
+        "format": sqlx::Row::get::<String, _>(&row, "format"),
+        "content": parsed_content,
+        "content_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
+        "source_sha256": sqlx::Row::get::<String, _>(&row, "source_sha256"),
+        "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
+        "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
+        "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
+    })))
 }
 
 async fn create_knowledge_claim(
