@@ -281,6 +281,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/sources", get(list_knowledge_sources).post(acquire_knowledge_source))
         .route("/api/knowledge/acquisition/sources/{source_id}/versions", get(list_knowledge_source_versions))
         .route("/api/knowledge/acquisition/sources/{source_id}/refresh", post(refresh_knowledge_source))
+        .route("/api/knowledge/acquisition/sources/{source_id}/diff", get(diff_knowledge_source_versions))
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/structure", post(structure_knowledge_artifact))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/evaluate", post(evaluate_knowledge_artifact))
@@ -741,6 +742,101 @@ fn unix_timestamp() -> Result<i64, (StatusCode, Json<Value>)> {
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "System clock error", "details": error.to_string() })),
         ))
+}
+
+async fn diff_knowledge_source_versions(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(source_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT v.id AS version_id, v.content_sha256,
+                a.content AS extracted_content
+         FROM knowledge_source_versions v
+         JOIN knowledge_artifacts a
+           ON a.source_version_id = v.id AND a.artifact_type = 'extracted_text'
+         WHERE v.source_id = ?
+         ORDER BY v.acquired_at_unix DESC, v.rowid DESC
+         LIMIT 2",
+    )
+    .bind(&source_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Source version diff lookup failed", "details": error.to_string() })),
+    ))?;
+    if rows.len() < 2 {
+        return Err((StatusCode::CONFLICT, Json(json!({
+            "error": "At least two extracted source versions are required for comparison"
+        }))));
+    }
+    let latest_id: String = sqlx::Row::get(&rows[0], "version_id");
+    let latest_hash: String = sqlx::Row::get(&rows[0], "content_sha256");
+    let previous_id: String = sqlx::Row::get(&rows[1], "version_id");
+    let previous_hash: String = sqlx::Row::get(&rows[1], "content_sha256");
+    let latest_content: String = sqlx::Row::get(&rows[0], "extracted_content");
+    let previous_content: String = sqlx::Row::get(&rows[1], "extracted_content");
+    let latest: Value = serde_json::from_str(&latest_content).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Latest extraction artifact is invalid", "details": error.to_string() })),
+    ))?;
+    let previous: Value = serde_json::from_str(&previous_content).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Previous extraction artifact is invalid", "details": error.to_string() })),
+    ))?;
+    let latest_sections = latest.get("sections").and_then(Value::as_array).cloned().unwrap_or_default();
+    let previous_sections = previous.get("sections").and_then(Value::as_array).cloned().unwrap_or_default();
+    let max_sections = latest_sections.len().max(previous_sections.len());
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+    let mut unchanged = 0usize;
+    for index in 0..max_sections {
+        match (previous_sections.get(index), latest_sections.get(index)) {
+            (None, Some(new_section)) => added.push(json!({
+                "section_index": index,
+                "heading": new_section.get("heading").cloned().unwrap_or(Value::Null),
+                "anchor": new_section.get("anchor").cloned().unwrap_or(Value::Null)
+            })),
+            (Some(old_section), None) => removed.push(json!({
+                "section_index": index,
+                "heading": old_section.get("heading").cloned().unwrap_or(Value::Null),
+                "anchor": old_section.get("anchor").cloned().unwrap_or(Value::Null)
+            })),
+            (Some(old_section), Some(new_section)) => {
+                let old_text = old_section.get("text").and_then(Value::as_str).unwrap_or("");
+                let new_text = new_section.get("text").and_then(Value::as_str).unwrap_or("");
+                if old_text == new_text {
+                    unchanged += 1;
+                } else {
+                    modified.push(json!({
+                        "section_index": index,
+                        "previous_heading": old_section.get("heading").cloned().unwrap_or(Value::Null),
+                        "latest_heading": new_section.get("heading").cloned().unwrap_or(Value::Null),
+                        "previous_characters": old_text.chars().count(),
+                        "latest_characters": new_text.chars().count()
+                    }));
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(Json(json!({
+        "source_id": source_id,
+        "comparison": "section_position_text_exact_v1",
+        "latest_version": { "id": latest_id, "sha256": latest_hash },
+        "previous_version": { "id": previous_id, "sha256": previous_hash },
+        "summary": {
+            "added": added.len(),
+            "removed": removed.len(),
+            "modified": modified.len(),
+            "unchanged": unchanged
+        },
+        "added": added,
+        "removed": removed,
+        "modified": modified,
+        "note": "This is an exact positional text comparison, not a semantic or heading-aligned diff."
+    })))
 }
 
 async fn refresh_knowledge_source(
