@@ -655,6 +655,24 @@ async fn acquire_knowledge_source(
     State(state): State<Arc<AppState>>,
     Json(request): Json<KnowledgeSourceAcquireRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if let Some(request_id) = request.research_request_id.as_deref() {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM knowledge_research_requests WHERE id = ?",
+        )
+        .bind(request_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Research request lookup failed", "details": error.to_string() })),
+        ))?;
+        if exists == 0 {
+            return Err((StatusCode::NOT_FOUND, Json(json!({
+                "error": "Research request was not found"
+            }))));
+        }
+    }
+
     let fetched = knowledge_acquisition::fetch_source(&request.url)
         .await
         .map_err(|error| {
@@ -710,24 +728,6 @@ async fn acquire_knowledge_source(
     })?;
 
     let now = unix_timestamp()?;
-    if let Some(request_id) = request.research_request_id.as_deref() {
-        let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM knowledge_research_requests WHERE id = ?",
-        )
-        .bind(request_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Research request lookup failed", "details": error.to_string() })),
-        ))?;
-        if exists == 0 {
-            return Err((StatusCode::NOT_FOUND, Json(json!({
-                "error": "Research request was not found"
-            }))));
-        }
-    }
-
     let mut transaction = state.agent_db.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
