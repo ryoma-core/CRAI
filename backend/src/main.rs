@@ -9,6 +9,7 @@ mod embedding_pipeline;
 mod evaluation;
 mod knowledge_acquisition;
 mod knowledge_extraction;
+mod knowledge_search;
 mod extractor;
 mod pipeline;
 mod query_planner;
@@ -278,6 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/sources", get(list_knowledge_sources).post(acquire_knowledge_source))
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
+        .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
         .route("/api/chat", post(chat))
         .route(
             "/api/projects",
@@ -392,6 +394,96 @@ struct KnowledgeSourceAcquireRequest {
     published_at: Option<String>,
     updated_at: Option<String>,
     research_request_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct KnowledgeWebSearchRequest {
+    request_id: Option<String>,
+    query: String,
+    #[serde(default = "default_acquisition_search_limit")]
+    limit: usize,
+}
+
+async fn search_knowledge_sources(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<KnowledgeWebSearchRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let query = request.query.trim();
+    if query.is_empty() || query.len() > 2048 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Web search query must contain 1 to 2048 bytes"
+        }))));
+    }
+    let request_id = request.request_id;
+    if let Some(id) = request_id.as_deref() {
+        let updated = sqlx::query(
+            "UPDATE knowledge_research_requests
+             SET status = 'searching', error = NULL, updated_at_unix = ?
+             WHERE id = ?",
+        )
+        .bind(unix_timestamp()?)
+        .bind(id)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Research request status could not be updated", "details": error.to_string() })),
+        ))?;
+        if updated.rows_affected() == 0 {
+            return Err((StatusCode::NOT_FOUND, Json(json!({
+                "error": "Research request was not found"
+            }))));
+        }
+    }
+    let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "error": "No search provider is configured",
+            "details": "Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"
+        })),
+    ))?;
+    match knowledge_search::search_searxng(&endpoint, query, request.limit).await {
+        Ok(candidates) => {
+            if let Some(id) = request_id.as_deref() {
+                sqlx::query(
+                    "UPDATE knowledge_research_requests
+                     SET status = 'completed', error = NULL, updated_at_unix = ?
+                     WHERE id = ?",
+                )
+                .bind(unix_timestamp()?)
+                .bind(id)
+                .execute(&state.agent_db)
+                .await
+                .map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Research request status could not be saved", "details": error.to_string() })),
+                ))?;
+            }
+            Ok(Json(json!({
+                "query": query,
+                "provider": "searxng",
+                "candidates": candidates
+            })))
+        }
+        Err(error) => {
+            if let Some(id) = request_id.as_deref() {
+                let _ = sqlx::query(
+                    "UPDATE knowledge_research_requests
+                     SET status = 'failed', error = ?, updated_at_unix = ?
+                     WHERE id = ?",
+                )
+                .bind(&error)
+                .bind(unix_timestamp()?)
+                .bind(id)
+                .execute(&state.agent_db)
+                .await;
+            }
+            Err((StatusCode::BAD_GATEWAY, Json(json!({
+                "error": "Knowledge source search failed",
+                "details": error
+            }))))
+        }
+    }
 }
 
 async fn create_knowledge_research_request(

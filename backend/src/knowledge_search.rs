@@ -1,0 +1,131 @@
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+const MAX_SEARCH_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchCandidate {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+    pub engine: Option<String>,
+    pub published_at: Option<String>,
+    pub domain: String,
+    pub relevance_score: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearxngResponse {
+    #[serde(default)]
+    results: Vec<SearxngResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearxngResult {
+    title: Option<String>,
+    url: Option<String>,
+    content: Option<String>,
+    engine: Option<String>,
+    #[serde(rename = "publishedDate")]
+    published_date: Option<String>,
+}
+
+pub async fn search_searxng(
+    endpoint: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SearchCandidate>, String> {
+    let mut url = Url::parse(endpoint)
+        .map_err(|error| format!("Search endpoint URL is invalid: {error}"))?;
+    if url.scheme() != "https"
+        && !(url.scheme() == "http"
+            && url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+            }))
+    {
+        return Err("Search endpoint must use HTTPS (HTTP is allowed only for localhost)".to_string());
+    }
+    url.query_pairs_mut().append_pair("q", query).append_pair("format", "json");
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|error| format!("Search client could not be initialized: {error}"))?;
+    let response = client.get(url).send().await
+        .map_err(|error| format!("Search provider request failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Search provider returned HTTP {}", response.status()));
+    }
+    if response.content_length().is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64) {
+        return Err("Search provider response exceeds the 2 MiB limit".to_string());
+    }
+    let bytes = response.bytes().await
+        .map_err(|error| format!("Search provider response could not be read: {error}"))?;
+    if bytes.len() > MAX_SEARCH_RESPONSE_BYTES {
+        return Err("Search provider response exceeds the 2 MiB limit".to_string());
+    }
+    let payload: SearxngResponse = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Search provider returned invalid JSON: {error}"))?;
+
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for result in payload.results {
+        let Some(raw_url) = result.url else { continue };
+        let Ok(parsed) = Url::parse(&raw_url) else { continue };
+        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+            continue;
+        }
+        let canonical = parsed.to_string();
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+        let domain = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        let title = result.title.unwrap_or_default().trim().to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let snippet = result.content.unwrap_or_default();
+        let score = candidate_score(&domain, &title, &snippet);
+        candidates.push(SearchCandidate {
+            title,
+            url: canonical,
+            snippet: snippet.chars().take(1200).collect(),
+            engine: result.engine,
+            published_at: result.published_date,
+            domain,
+            relevance_score: score,
+        });
+    }
+    candidates.sort_by(|left, right| right.relevance_score.cmp(&left.relevance_score));
+    candidates.truncate(limit.clamp(1, 50));
+    Ok(candidates)
+}
+
+fn candidate_score(domain: &str, title: &str, snippet: &str) -> i64 {
+    let domain_score = if domain.starts_with("docs.")
+        || domain.starts_with("learn.")
+        || domain.starts_with("developer.")
+        || domain.starts_with("support.")
+    {
+        20
+    } else {
+        0
+    };
+    domain_score
+        + (title.chars().count().min(120) as i64 / 12)
+        + (snippet.chars().count().min(1200) as i64 / 120)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_scoring_prefers_documentation_subdomains() {
+        assert!(candidate_score("docs.example.com", "Reference", "API details")
+            > candidate_score("example.com", "Reference", "API details"));
+    }
+}
