@@ -451,16 +451,15 @@ async fn search_knowledge_sources(
     }
     let provider = knowledge_search::SearxngProvider::new(endpoint);
     match knowledge_search::KnowledgeSearchProvider::search(&provider, query, request.limit).await {
-        Ok(candidates) => {
+        Ok(mut candidates) => {
             let now = unix_timestamp()?;
-            for candidate in &candidates {
+            for candidate in &mut candidates {
                 sqlx::query(
                     "INSERT INTO knowledge_research_candidates
                      (id, research_request_id, title, canonical_url, domain, snippet,
                       search_engine, published_at, relevance_score, status, created_at_unix)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?)
                      ON CONFLICT(research_request_id, canonical_url) DO UPDATE SET
-                        id = excluded.id,
                         title = excluded.title,
                         domain = excluded.domain,
                         snippet = excluded.snippet,
@@ -484,6 +483,21 @@ async fn search_knowledge_sources(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "Search candidates could not be persisted", "details": error.to_string() })),
                 ))?;
+                if let Some(request_id) = request_id.as_deref() {
+                    let persisted_id: String = sqlx::query_scalar(
+                        "SELECT id FROM knowledge_research_candidates
+                         WHERE research_request_id = ? AND canonical_url = ?",
+                    )
+                    .bind(request_id)
+                    .bind(&candidate.url)
+                    .fetch_one(&state.agent_db)
+                    .await
+                    .map_err(|error| (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": "Persisted candidate ID could not be loaded", "details": error.to_string() })),
+                    ))?;
+                    candidate.candidate_id = persisted_id;
+                }
             }
             if let Some(id) = request_id.as_deref() {
                 sqlx::query(
