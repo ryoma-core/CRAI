@@ -528,7 +528,6 @@ pub async fn scan_project(
     Ok(Json(report))
 }
 
-
 pub async fn get_project_semantic_analysis(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
