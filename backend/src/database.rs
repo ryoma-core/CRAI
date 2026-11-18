@@ -148,6 +148,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
             FOREIGN KEY(source_scan_id) REFERENCES workspace_scan_runs(id) ON DELETE SET NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_project_memory_project_updated
+            ON project_memory(project_id, updated_at DESC);
         CREATE TABLE IF NOT EXISTS project_tasks (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -158,6 +160,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
+        CREATE INDEX IF NOT EXISTS idx_project_tasks_project_updated
+            ON project_tasks(project_id, updated_at DESC);
         CREATE TABLE IF NOT EXISTS project_file_changes (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -294,11 +298,33 @@ pub async fn initialize_split(
     let agent_file = PathBuf::from(agent_path);
     let user = open_pool(&user_file).await?;
     let agent = open_pool(&agent_file).await?;
+
+    let user_canonical = std::fs::canonicalize(&user_file).map_err(sqlx::Error::Io)?;
+    let agent_canonical = std::fs::canonicalize(&agent_file).map_err(sqlx::Error::Io)?;
+    if user_canonical == agent_canonical {
+        user.close().await;
+        agent.close().await;
+        return Err(sqlx::Error::Configuration(Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "User and Agent databases must use different files",
+        ))));
+    }
+
     initialize_user_schema(&user).await?;
     initialize_agent_schema(&agent).await?;
     if let Some(legacy) = legacy_path {
         let legacy_file = PathBuf::from(legacy);
-        if legacy_file != user_file && legacy_file != agent_file {
+        if legacy_file.is_file() {
+            let legacy_canonical =
+                std::fs::canonicalize(&legacy_file).map_err(sqlx::Error::Io)?;
+            if legacy_canonical == user_canonical || legacy_canonical == agent_canonical {
+                user.close().await;
+                agent.close().await;
+                return Err(sqlx::Error::Configuration(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Legacy database must remain separate from User and Agent databases",
+                ))));
+            }
             import_legacy_user(&user, &legacy_file).await?;
             import_legacy_agent(&agent, &legacy_file).await?;
         }
