@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn markdown_heading_generates_stable_anchor_slug() {
         let result = extract_document(
-            "# Active Directory / Kerberos\nTickets are used.",
+            b"# Active Directory / Kerberos\nTickets are used.",
             "text/markdown",
         ).unwrap();
         assert_eq!(result.sections[0].anchor.as_deref(), Some("active-directory-kerberos"));

@@ -524,7 +524,7 @@ async fn search_knowledge_sources(
             }
             Ok(Json(json!({
                 "query": query,
-                "provider": provider.provider_name(),
+                "provider": knowledge_search::KnowledgeSearchProvider::provider_name(&provider),
                 "candidates": candidates
             })))
         }
@@ -1822,8 +1822,7 @@ async fn list_knowledge_artifact_evaluations(
     ))?;
     let evaluations: Vec<Value> = rows.into_iter().map(|row| json!({
         "evaluation_id": sqlx::Row::get::<String, _>(&row, "id"),
-        "report": sqlx::Row::get::<String, _>(&row, "report_json")
-            .and_then(|value| serde_json::from_str::<Value>(&value).ok()),
+        "report": serde_json::from_str::<Value>(&sqlx::Row::get::<String, _>(&row, "report_json")).ok(),
         "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
     })).collect();
     Ok(Json(json!({ "artifact_id": artifact_id, "evaluations": evaluations })))
@@ -2664,7 +2663,7 @@ fn validate_acquisition_citations(response: &mut Value, citations: &[Value]) {
     let mut invalid = Vec::new();
     if let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) {
         for choice in choices {
-            if let Some(content) = choice.pointer_mut("/message/content").and_then(Value::as_str).map(str::to_string) {
+            if let Some(content) = choice.pointer_mut("/message/content").as_deref().and_then(Value::as_str).map(str::to_string) {
                 let mut output = String::with_capacity(content.len());
                 let mut rest = content.as_str();
                 while let Some(position) = rest.find("[A") {
