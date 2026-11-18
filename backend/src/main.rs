@@ -726,25 +726,31 @@ async fn acquire_knowledge_source(
     Json(request): Json<KnowledgeSourceAcquireRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if let Some(candidate_id) = request.candidate_id.as_deref() {
-        let candidate_url: Option<String> = sqlx::query_scalar(
-            "SELECT canonical_url FROM knowledge_research_candidates WHERE id = ?",
+        let request_id = request.research_request_id.as_deref().ok_or_else(|| (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "research_request_id is required when candidate_id is supplied"
+            })),
+        ))?;
+        let submitted_url = knowledge_acquisition::validate_source_url(&request.url)
+            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?
+            .to_string();
+        let matches: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM knowledge_research_candidates
+             WHERE id = ? AND research_request_id = ? AND canonical_url = ?",
         )
         .bind(candidate_id)
-        .fetch_optional(&state.agent_db)
+        .bind(request_id)
+        .bind(&submitted_url)
+        .fetch_one(&state.agent_db)
         .await
         .map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "Search candidate lookup failed", "details": error.to_string() })),
         ))?;
-        let candidate_url = candidate_url.ok_or_else(|| (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "Search candidate was not found" })),
-        ))?;
-        let submitted_url = knowledge_acquisition::validate_source_url(&request.url)
-            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
-        if submitted_url.to_string() != candidate_url {
+        if matches == 0 {
             return Err((StatusCode::CONFLICT, Json(json!({
-                "error": "Submitted source URL does not match the selected search candidate"
+                "error": "Candidate, research request, and submitted URL do not match"
             }))));
         }
     }
