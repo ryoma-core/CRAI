@@ -252,9 +252,7 @@ async fn persist_scan_report(
     .bind(project_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let previous_scan = previous_run
-        .as_ref()
-        .map(|row| row.get::<String, _>("id"));
+    let previous_scan = previous_run.as_ref().map(|row| row.get::<String, _>("id"));
     let previous_complete = previous_run.as_ref().is_some_and(|row| {
         row.get::<i64, _>("truncated") == 0 && row.get::<i64, _>("scan_errors") == 0
     });

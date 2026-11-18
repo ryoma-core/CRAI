@@ -447,14 +447,14 @@ mod tests {
             .unwrap();
         let root_path: Option<String> =
             sqlx::query_scalar("SELECT root_path FROM projects WHERE id = 'p1'")
-            .fetch_one(&imported.agent)
-            .await
-            .unwrap();
+                .fetch_one(&imported.agent)
+                .await
+                .unwrap();
         let manifest: Option<String> =
             sqlx::query_scalar("SELECT manifest_json FROM snapshots WHERE id = 's1'")
-            .fetch_one(&imported.agent)
-            .await
-            .unwrap();
+                .fetch_one(&imported.agent)
+                .await
+                .unwrap();
         let message_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id = 'm1'")
                 .fetch_one(&imported.user)

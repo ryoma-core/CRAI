@@ -298,10 +298,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/projects/{project_id}/tasks/{task_id}",
             axum::routing::put(workspace::update_project_task),
         )
-        .route(
-            "/api/projects/{id}/diff",
-            get(workspace_diff::diff_project),
-        )
+        .route("/api/projects/{id}/diff", get(workspace_diff::diff_project))
         .route(
             "/api/projects/{id}/snapshots",
             get(snapshot::list_snapshots).post(snapshot::create_snapshot),

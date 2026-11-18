@@ -172,10 +172,7 @@ pub async fn update_project_task(
         payload.status.as_str(),
         "planned" | "in_progress" | "blocked" | "completed" | "cancelled"
     ) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid task status",
-        ));
+        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid task status"));
     }
 
     let result = sqlx::query(
@@ -189,10 +186,7 @@ pub async fn update_project_task(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Project task not found",
-        ));
+        return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
     }
 
     Ok(Json(json!({
@@ -217,13 +211,12 @@ pub async fn list_project_memory(
     }
 
     let (limit, offset) = pagination(&query);
-    let total = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM project_memory WHERE project_id = ?",
-    )
-    .bind(&project_id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let total =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM project_memory WHERE project_id = ?")
+            .bind(&project_id)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let rows = sqlx::query(
         "SELECT id, memory_type, memory_key, content_json, source_scan_id, created_at, updated_at
          FROM project_memory WHERE project_id = ?
@@ -349,15 +342,17 @@ pub async fn create_project(
         ));
     }
     let root_path = canonical_path.to_string_lossy().to_string();
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let duplicate = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM projects WHERE root_path = ?",
-    )
-    .bind(&root_path)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let duplicate =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE root_path = ?")
+            .bind(&root_path)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if duplicate > 0 {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -366,10 +361,15 @@ pub async fn create_project(
     }
     let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)")
-        .bind(&id).bind(name).bind(&payload.description).bind(&root_path)
-        .execute(&mut *tx).await
+        .bind(&id)
+        .bind(name)
+        .bind(&payload.description)
+        .bind(&root_path)
+        .execute(&mut *tx)
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(
         json!({ "id": id, "name": name, "description": payload.description,
@@ -444,15 +444,16 @@ pub async fn connect_project(
 
     let root_path = canonical_path.to_string_lossy().to_string();
 
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let project_exists = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM projects WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let project_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if project_exists == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
@@ -470,15 +471,14 @@ pub async fn connect_project(
             "This directory is already registered to another project",
         ));
     }
-    sqlx::query(
-        "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    )
-    .bind(&root_path)
-    .bind(&id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await
+    sqlx::query("UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(&root_path)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
