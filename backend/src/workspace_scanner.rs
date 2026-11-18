@@ -315,7 +315,7 @@ async fn persist_scan_report(
                 _ => {
                     unverified += 1;
                     None
-                },
+                }
             };
             if let Some(change_type) = change {
                 sqlx::query(
