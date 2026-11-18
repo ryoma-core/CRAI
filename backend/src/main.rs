@@ -273,7 +273,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
-        .route("/api/evaluation/datasets", get(list_evaluation_datasets))
+        .route("/api/evaluation/datasets", get(list_evaluation_datasets).post(create_evaluation_dataset))
         .route("/api/evaluation/reports", get(list_evaluation_reports))
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
@@ -2301,6 +2301,40 @@ struct EvaluationRunRequest {
 
 fn default_evaluation_top_k() -> usize {
     5
+}
+
+#[derive(Deserialize)]
+struct EvaluationDatasetCreateRequest {
+    file_name: String,
+    dataset: evaluation::EvaluationDataset,
+}
+
+async fn create_evaluation_dataset(
+    Json(request): Json<EvaluationDatasetCreateRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dataset_dir = evaluation_dataset_dir();
+    let file_name = request.file_name;
+    let dataset = request.dataset;
+    let result = tokio::task::spawn_blocking(move || {
+        let fingerprint = evaluation::save_dataset(&dataset_dir, &file_name, &dataset)?;
+        Ok::<_, String>((fingerprint, dataset.version, dataset.cases.len()))
+    })
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Dataset creation task failed", "details": error.to_string() })),
+    ))?
+    .map_err(|error| (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": "Evaluation dataset could not be created", "details": error })),
+    ))?;
+    Ok(Json(json!({
+        "success": true,
+        "file_name": file_name,
+        "version": result.1,
+        "case_count": result.2,
+        "fingerprint": result.0
+    })))
 }
 
 async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Value>)> {

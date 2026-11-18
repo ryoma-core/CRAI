@@ -13,6 +13,7 @@ pub enum RetrievalMode {
     Bm25,
     #[default]
     Hybrid,
+    PlannedHybrid,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -91,6 +92,34 @@ pub fn validate_dataset_file_name(file_name: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+pub fn save_dataset(
+    directory: &std::path::Path,
+    file_name: &str,
+    dataset: &EvaluationDataset,
+) -> Result<String, String> {
+    validate_dataset_file_name(file_name)?;
+    validate_dataset(dataset)?;
+    let bytes = serde_json::to_vec_pretty(dataset)
+        .map_err(|error| format!("Dataset could not be serialized: {error}"))?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err("Dataset file exceeds the 2 MiB size limit".to_string());
+    }
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("Dataset directory could not be created: {error}"))?;
+    let target = directory.join(file_name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| format!("Dataset file could not be created without overwriting an existing file: {error}"))?;
+    use std::io::Write;
+    file.write_all(&bytes)
+        .map_err(|error| format!("Dataset file could not be written: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("Dataset file could not be synchronized: {error}"))?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
 }
 
 pub fn load_dataset(
@@ -377,6 +406,10 @@ pub async fn run(
         let candidates = match retrieval_mode {
             RetrievalMode::Bm25 => retriever.search(&case.question, candidate_k),
             RetrievalMode::Hybrid => retriever.search_hybrid(&case.question, candidate_k).await,
+            RetrievalMode::PlannedHybrid => {
+                let plan = crate::query_planner::QueryPlan::from_question(&case.question);
+                retriever.search_hybrid_queries(&plan.queries, candidate_k).await
+            },
         };
         let retrieved_sources = unique_sources(&candidates, top_k);
         cases.push(evaluate_case(case, retrieved_sources, top_k));
@@ -695,6 +728,24 @@ mod tests {
         assert!(compare_reports(&baseline, &candidate)
             .unwrap_err()
             .contains("different Knowledge generations"));
+    }
+
+    #[test]
+    fn save_dataset_creates_immutable_golden_fixture_and_fingerprint() {
+        let directory = std::env::temp_dir().join(format!("crai-eval-{}", Uuid::new_v4()));
+        let dataset = EvaluationDataset {
+            version: "golden-v1".to_string(),
+            cases: vec![EvaluationCase {
+                id: "kerberos-001".to_string(),
+                question: "Kerberos KDC ticket flow".to_string(),
+                expected_sources: vec!["Windows/Security/kerberos.md".to_string()],
+            }],
+        };
+        let fingerprint = save_dataset(&directory, "golden-v1.json", &dataset).unwrap();
+        assert_eq!(fingerprint.len(), 64);
+        assert!(load_dataset(&directory, "golden-v1.json").is_ok());
+        assert!(save_dataset(&directory, "golden-v1.json", &dataset).is_err());
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
