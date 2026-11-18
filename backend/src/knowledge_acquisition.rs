@@ -72,9 +72,11 @@ fn is_non_public_address(address: IpAddr) -> bool {
                 || ip.octets()[0] >= 224
                 || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
                 || (ip.octets()[0] == 192
-                    && (ip.octets()[1] == 0 || ip.octets()[1] == 2 || ip.octets()[1] == 88))
+                    && ((ip.octets()[1] == 0 && (ip.octets()[2] == 0 || ip.octets()[2] == 2))
+                        || (ip.octets()[1] == 88 && ip.octets()[2] == 99)))
                 || (ip.octets()[0] == 198
-                    && ((18..=19).contains(&ip.octets()[1]) || ip.octets()[1] == 51))
+                    && ((18..=19).contains(&ip.octets()[1])
+                        || (ip.octets()[1] == 51 && ip.octets()[2] == 100)))
                 || (ip.octets()[0] == 203 && ip.octets()[1] == 0 && ip.octets()[2] == 113)
         }
         IpAddr::V6(ip) => {
