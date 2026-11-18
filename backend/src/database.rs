@@ -2,7 +2,10 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     Row, SqlitePool,
 };
-use std::{path::{Path, PathBuf}, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 async fn open_pool(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     if let Some(parent) = path.parent() {
@@ -56,7 +59,9 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         "#,
-    ).execute(pool).await?;
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -180,9 +185,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 // Legacy crai.db is read-only during migration. INSERT OR IGNORE makes startup
 // retries safe; the legacy database is never modified or removed.
 async fn import_legacy_user(pool: &SqlitePool, legacy: &Path) -> Result<(), sqlx::Error> {
-    if !legacy.is_file() { return Ok(()); }
+    if !legacy.is_file() {
+        return Ok(());
+    }
     let mut conn = pool.acquire().await?;
-    sqlx::query("ATTACH DATABASE ? AS legacy").bind(legacy.to_string_lossy().to_string()).execute(&mut *conn).await?;
+    sqlx::query("ATTACH DATABASE ? AS legacy")
+        .bind(legacy.to_string_lossy().to_string())
+        .execute(&mut *conn)
+        .await?;
     let result = async {
         sqlx::query("INSERT OR IGNORE INTO conversations(id, project_id, title, is_archived, created_at, updated_at) SELECT id, project_id, title, is_archived, created_at, updated_at FROM legacy.conversations")
             .execute(&mut *conn).await?;
@@ -192,7 +202,9 @@ async fn import_legacy_user(pool: &SqlitePool, legacy: &Path) -> Result<(), sqlx
             .execute(&mut *conn).await?;
         Ok::<(), sqlx::Error>(())
     }.await;
-    let detach = sqlx::query("DETACH DATABASE legacy").execute(&mut *conn).await;
+    let detach = sqlx::query("DETACH DATABASE legacy")
+        .execute(&mut *conn)
+        .await;
     result?;
     detach?;
     Ok(())
@@ -215,7 +227,9 @@ async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sql
         }
         Ok::<(), sqlx::Error>(())
     }.await;
-    let detach = sqlx::query("DETACH DATABASE legacy").execute(&mut *conn).await;
+    let detach = sqlx::query("DETACH DATABASE legacy")
+        .execute(&mut *conn)
+        .await;
     result?;
     detach?;
     Ok(())
@@ -226,7 +240,11 @@ pub struct DatabasePools {
     pub agent: SqlitePool,
 }
 
-pub async fn initialize_split(user_path: &str, agent_path: &str, legacy_path: Option<&str>) -> Result<DatabasePools, sqlx::Error> {
+pub async fn initialize_split(
+    user_path: &str,
+    agent_path: &str,
+    legacy_path: Option<&str>,
+) -> Result<DatabasePools, sqlx::Error> {
     let user_file = PathBuf::from(user_path);
     let agent_file = PathBuf::from(agent_path);
     let user = open_pool(&user_file).await?;

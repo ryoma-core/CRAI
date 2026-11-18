@@ -251,8 +251,11 @@ async fn persist_scan_report(
 
     let mut previous = HashMap::<String, (Option<String>, i64)>::new();
     if let Some(previous_id) = previous_scan.as_deref() {
-        let rows = sqlx::query("SELECT path, sha256, size_bytes FROM workspace_files WHERE scan_id = ?")
-            .bind(previous_id).fetch_all(&mut *tx).await?;
+        let rows =
+            sqlx::query("SELECT path, sha256, size_bytes FROM workspace_files WHERE scan_id = ?")
+                .bind(previous_id)
+                .fetch_all(&mut *tx)
+                .await?;
         for row in rows {
             previous.insert(row.get("path"), (row.get("sha256"), row.get("size_bytes")));
         }

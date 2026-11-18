@@ -89,16 +89,23 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = env::var("CRAI_DATA_DIR").unwrap_or_else(|_| {
-        if cfg!(windows) { r"D:\RYOMA-AI\Data".to_string() }
-        else { "/opt/crai/data".to_string() }
+        if cfg!(windows) {
+            r"D:\RYOMA-AI\Data".to_string()
+        } else {
+            "/opt/crai/data".to_string()
+        }
     });
     let data_root = PathBuf::from(&data_dir);
     let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
-        .map(PathBuf::from).unwrap_or_else(|_| data_root.join("crai_user.db"))
-        .to_string_lossy().to_string();
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai_user.db"))
+        .to_string_lossy()
+        .to_string();
     let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
-        .map(PathBuf::from).unwrap_or_else(|_| data_root.join("crai_agent.db"))
-        .to_string_lossy().to_string();
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai_agent.db"))
+        .to_string_lossy()
+        .to_string();
     let legacy_database_path = env::var("CRAI_DATABASE_PATH")
         .map(PathBuf::from).unwrap_or_else(|_| data_root.join("crai.db"))
         .to_string_lossy().to_string();
@@ -106,13 +113,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &user_database_path,
         &agent_database_path,
         Some(&legacy_database_path),
-    ).await?;
+    )
+    .await?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
     match snapshot::collect_orphaned_blobs(&databases.agent).await {
-        Ok(reclaimed) if reclaimed > 0 => println!("Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed."),
-        Ok(_) => {},
+        Ok(reclaimed) if reclaimed > 0 => {
+            println!("Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed.")
+        }
+        Ok(_) => {}
         Err(error) => eprintln!("Snapshot storage cleanup deferred: {error}"),
     }
     // Runtime URL

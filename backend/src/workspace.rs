@@ -51,31 +51,52 @@ pub async fn create_project(
     let name = payload.name.trim();
     let input_path = payload.root_path.trim();
     if name.is_empty() || input_path.is_empty() {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Project name and root_path are required"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project name and root_path are required",
+        ));
     }
     let canonical_path = tokio::fs::canonicalize(input_path).await.map_err(|_| {
-        api_error(StatusCode::BAD_REQUEST, "Project directory does not exist or is inaccessible")
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Project directory does not exist or is inaccessible",
+        )
     })?;
-    let metadata = tokio::fs::metadata(&canonical_path).await
+    let metadata = tokio::fs::metadata(&canonical_path)
+        .await
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     if !metadata.is_dir() {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Project path must be a directory"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project path must be a directory",
+        ));
     }
     let root_path = canonical_path.to_string_lossy().to_string();
-    let duplicate = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM projects WHERE root_path = ?"
-    ).bind(&root_path).fetch_one(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let duplicate =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE root_path = ?")
+            .bind(&root_path)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if duplicate > 0 {
-        return Err(api_error(StatusCode::CONFLICT, "This directory is already registered to a project"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This directory is already registered to a project",
+        ));
     }
     let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)")
-        .bind(&id).bind(name).bind(&payload.description).bind(&root_path)
-        .execute(&state.agent_db).await
+        .bind(&id)
+        .bind(name)
+        .bind(&payload.description)
+        .bind(&root_path)
+        .execute(&state.agent_db)
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({ "id": id, "name": name, "description": payload.description,
-        "root_path": root_path, "connected": true })))
+    Ok(Json(
+        json!({ "id": id, "name": name, "description": payload.description,
+        "root_path": root_path, "connected": true }),
+    ))
 }
 
 pub async fn list_projects(
@@ -240,7 +261,9 @@ pub async fn delete_project(
     let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({ "deleted": true, "id": id, "orphaned_blobs_reclaimed": reclaimed_blobs })))
+    Ok(Json(
+        json!({ "deleted": true, "id": id, "orphaned_blobs_reclaimed": reclaimed_blobs }),
+    ))
 }
 
 pub async fn save_conversation(
