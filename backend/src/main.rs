@@ -3407,9 +3407,8 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
 }
 // Knowledge Scanner
 async fn scan_knowledge() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let knowledge_root = configured_knowledge_root();
-    let source = knowledge_root.join("Sources");
-    let catalog = knowledge_root.join("Catalog");
+    let source = PathBuf::from(r"D:\RYOMA-AI\Knowledge\Sources");
+    let catalog = PathBuf::from(r"D:\RYOMA-AI\Knowledge\Catalog");
 
     let result = tokio::task::spawn_blocking(move || scanner::scan_knowledge(&source, &catalog))
         .await
