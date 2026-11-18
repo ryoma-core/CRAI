@@ -1250,7 +1250,7 @@ pub async fn collect_orphaned_blobs(pool: &sqlx::SqlitePool) -> Result<u64, Stri
         "SELECT sha256 FROM snapshot_blobs
          WHERE NOT EXISTS (
              SELECT 1 FROM snapshot_files WHERE snapshot_files.blob_sha256 = snapshot_blobs.sha256
-         )"
+         )",
     )
     .fetch_all(pool)
     .await
