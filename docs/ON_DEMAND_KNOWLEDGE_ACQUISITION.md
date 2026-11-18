@@ -14,7 +14,7 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `GET /api/knowledge/acquisition/sources/{source_id}/diff` compares the latest two extracted versions by section position and exact text. This is a deterministic text diff, not semantic or heading-aligned analysis.
 - `POST /api/knowledge/acquisition/sources` fetches and archives a selected HTTPS URL. It accepts optional `research_request_id` and `candidate_id`; when a candidate ID is supplied, `research_request_id` is required and the candidate, request, and submitted URL must match.
 - `POST /api/knowledge/acquisition/versions/{version_id}/extract` verifies the archived SHA-256 and stores an extracted artifact.
-- `POST /api/knowledge/acquisition/artifacts/{artifact_id}/structure` asks the configured local llama.cpp runtime to produce concepts, definitions, procedures, constraints, examples, and claims. Input is bounded to 80 sections / 60,000 characters. Every retained item must include an exact source quote found in the cited section. This is evidence matching, not proof of semantic truth; generated claims remain `unverified`.
+- `POST /api/knowledge/acquisition/artifacts/{artifact_id}/structure` asks the configured local llama.cpp runtime to produce concepts, definitions, procedures, constraints, examples, and claims. Input is bounded to 80 sections / 60,000 characters. Every retained item must include an exact source quote found in the cited section. This is evidence matching, not proof of semantic truth; generated claims remain `unverified`. An advisory review endpoint can ask the local model to assess support, contradiction, insufficiency, or conflict, but these assessments never promote a claim to `verified`.
 - `POST /api/knowledge/acquisition/search` searches the separate acquisition lexical index and returns source URL plus matching section headings, anchors, and snippets.
 - `GET /api/knowledge/acquisition/artifacts/{artifact_id}` returns the extracted artifact with source and version provenance.
 - `POST /api/knowledge/acquisition/artifacts/{artifact_id}/claims` stores a claim only when it points to an existing extracted section and includes a non-empty exact quote from that section. Claims are always created as `unverified`.
@@ -90,7 +90,9 @@ Use the Agent database for acquisition metadata, with additive tables only:
 - knowledge_source_versions: immutable version history and predecessor relationships.
 - knowledge_artifacts: extracted text and structured knowledge artifacts linked to source/version.
 - knowledge_artifact_terms: isolated incremental lexical index, partitioned by artifact section.
-- knowledge_claims: atomic claims, evidence references, validation state, and conflicts.
+- knowledge_claims: atomic claims, exact source quotes, validation state, and conflicts.
+- knowledge_claim_reviews: advisory local-LLM assessments kept separate from authoritative claim status.
+- knowledge_acquisition_evaluations: persisted exact-quote evaluation reports.
 
 Raw source bytes live in the dedicated archive; SQLite stores metadata and relative paths, not large binary payloads.
 
