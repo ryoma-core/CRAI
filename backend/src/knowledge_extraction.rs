@@ -164,7 +164,6 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
                 if let Some(value) = heading_buffer.take() {
                     let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !value.is_empty() {
-                        flush_html_section(&mut sections, &mut current_text, current_heading.take(), current_anchor.take());
                         current_heading = Some(value);
                     }
                 }
