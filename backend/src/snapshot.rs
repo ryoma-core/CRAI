@@ -370,7 +370,7 @@ pub async fn create_snapshot(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let mut tx = state
-        .db
+        .agent_db
         .begin()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
