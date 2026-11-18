@@ -230,7 +230,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
- "syn",
+ "syn 2.0.119",
  "tokio",
  "toml",
  "tower-http",
