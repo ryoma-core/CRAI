@@ -47,7 +47,10 @@ pub struct ProjectListQuery {
 }
 
 fn pagination(query: &ProjectListQuery) -> (i64, i64) {
-    (query.limit.unwrap_or(50).clamp(1, 100), query.offset.unwrap_or(0).max(0))
+    (
+        query.limit.unwrap_or(50).clamp(1, 100),
+        query.offset.unwrap_or(0).max(0),
+    )
 }
 
 #[derive(Deserialize)]
@@ -65,6 +68,15 @@ pub async fn list_project_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+
     let rows = sqlx::query(
         "SELECT id, title, status, details_json, created_at, updated_at
          FROM project_tasks WHERE project_id = ? ORDER BY updated_at DESC, id",
@@ -73,17 +85,22 @@ pub async fn list_project_tasks(
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let items: Vec<Value> = rows.into_iter().map(|row| {
-        let details: Option<String> = row.get("details_json");
-        json!({
-            "id": row.get::<String, _>("id"),
-            "title": row.get::<String, _>("title"),
-            "status": row.get::<String, _>("status"),
-            "details": details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
-            "created_at": row.get::<String, _>("created_at"),
-            "updated_at": row.get::<String, _>("updated_at")
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let details: Option<String> = row.get("details_json");
+            json!({
+                "id": row.get::<String, _>("id"),
+                "title": row.get::<String, _>("title"),
+                "status": row.get::<String, _>("status"),
+                "details": details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+                "created_at": row.get::<String, _>("created_at"),
+                "updated_at": row.get::<String, _>("updated_at")
+            })
         })
-    }).collect();
+        .collect();
+
     Ok(Json(json!({ "project_id": project_id, "items": items })))
 }
 
@@ -94,8 +111,22 @@ pub async fn create_project_task(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let title = payload.title.trim();
     if title.is_empty() || title.len() > 200 {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Task title must contain 1 to 200 characters"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Task title must contain 1 to 200 characters",
+        ));
     }
+    if payload
+        .details
+        .as_ref()
+        .is_some_and(|details| details.to_string().len() > 64 * 1024)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Task details must be 64 KiB or smaller",
+        ));
+    }
+
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&project_id)
         .fetch_one(&state.agent_db)
@@ -104,6 +135,7 @@ pub async fn create_project_task(
     if exists == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
+
     let id = Uuid::new_v4().to_string();
     let details = payload.details.map(|value| value.to_string());
     sqlx::query(
@@ -117,7 +149,13 @@ pub async fn create_project_task(
     .execute(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({ "id": id, "project_id": project_id, "title": title, "status": "planned" })))
+
+    Ok(Json(json!({
+        "id": id,
+        "project_id": project_id,
+        "title": title,
+        "status": "planned"
+    })))
 }
 
 pub async fn update_project_task(
@@ -125,9 +163,16 @@ pub async fn update_project_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(payload): Json<UpdateProjectTask>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !matches!(payload.status.as_str(), "planned" | "in_progress" | "blocked" | "completed" | "cancelled") {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid task status"));
+    if !matches!(
+        payload.status.as_str(),
+        "planned" | "in_progress" | "blocked" | "completed" | "cancelled"
+    ) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid task status",
+        ));
     }
+
     let result = sqlx::query(
         "UPDATE project_tasks SET status = ?, updated_at = CURRENT_TIMESTAMP
          WHERE id = ? AND project_id = ?",
@@ -139,9 +184,17 @@ pub async fn update_project_task(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Project task not found",
+        ));
     }
-    Ok(Json(json!({ "id": task_id, "project_id": project_id, "status": payload.status })))
+
+    Ok(Json(json!({
+        "id": task_id,
+        "project_id": project_id,
+        "status": payload.status
+    })))
 }
 
 pub async fn list_project_memory(
@@ -157,6 +210,7 @@ pub async fn list_project_memory(
     if exists == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
+
     let (limit, offset) = pagination(&query);
     let total = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM project_memory WHERE project_id = ?",
@@ -176,19 +230,24 @@ pub async fn list_project_memory(
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let items: Vec<Value> = rows.into_iter().map(|row| {
-        let raw: String = row.get("content_json");
-        let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
-        json!({
-            "id": row.get::<String, _>("id"),
-            "memory_type": row.get::<String, _>("memory_type"),
-            "memory_key": row.get::<String, _>("memory_key"),
-            "content": content,
-            "source_scan_id": row.get::<Option<String>, _>("source_scan_id"),
-            "created_at": row.get::<String, _>("created_at"),
-            "updated_at": row.get::<String, _>("updated_at")
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let raw: String = row.get("content_json");
+            let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+            json!({
+                "id": row.get::<String, _>("id"),
+                "memory_type": row.get::<String, _>("memory_type"),
+                "memory_key": row.get::<String, _>("memory_key"),
+                "content": content,
+                "source_scan_id": row.get::<Option<String>, _>("source_scan_id"),
+                "created_at": row.get::<String, _>("created_at"),
+                "updated_at": row.get::<String, _>("updated_at")
+            })
         })
-    }).collect();
+        .collect();
+
     Ok(Json(json!({
         "project_id": project_id,
         "items": items,
@@ -209,6 +268,7 @@ pub async fn list_project_changes(
     if exists == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
+
     let (limit, offset) = pagination(&query);
     let total = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM project_file_changes WHERE project_id = ?",
@@ -228,16 +288,23 @@ pub async fn list_project_changes(
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let items: Vec<Value> = rows.into_iter().map(|row| json!({
-        "id": row.get::<String, _>("id"),
-        "scan_id": row.get::<Option<String>, _>("scan_id"),
-        "path": row.get::<String, _>("path"),
-        "change_type": row.get::<String, _>("change_type"),
-        "before_sha256": row.get::<Option<String>, _>("before_sha256"),
-        "after_sha256": row.get::<Option<String>, _>("after_sha256"),
-        "origin": row.get::<String, _>("origin"),
-        "created_at": row.get::<String, _>("created_at")
-    })).collect();
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String, _>("id"),
+                "scan_id": row.get::<Option<String>, _>("scan_id"),
+                "path": row.get::<String, _>("path"),
+                "change_type": row.get::<String, _>("change_type"),
+                "before_sha256": row.get::<Option<String>, _>("before_sha256"),
+                "after_sha256": row.get::<Option<String>, _>("after_sha256"),
+                "origin": row.get::<String, _>("origin"),
+                "created_at": row.get::<String, _>("created_at")
+            })
+        })
+        .collect();
+
     Ok(Json(json!({
         "project_id": project_id,
         "items": items,
