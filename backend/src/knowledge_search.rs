@@ -62,10 +62,15 @@ pub async fn search_searxng(
     if response.content_length().is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64) {
         return Err("Search provider response exceeds the 2 MiB limit".to_string());
     }
-    let bytes = response.bytes().await
-        .map_err(|error| format!("Search provider response could not be read: {error}"))?;
-    if bytes.len() > MAX_SEARCH_RESPONSE_BYTES {
-        return Err("Search provider response exceeds the 2 MiB limit".to_string());
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await
+        .map_err(|error| format!("Search provider response could not be read: {error}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_RESPONSE_BYTES {
+            return Err("Search provider response exceeds the 2 MiB limit".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
     }
     let payload: SearxngResponse = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Search provider returned invalid JSON: {error}"))?;
