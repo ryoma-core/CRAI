@@ -272,7 +272,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/reports", get(list_evaluation_reports))
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
-        .route("/api/knowledge/acquisition/sources", post(acquire_knowledge_source))
+        .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
+        .route("/api/knowledge/acquisition/sources", get(list_knowledge_sources).post(acquire_knowledge_source))
         .route("/api/chat", post(chat))
         .route(
             "/api/projects",
@@ -372,6 +373,12 @@ async fn health() -> Json<Value> {
 // On-demand Knowledge Acquisition
 
 #[derive(Deserialize)]
+struct KnowledgeResearchRequestCreate {
+    query: String,
+    scope_json: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct KnowledgeSourceAcquireRequest {
     url: String,
     title: Option<String>,
@@ -380,6 +387,117 @@ struct KnowledgeSourceAcquireRequest {
     version_label: Option<String>,
     published_at: Option<String>,
     updated_at: Option<String>,
+    research_request_id: Option<String>,
+}
+
+async fn create_knowledge_research_request(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<KnowledgeResearchRequestCreate>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let query = request.query.trim();
+    if query.is_empty() || query.len() > 4096 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Research query must contain 1 to 4096 bytes"
+        }))));
+    }
+    if let Some(scope) = request.scope_json.as_deref() {
+        serde_json::from_str::<Value>(scope).map_err(|error| (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "scope_json must be valid JSON", "details": error.to_string() })),
+        ))?;
+    }
+    let id = Uuid::new_v4().to_string();
+    let now = unix_timestamp()?;
+    sqlx::query(
+        "INSERT INTO knowledge_research_requests
+         (id, query, scope_json, status, created_at_unix, updated_at_unix)
+         VALUES (?, ?, ?, 'pending', ?, ?)",
+    )
+    .bind(&id)
+    .bind(query)
+    .bind(request.scope_json.as_deref())
+    .bind(now)
+    .bind(now)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Research request could not be saved", "details": error.to_string() })),
+    ))?;
+    Ok(Json(json!({
+        "request_id": id,
+        "query": query,
+        "status": "pending",
+        "created_at_unix": now
+    })))
+}
+
+async fn list_knowledge_research_requests(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, query, scope_json, status, error, created_at_unix, updated_at_unix
+         FROM knowledge_research_requests ORDER BY updated_at_unix DESC LIMIT 100",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Research requests could not be listed", "details": error.to_string() })),
+    ))?;
+    let requests: Vec<Value> = rows.into_iter().map(|row| json!({
+        "request_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "query": sqlx::Row::get::<String, _>(&row, "query"),
+        "scope_json": sqlx::Row::get::<Option<String>, _>(&row, "scope_json"),
+        "status": sqlx::Row::get::<String, _>(&row, "status"),
+        "error": sqlx::Row::get::<Option<String>, _>(&row, "error"),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix"),
+        "updated_at_unix": sqlx::Row::get::<i64, _>(&row, "updated_at_unix")
+    })).collect();
+    Ok(Json(json!({ "requests": requests })))
+}
+
+async fn list_knowledge_sources(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT s.id, s.canonical_url, s.title, s.publisher, s.domain, s.document_type,
+                s.created_at_unix, COUNT(v.id) AS version_count,
+                MAX(v.acquired_at_unix) AS latest_acquired_at_unix
+         FROM knowledge_sources s
+         LEFT JOIN knowledge_source_versions v ON v.source_id = s.id
+         GROUP BY s.id
+         ORDER BY latest_acquired_at_unix DESC, s.created_at_unix DESC
+         LIMIT 200",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Knowledge sources could not be listed", "details": error.to_string() })),
+    ))?;
+    let sources: Vec<Value> = rows.into_iter().map(|row| json!({
+        "source_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
+        "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
+        "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
+        "domain": sqlx::Row::get::<Option<String>, _>(&row, "domain"),
+        "document_type": sqlx::Row::get::<Option<String>, _>(&row, "document_type"),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix"),
+        "version_count": sqlx::Row::get::<i64, _>(&row, "version_count"),
+        "latest_acquired_at_unix": sqlx::Row::get::<Option<i64>, _>(&row, "latest_acquired_at_unix")
+    })).collect();
+    Ok(Json(json!({ "sources": sources })))
+}
+
+fn unix_timestamp() -> Result<i64, (StatusCode, Json<Value>)> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "System clock error", "details": error.to_string() })),
+        ))
 }
 
 async fn acquire_knowledge_source(
@@ -440,15 +558,25 @@ async fn acquire_knowledge_source(
         )
     })?;
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "System clock error", "details": error.to_string() })),
-            )
-        })?
-        .as_secs() as i64;
+    let now = unix_timestamp()?;
+    if let Some(request_id) = request.research_request_id.as_deref() {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM knowledge_research_requests WHERE id = ?",
+        )
+        .bind(request_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Research request lookup failed", "details": error.to_string() })),
+        ))?;
+        if exists == 0 {
+            return Err((StatusCode::NOT_FOUND, Json(json!({
+                "error": "Research request was not found"
+            }))));
+        }
+    }
+
     let mut transaction = state.agent_db.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -508,13 +636,14 @@ async fn acquire_knowledge_source(
     let version_id = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO knowledge_source_versions
-         (id, source_id, predecessor_version_id, version_label, published_at, updated_at,
+         (id, source_id, research_request_id, predecessor_version_id, version_label, published_at, updated_at,
           acquired_at_unix, content_type, content_sha256, archive_relative_path, acquisition_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')
          ON CONFLICT(source_id, content_sha256) DO NOTHING",
     )
     .bind(&version_id)
     .bind(&persisted_source_id)
+    .bind(request.research_request_id.as_deref())
     .bind(predecessor_version_id.as_deref())
     .bind(request.version_label.as_deref())
     .bind(request.published_at.as_deref())
@@ -545,6 +674,22 @@ async fn acquire_knowledge_source(
             Json(json!({ "error": "Source version could not be loaded", "details": error.to_string() })),
         )
     })?;
+
+    if let Some(request_id) = request.research_request_id.as_deref() {
+        sqlx::query(
+            "UPDATE knowledge_research_requests
+             SET status = 'completed', error = NULL, updated_at_unix = ?
+             WHERE id = ?",
+        )
+        .bind(now)
+        .bind(request_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Research request status could not be updated", "details": error.to_string() })),
+        ))?;
+    }
 
     transaction.commit().await.map_err(|error| {
         (
