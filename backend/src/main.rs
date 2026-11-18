@@ -277,6 +277,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
         .route("/api/knowledge/acquisition/sources", get(list_knowledge_sources).post(acquire_knowledge_source))
+        .route("/api/knowledge/acquisition/sources/{source_id}/versions", get(list_knowledge_source_versions))
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
         .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
@@ -414,6 +415,13 @@ async fn search_knowledge_sources(
             "error": "Web search query must contain 1 to 2048 bytes"
         }))));
     }
+    let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "error": "No search provider is configured",
+            "details": "Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"
+        })),
+    ))?;
     let request_id = request.request_id;
     if let Some(id) = request_id.as_deref() {
         let updated = sqlx::query(
@@ -435,13 +443,6 @@ async fn search_knowledge_sources(
             }))));
         }
     }
-    let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({
-            "error": "No search provider is configured",
-            "details": "Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"
-        })),
-    ))?;
     match knowledge_search::search_searxng(&endpoint, query, request.limit).await {
         Ok(candidates) => {
             if let Some(id) = request_id.as_deref() {
@@ -551,6 +552,59 @@ async fn list_knowledge_research_requests(
         "updated_at_unix": sqlx::Row::get::<i64, _>(&row, "updated_at_unix")
     })).collect();
     Ok(Json(json!({ "requests": requests })))
+}
+
+async fn list_knowledge_source_versions(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(source_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let source_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM knowledge_sources WHERE id = ?",
+    )
+    .bind(&source_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Source lookup failed", "details": error.to_string() })),
+    ))?;
+    if source_exists == 0 {
+        return Err((StatusCode::NOT_FOUND, Json(json!({
+            "error": "Knowledge source was not found"
+        }))));
+    }
+    let rows = sqlx::query(
+        "SELECT v.id, v.version_label, v.published_at, v.updated_at,
+                v.acquired_at_unix, v.content_type, v.content_sha256,
+                v.archive_relative_path, v.acquisition_status,
+                v.predecessor_version_id,
+                (SELECT COUNT(*) FROM knowledge_artifacts a WHERE a.source_version_id = v.id) AS artifact_count
+         FROM knowledge_source_versions v
+         WHERE v.source_id = ?
+         ORDER BY v.acquired_at_unix DESC, v.rowid DESC
+         LIMIT 100",
+    )
+    .bind(&source_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Source versions could not be listed", "details": error.to_string() })),
+    ))?;
+    let versions: Vec<Value> = rows.into_iter().map(|row| json!({
+        "source_version_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "version_label": sqlx::Row::get::<Option<String>, _>(&row, "version_label"),
+        "published_at": sqlx::Row::get::<Option<String>, _>(&row, "published_at"),
+        "updated_at": sqlx::Row::get::<Option<String>, _>(&row, "updated_at"),
+        "acquired_at_unix": sqlx::Row::get::<i64, _>(&row, "acquired_at_unix"),
+        "content_type": sqlx::Row::get::<Option<String>, _>(&row, "content_type"),
+        "content_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
+        "archive_relative_path": sqlx::Row::get::<String, _>(&row, "archive_relative_path"),
+        "acquisition_status": sqlx::Row::get::<String, _>(&row, "acquisition_status"),
+        "predecessor_version_id": sqlx::Row::get::<Option<String>, _>(&row, "predecessor_version_id"),
+        "artifact_count": sqlx::Row::get::<i64, _>(&row, "artifact_count")
+    })).collect();
+    Ok(Json(json!({ "source_id": source_id, "versions": versions })))
 }
 
 async fn list_knowledge_sources(
