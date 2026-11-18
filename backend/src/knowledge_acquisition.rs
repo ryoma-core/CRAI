@@ -4,7 +4,8 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     net::{IpAddr, SocketAddr},
-    path::{Path, PathBuf},\n    time::Duration,
+    path::{Path, PathBuf},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -233,7 +234,7 @@ pub fn store_original(
 
     Ok(ArchivedSource {
         sha256: digest,
-        relative_path: relative_path.to_string_lossy().replace('\\\\', "/"),
+        relative_path: relative_path.to_string_lossy().replace('\\', "/"),
         size_bytes: bytes.len(),
         content_type: content_type.to_string(),
     })
