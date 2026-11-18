@@ -85,3 +85,32 @@ raised if any tracked metric decreases.
 Run comparisons against the same active Knowledge generation. If the generation
 or dataset labels change, treat that as a separate benchmark rather than a direct
 retrieval-mode comparison.
+
+
+## Golden Dataset v1 authoring standard
+
+A retrieval benchmark is only as trustworthy as its labels. Do not create expected source paths from memory, directory names, or model guesses. Build cases from files that actually exist in the active `Knowledge/Sources` corpus.
+
+Target: 50 cases. Use a balanced mix, adjusting the domain distribution to the actual corpus:
+
+| Question family | Target | What it tests |
+|---|---:|---|
+| Direct fact / definition | 10 | Exact terms, properties, limits, and behavior |
+| Procedure / operation | 10 | Ordered steps, prerequisites, and verification |
+| Troubleshooting / diagnosis | 10 | Symptoms, causes, logs, and remediation |
+| Comparison / distinction | 10 | Differences between related technologies or mechanisms |
+| Multi-source synthesis | 10 | Questions requiring evidence from multiple documents |
+
+Labeling rules:
+
+1. Open the source document and identify the exact section that supports the answer before adding its relative path.
+2. Add every source that materially supports the answer; do not add merely adjacent or topically similar files.
+3. Prefer one to three expected sources per case. Add more only when the answer genuinely requires them.
+4. Keep questions answerable from the indexed corpus. Do not use outside knowledge to fill missing documentation.
+5. Avoid duplicate questions, answer leakage from filenames, and questions that can be answered only by guessing the user's environment.
+6. Record the dataset version and do not silently change labels during a comparison series.
+7. Independently inspect at least 10 cases against the original documents before treating the metrics as a quality baseline.
+
+The current repository does not contain the user's local `Knowledge/Sources` corpus. Therefore the committed three-case Global Catalog dataset is an existing example, not a verified 50-case Golden Dataset. A 50-case file must not be fabricated until the actual source corpus is available for inspection.
+
+The CRAI_Tester `dataset` suite can validate the completed file's 50-case structure and verify that each `expected_sources` path resolves inside the local Knowledge Sources root. That path check does not prove semantic relevance; human source review is still required.
