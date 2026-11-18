@@ -852,7 +852,17 @@ async fn acquire_knowledge_source(
     let domain = parsed_url.host_str().unwrap_or_default().to_string();
     let content_type = fetched.content_type.clone();
     let archive_bytes = fetched.bytes;
-    let source_id = Uuid::new_v4().to_string();
+    let existing_source_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM knowledge_sources WHERE canonical_url = ?",
+    )
+    .bind(&canonical_url)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Existing source lookup failed", "details": error.to_string() })),
+    ))?;
+    let source_id = existing_source_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let archive_source_id = source_id.clone();
     let archive = tokio::task::spawn_blocking(move || {
         knowledge_acquisition::store_original(
