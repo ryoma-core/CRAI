@@ -498,6 +498,7 @@ pub async fn verify_snapshot(
     State(state): State<Arc<AppState>>,
     Path((project_id, snapshot_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
     let snapshot = sqlx::query(
         "SELECT manifest_sha256, manifest_json FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'",
     )

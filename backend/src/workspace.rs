@@ -50,6 +50,100 @@ fn pagination(query: &ProjectListQuery) -> (i64, i64) {
     (query.limit.unwrap_or(50).clamp(1, 100), query.offset.unwrap_or(0).max(0))
 }
 
+#[derive(Deserialize)]
+pub struct CreateProjectTask {
+    title: String,
+    details: Option<Value>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProjectTask {
+    status: String,
+}
+
+pub async fn list_project_tasks(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, title, status, details_json, created_at, updated_at
+         FROM project_tasks WHERE project_id = ? ORDER BY updated_at DESC, id",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items: Vec<Value> = rows.into_iter().map(|row| {
+        let details: Option<String> = row.get("details_json");
+        json!({
+            "id": row.get::<String, _>("id"),
+            "title": row.get::<String, _>("title"),
+            "status": row.get::<String, _>("status"),
+            "details": details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+            "created_at": row.get::<String, _>("created_at"),
+            "updated_at": row.get::<String, _>("updated_at")
+        })
+    }).collect();
+    Ok(Json(json!({ "project_id": project_id, "items": items })))
+}
+
+pub async fn create_project_task(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<CreateProjectTask>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let title = payload.title.trim();
+    if title.is_empty() || title.len() > 200 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Task title must contain 1 to 200 characters"));
+    }
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+    let id = Uuid::new_v4().to_string();
+    let details = payload.details.map(|value| value.to_string());
+    sqlx::query(
+        "INSERT INTO project_tasks (id, project_id, title, details_json)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&project_id)
+    .bind(title)
+    .bind(&details)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({ "id": id, "project_id": project_id, "title": title, "status": "planned" })))
+}
+
+pub async fn update_project_task(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(payload): Json<UpdateProjectTask>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !matches!(payload.status.as_str(), "planned" | "in_progress" | "blocked" | "completed" | "cancelled") {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid task status"));
+    }
+    let result = sqlx::query(
+        "UPDATE project_tasks SET status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND project_id = ?",
+    )
+    .bind(&payload.status)
+    .bind(&task_id)
+    .bind(&project_id)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
+    }
+    Ok(Json(json!({ "id": task_id, "project_id": project_id, "status": payload.status })))
+}
+
 pub async fn list_project_memory(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,

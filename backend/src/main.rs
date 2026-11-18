@@ -284,6 +284,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/projects/{id}/memory", get(workspace::list_project_memory))
         .route("/api/projects/{id}/changes", get(workspace::list_project_changes))
+        .route(
+            "/api/projects/{id}/tasks",
+            get(workspace::list_project_tasks).post(workspace::create_project_task),
+        )
+        .route(
+            "/api/projects/{project_id}/tasks/{task_id}",
+            axum::routing::put(workspace::update_project_task),
+        )
         .route("/api/projects/{id}/diff", get(workspace_diff::diff_project))
         .route(
             "/api/projects/{id}/snapshots",
