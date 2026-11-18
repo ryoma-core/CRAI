@@ -1066,6 +1066,7 @@ fn tokenize_acquisition_query(input: &str) -> Vec<String> {
 struct KnowledgeClaimCreateRequest {
     claim_text: String,
     section_index: usize,
+    evidence_quote: String,
     validation_notes: Option<String>,
 }
 
@@ -1310,10 +1311,18 @@ async fn create_knowledge_claim(
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "section_index does not exist in the source artifact" })),
         ))?;
+    let evidence_quote = request.evidence_quote.trim();
+    let section_text = section.get("text").and_then(Value::as_str).unwrap_or("");
+    if evidence_quote.is_empty() || !section_text.contains(evidence_quote) {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "evidence_quote must be a non-empty exact substring of the selected source section"
+        }))));
+    }
     let evidence_reference = json!({
         "section_index": request.section_index,
         "heading": section.get("heading").cloned().unwrap_or(Value::Null),
-        "anchor": section.get("anchor").cloned().unwrap_or(Value::Null)
+        "anchor": section.get("anchor").cloned().unwrap_or(Value::Null),
+        "evidence_quote": evidence_quote
     }).to_string();
     let id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
