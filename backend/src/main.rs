@@ -280,6 +280,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/sources/{source_id}/versions", get(list_knowledge_source_versions))
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
+        .route("/api/knowledge/acquisition/artifacts/{artifact_id}/claims", get(list_knowledge_claims).post(create_knowledge_claim))
         .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
         .route("/api/chat", post(chat))
         .route(
@@ -880,6 +881,112 @@ fn tokenize_acquisition_query(input: &str) -> Vec<String> {
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
         .collect()
+}
+
+#[derive(Deserialize)]
+struct KnowledgeClaimCreateRequest {
+    claim_text: String,
+    section_index: usize,
+    validation_notes: Option<String>,
+}
+
+async fn create_knowledge_claim(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(artifact_id): axum::extract::Path<String>,
+    Json(request): Json<KnowledgeClaimCreateRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let claim_text = request.claim_text.trim();
+    if claim_text.is_empty() || claim_text.len() > 8192 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Claim text must contain 1 to 8192 bytes"
+        }))));
+    }
+    let artifact_content: String = sqlx::query_scalar(
+        "SELECT content FROM knowledge_artifacts WHERE id = ? AND artifact_type = 'extracted_text'",
+    )
+    .bind(&artifact_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Source artifact lookup failed", "details": error.to_string() })),
+    ))?
+    .ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Extracted artifact was not found" })),
+    ))?;
+    let artifact: Value = serde_json::from_str(&artifact_content).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Stored extraction artifact is invalid", "details": error.to_string() })),
+    ))?;
+    let section = artifact.get("sections")
+        .and_then(Value::as_array)
+        .and_then(|sections| sections.get(request.section_index))
+        .ok_or_else(|| (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "section_index does not exist in the source artifact" })),
+        ))?;
+    let evidence_reference = json!({
+        "section_index": request.section_index,
+        "heading": section.get("heading").cloned().unwrap_or(Value::Null),
+        "anchor": section.get("anchor").cloned().unwrap_or(Value::Null)
+    }).to_string();
+    let id = Uuid::new_v4().to_string();
+    let now = unix_timestamp()?;
+    sqlx::query(
+        "INSERT INTO knowledge_claims
+         (id, artifact_id, claim_text, evidence_reference, validation_status, validation_notes, created_at_unix)
+         VALUES (?, ?, ?, ?, 'unverified', ?, ?)",
+    )
+    .bind(&id)
+    .bind(&artifact_id)
+    .bind(claim_text)
+    .bind(&evidence_reference)
+    .bind(request.validation_notes.as_deref())
+    .bind(now)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Knowledge claim could not be saved", "details": error.to_string() })),
+    ))?;
+    Ok(Json(json!({
+        "claim_id": id,
+        "artifact_id": artifact_id,
+        "claim_text": claim_text,
+        "evidence_reference": serde_json::from_str::<Value>(&evidence_reference).unwrap_or(Value::Null),
+        "validation_status": "unverified",
+        "created_at_unix": now
+    })))
+}
+
+async fn list_knowledge_claims(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(artifact_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query(
+        "SELECT id, claim_text, evidence_reference, validation_status,
+                validation_notes, created_at_unix
+         FROM knowledge_claims WHERE artifact_id = ?
+         ORDER BY created_at_unix DESC LIMIT 500",
+    )
+    .bind(&artifact_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Knowledge claims could not be listed", "details": error.to_string() })),
+    ))?;
+    let claims: Vec<Value> = rows.into_iter().map(|row| json!({
+        "claim_id": sqlx::Row::get::<String, _>(&row, "id"),
+        "claim_text": sqlx::Row::get::<String, _>(&row, "claim_text"),
+        "evidence_reference": sqlx::Row::get::<Option<String>, _>(&row, "evidence_reference")
+            .and_then(|value| serde_json::from_str::<Value>(&value).ok()),
+        "validation_status": sqlx::Row::get::<String, _>(&row, "validation_status"),
+        "validation_notes": sqlx::Row::get::<Option<String>, _>(&row, "validation_notes"),
+        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
+    })).collect();
+    Ok(Json(json!({ "artifact_id": artifact_id, "claims": claims })))
 }
 
 async fn search_acquired_knowledge(
