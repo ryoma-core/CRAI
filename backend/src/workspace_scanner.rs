@@ -528,17 +528,25 @@ pub async fn scan_project(
     Ok(Json(report))
 }
 
+async fn latest_scan_id(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+}
+
 pub async fn get_project_semantic_analysis(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let latest_scan = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
-    )
-    .bind(&id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let latest_scan = latest_scan_id(&state.agent_db, &id)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let Some(scan_id) = latest_scan else {
         return Err(api_error(
@@ -719,12 +727,10 @@ mod tests {
             .await
             .expect("persist second scan");
 
-        let latest_scan: String = sqlx::query_scalar(
-            "SELECT id FROM workspace_scan_runs WHERE project_id = 'project-1' ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
-        )
-        .fetch_one(&databases.pools.agent)
-        .await
-        .expect("read latest scan id");
+        let latest_scan = latest_scan_id(&databases.pools.agent, "project-1")
+            .await
+            .expect("query latest scan id")
+            .expect("latest scan exists");
         assert_eq!(latest_scan, "scan-second");
 
         let latest_path_count: i64 =
