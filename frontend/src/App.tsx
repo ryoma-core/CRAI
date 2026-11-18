@@ -1,6 +1,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
+import EvaluationWorkspace from './EvaluationWorkspace'
 
 type Message = {
   id: number
@@ -9,7 +10,7 @@ type Message = {
   time: string
 }
 
-type WorkspaceView = 'general' | 'archives' | 'projects' | 'knowledge'
+type WorkspaceView = 'general' | 'archives' | 'projects' | 'knowledge' | 'evaluation'
 
 type ArchivedChat = {
   id: string
@@ -267,7 +268,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : 'Unified Assistant'
+  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : activeView === 'evaluation' ? 'Evaluation' : 'Unified Assistant'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -1217,6 +1218,13 @@ ${fileContext}`
           </button>
 
           <button
+            className={`nav-item ${activeView === 'evaluation' ? 'active' : ''}`}
+            onClick={() => setActiveView('evaluation')}
+          >
+            <span>◎</span> Evaluation
+          </button>
+
+          <button
             className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('knowledge')
@@ -1267,6 +1275,10 @@ ${fileContext}`
             </button>
           </div>
         </header>
+
+        {activeView === 'evaluation' && (
+          <EvaluationWorkspace />
+        )}
 
                 {activeView === 'knowledge' && (
           <section className="workspace-page knowledge-page">
