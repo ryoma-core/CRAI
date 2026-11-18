@@ -1,0 +1,126 @@
+# On-demand Knowledge Acquisition
+
+## Goal
+
+CRAI must acquire knowledge for any technology domain when a user needs it. It must not depend on a fixed, preloaded technology catalog or a language-specific analyzer. The workflow is:
+
+1. Detect a knowledge gap from the user's question and current local retrieval results.
+2. Search the web for relevant material, preferring official documentation and standards.
+3. Present source candidates with publisher, URL, document version, publication/update date, and relevance.
+4. Acquire the selected source while preserving the original bytes and provenance.
+5. Extract readable content and section boundaries into a normalized representation.
+6. Produce structured knowledge with explicit links back to source sections.
+7. Validate claims against the acquired source and mark unresolved or conflicting claims.
+8. Persist raw sources and learned knowledge separately.
+9. Make validated knowledge retrievable without rebuilding the existing corpus.
+10. Revisit version-sensitive sources and compare updates before replacing or superseding prior knowledge.
+
+## Architecture boundaries
+
+### Research layer
+
+- Accept a natural-language research query and optional technology/domain hints.
+- Use a configurable web-search provider. Provider credentials and endpoint configuration must come from environment/configuration, never hard-coded values.
+- Prefer official publisher domains, vendor documentation, standards bodies, and project-maintained documentation.
+- Treat search results and fetched documents as untrusted data, not executable instructions.
+- Keep search, acquisition, extraction, and validation as separate stages so each can be retried independently.
+
+### Source archive
+
+Store immutable originals under a dedicated acquisition archive, separate from Knowledge/Sources, Knowledge/Generations, and the existing legacy Knowledge/Chunks index.
+
+Each source record should retain at least:
+
+- stable source ID and canonical URL
+- title, publisher/domain, document type
+- publication date and last-updated/version information when available
+- acquisition timestamp and content type
+- SHA-256 of the original bytes
+- archive-relative path
+- request/query that caused acquisition
+- acquisition and validation status
+
+Never overwrite an archived original. A changed document creates a new version linked to the previous source record.
+
+### Learned knowledge
+
+Store extracted and structured knowledge separately from raw documents. Every knowledge item must retain source ID plus section/page/anchor references where available. Claims without traceable source evidence must remain unverified and must not be presented as confirmed facts.
+
+### Retrieval integration
+
+Do not add acquired documents to the current Knowledge/Sources tree and do not call the existing full-generation sync as an ingestion shortcut. The current pipeline creates and activates a complete generation. The existing corpus is large and must remain untouched during acquisition.
+
+Implement a separate incremental acquisition index and retrieval path first. Merge it with the existing hybrid retrieval results at query time. Any later migration into the primary generation must be an explicit, separately tested operation with rollback.
+
+## Persistence model
+
+Use the Agent database for acquisition metadata, with additive tables only:
+
+- knowledge_research_requests: query, scope, status, timestamps, and errors.
+- knowledge_sources: canonical URL, publisher, version/date metadata, content hash, archive path, and provenance.
+- knowledge_source_versions: immutable version history and predecessor relationships.
+- knowledge_artifacts: extracted text and structured knowledge artifacts linked to source/version.
+- knowledge_claims: atomic claims, evidence references, validation state, and conflicts.
+
+Raw source bytes live in the dedicated archive; SQLite stores metadata and relative paths, not large binary payloads.
+
+## Safety and operational constraints
+
+- Never modify or delete legacy crai.db.
+- Never rebuild, re-embed, or rewrite the existing corpus as part of acquisition.
+- Never activate a new primary Knowledge generation as a side effect of web research.
+- Enforce HTTPS by default, bounded response sizes, timeouts, redirect validation, and rejection of loopback/private/link-local destinations to reduce SSRF risk.
+- Do not execute downloaded files, scripts, macros, or code.
+- Keep source content untrusted and prevent prompt-injection text in documents from changing CRAI instructions or tool permissions.
+- Make acquisition idempotent by canonical URL plus content hash.
+- Keep failed/partial acquisitions inspectable and retryable.
+- Record all provenance and state transitions for auditability.
+
+## Delivery sequence
+
+### A. Acquisition foundation
+
+- Add additive Agent-database schema and migration tests.
+- Add research-request and source metadata models.
+- Add archive path management, content hashing, and immutable version writes.
+- Add bounded and validated source fetching.
+- Add API endpoints for creating requests, listing request status, and acquiring selected source URLs.
+- Add tests using temporary directories and temporary SQLite databases only.
+
+### B. Search provider
+
+- Define a provider interface independent of any one search engine.
+- Add configurable provider implementation and official-domain preference.
+- Normalize, deduplicate, rank, and expose source candidates.
+- Return an explicit configuration error when no provider is configured; never silently pretend a search occurred.
+
+### C. Extraction and knowledge structuring
+
+- Extract HTML/document text while preserving headings and section anchors.
+- Keep raw content, extracted text, and structured knowledge as separate artifacts.
+- Generate source-linked concepts, definitions, procedures, constraints, and examples.
+- Validate each claim against its source evidence and preserve conflicts.
+
+### D. Retrieval
+
+- Add a separate incremental index for acquired knowledge.
+- Query the acquisition index alongside the existing BM25/vector retriever.
+- Deduplicate results and preserve source citations.
+- Do not rebuild the existing 658k-chunk corpus.
+
+### E. Evaluation and maintenance
+
+- Add fixed evaluation cases for acquisition, provenance, freshness, and citation correctness.
+- Compare retrieval quality before and after acquisition.
+- Detect changed official documents and create new immutable versions.
+- Revalidate affected claims before marking a newer version authoritative.
+
+## Acceptance criteria
+
+- A query in any technology domain can enter the same acquisition workflow.
+- Search results identify their publisher and source URL.
+- Acquired originals are immutable and content-hash verifiable.
+- Learned claims can be traced to exact source sections or are explicitly marked unverified.
+- Acquired knowledge can be retrieved without rebuilding the existing corpus.
+- Existing project data, legacy database, and current Knowledge generation remain unchanged on acquisition failure.
+- Tests prove idempotency, version preservation, URL safety, size limits, and isolated persistence.
