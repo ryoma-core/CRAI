@@ -474,6 +474,7 @@ mod tests {
             "knowledge_source_versions",
             "knowledge_artifacts",
             "knowledge_claims",
+            "knowledge_artifact_terms",
         ] {
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",

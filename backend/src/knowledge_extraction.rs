@@ -297,6 +297,7 @@ mod tests {
         ).unwrap();
         assert_eq!(result.sections.len(), 1);
         assert_eq!(result.sections[0].heading.as_deref(), Some("Intro"));
+        assert_eq!(result.sections[0].anchor.as_deref(), Some("intro"));
         assert!(result.sections[0].text.contains("Hello & welcome"));
         assert!(!result.sections[0].text.contains("secret"));
     }
