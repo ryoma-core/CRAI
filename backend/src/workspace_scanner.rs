@@ -245,9 +245,19 @@ async fn persist_scan_report(
     use std::collections::{HashMap, HashSet};
 
     let mut tx = pool.begin().await?;
-    let previous_scan: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC LIMIT 1"
-    ).bind(project_id).fetch_optional(&mut *tx).await?;
+    let previous_run = sqlx::query(
+        "SELECT id, truncated, scan_errors FROM workspace_scan_runs
+         WHERE project_id = ? ORDER BY scanned_at_unix DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let previous_scan = previous_run
+        .as_ref()
+        .map(|row| row.get::<String, _>("id"));
+    let previous_complete = previous_run.as_ref().is_some_and(|row| {
+        row.get::<i64, _>("truncated") == 0 && row.get::<i64, _>("scan_errors") == 0
+    });
 
     let mut previous = HashMap::<String, (Option<String>, i64)>::new();
     if let Some(previous_id) = previous_scan.as_deref() {
@@ -326,7 +336,7 @@ async fn persist_scan_report(
                 .bind(&file.path).bind(change_type).bind(before_hash).bind(file.sha256.as_deref())
                 .execute(&mut *tx).await?;
             }
-        } else if previous_scan.is_some() {
+        } else if previous_complete {
             added += 1;
             sqlx::query(
                 "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, after_sha256, origin)
@@ -334,10 +344,13 @@ async fn persist_scan_report(
             )
             .bind(Uuid::new_v4().to_string()).bind(project_id).bind(&report.scan_id)
             .bind(&file.path).bind(file.sha256.as_deref()).execute(&mut *tx).await?;
+        } else if previous_scan.is_some() {
+            // A partial previous scan cannot prove that this path is newly added.
+            unverified += 1;
         }
     }
 
-    if previous_scan.is_some() && !report.truncated && report.scan_errors == 0 {
+    if previous_complete && !report.truncated && report.scan_errors == 0 {
         for (path, (before_hash, _)) in &previous {
             if !current_paths.contains(path.as_str()) {
                 sqlx::query(
