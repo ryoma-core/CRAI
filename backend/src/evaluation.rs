@@ -1,5 +1,6 @@
 use crate::retriever::{RetrievedChunk, Retriever};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     time::{SystemTime, UNIX_EPOCH},
@@ -14,13 +15,13 @@ pub enum RetrievalMode {
     Hybrid,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EvaluationDataset {
     pub version: String,
     pub cases: Vec<EvaluationCase>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EvaluationCase {
     pub id: String,
     pub question: String,
@@ -53,6 +54,8 @@ pub struct EvaluationReport {
     pub run_id: String,
     pub created_at_unix: u64,
     pub dataset_version: String,
+    #[serde(default)]
+    pub dataset_fingerprint: String,
     #[serde(default)]
     pub retrieval_mode: RetrievalMode,
     pub generation_id: Option<String>,
@@ -165,6 +168,7 @@ pub struct EvaluationReportSummary {
     pub run_id: String,
     pub created_at_unix: u64,
     pub dataset_version: String,
+    pub dataset_fingerprint: String,
     pub retrieval_mode: RetrievalMode,
     pub generation_id: Option<String>,
     pub top_k: usize,
@@ -222,6 +226,9 @@ pub fn compare_reports(
     }
     if baseline.case_count != candidate.case_count {
         return Err("Cannot compare reports with different case counts".to_string());
+    }
+    if baseline.dataset_fingerprint != candidate.dataset_fingerprint {
+        return Err("Cannot compare reports with different dataset contents".to_string());
     }
     if baseline.generation_id != candidate.generation_id {
         return Err("Cannot compare reports from different Knowledge generations".to_string());
@@ -297,6 +304,7 @@ pub fn list_reports(directory: &std::path::Path) -> Result<Vec<EvaluationReportS
             run_id: report.run_id,
             created_at_unix: report.created_at_unix,
             dataset_version: report.dataset_version,
+            dataset_fingerprint: report.dataset_fingerprint,
             retrieval_mode: report.retrieval_mode,
             generation_id: report.generation_id,
             top_k: report.top_k,
@@ -346,6 +354,10 @@ pub async fn run(
         return Err("top_k must be between 1 and 100".to_string());
     }
 
+    let dataset_bytes = serde_json::to_vec(&dataset)
+        .map_err(|error| format!("Evaluation dataset could not be fingerprinted: {error}"))?;
+    let dataset_fingerprint = hex::encode(Sha256::digest(&dataset_bytes));
+
     let generation_id = retriever
         .source_path()
         .and_then(|path| path.parent())
@@ -382,6 +394,7 @@ pub async fn run(
         run_id: Uuid::new_v4().to_string(),
         created_at_unix,
         dataset_version: dataset.version,
+        dataset_fingerprint,
         retrieval_mode,
         generation_id,
         top_k,
@@ -606,6 +619,7 @@ mod tests {
             run_id: run_id.to_string(),
             created_at_unix: 1,
             dataset_version: "1.0".to_string(),
+            dataset_fingerprint: "dataset-hash".to_string(),
             retrieval_mode: RetrievalMode::Hybrid,
             generation_id: Some("generation".to_string()),
             top_k: 5,
@@ -642,6 +656,17 @@ mod tests {
         candidate.dataset_version = "2.0".to_string();
 
         assert!(compare_reports(&baseline, &candidate).is_err());
+    }
+
+    #[test]
+    fn report_comparison_rejects_different_dataset_contents_with_same_version() {
+        let baseline = sample_report("baseline", 0.9);
+        let mut candidate = sample_report("candidate", 0.8);
+        candidate.dataset_fingerprint = "different-dataset-hash".to_string();
+
+        assert!(compare_reports(&baseline, &candidate)
+            .unwrap_err()
+            .contains("different dataset contents"));
     }
 
     #[test]
