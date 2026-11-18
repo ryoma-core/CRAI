@@ -122,7 +122,7 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
         let rest = &input[position..];
         if let Some(open) = rest.find('<') {
             if skip_tag.is_none() {
-                append_text(&mut current_text, &decode_entities(&rest[..open]));
+                append_html_text(&mut current_text, &mut heading_buffer, &decode_entities(&rest[..open]));
             }
             position += open;
             let Some(close) = input[position..].find('>') else {
@@ -171,7 +171,7 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
             }
         } else {
             if skip_tag.is_none() {
-                append_text(&mut current_text, &decode_entities(rest));
+                append_html_text(&mut current_text, &mut heading_buffer, &decode_entities(rest));
             }
             break;
         }
@@ -201,15 +201,12 @@ fn flush_html_section(
     text.clear();
 }
 
-fn append_text(target: &mut String, value: &str) {
-    if let Some(heading) = target_heading_buffer_placeholder() {
-        let _ = heading;
+fn append_html_text(target: &mut String, heading: &mut Option<String>, value: &str) {
+    if let Some(buffer) = heading.as_mut() {
+        buffer.push_str(value);
+    } else {
+        target.push_str(value);
     }
-    target.push_str(value);
-}
-
-fn target_heading_buffer_placeholder() -> Option<()> {
-    None
 }
 
 fn attribute_value(tag: &str, name: &str) -> Option<String> {
