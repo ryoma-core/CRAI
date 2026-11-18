@@ -199,6 +199,10 @@ function App() {
   const [projectDiff, setProjectDiff] = useState<ProjectDiff | null>(null)
   const [projectBusy, setProjectBusy] = useState(false)
   const [projectNotice, setProjectNotice] = useState('')
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false)
+  const [projectName, setProjectName] = useState('')
+  const [projectRootPath, setProjectRootPath] = useState('')
+  const [projectDescription, setProjectDescription] = useState('')
 
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
@@ -844,23 +848,49 @@ ${fileContext}`
       )
     }
   }
-  const createProject = async () => {
-    const name = window.prompt('Project name')
-    if (!name?.trim()) return
-    const rootPath = window.prompt('Absolute project directory path')
-    if (!rootPath?.trim()) return
+  const createProject = () => {
+    setProjectName('')
+    setProjectRootPath('')
+    setProjectDescription('')
+    setProjectNotice('')
+    setProjectDialogOpen(true)
+  }
+
+  const submitProject = async () => {
+    const name = projectName.trim()
+    const rootPath = projectRootPath.trim()
+    if (!name || !rootPath) {
+      setProjectNotice('프로젝트 이름과 Workspace Directory를 모두 입력해 줘.')
+      return
+    }
+
+    setProjectBusy(true)
+    setProjectNotice('')
     try {
       const response = await fetch(`${API_BASE}/projects`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), root_path: rootPath.trim() }),
+        body: JSON.stringify({
+          name,
+          description: projectDescription.trim() || null,
+          root_path: rootPath,
+        }),
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data?.error || `Failed to create project: HTTP ${response.status}`)
+      const data = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(data?.error || `프로젝트 생성 실패: HTTP ${response.status}`)
+      }
+
       await loadProjects()
-      setProjectNotice(`${name.trim()} connected successfully.`)
+      setProjectDialogOpen(false)
+      setProjectName('')
+      setProjectRootPath('')
+      setProjectDescription('')
+      setProjectNotice(`${name} 프로젝트를 Workspace에 연결했어.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create project.')
+      setProjectNotice(err instanceof Error ? err.message : '프로젝트 생성에 실패했어.')
+    } finally {
+      setProjectBusy(false)
     }
   }
 
@@ -1430,7 +1460,9 @@ ${fileContext}`
               </button>
             </div>
 
-            {projectNotice && <div className="project-notice">{projectNotice}</div>}\n\n            {projects.length === 0 ? (
+            {projectNotice && <div className="project-notice">{projectNotice}</div>}
+
+            {projects.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">⬡</span>
                 <h2>No projects yet</h2>
@@ -1519,6 +1551,102 @@ ${fileContext}`
                     </article>
                   )
                 })}
+              </div>
+            )}
+            {projectDialogOpen && (
+              <div className="project-dialog-backdrop" role="presentation">
+                <section
+                  className="project-dialog"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="project-dialog-title"
+                >
+                  <div className="project-dialog-heading">
+                    <div>
+                      <span className="welcome-eyebrow">NEW WORKSPACE</span>
+                      <h2 id="project-dialog-title">Create project</h2>
+                    </div>
+                    <button
+                      type="button"
+                      className="project-dialog-close"
+                      onClick={() => setProjectDialogOpen(false)}
+                      disabled={projectBusy}
+                      aria-label="Close project dialog"
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <form
+                    className="project-dialog-form"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      void submitProject()
+                    }}
+                  >
+                    <label>
+                      <span>Project name</span>
+                      <input
+                        autoFocus
+                        required
+                        maxLength={120}
+                        value={projectName}
+                        onChange={(event) => setProjectName(event.target.value)}
+                        placeholder="예: CRAI Development"
+                      />
+                    </label>
+
+                    <label>
+                      <span>Workspace Directory <b>Required</b></span>
+                      <input
+                        required
+                        value={projectRootPath}
+                        onChange={(event) => setProjectRootPath(event.target.value)}
+                        placeholder="/home/ubuntu/projects/crai"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                      />
+                    </label>
+                    <p className="project-dialog-help">
+                      Rust Backend가 실행되는 서버 기준의 절대 경로야. 디렉터리가 이미 존재하고 Backend 프로세스에 접근 권한이 있어야 해.
+                    </p>
+
+                    <label>
+                      <span>Description <small>Optional</small></span>
+                      <textarea
+                        rows={3}
+                        maxLength={2000}
+                        value={projectDescription}
+                        onChange={(event) => setProjectDescription(event.target.value)}
+                        placeholder="프로젝트의 목적이나 작업 내용을 적어 줘."
+                      />
+                    </label>
+
+                    <p className="project-dialog-help">
+                      Knowledge Base는 아직 연결하지 않아도 돼. 프로젝트 Workspace와 별도로 나중에 설정할 수 있어.
+                    </p>
+
+                    {projectNotice && <div className="project-dialog-error" role="alert">{projectNotice}</div>}
+
+                    <div className="project-dialog-actions">
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() => setProjectDialogOpen(false)}
+                        disabled={projectBusy}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="new-chat-button"
+                        disabled={projectBusy || !projectName.trim() || !projectRootPath.trim()}
+                      >
+                        {projectBusy ? 'Creating…' : 'Create project'}
+                      </button>
+                    </div>
+                  </form>
+                </section>
               </div>
             )}
           </section>
