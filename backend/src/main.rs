@@ -750,6 +750,8 @@ async fn search_acquired_knowledge(
     let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT t.artifact_id, SUM(t.term_frequency) AS lexical_score,
                 COUNT(DISTINCT t.term) AS matched_terms,
+                group_concat(DISTINCT t.section_index) AS matching_sections,
+                a.content AS artifact_content,
                 a.source_version_id, v.source_id, v.content_sha256,
                 s.canonical_url, s.title, s.publisher
          FROM knowledge_artifact_terms t
@@ -775,17 +777,36 @@ async fn search_acquired_knowledge(
         Json(json!({ "error": "Acquired knowledge search failed", "details": error.to_string() })),
     ))?;
 
-    let results: Vec<Value> = rows.into_iter().map(|row| json!({
-        "artifact_id": sqlx::Row::get::<String, _>(&row, "artifact_id"),
-        "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
-        "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
-        "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
-        "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
-        "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
-        "source_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
-        "lexical_score": sqlx::Row::get::<i64, _>(&row, "lexical_score"),
-        "matched_terms": sqlx::Row::get::<i64, _>(&row, "matched_terms")
-    })).collect();
+    let results: Vec<Value> = rows.into_iter().map(|row| {
+        let artifact_content: String = sqlx::Row::get(&row, "artifact_content");
+        let section_indexes: String = sqlx::Row::get(&row, "matching_sections");
+        let artifact: Value = serde_json::from_str(&artifact_content).unwrap_or(Value::Null);
+        let matching_sections: Vec<Value> = section_indexes
+            .split(',')
+            .filter_map(|value| value.parse::<usize>().ok())
+            .filter_map(|index| artifact.get("sections")?.get(index))
+            .map(|section| json!({
+                "heading": section.get("heading").cloned().unwrap_or(Value::Null),
+                "anchor": section.get("anchor").cloned().unwrap_or(Value::Null),
+                "snippet": section.get("text")
+                    .and_then(Value::as_str)
+                    .map(|text| text.chars().take(600).collect::<String>())
+                    .unwrap_or_default()
+            }))
+            .collect();
+        json!({
+            "artifact_id": sqlx::Row::get::<String, _>(&row, "artifact_id"),
+            "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
+            "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
+            "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
+            "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
+            "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
+            "source_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
+            "lexical_score": sqlx::Row::get::<i64, _>(&row, "lexical_score"),
+            "matched_terms": sqlx::Row::get::<i64, _>(&row, "matched_terms"),
+            "matching_sections": matching_sections
+        })
+    }).collect();
     Ok(Json(json!({
         "query": request.query,
         "retrieval": "acquisition_incremental_lexical_v1",
