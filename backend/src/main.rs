@@ -446,6 +446,32 @@ async fn search_knowledge_sources(
     }
     match knowledge_search::search_searxng(&endpoint, query, request.limit).await {
         Ok(candidates) => {
+            let now = unix_timestamp()?;
+            for candidate in &candidates {
+                sqlx::query(
+                    "INSERT INTO knowledge_research_candidates
+                     (id, research_request_id, title, canonical_url, domain, snippet,
+                      search_engine, published_at, relevance_score, status, created_at_unix)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?)
+                     ON CONFLICT(research_request_id, canonical_url) DO NOTHING",
+                )
+                .bind(&candidate.candidate_id)
+                .bind(request_id.as_deref())
+                .bind(&candidate.title)
+                .bind(&candidate.url)
+                .bind(&candidate.domain)
+                .bind(&candidate.snippet)
+                .bind(candidate.engine.as_deref())
+                .bind(candidate.published_at.as_deref())
+                .bind(candidate.relevance_score)
+                .bind(now)
+                .execute(&state.agent_db)
+                .await
+                .map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Search candidates could not be persisted", "details": error.to_string() })),
+                ))?;
+            }
             if let Some(id) = request_id.as_deref() {
                 sqlx::query(
                     "UPDATE knowledge_research_requests

@@ -1,11 +1,13 @@
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use uuid::Uuid;
 
 const MAX_SEARCH_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchCandidate {
+    pub candidate_id: String,
     pub title: String,
     pub url: String,
     pub snippet: String,
@@ -95,6 +97,7 @@ pub async fn search_searxng(
         let snippet = result.content.unwrap_or_default();
         let score = candidate_score(query, &domain, &title, &snippet);
         candidates.push(SearchCandidate {
+            candidate_id: Uuid::new_v4().to_string(),
             title,
             url: canonical,
             snippet: snippet.chars().take(1200).collect(),

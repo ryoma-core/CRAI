@@ -204,6 +204,25 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_knowledge_research_requests_status
             ON knowledge_research_requests(status, updated_at_unix DESC);
 
+        CREATE TABLE IF NOT EXISTS knowledge_research_candidates (
+            id TEXT PRIMARY KEY,
+            research_request_id TEXT,
+            title TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            snippet TEXT,
+            search_engine TEXT,
+            published_at TEXT,
+            relevance_score INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'discovered'
+                CHECK(status IN ('discovered', 'selected', 'rejected', 'acquired')),
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(research_request_id) REFERENCES knowledge_research_requests(id) ON DELETE SET NULL,
+            UNIQUE(research_request_id, canonical_url)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_research_candidates_request
+            ON knowledge_research_candidates(research_request_id, relevance_score DESC);
+
         CREATE TABLE IF NOT EXISTS knowledge_sources (
             id TEXT PRIMARY KEY,
             canonical_url TEXT NOT NULL,
@@ -470,6 +489,7 @@ mod tests {
 
         for table in [
             "knowledge_research_requests",
+            "knowledge_research_candidates",
             "knowledge_sources",
             "knowledge_source_versions",
             "knowledge_artifacts",
