@@ -316,11 +316,16 @@ async fn persist_scan_report(
     use std::collections::{HashMap, HashSet};
 
     let mut tx = pool.begin().await?;
+    // A project can be re-pointed to a different workspace directory.
+    // Only compare scans of the same canonical root; otherwise every file in
+    // the new directory would be misreported as an add/delete in project history.
     let previous_run = sqlx::query(
         "SELECT id, truncated, scan_errors FROM workspace_scan_runs
-         WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
+         WHERE project_id = ? AND root_path = ?
+         ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
     )
     .bind(project_id)
+    .bind(&report.root_path)
     .fetch_optional(&mut *tx)
     .await?;
     let previous_scan = previous_run.as_ref().map(|row| row.get::<String, _>("id"));
@@ -683,6 +688,40 @@ mod tests {
             .expect("invalid Rust semantic record");
         assert!(invalid.analysis_json.is_none());
         assert!(invalid.analysis_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn scanner_does_not_compare_different_workspace_roots() {
+        let databases = test_databases().await;
+        let first_workspace = TestWorkspace::new();
+        first_workspace.write("src/old.rs", b"pub fn old() {}\\n");
+        let first = scan_workspace(first_workspace.path.clone(), "scan-old-root".to_string())
+            .expect("scan original workspace");
+        persist_scan_report(&databases.pools.agent, "project-1", &first)
+            .await
+            .expect("persist original workspace scan");
+
+        let second_workspace = TestWorkspace::new();
+        second_workspace.write("src/new.rs", b"pub fn new() {}\\n");
+        let second = scan_workspace(second_workspace.path.clone(), "scan-new-root".to_string())
+            .expect("scan replacement workspace");
+        persist_scan_report(&databases.pools.agent, "project-1", &second)
+            .await
+            .expect("persist replacement workspace scan");
+
+        let changes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_file_changes WHERE project_id = 'project-1'",
+        )
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("count project file changes");
+        assert_eq!(
+            changes, 0,
+            "files from unrelated workspace roots must not be compared"
+        );
+
+        databases.pools.user.close().await;
+        databases.pools.agent.close().await;
     }
 
     #[tokio::test]
