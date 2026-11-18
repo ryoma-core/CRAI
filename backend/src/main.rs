@@ -455,7 +455,15 @@ async fn search_knowledge_sources(
                      (id, research_request_id, title, canonical_url, domain, snippet,
                       search_engine, published_at, relevance_score, status, created_at_unix)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?)
-                     ON CONFLICT(research_request_id, canonical_url) DO NOTHING",
+                     ON CONFLICT(research_request_id, canonical_url) DO UPDATE SET
+                        id = excluded.id,
+                        title = excluded.title,
+                        domain = excluded.domain,
+                        snippet = excluded.snippet,
+                        search_engine = excluded.search_engine,
+                        published_at = excluded.published_at,
+                        relevance_score = excluded.relevance_score,
+                        status = 'discovered'",
                 )
                 .bind(&candidate.candidate_id)
                 .bind(request_id.as_deref())

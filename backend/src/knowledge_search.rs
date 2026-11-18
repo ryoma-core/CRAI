@@ -81,10 +81,11 @@ pub async fn search_searxng(
     let mut seen = std::collections::HashSet::new();
     for result in payload.results {
         let Some(raw_url) = result.url else { continue };
-        let Ok(parsed) = Url::parse(&raw_url) else { continue };
+        let Ok(mut parsed) = Url::parse(&raw_url) else { continue };
         if parsed.scheme() != "https" || parsed.host_str().is_none() {
             continue;
         }
+        parsed.set_fragment(None);
         let canonical = parsed.to_string();
         if !seen.insert(canonical.clone()) {
             continue;
