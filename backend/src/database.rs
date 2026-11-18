@@ -298,6 +298,16 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_knowledge_claims_validation
             ON knowledge_claims(validation_status, created_at_unix DESC);
 
+        CREATE TABLE IF NOT EXISTS knowledge_acquisition_evaluations (
+            id TEXT PRIMARY KEY,
+            artifact_id TEXT NOT NULL,
+            report_json TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(artifact_id) REFERENCES knowledge_artifacts(id) ON DELETE RESTRICT
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_acquisition_evaluations_artifact
+            ON knowledge_acquisition_evaluations(artifact_id, created_at_unix DESC);
+
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -495,6 +505,7 @@ mod tests {
             "knowledge_artifacts",
             "knowledge_claims",
             "knowledge_artifact_terms",
+            "knowledge_acquisition_evaluations",
         ] {
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",

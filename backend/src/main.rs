@@ -8,6 +8,7 @@ mod embedding;
 mod embedding_pipeline;
 mod evaluation;
 mod knowledge_acquisition;
+mod knowledge_acquisition_eval;
 mod knowledge_extraction;
 mod knowledge_search;
 mod extractor;
@@ -282,6 +283,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/sources/{source_id}/refresh", post(refresh_knowledge_source))
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/structure", post(structure_knowledge_artifact))
+        .route("/api/knowledge/acquisition/artifacts/{artifact_id}/evaluate", post(evaluate_knowledge_artifact))
         .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}/claims", get(list_knowledge_claims).post(create_knowledge_claim))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}", get(get_knowledge_artifact))
@@ -1282,6 +1284,65 @@ async fn search_acquired_knowledge(
         "query": request.query,
         "retrieval": "acquisition_incremental_lexical_v1",
         "results": results
+    })))
+}
+
+#[derive(Deserialize)]
+struct KnowledgeAcquisitionEvaluationRequest {
+    cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
+}
+
+async fn evaluate_knowledge_artifact(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(artifact_id): axum::extract::Path<String>,
+    Json(request): Json<KnowledgeAcquisitionEvaluationRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let content: String = sqlx::query_scalar(
+        "SELECT content FROM knowledge_artifacts
+         WHERE id = ? AND artifact_type = 'extracted_text'",
+    )
+    .bind(&artifact_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Evaluation artifact lookup failed", "details": error.to_string() })),
+    ))?
+    .ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Extracted artifact was not found" })),
+    ))?;
+    let artifact: Value = serde_json::from_str(&content).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Stored extracted artifact is invalid", "details": error.to_string() })),
+    ))?;
+    let report = knowledge_acquisition_eval::evaluate_extracted_artifact(&artifact, &request.cases)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let report_json = serde_json::to_string(&report).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Evaluation report could not be serialized", "details": error.to_string() })),
+    ))?;
+    let evaluation_id = Uuid::new_v4().to_string();
+    let now = unix_timestamp()?;
+    sqlx::query(
+        "INSERT INTO knowledge_acquisition_evaluations
+         (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
+    )
+    .bind(&evaluation_id)
+    .bind(&artifact_id)
+    .bind(&report_json)
+    .bind(now)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Evaluation report could not be saved", "details": error.to_string() })),
+    ))?;
+    Ok(Json(json!({
+        "evaluation_id": evaluation_id,
+        "artifact_id": artifact_id,
+        "created_at_unix": now,
+        "report": report
     })))
 }
 
