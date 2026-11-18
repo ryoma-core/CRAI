@@ -38,6 +38,7 @@ pub fn validate_source_url(input: &str) -> Result<Url, String> {
         .ok_or_else(|| "Source URL must contain a hostname".to_string())?
         .trim_end_matches('.')
         .to_ascii_lowercase();
+    let host_for_ip = host.trim_start_matches('[').trim_end_matches(']');
 
     if host.is_empty()
         || host == "localhost"
@@ -49,7 +50,7 @@ pub fn validate_source_url(input: &str) -> Result<Url, String> {
         return Err("Local or single-label hostnames are not allowed".to_string());
     }
 
-    if let Ok(address) = host.parse::<IpAddr>() {
+    if let Ok(address) = host_for_ip.parse::<IpAddr>() {
         if is_non_public_address(address) {
             return Err("Private, loopback, link-local, or reserved IP addresses are not allowed".to_string());
         }
