@@ -107,8 +107,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_string_lossy()
         .to_string();
     let legacy_database_path = env::var("CRAI_DATABASE_PATH")
-        .map(PathBuf::from).unwrap_or_else(|_| data_root.join("crai.db"))
-        .to_string_lossy().to_string();
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai.db"))
+        .to_string_lossy()
+        .to_string();
     let databases = database::initialize_split(
         &user_database_path,
         &agent_database_path,

@@ -178,7 +178,9 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         "#,
-    ).execute(pool).await?;
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -211,9 +213,14 @@ async fn import_legacy_user(pool: &SqlitePool, legacy: &Path) -> Result<(), sqlx
 }
 
 async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sqlx::Error> {
-    if !legacy.is_file() { return Ok(()); }
+    if !legacy.is_file() {
+        return Ok(());
+    }
     let mut conn = pool.acquire().await?;
-    sqlx::query("ATTACH DATABASE ? AS legacy").bind(legacy.to_string_lossy().to_string()).execute(&mut *conn).await?;
+    sqlx::query("ATTACH DATABASE ? AS legacy")
+        .bind(legacy.to_string_lossy().to_string())
+        .execute(&mut *conn)
+        .await?;
     let result = async {
         for statement in [
             "INSERT OR IGNORE INTO projects SELECT id, name, description, root_path, created_at, updated_at FROM legacy.projects",

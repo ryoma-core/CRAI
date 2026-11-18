@@ -265,9 +265,11 @@ async fn persist_scan_report(
         "INSERT INTO workspace_scan_runs (
             id, project_id, root_path, scanned_at_unix, total_files, total_bytes,
             hashed_files, skipped_hash_files, scan_errors, truncated
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(&report.scan_id).bind(project_id).bind(&report.root_path)
+    .bind(&report.scan_id)
+    .bind(project_id)
+    .bind(&report.root_path)
     .bind(report.scanned_at_unix.min(i64::MAX as u64) as i64)
     .bind(report.total_files.min(i64::MAX as usize) as i64)
     .bind(report.total_bytes.min(i64::MAX as u64) as i64)
@@ -275,7 +277,8 @@ async fn persist_scan_report(
     .bind(report.skipped_hash_files.min(i64::MAX as usize) as i64)
     .bind(report.scan_errors.min(i64::MAX as usize) as i64)
     .bind(i64::from(report.truncated))
-    .execute(&mut *tx).await?;
+    .execute(&mut *tx)
+    .await?;
 
     let mut current_paths = HashSet::with_capacity(report.files.len());
     let mut added = 0usize;
@@ -297,10 +300,22 @@ async fn persist_scan_report(
 
         if let Some((before_hash, before_size)) = previous.get(&file.path) {
             let change = match (before_hash.as_deref(), file.sha256.as_deref()) {
-                (Some(before), Some(after)) if before != after => { modified += 1; Some("modified") },
-                (Some(_), Some(_)) => { unchanged += 1; None },
-                _ if *before_size != size => { modified += 1; Some("modified_unverified") },
-                _ => { unverified += 1; None },
+                (Some(before), Some(after)) if before != after => {
+                    modified += 1;
+                    Some("modified")
+                }
+                (Some(_), Some(_)) => {
+                    unchanged += 1;
+                    None
+                }
+                _ if *before_size != size => {
+                    modified += 1;
+                    Some("modified_unverified")
+                }
+                _ => {
+                    unverified += 1;
+                    None
+                },
             };
             if let Some(change_type) = change {
                 sqlx::query(
