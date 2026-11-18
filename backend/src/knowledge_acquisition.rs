@@ -3,8 +3,8 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    net::IpAddr,
-    path::{Path, PathBuf},
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},\n    time::Duration,
 };
 use uuid::Uuid;
 
@@ -82,6 +82,90 @@ fn is_non_public_address(address: IpAddr) -> bool {
                 || ip.to_ipv4_mapped().is_some_and(|mapped| is_non_public_address(IpAddr::V4(mapped)))
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedSource {
+    pub canonical_url: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
+    let url = validate_source_url(input)?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Source URL must contain a hostname".to_string())?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let port = url.port().unwrap_or(443);
+
+    let addresses: Vec<SocketAddr> = if let Ok(address) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(address, port)]
+    } else {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|error| format!("Source hostname could not be resolved: {error}"))?
+            .collect()
+    };
+    if addresses.is_empty() {
+        return Err("Source hostname resolved to no addresses".to_string());
+    }
+    if addresses.iter().any(|address| is_non_public_address(address.ip())) {
+        return Err("Source hostname resolves to a private, loopback, link-local, or reserved address".to_string());
+    }
+
+    // Pin the validated DNS answers into this client to prevent a second,
+    // attacker-controlled DNS resolution between validation and connection.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(8))
+        .resolve_to_addrs(host, &addresses)
+        .build()
+        .map_err(|error| format!("Source HTTP client could not be initialized: {error}"))?;
+
+    let response = client
+        .get(url.clone())
+        .header(reqwest::header::USER_AGENT, "CRAI-Knowledge-Acquisition/1.0")
+        .send()
+        .await
+        .map_err(|error| format!("Source request failed: {error}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Source server returned HTTP {}", response.status()));
+    }
+    if response.content_length().is_some_and(|length| length > MAX_SOURCE_BYTES as u64) {
+        return Err(format!("Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"));
+    }
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Source response body could not be read: {error}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SOURCE_BYTES {
+            return Err(format!("Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err("Source server returned an empty document".to_string());
+    }
+
+    Ok(FetchedSource {
+        canonical_url: url.to_string(),
+        content_type,
+        bytes,
+    })
 }
 
 pub fn store_original(
