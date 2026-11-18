@@ -70,7 +70,7 @@ export default function EvaluationWorkspace() {
     })
     const data = await response.json()
     if (!response.ok) throw new Error(data.details || data.error || 'Evaluation 실행 실패')
-    setNotice(`평가 완료 · Recall@${topK}: ${Number(data.metrics?.recall_at_k ?? 0).toFixed(3)} · MRR: ${Number(data.metrics?.mean_reciprocal_rank ?? 0).toFixed(3)}`)
+    setNotice(`평가 완료 · Recall@${topK}: ${Number(data.report?.metrics?.recall_at_k ?? 0).toFixed(3)} · MRR: ${Number(data.report?.metrics?.mean_reciprocal_rank ?? 0).toFixed(3)}`)
   })
 
   const compare = () => run(async () => {
