@@ -124,6 +124,13 @@ type KnowledgeSearchHit = {
   matching_sections: { heading: string | null; anchor: string | null; snippet: string }[]
 }
 
+type KnowledgeArtifactEntry = {
+  artifactId: string
+  title: string
+  sourceVersionId: string
+  claimCount: number
+}
+
 const API_BASE = '/api'
 
 const SYSTEM_PROMPT = `
@@ -212,6 +219,7 @@ function App() {
   const [knowledgeCandidates, setKnowledgeCandidates] = useState<KnowledgeCandidate[]>([])
   const [knowledgeSources, setKnowledgeSources] = useState<KnowledgeSource[]>([])
   const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeSearchHit[]>([])
+  const [knowledgeArtifacts, setKnowledgeArtifacts] = useState<KnowledgeArtifactEntry[]>([])
   const [knowledgeBusy, setKnowledgeBusy] = useState(false)
   const [knowledgeNotice, setKnowledgeNotice] = useState('')
 
@@ -333,6 +341,10 @@ function App() {
         const structured = await structureResponse.json()
         if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
         setKnowledgeNotice(`새 문서 버전 보존 완료. ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개.`)
+        setKnowledgeArtifacts((previous) => [
+          { artifactId: extracted.artifact_id, title: source.title || source.canonical_url, sourceVersionId: refreshed.source_version_id, claimCount: structured.saved_unverified_claims },
+          ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
+        ])
       }
       await loadKnowledgeSources()
     } catch (err) {
@@ -404,10 +416,42 @@ function App() {
       if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
 
       setKnowledgeNotice(`완료: 원본 보관, ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개, 미검증 Claim ${structured.saved_unverified_claims}개 저장.`)
+      setKnowledgeArtifacts((previous) => [
+        { artifactId: extracted.artifact_id, title: candidate.title, sourceVersionId: acquired.source_version_id, claimCount: structured.saved_unverified_claims },
+        ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
+      ])
       await loadKnowledgeSources()
       setKnowledgeCandidates((previous) => previous.map((item) => item.candidate_id === candidate.candidate_id ? { ...item, status: 'acquired' } : item))
     } catch (err) {
       setKnowledgeNotice(err instanceof Error ? err.message : '문서 획득에 실패했어.')
+    } finally {
+      setKnowledgeBusy(false)
+    }
+  }
+
+  const reviewKnowledgeClaims = async (artifact: KnowledgeArtifactEntry) => {
+    if (knowledgeBusy) return
+    setKnowledgeBusy(true)
+    setKnowledgeNotice(`근거 검토 중: ${artifact.title}`)
+    try {
+      const listResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${artifact.artifactId}/claims`)
+      const listData = await listResponse.json()
+      if (!listResponse.ok) throw new Error(listData.details || listData.error || `HTTP ${listResponse.status}`)
+      const claims = listData.claims ?? []
+      if (claims.length === 0) {
+        setKnowledgeNotice('검토할 Claim이 없어.')
+        return
+      }
+      const assessments: string[] = []
+      for (const claim of claims) {
+        const response = await fetch(`${API_BASE}/knowledge/acquisition/claims/${claim.claim_id}/review`, { method: 'POST' })
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
+        assessments.push(`${data.assessment}: ${claim.claim_text}`)
+      }
+      setKnowledgeNotice(`LLM 자문 검토 완료. Claim은 모두 unverified 상태로 유지돼.\n${assessments.join('\n')}`)
+    } catch (err) {
+      setKnowledgeNotice(err instanceof Error ? err.message : 'Claim 검토에 실패했어.')
     } finally {
       setKnowledgeBusy(false)
     }
@@ -1191,6 +1235,23 @@ ${fileContext}`
                       disabled={knowledgeBusy || candidate.status === 'acquired'}
                     >
                       {candidate.status === 'acquired' ? 'Acquired' : 'Acquire'}
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
+
+            {knowledgeArtifacts.length > 0 && (
+              <div className="knowledge-section">
+                <div className="project-management-heading">STRUCTURED ARTIFACTS · {knowledgeArtifacts.length}</div>
+                {knowledgeArtifacts.map((artifact) => (
+                  <article className="knowledge-candidate" key={artifact.artifactId}>
+                    <div className="knowledge-candidate-main">
+                      <strong>{artifact.title}</strong>
+                      <span>{artifact.claimCount} unverified claim(s) · version {artifact.sourceVersionId.slice(0, 8)}</span>
+                    </div>
+                    <button className="archive-open-button" onClick={() => void reviewKnowledgeClaims(artifact)} disabled={knowledgeBusy || artifact.claimCount === 0}>
+                      Review claims
                     </button>
                   </article>
                 ))}
