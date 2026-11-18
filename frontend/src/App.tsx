@@ -9,7 +9,7 @@ type Message = {
   time: string
 }
 
-type WorkspaceView = 'general' | 'archives' | 'projects'
+type WorkspaceView = 'general' | 'archives' | 'projects' | 'knowledge'
 
 type ArchivedChat = {
   id: string
@@ -97,6 +97,33 @@ type RuntimeStatus = {
   runtime_url?: string
 }
 
+type KnowledgeCandidate = {
+  candidate_id: string
+  title: string
+  url: string
+  domain: string
+  snippet: string | null
+  relevance_score: number
+  status: string
+}
+
+type KnowledgeSource = {
+  source_id: string
+  canonical_url: string
+  title: string | null
+  publisher: string | null
+  version_count: number
+  latest_acquired_at_unix: number | null
+}
+
+type KnowledgeSearchHit = {
+  artifact_id: string
+  title: string | null
+  canonical_url: string
+  lexical_score: number
+  matching_sections: { heading: string | null; anchor: string | null; snippet: string }[]
+}
+
 const API_BASE = '/api'
 
 const SYSTEM_PROMPT = `
@@ -180,6 +207,14 @@ function App() {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [isDragging, setIsDragging] = useState(false)
 
+  const [knowledgeQuery, setKnowledgeQuery] = useState('')
+  const [knowledgeRequestId, setKnowledgeRequestId] = useState<string | null>(null)
+  const [knowledgeCandidates, setKnowledgeCandidates] = useState<KnowledgeCandidate[]>([])
+  const [knowledgeSources, setKnowledgeSources] = useState<KnowledgeSource[]>([])
+  const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeSearchHit[]>([])
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false)
+  const [knowledgeNotice, setKnowledgeNotice] = useState('')
+
 
 
   const loadArchives = useCallback(async () => {
@@ -220,7 +255,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : 'Unified Assistant'
+  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : 'Unified Assistant'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -272,6 +307,105 @@ function App() {
       )
     }
   }, [])
+
+  const loadKnowledgeSources = async () => {
+    const response = await fetch(`${API_BASE}/knowledge/acquisition/sources`)
+    if (!response.ok) throw new Error(`Knowledge source load failed: HTTP ${response.status}`)
+    const data = await response.json()
+    setKnowledgeSources(data.sources ?? [])
+  }
+
+  const searchKnowledgeSources = async () => {
+    const query = knowledgeQuery.trim()
+    if (!query || knowledgeBusy) return
+    setKnowledgeBusy(true)
+    setKnowledgeNotice('')
+    setKnowledgeCandidates([])
+    setKnowledgeHits([])
+    try {
+      const requestResponse = await fetch(`${API_BASE}/knowledge/acquisition/requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
+      })
+      const requestData = await requestResponse.json()
+      if (!requestResponse.ok) throw new Error(requestData.error || `HTTP ${requestResponse.status}`)
+      setKnowledgeRequestId(requestData.request_id)
+
+      const searchResponse = await fetch(`${API_BASE}/knowledge/acquisition/search-sources`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id: requestData.request_id, query, limit: 10 }),
+      })
+      const searchData = await searchResponse.json()
+      if (!searchResponse.ok) throw new Error(searchData.details || searchData.error || `HTTP ${searchResponse.status}`)
+      setKnowledgeCandidates(searchData.candidates ?? [])
+      setKnowledgeNotice(`검색 후보 ${(searchData.candidates ?? []).length}개를 찾았어.`)
+    } catch (err) {
+      setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 검색에 실패했어.')
+    } finally {
+      setKnowledgeBusy(false)
+    }
+  }
+
+  const acquireKnowledgeCandidate = async (candidate: KnowledgeCandidate) => {
+    if (!knowledgeRequestId || knowledgeBusy) return
+    setKnowledgeBusy(true)
+    setKnowledgeNotice(`원본 보관 및 추출 중: ${candidate.title}`)
+    try {
+      const acquireResponse = await fetch(`${API_BASE}/knowledge/acquisition/sources`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: candidate.url,
+          title: candidate.title,
+          publisher: candidate.domain,
+          document_type: 'web',
+          research_request_id: knowledgeRequestId,
+          candidate_id: candidate.candidate_id,
+        }),
+      })
+      const acquired = await acquireResponse.json()
+      if (!acquireResponse.ok) throw new Error(acquired.details || acquired.error || `HTTP ${acquireResponse.status}`)
+
+      const extractResponse = await fetch(`${API_BASE}/knowledge/acquisition/versions/${acquired.source_version_id}/extract`, { method: 'POST' })
+      const extracted = await extractResponse.json()
+      if (!extractResponse.ok) throw new Error(extracted.details || extracted.error || `HTTP ${extractResponse.status}`)
+
+      const structureResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${extracted.artifact_id}/structure`, { method: 'POST' })
+      const structured = await structureResponse.json()
+      if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
+
+      setKnowledgeNotice(`완료: 원본 보관, ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개, 미검증 Claim ${structured.saved_unverified_claims}개 저장.`)
+      await loadKnowledgeSources()
+      setKnowledgeCandidates((previous) => previous.map((item) => item.candidate_id === candidate.candidate_id ? { ...item, status: 'acquired' } : item))
+    } catch (err) {
+      setKnowledgeNotice(err instanceof Error ? err.message : '문서 획득에 실패했어.')
+    } finally {
+      setKnowledgeBusy(false)
+    }
+  }
+
+  const searchAcquiredKnowledge = async () => {
+    const query = knowledgeQuery.trim()
+    if (!query || knowledgeBusy) return
+    setKnowledgeBusy(true)
+    try {
+      const response = await fetch(`${API_BASE}/knowledge/acquisition/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, limit: 10 }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
+      setKnowledgeHits(data.results ?? [])
+      setKnowledgeNotice(`획득한 지식에서 ${(data.results ?? []).length}개 결과를 찾았어.`)
+    } catch (err) {
+      setKnowledgeNotice(err instanceof Error ? err.message : 'Acquired Knowledge 검색에 실패했어.')
+    } finally {
+      setKnowledgeBusy(false)
+    }
+  }
 
   const checkBackend = useCallback(async () => {
     try {
@@ -932,6 +1066,17 @@ ${fileContext}`
             <span>⬡</span> Projects
             <span className="nav-count">{projects.length}</span>
           </button>
+
+          <button
+            className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveView('knowledge')
+              void loadKnowledgeSources().catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 불러오지 못했습니다.'))
+            }}
+          >
+            <span>⌕</span> Knowledge
+            <span className="nav-count">{knowledgeSources.length}</span>
+          </button>
         </div>
 
         <div className="sidebar-bottom">
@@ -974,7 +1119,94 @@ ${fileContext}`
           </div>
         </header>
 
-                {activeView === 'archives' && (
+                {activeView === 'knowledge' && (
+          <section className="workspace-page knowledge-page">
+            <div className="workspace-page-heading">
+              <div>
+                <span className="welcome-eyebrow">ON-DEMAND ACQUISITION</span>
+                <h1>Knowledge</h1>
+                <p>공식 문서를 검색하고, 원본을 보존한 뒤 근거가 연결된 지식으로 구조화해.</p>
+              </div>
+              <button className="secondary-button" onClick={() => void loadKnowledgeSources()} disabled={knowledgeBusy}>Refresh sources</button>
+            </div>
+
+            <div className="knowledge-search-panel">
+              <input
+                value={knowledgeQuery}
+                onChange={(event) => setKnowledgeQuery(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') void searchKnowledgeSources() }}
+                placeholder="예: Windows Kerberos authentication"
+                disabled={knowledgeBusy}
+              />
+              <button className="new-chat-button" onClick={() => void searchKnowledgeSources()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
+                {knowledgeBusy ? 'Working…' : 'Search web'}
+              </button>
+              <button className="secondary-button" onClick={() => void searchAcquiredKnowledge()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
+                Search acquired
+              </button>
+            </div>
+            {knowledgeNotice && <div className="project-notice">{knowledgeNotice}</div>}
+
+            {knowledgeCandidates.length > 0 && (
+              <div className="knowledge-section">
+                <div className="project-management-heading">DISCOVERED SOURCES · {knowledgeCandidates.length}</div>
+                {knowledgeCandidates.map((candidate) => (
+                  <article className="knowledge-candidate" key={candidate.candidate_id}>
+                    <div className="knowledge-candidate-main">
+                      <strong>{candidate.title}</strong>
+                      <span>{candidate.domain} · relevance {candidate.relevance_score}</span>
+                      {candidate.snippet && <p>{candidate.snippet}</p>}
+                      <a href={candidate.url} target="_blank" rel="noreferrer">{candidate.url}</a>
+                    </div>
+                    <button
+                      className="archive-open-button"
+                      onClick={() => void acquireKnowledgeCandidate(candidate)}
+                      disabled={knowledgeBusy || candidate.status === 'acquired'}
+                    >
+                      {candidate.status === 'acquired' ? 'Acquired' : 'Acquire'}
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
+
+            {knowledgeHits.length > 0 && (
+              <div className="knowledge-section">
+                <div className="project-management-heading">ACQUIRED KNOWLEDGE RESULTS · {knowledgeHits.length}</div>
+                {knowledgeHits.map((hit) => (
+                  <article className="knowledge-result" key={hit.artifact_id}>
+                    <strong>{hit.title || hit.canonical_url}</strong>
+                    <span>Lexical score {hit.lexical_score}</span>
+                    <a href={hit.canonical_url} target="_blank" rel="noreferrer">{hit.canonical_url}</a>
+                    {hit.matching_sections.map((section, index) => (
+                      <div className="knowledge-result-section" key={`${hit.artifact_id}-${index}`}>
+                        <b>{section.heading || 'Untitled section'}</b>
+                        <p>{section.snippet}</p>
+                      </div>
+                    ))}
+                  </article>
+                ))}
+              </div>
+            )}
+
+            <div className="knowledge-section">
+              <div className="project-management-heading">ARCHIVED SOURCES · {knowledgeSources.length}</div>
+              {knowledgeSources.length === 0 ? (
+                <div className="workspace-empty compact-empty"><h2>No acquired sources yet</h2><p>Search for official documentation to begin.</p></div>
+              ) : knowledgeSources.map((source) => (
+                <article className="knowledge-candidate" key={source.source_id}>
+                  <div className="knowledge-candidate-main">
+                    <strong>{source.title || source.canonical_url}</strong>
+                    <span>{source.publisher || 'Unknown publisher'} · {source.version_count} version(s)</span>
+                    <a href={source.canonical_url} target="_blank" rel="noreferrer">{source.canonical_url}</a>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {activeView === 'archives' && (
           <section className="workspace-page">
             <div className="workspace-page-heading">
               <div>
