@@ -25,7 +25,24 @@ pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDoc
     let source_sha256 = hex::encode(Sha256::digest(bytes));
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("Only UTF-8 text sources can be extracted currently: {error}"))?;
-    let media_type = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let declared_media_type = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let media_type = if declared_media_type.is_empty()
+        || declared_media_type == "application/octet-stream"
+        || declared_media_type == "binary/octet-stream"
+    {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with("<!doctype html") || trimmed.starts_with("<html") {
+            "text/html".to_string()
+        } else if trimmed.starts_with('<') {
+            "application/xml".to_string()
+        } else if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+            "application/json".to_string()
+        } else {
+            "text/plain".to_string()
+        }
+    } else {
+        declared_media_type
+    };
 
     let sections = match media_type.as_str() {
         "text/plain" | "text/markdown" | "text/x-markdown" => extract_plain_text(text)?,
@@ -333,6 +350,15 @@ mod tests {
         assert_eq!(result.sections[0].anchor.as_deref(), Some("intro"));
         assert!(result.sections[0].text.contains("Hello & welcome"));
         assert!(!result.sections[0].text.contains("secret"));
+    }
+
+    #[test]
+    fn sniffs_textual_documents_when_server_uses_octet_stream() {
+        let result = extract_document(
+            b"<html><body><p>Detected HTML</p></body></html>",
+            "application/octet-stream",
+        ).unwrap();
+        assert!(result.sections[0].text.contains("Detected HTML"));
     }
 
     #[test]
