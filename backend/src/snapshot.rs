@@ -1251,6 +1251,54 @@ pub async fn restore_snapshot(
 /// Remove content-addressed Snapshot blobs that are no longer referenced by any
 /// Snapshot. Database rows are deleted only after the corresponding file has
 /// been removed (or confirmed absent), so an interrupted cleanup is retryable.
+/// Remove finalized blob files that have no metadata row. This repairs the
+/// crash window where a blob was written successfully but the Snapshot DB
+/// transaction never committed. Call only during startup or while holding the
+/// AppState Snapshot storage lock.
+pub async fn collect_unregistered_blob_files(pool: &sqlx::SqlitePool) -> Result<u64, String> {
+    let root = storage_root().join("Blobs");
+    if !root.exists() {
+        return Ok(0);
+    }
+    let mut conn = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut pending = vec![root];
+    let mut removed = 0u64;
+    while let Some(directory) = pending.pop() {
+        let entries = fs::read_dir(&directory)
+            .map_err(|error| format!("Blob directory read failed: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let file_type = entry.file_type().map_err(|error| error.to_string())?;
+            if file_type.is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(hash) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                continue;
+            }
+            let registered = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM snapshot_blobs WHERE sha256 = ?",
+            )
+            .bind(&hash)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|error| error.to_string())?;
+            if registered == 0 {
+                fs::remove_file(entry.path())
+                    .map_err(|error| format!("Unregistered blob removal failed: {error}"))?;
+                removed = removed.saturating_add(1);
+            }
+        }
+    }
+    Ok(removed)
+}
+
 pub async fn collect_orphaned_blobs(pool: &sqlx::SqlitePool) -> Result<u64, String> {
     // Keep the single Agent DB connection for the entire select/delete sequence.
     // This serializes cleanup against snapshot creation on this pool and prevents

@@ -305,3 +305,154 @@ pub async fn initialize_split(
     }
     Ok(DatabasePools { user, agent })
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+    use uuid::Uuid;
+
+    struct TestDatabaseDir(PathBuf);
+
+    impl TestDatabaseDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("crai-db-test-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&path).expect("create temporary database directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDatabaseDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_import_is_idempotent_and_supports_older_columns() {
+        let temp = TestDatabaseDir::new();
+        let legacy_path = temp.0.join("crai.db");
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+
+        let legacy_options = SqliteConnectOptions::new()
+            .filename(&legacy_path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let legacy = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(legacy_options)
+            .await
+            .expect("open legacy database");
+
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE conversations (
+                id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
+                role TEXT NOT NULL, content TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE attachments (
+                id TEXT PRIMARY KEY, message_id TEXT NOT NULL,
+                filename TEXT NOT NULL, file_path TEXT NOT NULL, mime_type TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE workspace_scan_runs (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, root_path TEXT NOT NULL,
+                scanned_at_unix INTEGER NOT NULL, total_files INTEGER NOT NULL,
+                total_bytes INTEGER NOT NULL, hashed_files INTEGER NOT NULL,
+                skipped_hash_files INTEGER NOT NULL, scan_errors INTEGER NOT NULL,
+                truncated INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE workspace_files (
+                scan_id TEXT NOT NULL, path TEXT NOT NULL, extension TEXT,
+                size_bytes INTEGER NOT NULL, modified_unix INTEGER, sha256 TEXT,
+                hash_skipped INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scan_id, path)
+            );
+            CREATE TABLE snapshot_blobs (
+                sha256 TEXT PRIMARY KEY, size_bytes INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE snapshots (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL,
+                description TEXT, root_path TEXT NOT NULL, created_at_unix INTEGER NOT NULL,
+                file_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL,
+                manifest_sha256 TEXT NOT NULL, status TEXT NOT NULL
+            );
+            CREATE TABLE snapshot_files (
+                snapshot_id TEXT NOT NULL, path TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+                modified_unix INTEGER, blob_sha256 TEXT NOT NULL,
+                PRIMARY KEY(snapshot_id, path)
+            );
+            INSERT INTO projects(id, name, description) VALUES ('p1', 'Legacy Project', NULL);
+            INSERT INTO conversations(id, project_id, title) VALUES ('c1', 'p1', 'Legacy Conversation');
+            INSERT INTO messages(id, conversation_id, role, content) VALUES ('m1', 'c1', 'user', 'hello');
+            INSERT INTO snapshots(
+                id, project_id, name, root_path, created_at_unix, file_count,
+                total_bytes, manifest_sha256, status
+            ) VALUES ('s1', 'p1', 'Legacy Snapshot', '/tmp/project', 1, 0, 0, 'legacy-hash', 'complete');
+            "#,
+        )
+        .execute(&legacy)
+        .await
+        .expect("create and seed legacy schema");
+
+        let imported = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            Some(legacy_path.to_str().unwrap()),
+        )
+        .await
+        .expect("import legacy data");
+
+        let project_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+            .fetch_one(&imported.agent).await.unwrap();
+        let root_path: Option<String> = sqlx::query_scalar("SELECT root_path FROM projects WHERE id = 'p1'")
+            .fetch_one(&imported.agent).await.unwrap();
+        let manifest: Option<String> = sqlx::query_scalar("SELECT manifest_json FROM snapshots WHERE id = 's1'")
+            .fetch_one(&imported.agent).await.unwrap();
+        let message_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id = 'm1'")
+            .fetch_one(&imported.user).await.unwrap();
+
+        assert_eq!(project_count, 1);
+        assert_eq!(root_path, None);
+        assert_eq!(manifest, None);
+        assert_eq!(message_count, 1);
+
+        imported.user.close().await;
+        imported.agent.close().await;
+
+        let second = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            Some(legacy_path.to_str().unwrap()),
+        )
+        .await
+        .expect("repeat import");
+        let repeated_projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+            .fetch_one(&second.agent).await.unwrap();
+        let repeated_messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&second.user).await.unwrap();
+        assert_eq!(repeated_projects, 1);
+        assert_eq!(repeated_messages, 1);
+
+        let legacy_projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+            .fetch_one(&legacy).await.unwrap();
+        assert_eq!(legacy_projects, 1, "legacy source must remain intact");
+        second.user.close().await;
+        second.agent.close().await;
+        legacy.close().await;
+    }
+}

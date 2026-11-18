@@ -128,6 +128,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) => {}
         Err(error) => eprintln!("Snapshot storage cleanup deferred: {error}"),
     }
+    match snapshot::collect_unregistered_blob_files(&databases.agent).await {
+        Ok(reclaimed) if reclaimed > 0 => {
+            println!("Unregistered Snapshot blob cleanup: {reclaimed} files reclaimed.")
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("Unregistered Snapshot blob cleanup deferred: {error}"),
+    }
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
