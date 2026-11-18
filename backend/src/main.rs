@@ -8,6 +8,7 @@ mod embedding;
 mod embedding_pipeline;
 mod evaluation;
 mod knowledge_acquisition;
+mod knowledge_diff;
 mod knowledge_acquisition_eval;
 mod knowledge_extraction;
 mod knowledge_search;
@@ -810,6 +811,7 @@ async fn diff_knowledge_source_versions(
             "error": "At least two extracted source versions are required for comparison"
         }))));
     }
+
     let latest_id: String = sqlx::Row::get(&rows[0], "version_id");
     let latest_hash: String = sqlx::Row::get(&rows[0], "content_sha256");
     let previous_id: String = sqlx::Row::get(&rows[1], "version_id");
@@ -824,59 +826,12 @@ async fn diff_knowledge_source_versions(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Previous extraction artifact is invalid", "details": error.to_string() })),
     ))?;
-    let latest_sections = latest.get("sections").and_then(Value::as_array).cloned().unwrap_or_default();
-    let previous_sections = previous.get("sections").and_then(Value::as_array).cloned().unwrap_or_default();
-    let max_sections = latest_sections.len().max(previous_sections.len());
-    let mut added = Vec::new();
-    let mut removed = Vec::new();
-    let mut modified = Vec::new();
-    let mut unchanged = 0usize;
-    for index in 0..max_sections {
-        match (previous_sections.get(index), latest_sections.get(index)) {
-            (None, Some(new_section)) => added.push(json!({
-                "section_index": index,
-                "heading": new_section.get("heading").cloned().unwrap_or(Value::Null),
-                "anchor": new_section.get("anchor").cloned().unwrap_or(Value::Null)
-            })),
-            (Some(old_section), None) => removed.push(json!({
-                "section_index": index,
-                "heading": old_section.get("heading").cloned().unwrap_or(Value::Null),
-                "anchor": old_section.get("anchor").cloned().unwrap_or(Value::Null)
-            })),
-            (Some(old_section), Some(new_section)) => {
-                let old_text = old_section.get("text").and_then(Value::as_str).unwrap_or("");
-                let new_text = new_section.get("text").and_then(Value::as_str).unwrap_or("");
-                if old_text == new_text {
-                    unchanged += 1;
-                } else {
-                    modified.push(json!({
-                        "section_index": index,
-                        "previous_heading": old_section.get("heading").cloned().unwrap_or(Value::Null),
-                        "latest_heading": new_section.get("heading").cloned().unwrap_or(Value::Null),
-                        "previous_characters": old_text.chars().count(),
-                        "latest_characters": new_text.chars().count()
-                    }));
-                }
-            }
-            (None, None) => {}
-        }
-    }
-    Ok(Json(json!({
-        "source_id": source_id,
-        "comparison": "section_position_text_exact_v1",
-        "latest_version": { "id": latest_id, "sha256": latest_hash },
-        "previous_version": { "id": previous_id, "sha256": previous_hash },
-        "summary": {
-            "added": added.len(),
-            "removed": removed.len(),
-            "modified": modified.len(),
-            "unchanged": unchanged
-        },
-        "added": added,
-        "removed": removed,
-        "modified": modified,
-        "note": "This is an exact positional text comparison, not a semantic or heading-aligned diff."
-    })))
+
+    let mut diff = knowledge_diff::compare_artifacts(&previous, &latest);
+    diff["source_id"] = json!(source_id);
+    diff["latest_version"] = json!({ "id": latest_id, "sha256": latest_hash });
+    diff["previous_version"] = json!({ "id": previous_id, "sha256": previous_hash });
+    Ok(Json(diff))
 }
 
 async fn refresh_knowledge_source(
