@@ -223,6 +223,9 @@ pub fn compare_reports(
     if baseline.case_count != candidate.case_count {
         return Err("Cannot compare reports with different case counts".to_string());
     }
+    if baseline.generation_id != candidate.generation_id {
+        return Err("Cannot compare reports from different Knowledge generations".to_string());
+    }
 
     let metrics = EvaluationComparisonMetrics {
         recall_at_k: metric_delta(baseline.metrics.recall_at_k, candidate.metrics.recall_at_k),
@@ -639,6 +642,17 @@ mod tests {
         candidate.dataset_version = "2.0".to_string();
 
         assert!(compare_reports(&baseline, &candidate).is_err());
+    }
+
+    #[test]
+    fn report_comparison_rejects_different_knowledge_generations() {
+        let baseline = sample_report("baseline", 0.9);
+        let mut candidate = sample_report("candidate", 0.8);
+        candidate.generation_id = Some("another-generation".to_string());
+
+        assert!(compare_reports(&baseline, &candidate)
+            .unwrap_err()
+            .contains("different Knowledge generations"));
     }
 
     #[test]
