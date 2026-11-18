@@ -277,6 +277,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
         .route("/api/knowledge/acquisition/sources", get(list_knowledge_sources).post(acquire_knowledge_source))
         .route("/api/knowledge/acquisition/versions/{version_id}/extract", post(extract_knowledge_source_version))
+        .route("/api/knowledge/acquisition/search", post(search_acquired_knowledge))
         .route("/api/chat", post(chat))
         .route(
             "/api/projects",
@@ -714,6 +715,84 @@ async fn acquire_knowledge_source(
     })))
 }
 
+#[derive(Deserialize)]
+struct AcquiredKnowledgeSearchRequest {
+    query: String,
+    #[serde(default = "default_acquisition_search_limit")]
+    limit: usize,
+}
+
+fn default_acquisition_search_limit() -> usize {
+    10
+}
+
+fn tokenize_acquisition_query(input: &str) -> Vec<String> {
+    input
+        .split(|character: char| !character.is_alphanumeric() && character != '_')
+        .filter(|token| token.chars().count() >= 2)
+        .map(str::to_lowercase)
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+async fn search_acquired_knowledge(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<AcquiredKnowledgeSearchRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let terms = tokenize_acquisition_query(&request.query);
+    if terms.is_empty() || request.query.len() > 2048 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Search query must contain searchable terms and be at most 2048 bytes"
+        }))));
+    }
+    let limit = request.limit.clamp(1, 50);
+    let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT t.artifact_id, SUM(t.term_frequency) AS lexical_score,
+                COUNT(DISTINCT t.term) AS matched_terms,
+                a.source_version_id, v.source_id, v.content_sha256,
+                s.canonical_url, s.title, s.publisher
+         FROM knowledge_artifact_terms t
+         JOIN knowledge_artifacts a ON a.id = t.artifact_id
+         JOIN knowledge_source_versions v ON v.id = a.source_version_id
+         JOIN knowledge_sources s ON s.id = v.source_id
+         WHERE t.term IN (",
+    );
+    {
+        let mut separated = builder.separated(", ");
+        for term in &terms {
+            separated.push_bind(term);
+        }
+    }
+    builder.push(
+        ") GROUP BY t.artifact_id
+          ORDER BY matched_terms DESC, lexical_score DESC
+          LIMIT ",
+    );
+    builder.push_bind(limit as i64);
+    let rows = builder.build().fetch_all(&state.agent_db).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Acquired knowledge search failed", "details": error.to_string() })),
+    ))?;
+
+    let results: Vec<Value> = rows.into_iter().map(|row| json!({
+        "artifact_id": sqlx::Row::get::<String, _>(&row, "artifact_id"),
+        "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
+        "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
+        "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
+        "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
+        "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
+        "source_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
+        "lexical_score": sqlx::Row::get::<i64, _>(&row, "lexical_score"),
+        "matched_terms": sqlx::Row::get::<i64, _>(&row, "matched_terms")
+    })).collect();
+    Ok(Json(json!({
+        "query": request.query,
+        "retrieval": "acquisition_incremental_lexical_v1",
+        "results": results
+    })))
+}
+
 async fn extract_knowledge_source_version(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(version_id): axum::extract::Path<String>,
@@ -815,6 +894,33 @@ async fn extract_knowledge_source_version(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Extracted artifact could not be loaded", "details": error.to_string() })),
     ))?;
+    for (section_index, section) in extracted.sections.iter().enumerate() {
+        let mut frequencies = std::collections::HashMap::<String, i64>::new();
+        for term in tokenize_acquisition_query(&format!(
+            "{} {}",
+            section.heading.as_deref().unwrap_or(""),
+            section.text
+        )) {
+            *frequencies.entry(term).or_default() += 1;
+        }
+        for (term, frequency) in frequencies {
+            sqlx::query(
+                "INSERT OR IGNORE INTO knowledge_artifact_terms
+                 (artifact_id, section_index, term, term_frequency)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(&persisted_artifact_id)
+            .bind(section_index as i64)
+            .bind(term)
+            .bind(frequency)
+            .execute(&state.agent_db)
+            .await
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Incremental acquisition index could not be updated", "details": error.to_string() })),
+            ))?;
+        }
+    }
     Ok(Json(json!({
         "artifact_id": persisted_artifact_id,
         "source_version_id": version_id,

@@ -254,6 +254,17 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_knowledge_artifacts_version
             ON knowledge_artifacts(source_version_id, artifact_type);
 
+        CREATE TABLE IF NOT EXISTS knowledge_artifact_terms (
+            artifact_id TEXT NOT NULL,
+            section_index INTEGER NOT NULL,
+            term TEXT NOT NULL,
+            term_frequency INTEGER NOT NULL CHECK(term_frequency > 0),
+            PRIMARY KEY(artifact_id, section_index, term),
+            FOREIGN KEY(artifact_id) REFERENCES knowledge_artifacts(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_artifact_terms_term
+            ON knowledge_artifact_terms(term, artifact_id);
+
         CREATE TABLE IF NOT EXISTS knowledge_claims (
             id TEXT PRIMARY KEY,
             artifact_id TEXT NOT NULL,
