@@ -275,6 +275,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/projects/{id}/scan",
             post(workspace_scanner::scan_project),
         )
+        .route("/api/projects/{id}/memory", get(workspace::list_project_memory))
+        .route("/api/projects/{id}/changes", get(workspace::list_project_changes))
         .route("/api/projects/{id}/diff", get(workspace_diff::diff_project))
         .route(
             "/api/projects/{id}/snapshots",

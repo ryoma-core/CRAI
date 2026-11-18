@@ -1106,6 +1106,8 @@ pub async fn restore_snapshot(
     Path((project_id, snapshot_id)): Path<(String, String)>,
     Json(request): Json<RestoreSnapshotRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Keep referenced blobs alive until the restore has finished reading them.
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
     if !request.confirm {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
