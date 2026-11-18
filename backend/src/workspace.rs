@@ -263,7 +263,10 @@ pub async fn delete_project(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
-        return Err(api_error(StatusCode::CONFLICT, "Project disappeared during deletion"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project disappeared during deletion",
+        ));
     }
 
     let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
