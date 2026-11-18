@@ -284,6 +284,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(workspace_scanner::scan_project),
         )
         .route(
+            "/api/projects/{id}/semantic",
+            get(workspace_scanner::get_project_semantic_analysis),
+        )
+        .route(
             "/api/projects/{id}/memory",
             get(workspace::list_project_memory),
         )

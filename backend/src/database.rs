@@ -103,6 +103,17 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(scan_id) REFERENCES workspace_scan_runs(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_workspace_files_scan ON workspace_files(scan_id);
+        CREATE TABLE IF NOT EXISTS workspace_semantic_files (
+            scan_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            language TEXT NOT NULL,
+            analysis_json TEXT,
+            analysis_error TEXT,
+            PRIMARY KEY(scan_id, path),
+            FOREIGN KEY(scan_id) REFERENCES workspace_scan_runs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_workspace_semantic_files_scan
+            ON workspace_semantic_files(scan_id, path);
         CREATE TABLE IF NOT EXISTS snapshot_blobs (
             sha256 TEXT PRIMARY KEY,
             size_bytes INTEGER NOT NULL,

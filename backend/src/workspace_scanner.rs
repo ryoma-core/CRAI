@@ -22,6 +22,9 @@ use crate::AppState;
 const MAX_FILES: usize = 50_000;
 const MAX_HASH_FILE_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TOTAL_HASH_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_SEMANTIC_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_TOTAL_SEMANTIC_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SEMANTIC_FILES: usize = 200;
 
 #[derive(Serialize)]
 pub struct WorkspaceFile {
@@ -45,6 +48,17 @@ pub struct WorkspaceScanReport {
     scan_errors: usize,
     truncated: bool,
     files: Vec<WorkspaceFile>,
+    semantic_analyzed_files: usize,
+    semantic_error_files: usize,
+    semantic_skipped_files: usize,
+    #[serde(skip)]
+    semantic_records: Vec<SemanticFileRecord>,
+}
+
+struct SemanticFileRecord {
+    path: String,
+    analysis_json: Option<String>,
+    analysis_error: Option<String>,
 }
 
 fn should_visit(entry: &DirEntry) -> bool {
@@ -127,6 +141,11 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
     let mut scan_errors = 0usize;
     let mut total_hashed_bytes = 0u64;
     let mut truncated = false;
+    let mut semantic_analyzed_files = 0usize;
+    let mut semantic_error_files = 0usize;
+    let mut semantic_skipped_files = 0usize;
+    let mut semantic_total_bytes = 0u64;
+    let mut semantic_records = Vec::new();
 
     for result in walker {
         let entry = match result {
@@ -210,6 +229,48 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             (None, true)
         };
 
+        if extension.as_deref() == Some("rs") {
+            if size_bytes > MAX_SEMANTIC_FILE_BYTES
+                || semantic_total_bytes.saturating_add(size_bytes) > MAX_TOTAL_SEMANTIC_BYTES
+                || semantic_records.len() >= MAX_SEMANTIC_FILES
+            {
+                semantic_skipped_files += 1;
+            } else {
+                semantic_total_bytes = semantic_total_bytes.saturating_add(size_bytes);
+                match fs::read(entry.path()) {
+                    Ok(source) => match crate::semantic_analysis::analyze_source(&relative_path, &source) {
+                        Ok(analysis) => match serde_json::to_string(&analysis) {
+                            Ok(analysis_json) => {
+                                semantic_analyzed_files += 1;
+                                semantic_records.push(SemanticFileRecord {
+                                    path: relative_path.clone(),
+                                    analysis_json: Some(analysis_json),
+                                    analysis_error: None,
+                                });
+                            }
+                            Err(error) => {
+                                semantic_error_files += 1;
+                                semantic_records.push(SemanticFileRecord {
+                                    path: relative_path.clone(),
+                                    analysis_json: None,
+                                    analysis_error: Some(format!("serialization failed: {error}")),
+                                });
+                            }
+                        },
+                        Err(error) => {
+                            semantic_error_files += 1;
+                            semantic_records.push(SemanticFileRecord {
+                                path: relative_path.clone(),
+                                analysis_json: None,
+                                analysis_error: Some(error.to_string()),
+                            });
+                        }
+                    },
+                    Err(_) => semantic_skipped_files += 1,
+                }
+            }
+        }
+
         files.push(WorkspaceFile {
             path: relative_path,
             extension,
@@ -234,6 +295,10 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
         scan_errors,
         truncated,
         files,
+        semantic_analyzed_files,
+        semantic_error_files,
+        semantic_skipped_files,
+        semantic_records,
     })
 }
 
@@ -287,6 +352,19 @@ async fn persist_scan_report(
     .bind(i64::from(report.truncated))
     .execute(&mut *tx)
     .await?;
+
+    for record in &report.semantic_records {
+        sqlx::query(
+            "INSERT INTO workspace_semantic_files (scan_id, path, language, analysis_json, analysis_error)
+             VALUES (?, ?, 'rust', ?, ?)",
+        )
+        .bind(&report.scan_id)
+        .bind(&record.path)
+        .bind(record.analysis_json.as_deref())
+        .bind(record.analysis_error.as_deref())
+        .execute(&mut *tx)
+        .await?;
+    }
 
     let mut current_paths = HashSet::with_capacity(report.files.len());
     let mut added = 0usize;
@@ -369,6 +447,7 @@ async fn persist_scan_report(
         "hashed_files": report.hashed_files,
         "scan_errors": report.scan_errors,
         "truncated": report.truncated,
+        "semantic": { "analyzed": report.semantic_analyzed_files, "errors": report.semantic_error_files, "skipped": report.semantic_skipped_files },
         "delta": { "added": added, "modified": modified, "unchanged": unchanged, "unverified": unverified }
     });
     sqlx::query(
@@ -441,4 +520,54 @@ pub async fn scan_project(
         })?;
 
     Ok(Json(report))
+}
+
+
+pub async fn get_project_semantic_analysis(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let latest_scan = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let Some(scan_id) = latest_scan else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project has no workspace scan"));
+    };
+
+    let rows = sqlx::query(
+        "SELECT path, language, analysis_json, analysis_error FROM workspace_semantic_files WHERE scan_id = ? ORDER BY path LIMIT 500",
+    )
+    .bind(&scan_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let analysis_json: Option<String> = row.get("analysis_json");
+            let analysis = analysis_json
+                .as_deref()
+                .and_then(|value| serde_json::from_str::<Value>(value).ok());
+            serde_json::json!({
+                "path": row.get::<String, _>("path"),
+                "language": row.get::<String, _>("language"),
+                "analysis": analysis,
+                "error": row.get::<Option<String>, _>("analysis_error"),
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "project_id": id,
+        "scan_id": scan_id,
+        "items": items,
+        "returned": items.len(),
+        "limit": 500
+    })))
 }
