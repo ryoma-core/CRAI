@@ -8,9 +8,12 @@ The initial acquisition path is implemented as isolated Agent-database functiona
 - `GET /api/knowledge/acquisition/requests` lists recent request state.
 - `POST /api/knowledge/acquisition/search-sources` searches a configured SearXNG `/search` JSON endpoint. Configure it with `CRAI_SEARCH_ENDPOINT`. If it is absent, CRAI returns an explicit `503` configuration error rather than fabricating results.
 - `GET /api/knowledge/acquisition/sources` lists archived sources and version counts.
+- `GET /api/knowledge/acquisition/sources/{source_id}/versions` lists immutable versions and their extraction artifact counts.
 - `POST /api/knowledge/acquisition/sources` fetches and archives a selected HTTPS URL. It accepts an optional `research_request_id`.
 - `POST /api/knowledge/acquisition/versions/{version_id}/extract` verifies the archived SHA-256 and stores an extracted artifact.
 - `POST /api/knowledge/acquisition/search` searches the separate acquisition lexical index and returns source URL plus matching section headings, anchors, and snippets.
+- `POST /api/knowledge/acquisition/artifacts/{artifact_id}/claims` stores a claim only when it points to an existing extracted section. Claims are always created as `unverified`.
+- `GET /api/knowledge/acquisition/artifacts/{artifact_id}/claims` lists claims and their evidence references.
 
 The first extractor supports UTF-8 plain text, Markdown, HTML/XHTML, XML, and JSON. PDF and office-document extraction are not implemented yet; these formats must return an explicit unsupported-content error rather than silently producing empty knowledge. HTML extraction is a bounded lightweight text/heading parser, not a full browser DOM implementation.
 
