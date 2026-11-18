@@ -1246,7 +1246,7 @@ ${fileContext}`
                 <h1>Knowledge</h1>
                 <p>공식 문서를 검색하고, 원본을 보존한 뒤 근거가 연결된 지식으로 구조화해.</p>
               </div>
-              <button className="secondary-button" onClick={() => void loadKnowledgeSources()} disabled={knowledgeBusy}>Refresh sources</button>
+              <button className="secondary-button" onClick={() => void Promise.all([loadKnowledgeSources(), loadKnowledgeArtifacts()]).catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 새로고침하지 못했습니다.'))} disabled={knowledgeBusy}>Refresh workspace</button>
             </div>
 
             <div className="knowledge-search-panel">
