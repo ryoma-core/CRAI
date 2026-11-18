@@ -480,7 +480,10 @@ mod tests {
             .fetch_one(&databases.user)
             .await
             .expect("query User schema");
-            assert_eq!(user_count, 0, "acquisition table {table} leaked into User DB");
+            assert_eq!(
+                user_count, 0,
+                "acquisition table {table} leaked into User DB"
+            );
         }
 
         databases.user.close().await;

@@ -7,6 +7,7 @@ mod database;
 mod embedding;
 mod embedding_pipeline;
 mod evaluation;
+mod knowledge_acquisition;
 mod extractor;
 mod pipeline;
 mod query_planner;
