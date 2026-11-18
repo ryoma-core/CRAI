@@ -35,6 +35,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::{env, sync::Arc, time::Duration};
+use uuid::Uuid;
 use tower_http::cors::CorsLayer;
 
 pub struct AppState {
@@ -271,6 +272,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/reports", get(list_evaluation_reports))
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
+        .route("/api/knowledge/acquisition/sources", post(acquire_knowledge_source))
         .route("/api/chat", post(chat))
         .route(
             "/api/projects",
@@ -365,6 +367,202 @@ async fn health() -> Json<Value> {
         "status": "ok",
         "service": "crai-backend"
     }))
+}
+
+// On-demand Knowledge Acquisition
+
+#[derive(Deserialize)]
+struct KnowledgeSourceAcquireRequest {
+    url: String,
+    title: Option<String>,
+    publisher: Option<String>,
+    document_type: Option<String>,
+    version_label: Option<String>,
+    published_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+async fn acquire_knowledge_source(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<KnowledgeSourceAcquireRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let fetched = knowledge_acquisition::fetch_source(&request.url)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Source acquisition failed", "details": error })),
+            )
+        })?;
+
+    let archive_root = env::var("CRAI_ACQUISITION_ARCHIVE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let data_root = env::var("CRAI_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| {
+                    if cfg!(windows) {
+                        PathBuf::from(r"D:\\RYOMA-AI\\Data")
+                    } else {
+                        PathBuf::from("/opt/crai/data")
+                    }
+                });
+            data_root.join("KnowledgeAcquisition").join("Archive")
+        });
+
+    let canonical_url = fetched.canonical_url.clone();
+    let parsed_url = knowledge_acquisition::validate_source_url(&canonical_url)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+    let domain = parsed_url.host_str().unwrap_or_default().to_string();
+    let content_type = fetched.content_type.clone();
+    let archive_bytes = fetched.bytes;
+    let source_id = Uuid::new_v4().to_string();
+    let archive = tokio::task::spawn_blocking(move || {
+        knowledge_acquisition::store_original(
+            &archive_root,
+            &source_id,
+            &archive_bytes,
+            &content_type,
+        )
+    })
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Archive task failed", "details": error.to_string() })),
+        )
+    })?
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Original source could not be archived", "details": error })),
+        )
+    })?;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "System clock error", "details": error.to_string() })),
+            )
+        })?
+        .as_secs() as i64;
+    let mut transaction = state.agent_db.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Agent database transaction failed", "details": error.to_string() })),
+        )
+    })?;
+
+    sqlx::query(
+        "INSERT INTO knowledge_sources
+         (id, canonical_url, title, publisher, domain, document_type, created_at_unix)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(canonical_url) DO NOTHING",
+    )
+    .bind(&source_id)
+    .bind(&canonical_url)
+    .bind(request.title.as_deref())
+    .bind(request.publisher.as_deref())
+    .bind(&domain)
+    .bind(request.document_type.as_deref().or(Some(&archive.content_type)))
+    .bind(now)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Source metadata could not be saved", "details": error.to_string() })),
+        )
+    })?;
+
+    let persisted_source_id: String = sqlx::query_scalar(
+        "SELECT id FROM knowledge_sources WHERE canonical_url = ?",
+    )
+    .bind(&canonical_url)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Source metadata could not be loaded", "details": error.to_string() })),
+        )
+    })?;
+
+    let predecessor_version_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM knowledge_source_versions
+         WHERE source_id = ? ORDER BY acquired_at_unix DESC, rowid DESC LIMIT 1",
+    )
+    .bind(&persisted_source_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Source version history could not be loaded", "details": error.to_string() })),
+        )
+    })?;
+
+    let version_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO knowledge_source_versions
+         (id, source_id, predecessor_version_id, version_label, published_at, updated_at,
+          acquired_at_unix, content_type, content_sha256, archive_relative_path, acquisition_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')
+         ON CONFLICT(source_id, content_sha256) DO NOTHING",
+    )
+    .bind(&version_id)
+    .bind(&persisted_source_id)
+    .bind(predecessor_version_id.as_deref())
+    .bind(request.version_label.as_deref())
+    .bind(request.published_at.as_deref())
+    .bind(request.updated_at.as_deref())
+    .bind(now)
+    .bind(&archive.content_type)
+    .bind(&archive.sha256)
+    .bind(&archive.relative_path)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Source version could not be saved", "details": error.to_string() })),
+        )
+    })?;
+
+    let persisted_version_id: String = sqlx::query_scalar(
+        "SELECT id FROM knowledge_source_versions WHERE source_id = ? AND content_sha256 = ?",
+    )
+    .bind(&persisted_source_id)
+    .bind(&archive.sha256)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Source version could not be loaded", "details": error.to_string() })),
+        )
+    })?;
+
+    transaction.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Source metadata transaction could not be committed", "details": error.to_string() })),
+        )
+    })?;
+
+    Ok(Json(json!({
+        "source_id": persisted_source_id,
+        "source_version_id": persisted_version_id,
+        "canonical_url": canonical_url,
+        "sha256": archive.sha256,
+        "archive_path": archive.relative_path,
+        "size_bytes": archive.size_bytes,
+        "content_type": archive.content_type,
+        "duplicate_content": persisted_version_id != version_id,
+        "status": "archived"
+    })))
 }
 
 // Evaluation Harness
