@@ -551,11 +551,18 @@ pub async fn delete_project(
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
 
-    // Detach first: if the Agent DB deletion later fails, no conversation can
-    // retain a dangling cross-database project reference.
+    // Keep the User DB detachment uncommitted until the Agent DB deletion
+    // succeeds. If the Agent DB operation fails, dropping this transaction
+    // preserves the original conversation-to-project links.
+    let mut user_tx = state
+        .user_db
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     sqlx::query("UPDATE conversations SET project_id = NULL WHERE project_id = ?")
         .bind(&id)
-        .execute(&state.user_db)
+        .execute(&mut *user_tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -570,6 +577,13 @@ pub async fn delete_project(
             "Project disappeared during deletion",
         ));
     }
+
+    // The Agent DB deletion is committed at this point. Commit the detached
+    // User DB references only after it has succeeded.
+    user_tx
+        .commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
         .await
