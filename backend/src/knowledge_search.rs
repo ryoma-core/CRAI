@@ -1,6 +1,6 @@
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{future::Future, pin::Pin, time::Duration};
 use uuid::Uuid;
 
 const MAX_SEARCH_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -15,6 +15,40 @@ pub struct SearchCandidate {
     pub published_at: Option<String>,
     pub domain: String,
     pub relevance_score: i64,
+}
+
+pub trait KnowledgeSearchProvider: Send + Sync {
+    fn provider_name(&self) -> &'static str;
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SearchCandidate>, String>> + Send + 'a>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SearxngProvider {
+    endpoint: String,
+}
+
+impl SearxngProvider {
+    pub fn new(endpoint: impl Into<String>) -> Self {
+        Self { endpoint: endpoint.into() }
+    }
+}
+
+impl KnowledgeSearchProvider for SearxngProvider {
+    fn provider_name(&self) -> &'static str {
+        "searxng"
+    }
+
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SearchCandidate>, String>> + Send + 'a>> {
+        Box::pin(search_searxng(&self.endpoint, query, limit))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,7 +148,19 @@ pub async fn search_searxng(
 }
 
 fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
-    let domain_score = if domain.starts_with("docs.")
+    let official_domains = [
+        "learn.microsoft.com", "docs.microsoft.com", "learn.microsoft.com",
+        "doc.rust-lang.org", "docs.rs", "kernel.org", "man7.org",
+        "docs.python.org", "developer.mozilla.org", "docs.oracle.com",
+        "docs.aws.amazon.com", "cloud.google.com", "kubernetes.io",
+        "go.dev", "pkg.go.dev", "docs.github.com", "git-scm.com",
+        "learn.microsoft.com", "support.apple.com",
+    ];
+    let official_score = if official_domains.iter().any(|official| {
+        domain == *official || domain.ends_with(&format!(".{official}"))
+    }) {
+        100
+    } else if domain.starts_with("docs.")
         || domain.starts_with("learn.")
         || domain.starts_with("developer.")
         || domain.starts_with("support.")
@@ -123,6 +169,7 @@ fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64
     } else {
         0
     };
+    let domain_score = official_score;
     let query_terms = query
         .split(|character: char| !character.is_alphanumeric() && character != '_')
         .filter(|term| term.chars().count() >= 2)
