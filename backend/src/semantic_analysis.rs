@@ -242,16 +242,22 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
     }
 
     let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
-    let syntax = syn::parse_file(source).map_err(|error| AnalysisError::Parse(error.to_string()))?;
+    let syntax =
+        syn::parse_file(source).map_err(|error| AnalysisError::Parse(error.to_string()))?;
     let mut visitor = RustSemanticVisitor::new();
     for item in &syntax.items {
         visitor.visit_item(item);
     }
 
-    visitor.symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    visitor
+        .symbols
+        .sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
     visitor.dependencies.sort_by(|a, b| {
-        (&a.source_module, &a.target, &a.dependency_kind)
-            .cmp(&(&b.source_module, &b.target, &b.dependency_kind))
+        (&a.source_module, &a.target, &a.dependency_kind).cmp(&(
+            &b.source_module,
+            &b.target,
+            &b.dependency_kind,
+        ))
     });
     visitor.dependencies.dedup();
 
@@ -290,9 +296,10 @@ mod tests {
         assert!(result.symbols.iter().any(|s| {
             s.qualified_name == "crate::audio::Processor" && s.kind == SymbolKind::Trait
         }));
-        assert!(result.symbols.iter().any(|s| {
-            s.qualified_name == "crate::State" && s.kind == SymbolKind::Enum
-        }));
+        assert!(result
+            .symbols
+            .iter()
+            .any(|s| { s.qualified_name == "crate::State" && s.kind == SymbolKind::Enum }));
     }
 
     #[test]
@@ -302,10 +309,14 @@ mod tests {
             use std::sync::*;
         "#;
         let result = analyze_source("src/main.rs", source).expect("valid Rust source");
-        assert!(result.dependencies.iter().any(|d| d.target == "crate::audio::Mixer"));
-        assert!(result.dependencies.iter().any(|d| {
-            d.target == "std::sync::*" && d.dependency_kind == "glob_use"
-        }));
+        assert!(result
+            .dependencies
+            .iter()
+            .any(|d| d.target == "crate::audio::Mixer"));
+        assert!(result
+            .dependencies
+            .iter()
+            .any(|d| { d.target == "std::sync::*" && d.dependency_kind == "glob_use" }));
     }
 
     #[test]
