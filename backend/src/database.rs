@@ -341,7 +341,7 @@ mod tests {
 
     impl TestDatabaseDir {
         fn new() -> Self {
-                let path = std::env::temp_dir().join(format!("crai-db-test-{}", Uuid::new_v4()));
+            let path = std::env::temp_dir().join(format!("crai-db-test-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&path).expect("create temporary database directory");
             Self(path)
         }
