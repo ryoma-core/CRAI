@@ -315,8 +315,7 @@ pub async fn initialize_split(
     if let Some(legacy) = legacy_path {
         let legacy_file = PathBuf::from(legacy);
         if legacy_file.is_file() {
-            let legacy_canonical =
-                std::fs::canonicalize(&legacy_file).map_err(sqlx::Error::Io)?;
+            let legacy_canonical = std::fs::canonicalize(&legacy_file).map_err(sqlx::Error::Io)?;
             if legacy_canonical == user_canonical || legacy_canonical == agent_canonical {
                 user.close().await;
                 agent.close().await;
@@ -332,7 +331,6 @@ pub async fn initialize_split(
     Ok(DatabasePools { user, agent })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,8 +341,7 @@ mod tests {
 
     impl TestDatabaseDir {
         fn new() -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("crai-db-test-{}", Uuid::new_v4()));
+                let path = std::env::temp_dir().join(format!("crai-db-test-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&path).expect("create temporary database directory");
             Self(path)
         }
