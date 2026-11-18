@@ -1671,6 +1671,26 @@ async fn structure_knowledge_artifact(
             continue;
         };
         items.retain(|item| {
+            let required_field = match category {
+                "concepts" => "name",
+                "definitions" => "term",
+                "procedures" => "name",
+                "constraints" => "statement",
+                "examples" => "description",
+                "claims" => "claim",
+                _ => "",
+            };
+            let required_value = item.get(required_field).and_then(Value::as_str).unwrap_or("").trim();
+            if required_value.is_empty() {
+                rejected_evidence_items += 1;
+                return false;
+            }
+            if category == "procedures"
+                && item.get("steps").and_then(Value::as_array).is_none_or(Vec::is_empty)
+            {
+                rejected_evidence_items += 1;
+                return false;
+            }
             let index = item.get("section_index").and_then(Value::as_u64).map(|v| v as usize);
             let quote = item.get("evidence_quote").and_then(Value::as_str).unwrap_or("").trim();
             let Some(section) = index.and_then(|i| source_sections.get(i)) else {
