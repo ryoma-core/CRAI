@@ -88,7 +88,7 @@ pub async fn search_searxng(
             continue;
         }
         let snippet = result.content.unwrap_or_default();
-        let score = candidate_score(&domain, &title, &snippet);
+        let score = candidate_score(query, &domain, &title, &snippet);
         candidates.push(SearchCandidate {
             title,
             url: canonical,
@@ -104,7 +104,7 @@ pub async fn search_searxng(
     Ok(candidates)
 }
 
-fn candidate_score(domain: &str, title: &str, snippet: &str) -> i64 {
+fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
     let domain_score = if domain.starts_with("docs.")
         || domain.starts_with("learn.")
         || domain.starts_with("developer.")
@@ -114,9 +114,19 @@ fn candidate_score(domain: &str, title: &str, snippet: &str) -> i64 {
     } else {
         0
     };
-    domain_score
-        + (title.chars().count().min(120) as i64 / 12)
-        + (snippet.chars().count().min(1200) as i64 / 120)
+    let query_terms = query
+        .split(|character: char| !character.is_alphanumeric() && character != '_')
+        .filter(|term| term.chars().count() >= 2)
+        .map(str::to_lowercase)
+        .collect::<std::collections::HashSet<_>>();
+    let title_lower = title.to_lowercase();
+    let snippet_lower = snippet.to_lowercase();
+    let term_score: i64 = query_terms.iter().map(|term| {
+        let title_hits = title_lower.matches(term).count() as i64;
+        let snippet_hits = snippet_lower.matches(term).count() as i64;
+        title_hits * 8 + snippet_hits * 2
+    }).sum();
+    domain_score + term_score
 }
 
 #[cfg(test)]
@@ -125,7 +135,7 @@ mod tests {
 
     #[test]
     fn candidate_scoring_prefers_documentation_subdomains() {
-        assert!(candidate_score("docs.example.com", "Reference", "API details")
-            > candidate_score("example.com", "Reference", "API details"));
+        assert!(candidate_score("API", "docs.example.com", "Reference", "API details")
+            > candidate_score("API", "example.com", "Reference", "API details"));
     }
 }

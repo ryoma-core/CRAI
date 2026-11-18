@@ -29,7 +29,7 @@ pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDoc
 
     let sections = match media_type.as_str() {
         "text/plain" | "text/markdown" | "text/x-markdown" => extract_plain_text(text)?,
-        "text/html" | "application/xhtml+xml" => extract_html(text)?,
+        "text/html" | "application/xhtml+xml" | "text/xml" | "application/xml" => extract_html(text)?,
         "application/json" | "text/json" => {
             let value: serde_json::Value = serde_json::from_str(text)
                 .map_err(|error| format!("JSON source is invalid: {error}"))?;
