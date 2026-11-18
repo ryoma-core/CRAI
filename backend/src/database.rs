@@ -317,7 +317,8 @@ mod tests {
 
     impl TestDatabaseDir {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("crai-db-test-{}", Uuid::new_v4()));
+            let path = std::env::temp_dir()
+                .join(format!("crai-db-test-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&path).expect("create temporary database directory");
             Self(path)
         }
@@ -418,13 +419,22 @@ mod tests {
         .expect("import legacy data");
 
         let project_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
-            .fetch_one(&imported.agent).await.unwrap();
+            .fetch_one(&imported.agent)
+            .await
+            .unwrap();
         let root_path: Option<String> = sqlx::query_scalar("SELECT root_path FROM projects WHERE id = 'p1'")
-            .fetch_one(&imported.agent).await.unwrap();
+            .fetch_one(&imported.agent)
+            .await
+            .unwrap();
         let manifest: Option<String> = sqlx::query_scalar("SELECT manifest_json FROM snapshots WHERE id = 's1'")
-            .fetch_one(&imported.agent).await.unwrap();
-        let message_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id = 'm1'")
-            .fetch_one(&imported.user).await.unwrap();
+            .fetch_one(&imported.agent)
+            .await
+            .unwrap();
+        let message_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id = 'm1'")
+                .fetch_one(&imported.user)
+                .await
+                .unwrap();
 
         assert_eq!(project_count, 1);
         assert_eq!(root_path, None);
@@ -442,14 +452,20 @@ mod tests {
         .await
         .expect("repeat import");
         let repeated_projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
-            .fetch_one(&second.agent).await.unwrap();
+            .fetch_one(&second.agent)
+            .await
+            .unwrap();
         let repeated_messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-            .fetch_one(&second.user).await.unwrap();
+            .fetch_one(&second.user)
+            .await
+            .unwrap();
         assert_eq!(repeated_projects, 1);
         assert_eq!(repeated_messages, 1);
 
         let legacy_projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
-            .fetch_one(&legacy).await.unwrap();
+            .fetch_one(&legacy)
+            .await
+            .unwrap();
         assert_eq!(legacy_projects, 1, "legacy source must remain intact");
         second.user.close().await;
         second.agent.close().await;
