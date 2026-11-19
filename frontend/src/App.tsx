@@ -158,29 +158,6 @@ const SYSTEM_PROMPT = `
 너의 기본 응답 언어는 반드시 한국어다.
 `.trim()
 
-const suggestions = [
-  {
-    icon: '</>',
-    title: 'C++ / Rust',
-    description: '시스템 프로그래밍과 메모리 구조 분석',
-    prompt: 'Rust와 C++의 메모리 관리 방식 차이를 설명해 줘.',
-  },
-  {
-    icon: '⌘',
-    title: 'Windows Internals',
-    description: '프로세스, 커널, 시스템 호출 분석',
-    prompt:
-      'Windows에서 CreateProcess가 호출된 이후 프로세스가 생성되는 과정을 설명해 줘.',
-  },
-  {
-    icon: '◇',
-    title: 'Infrastructure',
-    description: 'Active Directory와 네트워크 분석',
-    prompt:
-      'Active Directory의 Kerberos 인증 과정을 단계별로 설명해 줘.',
-  },
-]
-
 const ACCEPTED_FILES =
   '.cpp,.c,.h,.hpp,.cc,.cxx,.rs,.cs,.py,.js,.jsx,.ts,.tsx,.java,.go,.ps1,.sh,.sql,.json,.toml,.yaml,.yml,.xml,.md,.txt,.cmake'
 
@@ -275,7 +252,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : activeView === 'evaluation' ? 'Evaluation' : activeView === 'intelligence' ? 'Intelligence Core' : 'Unified Assistant'
+  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : activeView === 'evaluation' ? 'Evaluation' : activeView === 'intelligence' ? '프로젝트 권한 관리' : '새 대화'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -1241,7 +1218,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'general' ? 'active' : ''}`}
             onClick={() => setActiveView('general')}
           >
-            <span>◈</span> General
+            <span>◈</span> 새 대화
           </button>
 
           <button
@@ -1251,7 +1228,7 @@ ${fileContext}`
               void loadArchives().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
             }}
           >
-            <span>▣</span> Archives
+            <span>▣</span> 대화 보관함
             <span className="nav-count">{archives.length}</span>
           </button>
 
@@ -1259,7 +1236,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'projects' ? 'active' : ''}`}
             onClick={() => setActiveView('projects')}
           >
-            <span>⬡</span> Projects
+            <span>⬡</span> 프로젝트
             <span className="nav-count">{projects.length}</span>
           </button>
 
@@ -1267,14 +1244,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'evaluation' ? 'active' : ''}`}
             onClick={() => setActiveView('evaluation')}
           >
-            <span>◎</span> Evaluation
-          </button>
-
-          <button
-            className={`nav-item ${activeView === 'intelligence' ? 'active' : ''}`}
-            onClick={() => setActiveView('intelligence')}
-          >
-            <span>◇</span> Intelligence Core
+            <span>◎</span> 평가
           </button>
 
           <button
@@ -1284,7 +1254,7 @@ ${fileContext}`
               void loadKnowledgeSources().catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 불러오지 못했습니다.'))
             }}
           >
-            <span>⌕</span> Knowledge
+            <span>⌕</span> 지식 베이스
             <span className="nav-count">{knowledgeSources.length}</span>
           </button>
         </div>
@@ -1551,18 +1521,18 @@ ${fileContext}`
                       <div className="project-card-heading">
                         <span className="project-card-icon">⬡</span>
                         <span className={`project-connection-state ${project.rootPath ? 'connected' : ''}`}>
-                          {project.rootPath ? 'CONNECTED' : 'NOT CONNECTED'}
+                          {project.rootPath ? '연결됨' : '연결 안 됨'}
                         </span>
                       </div>
                       <strong>{project.name}</strong>
-                      <span>Created {new Date(project.createdAt).toLocaleDateString()}</span>
+                      <span>등록일 {new Date(project.createdAt).toLocaleDateString('ko-KR')}</span>
                       {project.rootPath && <small className="project-root-path" title={project.rootPath}>{project.rootPath}</small>}
                       <div className="project-card-actions">
                         <button onClick={() => void connectProject(project)} disabled={projectBusy}>
                           {project.rootPath ? 'Change directory' : 'Connect directory'}
                         </button>
                         <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>
-                          Permissions
+                          권한 관리
                         </button>
                         {project.rootPath && (
                           <button onClick={() => void selectProject(project)} disabled={projectBusy}>
@@ -1570,7 +1540,7 @@ ${fileContext}`
                           </button>
                         )}
                         <button className="danger-action" onClick={() => deleteProject(project.id)} disabled={projectBusy}>
-                          Delete
+                          프로젝트 삭제
                         </button>
                       </div>
                       {selected && project.rootPath && (
@@ -1752,27 +1722,7 @@ ${fileContext}`
                 엔지니어링 문제를 해결하는 통합 지식 공간.
               </p>
 
-              <div className="suggestion-grid">
-                {suggestions.map((item) => (
-                  <button
-                    className="suggestion-card"
-                    key={item.title}
-                    onClick={() => void sendMessage(item.prompt)}
-                  >
-                    <span className="suggestion-icon">
-                      {item.icon}
-                    </span>
 
-                    <strong>{item.title}</strong>
-
-                    <span className="suggestion-description">
-                      {item.description}
-                    </span>
-
-                    <span className="suggestion-arrow">↗</span>
-                  </button>
-                ))}
-              </div>
             </div>
           ) : (
             <div className="conversation">
