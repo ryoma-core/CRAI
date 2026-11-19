@@ -244,7 +244,6 @@ pub async fn apply_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let row = sqlx::query("SELECT p.path, p.expected_sha256, p.proposed_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -254,6 +253,7 @@ pub async fn apply_patch_proposal(
     let root: Option<String> = row.get("root_path");
     let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let path: String = row.get("path");
+    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
     let file = project_patch_file(&root, &path).await?;
     if !acquire_patch_lock(&state, &project_id, &patch_id, "apply", "approved").await? {
         return Err(api_error(StatusCode::CONFLICT, "Patch is already being processed or is no longer approved"));
@@ -321,7 +321,6 @@ pub async fn rollback_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let row = sqlx::query("SELECT p.path, p.expected_sha256, p.proposed_sha256, p.applied_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -331,6 +330,7 @@ pub async fn rollback_patch_proposal(
     let root: Option<String> = row.get("root_path");
     let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let path: String = row.get("path");
+    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
     let file = project_patch_file(&root, &path).await?;
     if !acquire_patch_lock(&state, &project_id, &patch_id, "rollback", "applied").await? {
         return Err(api_error(StatusCode::CONFLICT, "Patch is already being processed or is no longer applied"));
