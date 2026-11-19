@@ -272,7 +272,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         </article>)}{!tasks.length && <small>No project tasks yet.</small>}</div>
       </details>
       <div className="project-engineering-actions">
-        <button onClick={() => void inspect('Project manifest', '/manifest') disabled={busy}>Manifest</button>
+        <button onClick={() => void inspect('Project manifest', '/manifest')} disabled={busy}>Manifest</button>
         <button onClick={() => void inspect('Semantic analysis', '/semantic')} disabled={busy}>Semantic Analysis</button>
         <button onClick={() => void inspect('Symbol graph', '/symbol-graph')} disabled={busy}>Symbol Graph</button>
         <button onClick={() => void inspect('Call graph', '/call-graph?depth=2&limit=500')} disabled={busy}>Call Graph</button>
