@@ -112,6 +112,21 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        -- Project permissions belong to the Agent DB with projects, not the User DB.
+        CREATE TABLE IF NOT EXISTS project_permission_grants (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            capability TEXT NOT NULL CHECK(capability IN ('workspace.read','workspace.write','process.execute','knowledge.acquire')),
+            resource_scope TEXT NOT NULL DEFAULT 'project',
+            expires_at_unix INTEGER,
+            one_time INTEGER NOT NULL DEFAULT 0 CHECK(one_time IN (0,1)),
+            consumed_at_unix INTEGER,
+            revoked_at_unix INTEGER,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_permission_grants_active
+            ON project_permission_grants(project_id, capability, revoked_at_unix, expires_at_unix);
         CREATE TABLE IF NOT EXISTS project_patch_proposals (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
