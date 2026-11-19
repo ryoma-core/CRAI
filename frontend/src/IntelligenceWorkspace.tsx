@@ -22,14 +22,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 const pretty = (value: unknown) => JSON.stringify(value ?? {}, null, 2)
 
-export default function IntelligenceWorkspace({ projects }: { projects: Project[] }) {
+export default function IntelligenceWorkspace({ projects, initialProjectId }: { projects: Project[]; initialProjectId?: string | null }) {
   const [tab, setTab] = useState<'cognitive' | 'domains' | 'security'>('cognitive')
   const [profileDraft, setProfileDraft] = useState<Record<keyof Profile, string>>({ personality: '{}', philosophy: '{}', communication: '{}', boundaries: '{}' })
   const [experiences, setExperiences] = useState<Experience[]>([])
   const [domains, setDomains] = useState<DomainPack[]>([])
   const [domainEvaluation, setDomainEvaluation] = useState<{ total: number; passed: number; failed: number; accuracy: number; results: { case: string; expected: string; actual: string; passed: boolean }[] } | null>(null)
   const [selectedDomain, setSelectedDomain] = useState('')
-  const [selectedProject, setSelectedProject] = useState('')
+  const [selectedProject, setSelectedProject] = useState(initialProjectId || '')
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
   const [grantCapability, setGrantCapability] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
@@ -72,8 +72,9 @@ export default function IntelligenceWorkspace({ projects }: { projects: Project[
       .catch((err) => setError(err instanceof Error ? err.message : 'Intelligence data load failed'))
   }, [loadProfile, loadExperiences, loadDomains])
   useEffect(() => {
-    if (!selectedProject && projects.length) setSelectedProject(projects[0].id)
-  }, [projects, selectedProject])
+    if (initialProjectId) setSelectedProject(initialProjectId)
+    else if (!selectedProject && projects.length) setSelectedProject(projects[0].id)
+  }, [initialProjectId, projects, selectedProject])
   useEffect(() => {
     if (tab === 'security' && selectedProject) {
       void loadProjectSecurity(selectedProject).catch((err) => setError(err instanceof Error ? err.message : 'Security data load failed'))
