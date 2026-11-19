@@ -463,7 +463,7 @@ fn collect_wgsl_calls(
     for statement in block.iter() {
         match statement {
             naga::Statement::Call { function, .. } => {
-                if let Some(target) = functions.get(*function).name.as_deref() {
+                if let Some(target) = functions[*function].name.as_deref() {
                     dependencies.push(ModuleDependency {
                         source_module: source_function.to_string(),
                         target: target.to_string(),

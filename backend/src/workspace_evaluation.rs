@@ -211,7 +211,7 @@ pub async fn run_workspace_evaluation(
             }
             Err(error) => {
                 parse_failures += 1;
-                case_results.push(json!({"id":case.id,"path":case.path,"status":"parse_failed","error":error}));
+                case_results.push(json!({"id":case.id,"path":case.path,"status":"parse_failed","error":error.to_string()}));
             }
         }
     }

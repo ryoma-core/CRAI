@@ -176,7 +176,7 @@ pub async fn create_plan(
         let score = terms.iter().map(|term| haystack.matches(term.as_str()).count()).sum::<usize>();
         if score > 0 {
             let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
-            memories.push((score, id, json!({"id":id.clone(),"memory_type":kind,"memory_key":key,"content":content})));
+            memories.push((score, id.clone(), json!({"id":id,"memory_type":kind,"memory_key":key,"content":content})));
         }
     }
     memories.sort_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
