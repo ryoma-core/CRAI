@@ -674,6 +674,9 @@ fn resolve_dependency_file(
         normalize_workspace_candidate(std::path::Path::new(&format!("{module_path}.rs"))),
         normalize_workspace_candidate(std::path::Path::new(&format!("{module_path}/mod.rs"))),
     ];
+    if dependency_kind == "import" && leading_dots > 0 && target.is_empty() {
+        candidates.push(normalize_workspace_candidate(&import_parent.join("__init__.py")));
+    }
     if dependency_kind == "mod" {
         let file_name = std::path::Path::new(source_path)
             .file_name()
@@ -1097,6 +1100,7 @@ mod tests {
             "src/main.c".to_string(),
             "src/helper.h".to_string(),
             "src/pkg/module.py".to_string(),
+            "src/pkg/__init__.py".to_string(),
             "src/audio.rs".to_string(),
             "src/audio/effects.rs".to_string(),
             "src/nested/mod.rs".to_string(),
@@ -1110,6 +1114,10 @@ mod tests {
         assert_eq!(
             resolve_dependency_file("src/main.py", "", "pkg.module", "import", &files).as_deref(),
             Some("src/pkg/module.py")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/pkg/sub.py", "", ".", "import", &files).as_deref(),
+            Some("src/pkg/__init__.py")
         );
         assert_eq!(
             resolve_dependency_file("src/pkg/__init__.py", "", ".module", "import", &files).as_deref(),
