@@ -43,3 +43,74 @@ pub async fn create_plan(State(state):State<Arc<AppState>>,Path(project_id):Path
  let plan_id=Uuid::new_v4().to_string();let mut tasks=Vec::new();for(index,step)in payload.steps.iter().enumerate(){let id=Uuid::new_v4().to_string();let details=json!({"plan_id":plan_id,"goal":goal,"sequence":index+1,"file_changes_require_explicit_user_approval":true});sqlx::query("INSERT INTO project_tasks(id,project_id,title,details_json)VALUES(?,?,?,?)").bind(&id).bind(&project_id).bind(step.trim()).bind(details.to_string()).execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;tasks.push(json!({"id":id,"sequence":index+1,"title":step.trim(),"status":"planned"}));}
  tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;Ok(Json(json!({"plan_id":plan_id,"project_id":project_id,"goal":goal,"status":"planned","execution_started":false,"tasks":tasks,"note":"Planning only. No commands are executed and no workspace files are changed."})))
 }
+
+
+#[derive(Deserialize)]
+pub struct MemorySearchQuery {
+    pub q: String,
+    pub limit: Option<usize>,
+}
+
+/// Searches project experience records without SQL LIKE patterns, so user
+/// input cannot accidentally turn into wildcard matching semantics.
+pub async fn search_memory(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Query(query): Query<MemorySearchQuery>,
+) -> ApiResult {
+    let terms: Vec<String> = query.q.split_whitespace()
+        .map(|term| term.to_lowercase())
+        .filter(|term| !term.is_empty())
+        .take(16)
+        .collect();
+    if terms.is_empty() || query.q.len() > 512 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "q must contain 1-512 bytes of searchable text"));
+    }
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+    let rows = sqlx::query(
+        "SELECT id, memory_type, memory_key, content_json, source_scan_id, created_at, updated_at
+         FROM project_memory WHERE project_id = ? ORDER BY updated_at DESC, id LIMIT 2000"
+    ).bind(&project_id).fetch_all(&state.agent_db).await
+      .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let mut ranked: Vec<(usize, String, Value)> = Vec::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let memory_type: String = row.get("memory_type");
+        let memory_key: String = row.get("memory_key");
+        let raw: String = row.get("content_json");
+        let haystack = format!("{} {} {}", memory_type, memory_key, raw).to_lowercase();
+        let score = terms.iter().map(|term| haystack.matches(term).count()).sum::<usize>();
+        if score == 0 { continue; }
+        let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+        ranked.push((score, id.clone(), json!({
+            "id": id,
+            "memory_type": memory_type,
+            "memory_key": memory_key,
+            "content": content,
+            "source_scan_id": row.get::<Option<String>, _>("source_scan_id"),
+            "created_at": row.get::<String, _>("created_at"),
+            "updated_at": row.get::<String, _>("updated_at")
+        })));
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let total = ranked.len();
+    let items: Vec<Value> = ranked.into_iter().take(limit)
+        .map(|(score, _, mut item)| {
+            item["relevance_score"] = json!(score);
+            item
+        }).collect();
+    Ok(Json(json!({
+        "project_id": project_id,
+        "query": query.q,
+        "items": items,
+        "pagination": {"total_matches": total, "limit": limit, "candidate_limit": 2000},
+        "ranking": "case-insensitive token occurrence count; bounded heuristic, not BM25"
+    })))
+}

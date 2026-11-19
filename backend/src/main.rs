@@ -347,6 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/projects/{id}/call-graph", get(workspace_planning::call_graph))
         .route("/api/projects/{id}/manifest", get(workspace_planning::project_manifest))
         .route("/api/projects/{id}/memory", get(workspace::list_project_memory).post(workspace_planning::remember))
+        .route("/api/projects/{id}/memory/search", get(workspace_planning::search_memory))
         .route("/api/projects/{id}/plan", post(workspace_planning::create_plan))
         .route(
             "/api/projects/{id}/memory",
