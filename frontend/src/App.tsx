@@ -1297,7 +1297,7 @@ ${fileContext}`
               setMessages([])
               setActiveConversationId(null)
               activeConversationProjectIdRef.current = null
-        setActiveConversationProjectId(null)
+              setActiveConversationProjectId(null)
               setInput('')
               setSelectedFiles([])
               setActiveView('general')
