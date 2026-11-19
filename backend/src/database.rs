@@ -165,6 +165,15 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_patch_batches_project
             ON project_patch_batches(project_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS project_patch_batch_rollbacks (
+            batch_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('rolled_back')),
+            files_json TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(batch_id) REFERENCES project_patch_batches(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS project_patch_batch_items (
             batch_id TEXT NOT NULL,
             proposal_id TEXT NOT NULL UNIQUE,

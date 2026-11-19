@@ -199,3 +199,12 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 - Added a project-scoped recent Patch Batch listing so proposed, approved and applied work can be reopened after navigating away from a project panel.
 - Batch detail retrieval now requires workspace.read.
+
+
+## Explicit Patch Batch rollback
+
+- Added a batch-level rollback endpoint for successfully applied batches.
+- Rollback verifies every file still matches its applied SHA-256 before changing any file.
+- Files are restored under per-file locks; a write or database failure triggers hash-guarded compensation back to the proposed content.
+- A separate rollback marker preserves the historical batch status while recording the completed rollback and restored file hashes.
+- Project UI can reopen a batch and request a supervised rollback.

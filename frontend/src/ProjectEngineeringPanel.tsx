@@ -11,7 +11,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-type BatchSummary = { batch_id: string; title: string; status: string; file_count: number; total_bytes: number; created_at: string }
+type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
 
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
@@ -26,6 +26,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [filesJson, setFilesJson] = useState(sampleFiles)
   const [batchId, setBatchId] = useState('')
   const [batchStatus, setBatchStatus] = useState('')
+  const [rollbackStatus, setRollbackStatus] = useState<string | null>(null)
   const [batches, setBatches] = useState<BatchSummary[]>([])
 
   const loadBatches = useCallback(async () => {
@@ -74,8 +75,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!batchId) { setError('먼저 Patch Batch를 생성해 줘.'); return }
     setBusy(true); setError('')
     try {
-      const data = await api<{ status?: string }>('/api/projects/' + projectId + '/patch-batches/' + batchId)
+      const data = await api<{ status?: string; rollback_status?: string | null }>('/api/projects/' + projectId + '/patch-batches/' + batchId)
       setBatchStatus(data.status || 'unknown')
+      setRollbackStatus(data.rollback_status || null)
       setResult(JSON.stringify(data, null, 2))
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch load failed') }
     finally { setBusy(false) }
@@ -90,6 +92,22 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setResult(JSON.stringify(data, null, 2))
       await loadBatches()
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch approval failed') }
+    finally { setBusy(false) }
+  }
+
+  const rollbackBatch = async () => {
+    if (!batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back') {
+      setError('아직 롤백할 수 있는 Patch Batch가 아니야.')
+      return
+    }
+    if (!window.confirm('현재 파일이 적용 당시 Hash와 일치하는지 확인한 뒤 Batch 전체를 원본으로 복원해. 계속할까?')) return
+    setBusy(true); setError('')
+    try {
+      const data = await api<{ status: string; audit_recorded: boolean }>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/rollback', { method: 'POST' })
+      setRollbackStatus(data.status)
+      setResult(JSON.stringify(data, null, 2))
+      await loadBatches()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Batch rollback failed') }
     finally { setBusy(false) }
   }
 
@@ -123,7 +141,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       </div>
       <div className="project-engineering-batch-list">
         <strong>Recent Patch Batches · {batches.length}</strong>
-        {batches.map((batch) => <button key={batch.batch_id} onClick={() => { setBatchId(batch.batch_id); setBatchStatus(batch.status); setResult('') }}>
+        {batches.map((batch) => <button key={batch.batch_id} onClick={() => { setBatchId(batch.batch_id); setBatchStatus(batch.status); setRollbackStatus(batch.rollback_status); setResult('') }}>
           <span>{batch.title}</span><b>{batch.status}</b><small>{batch.file_count} files · {new Date(batch.created_at).toLocaleString()}</small>
         </button>)}
         {!batches.length && <small>No Patch Batch has been created.</small>}
@@ -138,6 +156,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
           <button onClick={() => void loadBatch()} disabled={busy || !batchId}>Refresh Batch</button>
           <button onClick={() => void approveBatch()} disabled={busy || !batchId || batchStatus !== 'proposed'}>Approve</button>
           <button className="project-engineering-apply" onClick={() => void applyBatch()} disabled={busy || !batchId || batchStatus !== 'approved'}>Apply Changes</button>
+          <button onClick={() => void rollbackBatch()} disabled={busy || !batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back'}>Rollback Batch</button>
         </div>
         {batchId && <div className="project-engineering-batch-state"><span>Batch</span><code>{batchId}</code><strong>{batchStatus || 'unknown'}</strong></div>}
       </details>

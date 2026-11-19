@@ -360,3 +360,13 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - List recent batches and reopen a selected batch by ID.
 - Confirm proposed/approved/applied status remains visible after leaving and reopening the project workspace.
 - Confirm listing and detail retrieval are denied without workspace.read.
+
+
+## Explicit Patch Batch rollback checks
+
+- Apply a multi-file batch, then roll it back and verify every file matches its original content/hash.
+- Modify one file externally after apply and verify the entire rollback is refused before the first restore.
+- Force a rollback write or DB-state failure and verify hash-guarded compensation restores proposed content where safe.
+- Verify a batch cannot be rolled back twice and that the rollback marker is included in batch list/detail responses.
+- Verify rollback requires workspace.write and emits a patch_batch.rolled_back audit event.
+- No compiler, formatter or runtime test was run for this implementation.

@@ -110,7 +110,8 @@ pub async fn get_patch_proposal(
         "unified_diff": row.get::<String, _>("unified_diff"),
         "status": row.get::<String, _>("status"),
         "created_at": row.get::<String, _>("created_at"),
-        "updated_at": row.get::<String, _>("updated_at")
+        "updated_at": row.get::<String, _>("updated_at"),
+        "rollback_status": row.get::<Option<String>, _>("rollback_status")
     })))
 }
 
@@ -1914,8 +1915,9 @@ pub async fn list_patch_batches(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
-        "SELECT id, task_id, title, status, file_count, total_bytes, created_at, updated_at
-         FROM project_patch_batches WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT 100"
+        "SELECT b.id, b.task_id, b.title, b.status, b.file_count, b.total_bytes, b.created_at, b.updated_at, r.status AS rollback_status
+         FROM project_patch_batches b LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id
+         WHERE b.project_id = ? ORDER BY b.created_at DESC, b.id DESC LIMIT 100"
     ).bind(&project_id).fetch_all(&state.agent_db).await
      .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let batches: Vec<Value> = rows.into_iter().map(|row| json!({
@@ -1936,7 +1938,7 @@ pub async fn get_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let row = sqlx::query("SELECT id, task_id, title, status, file_count, total_bytes, created_at, updated_at FROM project_patch_batches WHERE id = ? AND project_id = ?")
+    let row = sqlx::query("SELECT b.id, b.task_id, b.title, b.status, b.file_count, b.total_bytes, b.created_at, b.updated_at, r.status AS rollback_status FROM project_patch_batches b LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id WHERE b.id = ? AND b.project_id = ?")
         .bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
@@ -1958,8 +1960,178 @@ pub async fn get_patch_batch(
         "title": row.get::<String, _>("title"), "status": row.get::<String, _>("status"),
         "file_count": row.get::<i64, _>("file_count"), "total_bytes": row.get::<i64, _>("total_bytes"),
         "created_at": row.get::<String, _>("created_at"), "updated_at": row.get::<String, _>("updated_at"),
-        "files": files
+        "files": files,
+        "rollback_status": row.get::<Option<String>, _>("rollback_status")
     })))
+}
+
+/// Rolls back a successfully applied batch only when every file still matches
+/// the exact applied hash. The operation is all-or-compensated and records a
+/// durable rollback marker without rewriting the historical batch status.
+pub async fn rollback_patch_batch(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, batch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let batch = sqlx::query(
+        "SELECT b.status, p.root_path, r.status AS rollback_status
+         FROM project_patch_batches b JOIN projects p ON p.id=b.project_id
+         LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id
+         WHERE b.id=? AND b.project_id=?"
+    ).bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
+    let status:String=batch.get("status");
+    let rollback_status:Option<String>=batch.get("rollback_status");
+    if status!="applied" || rollback_status.is_some() {
+        return Err(api_error(StatusCode::CONFLICT,"Only an applied batch that has not already been rolled back can be restored"));
+    }
+    let root:Option<String>=batch.get("root_path");
+    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
+    let rows=sqlx::query(
+        "SELECT p.id,p.path,p.applied_sha256,p.original_content,p.proposed_content,p.status
+         FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
+         WHERE i.batch_id=? ORDER BY i.ordinal"
+    ).bind(&batch_id).fetch_all(&state.agent_db).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if rows.is_empty() || rows.len()>20 {
+        return Err(api_error(StatusCode::CONFLICT,"Patch batch has an invalid file count"));
+    }
+    struct RollbackFile {
+        id:String, path:String, file:std::path::PathBuf,
+        applied_hash:String, original:String, proposed:String, original_hash:String,
+    }
+    let mut files=Vec::<RollbackFile>::new();
+    let mut locked=Vec::<String>::new();
+    for row in rows {
+        let id:String=row.get("id");
+        let patch_status:String=row.get("status");
+        if patch_status!="applied" {
+            for held in &locked { release_patch_lock(&state,held).await; }
+            return Err(api_error(StatusCode::CONFLICT,"Every patch in the batch must still be applied"));
+        }
+        let lock=match acquire_patch_lock(&state,&project_id,&id,"rollback","applied").await {
+            Ok(value)=>value,
+            Err(error)=>{for held in &locked{release_patch_lock(&state,held).await;}return Err(error);}
+        };
+        if !lock {
+            for held in &locked{release_patch_lock(&state,held).await;}
+            return Err(api_error(StatusCode::CONFLICT,"A file patch is already being processed"));
+        }
+        locked.push(id.clone());
+        let path:String=row.get("path");
+        let file=match project_patch_file(&root,&path).await {
+            Ok(file)=>file,
+            Err(error)=>{for held in &locked{release_patch_lock(&state,held).await;}return Err(error);}
+        };
+        let current=match tokio::fs::read(&file).await {
+            Ok(bytes)=>bytes,
+            Err(error)=>{for held in &locked{release_patch_lock(&state,held).await;}return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));}
+        };
+        let applied_hash:Option<String>=row.get("applied_sha256");
+        let Some(applied_hash)=applied_hash else {
+            for held in &locked{release_patch_lock(&state,held).await;}
+            return Err(api_error(StatusCode::CONFLICT,format!("Applied hash is missing for {path}")));
+        };
+        if patch_engine::sha256_hex(&current)!=applied_hash {
+            for held in &locked{release_patch_lock(&state,held).await;}
+            return Err(api_error(StatusCode::CONFLICT,format!("File changed after batch apply; rollback refused: {path}")));
+        }
+        let original:String=row.get("original_content");
+        files.push(RollbackFile {
+            id, path, file, applied_hash, original_hash:patch_engine::sha256_hex(original.as_bytes()),
+            original, proposed:row.get("proposed_content"),
+        });
+    }
+
+    let mut restored=Vec::<usize>::new();
+    for index in 0..files.len() {
+        if let Err(error)=atomic_replace(&files[index].file,files[index].original.as_bytes()).await {
+            let mut compensation_errors=Vec::new();
+            for restored_index in restored.iter().rev() {
+                let item=&files[*restored_index];
+                match tokio::fs::read(&item.file).await {
+                    Ok(current) if patch_engine::sha256_hex(&current)==item.original_hash => {
+                        if let Err(restore_error)=atomic_replace(&item.file,item.proposed.as_bytes()).await {
+                            compensation_errors.push(format!("{}: {}",item.path,restore_error));
+                        }
+                    }
+                    _=>compensation_errors.push(format!("{}: content changed; compensation refused",item.path)),
+                }
+            }
+            for held in &locked{release_patch_lock(&state,held).await;}
+            let suffix=if compensation_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",compensation_errors.join(", "))};
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Batch rollback failed at {}: {}{}",files[index].path,error,suffix)));
+        }
+        restored.push(index);
+    }
+
+    let mut tx=match state.agent_db.begin().await {
+        Ok(tx)=>tx,
+        Err(error)=>{
+            for item in files.iter().rev(){
+                if let Ok(current)=tokio::fs::read(&item.file).await {
+                    if patch_engine::sha256_hex(&current)==item.original_hash {
+                        let _=atomic_replace(&item.file,item.proposed.as_bytes()).await;
+                    }
+                }
+            }
+            for held in &locked{release_patch_lock(&state,held).await;}
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));
+        }
+    };
+    let mut db_error:Option<String>=None;
+    for item in &files {
+        match sqlx::query("UPDATE project_patch_proposals SET status='rolled_back',updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=? AND status='applied' AND applied_sha256=?")
+            .bind(&item.id).bind(&project_id).bind(&item.applied_hash).execute(&mut *tx).await {
+            Ok(result) if result.rows_affected()==1=>{},
+            Ok(_)=>{db_error=Some(format!("Patch state changed during rollback: {}",item.path));break;},
+            Err(error)=>{db_error=Some(error.to_string());break;}
+        }
+    }
+    if db_error.is_none() {
+        let files_json=json!(files.iter().map(|item|json!({"path":item.path,"restored_sha256":item.original_hash})).collect::<Vec<_>>()).to_string();
+        if let Err(error)=sqlx::query("INSERT INTO project_patch_batch_rollbacks(batch_id,project_id,status,files_json) VALUES(?,?,'rolled_back',?)")
+            .bind(&batch_id).bind(&project_id).bind(files_json).execute(&mut *tx).await {
+            db_error=Some(error.to_string());
+        }
+    }
+    if let Some(error)=db_error {
+        tx.rollback().await.ok();
+        let mut compensation_errors=Vec::new();
+        for item in files.iter().rev() {
+            match tokio::fs::read(&item.file).await {
+                Ok(current) if patch_engine::sha256_hex(&current)==item.original_hash => {
+                    if let Err(restore_error)=atomic_replace(&item.file,item.proposed.as_bytes()).await {
+                        compensation_errors.push(format!("{}: {}",item.path,restore_error));
+                    }
+                }
+                _=>compensation_errors.push(format!("{}: content changed; compensation refused",item.path)),
+            }
+        }
+        for held in &locked{release_patch_lock(&state,held).await;}
+        let suffix=if compensation_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",compensation_errors.join(", "))};
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("{error}{suffix}")));
+    }
+    if let Err(error)=tx.commit().await {
+        let mut compensation_errors=Vec::new();
+        for item in files.iter().rev() {
+            match tokio::fs::read(&item.file).await {
+                Ok(current) if patch_engine::sha256_hex(&current)==item.original_hash => {
+                    if let Err(restore_error)=atomic_replace(&item.file,item.proposed.as_bytes()).await {
+                        compensation_errors.push(format!("{}: {}",item.path,restore_error));
+                    }
+                }
+                _=>compensation_errors.push(format!("{}: content changed; compensation refused",item.path)),
+            }
+        }
+        for held in &locked{release_patch_lock(&state,held).await;}
+        let suffix=if compensation_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",compensation_errors.join(", "))};
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Rollback state commit failed: {error}{suffix}")));
+    }
+    for held in &locked{release_patch_lock(&state,held).await;}
+    let audit_recorded=agent_control::record_event(&state,&project_id,"patch_batch.rolled_back",Some(&batch_id),json!({"file_count":files.len(),"paths":files.iter().map(|item|item.path.clone()).collect::<Vec<_>>()})).await.is_ok();
+    Ok(Json(json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":audit_recorded})))
 }
 
 pub async fn approve_patch_batch(
