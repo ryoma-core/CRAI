@@ -138,15 +138,32 @@ pub async fn reject_patch_proposal(
 
 async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent"))?;
-    let temp = parent.join(format!(".crai-patch-{}.tmp", Uuid::new_v4()));
+    let nonce = Uuid::new_v4();
+    let temp = parent.join(format!(".crai-patch-{nonce}.tmp"));
+    let backup = parent.join(format!(".crai-patch-{nonce}.bak"));
     tokio::fs::write(&temp, bytes).await?;
     if let Ok(metadata) = tokio::fs::metadata(path).await {
-        tokio::fs::set_permissions(&temp, metadata.permissions()).await?;
+        if let Err(error) = tokio::fs::set_permissions(&temp, metadata.permissions()).await {
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(error);
+        }
     }
-    if let Err(error) = tokio::fs::rename(&temp, path).await {
+    if let Err(error) = tokio::fs::rename(path, &backup).await {
         let _ = tokio::fs::remove_file(&temp).await;
         return Err(error);
     }
+    if let Err(error) = tokio::fs::rename(&temp, path).await {
+        let restore = tokio::fs::rename(&backup, path).await;
+        let _ = tokio::fs::remove_file(&temp).await;
+        if let Err(restore_error) = restore {
+            return Err(std::io::Error::new(
+                restore_error.kind(),
+                format!("replacement failed ({error}); restoring original also failed ({restore_error}); backup remains at {}", backup.display()),
+            ));
+        }
+        return Err(error);
+    }
+    tokio::fs::remove_file(&backup).await?;
     Ok(())
 }
 
