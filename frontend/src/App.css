@@ -1169,6 +1169,110 @@ input:focus-visible {
   width: min(900px, 100%);
 }
 
+/* Evaluation Harness layout */
+.evaluation-page .workspace-page-heading,
+.evaluation-page > .knowledge-grid {
+  width: min(1160px, 100%);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.evaluation-page > .knowledge-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+
+.evaluation-page .knowledge-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid #D8CFAE;
+  border-radius: 14px;
+  background: #FFFFFF;
+}
+
+.evaluation-page .knowledge-panel h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  font-weight: 900;
+}
+
+.evaluation-page .knowledge-panel h3 {
+  margin: 12px 0 0;
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.evaluation-page .knowledge-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  color: #756D58;
+  font-size: 11px;
+  font-weight: 850;
+}
+
+.evaluation-page .knowledge-panel input,
+.evaluation-page .knowledge-panel select,
+.evaluation-page .knowledge-panel textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 9px 11px;
+  border: 1px solid #B8AE91;
+  border-radius: 8px;
+  color: #171717;
+  background: #FFFFFF;
+  font-size: 12px;
+}
+
+.evaluation-page .knowledge-panel textarea {
+  min-height: 260px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  line-height: 1.5;
+}
+
+.evaluation-page .knowledge-panel > button {
+  width: 100%;
+  min-height: 42px;
+}
+
+.evaluation-page .knowledge-panel .knowledge-result {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.evaluation-page .knowledge-panel .project-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.evaluation-page .project-diff-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+@media (max-width: 900px) {
+  .evaluation-page > .knowledge-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .evaluation-page .workspace-page-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
 .workspace-page-heading h1 {
   margin: 10px 0 8px;
   color: var(--lego-black);
