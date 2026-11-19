@@ -151,7 +151,7 @@ function describeApiError(body: unknown, fallback: string): string {
     for (const candidate of [value.error, value.details, value.message]) {
       if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
       if (candidate && typeof candidate === 'object') {
-        try { return JSON.stringify(candidate) } catch { /* use fallback */ }
+        try { return JSON.stringify(candidate) ?? fallback } catch { /* use fallback */ }
       }
     }
   }
