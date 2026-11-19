@@ -36,6 +36,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [selectedProject, setSelectedProject] = useState(initialProjectId || '')
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
+  const [auditLoadError, setAuditLoadError] = useState('')
   const [grantCapability, setGrantCapability] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
@@ -62,12 +63,16 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   }, [])
   const loadProjectSecurity = useCallback(async (projectId: string) => {
     if (!projectId) { setGrants([]); setAudit([]); setAuditCheck(null); return }
-    const [grantData, auditData] = await Promise.all([
-      request<{ grants: Grant[] }>('/projects/' + projectId + '/permission-grants'),
-      request<{ events: AuditEvent[] }>('/projects/' + projectId + '/execution-audit'),
-    ])
-    setGrants(grantData.grants || [])
-    setAudit(auditData.events || [])
+    const grantResult = await request<{ grants: Grant[] }>('/projects/' + projectId + '/permission-grants')
+    setGrants(grantResult.grants || [])
+    try {
+      const auditResult = await request<{ events: AuditEvent[] }>('/projects/' + projectId + '/execution-audit')
+      setAudit(auditResult.events || [])
+      setAuditLoadError('')
+    } catch (err) {
+      setAudit([])
+      setAuditLoadError(err instanceof Error ? err.message : 'Audit requires workspace.read')
+    }
     setAuditCheck(null)
   }, [])
 
@@ -260,6 +265,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         </article>
         <article className="intelligence-panel">
           <div className="project-management-heading">EXECUTION AUDIT · {audit.length}</div>
+          {auditLoadError && <div className="intelligence-help">Audit is unavailable: {auditLoadError}. Issue a project-scope workspace.read grant to inspect it.</div>}
           <p className="intelligence-help">프로젝트 권한 소비와 Patch 변경 이벤트를 확인해. SHA-256 체인을 재계산해 무결성을 검증할 수 있어.</p>
           <button className="secondary-button" onClick={() => void verifyAudit()} disabled={busy || !selectedProject}>Verify Audit Chain</button>
           {auditCheck && <div className={auditCheck.valid ? 'audit-status valid' : 'audit-status invalid'}>{auditCheck.valid ? 'Valid · ' + auditCheck.checked_events + ' events' : 'Invalid · ' + auditCheck.first_invalid_event_id}</div>}
