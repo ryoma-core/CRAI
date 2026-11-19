@@ -1227,6 +1227,20 @@ pub async fn save_conversation(
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     if exists > 0 {
+        let existing_project_id: Option<String> = sqlx::query_scalar(
+            "SELECT project_id FROM conversations WHERE id = ?",
+        )
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if existing_project_id != payload.project_id {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "A conversation cannot be detached from or reassigned to its project",
+            ));
+        }
+
         sqlx::query(
             "UPDATE conversations
              SET project_id = ?, title = ?, is_archived = ?,
