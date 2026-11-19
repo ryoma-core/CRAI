@@ -449,6 +449,44 @@ fn analyze_graphics_source(path:&str,source:&str,language:SourceLanguage,grammar
 }
 
 
+fn collect_wgsl_calls(
+    block: &naga::Block,
+    source_function: &str,
+    functions: &naga::Arena<naga::Function>,
+    dependencies: &mut Vec<ModuleDependency>,
+) {
+    for statement in block.iter() {
+        match statement {
+            naga::Statement::Call { function, .. } => {
+                if let Some(target) = functions.get(*function).name.as_deref() {
+                    dependencies.push(ModuleDependency {
+                        source_module: source_function.to_string(),
+                        target: target.to_string(),
+                        dependency_kind: "call".to_string(),
+                    });
+                }
+            }
+            naga::Statement::Block(inner) => {
+                collect_wgsl_calls(inner, source_function, functions, dependencies);
+            }
+            naga::Statement::If { accept, reject, .. } => {
+                collect_wgsl_calls(accept, source_function, functions, dependencies);
+                collect_wgsl_calls(reject, source_function, functions, dependencies);
+            }
+            naga::Statement::Switch { cases, .. } => {
+                for case in cases {
+                    collect_wgsl_calls(&case.body, source_function, functions, dependencies);
+                }
+            }
+            naga::Statement::Loop { body, continuing, .. } => {
+                collect_wgsl_calls(body, source_function, functions, dependencies);
+                collect_wgsl_calls(continuing, source_function, functions, dependencies);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|error| AnalysisError::Parse(error.emit_to_string(source)))?;
@@ -459,6 +497,7 @@ fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, Ana
     validator.validate(&module)
         .map_err(|error| AnalysisError::Parse(error.to_string()))?;
     let mut symbols = Vec::new();
+    let mut dependencies = Vec::new();
     for (_, ty) in module.types.iter() {
         if let Some(name) = ty.name.as_deref() {
             symbols.push(SemanticSymbol {
@@ -477,9 +516,11 @@ fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, Ana
                 kind: SymbolKind::Function,
                 public: true,
             });
+            collect_wgsl_calls(&function.body, name, &module.functions, &mut dependencies);
         }
     }
     for entry in &module.entry_points {
+        collect_wgsl_calls(&entry.function.body, &entry.name, &module.functions, &mut dependencies);
         symbols.push(SemanticSymbol {
             name: entry.name.clone(),
             qualified_name: entry.name.clone(),
@@ -493,7 +534,7 @@ fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, Ana
         path: path.replace('\\', "/"),
         language: SourceLanguage::Wgsl,
         symbols,
-        dependencies: Vec::new(),
+        dependencies,
     })
 }
 
@@ -759,6 +800,15 @@ mod tests {
         assert!(result.symbols.iter().any(|symbol| symbol.name == "VertexInput"));
         assert!(result.symbols.iter().any(|symbol| symbol.name == "vertex_main"));
         assert!(analyze_source("shaders/broken.wgsl", b"fn broken( {").is_err());
+        let calls = analyze_source(
+            "shaders/calls.wgsl",
+            b"fn helper() {} @compute @workgroup_size(1) fn compute_main() { helper(); }",
+        ).unwrap();
+        assert!(calls.dependencies.iter().any(|dependency| {
+            dependency.source_module == "compute_main"
+                && dependency.target == "helper"
+                && dependency.dependency_kind == "call"
+        }));
         assert!(analyze_source(
             "shaders/invalid-types.wgsl",
             b"@compute @workgroup_size(1) fn invalid() { let value: i32 = \"not an integer\"; }"
