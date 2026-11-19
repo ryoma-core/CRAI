@@ -106,7 +106,7 @@ fn detect_source_language(extension: Option<&str>) -> Option<&'static str> {
         "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp" => Some("glsl"),
         "hlsl" | "fx" => Some("hlsl"),
         "wgsl" => Some("wgsl"),
-        "json" => Some("json"),
+        "json" => Some("json"),\n        "yaml" | "yml" => Some("yaml"),\n        "xml" => Some("xml"),
         "toml" => Some("toml"),
         "cmake" => Some("cmake"),
         _ => None,
@@ -250,7 +250,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             (None, true)
         };
 
-        if matches!(extension.as_deref(), Some("rs" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c" | "h" | "py" | "pyi" | "json" | "toml" | "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp" | "hlsl" | "fx")) {
+        if matches!(extension.as_deref(), Some("rs" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c" | "h" | "py" | "pyi" | "json" | "toml" | "yaml" | "yml" | "xml" | "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp" | "hlsl" | "fx")) {
             semantic_candidates += 1;
             if size_bytes > MAX_SEMANTIC_FILE_BYTES
                 || semantic_total_bytes.saturating_add(size_bytes) > MAX_TOTAL_SEMANTIC_BYTES

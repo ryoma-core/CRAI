@@ -15,6 +15,8 @@ pub enum SourceLanguage {
     Python,
     Json,
     Toml,
+    Yaml,
+    Xml,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -334,7 +336,32 @@ fn analyze_graphics_source(path:&str,source:&str,language:SourceLanguage,grammar
     symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));
     Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies:Vec::new()})
 }
-fn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<String>, symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
+
+fn walk_markup_ast(node:tree_sitter::Node<'_>,source:&str,language:SourceLanguage,symbols:&mut Vec<SemanticSymbol>){
+    if node.kind()=="block_mapping_pair" {
+        if let Some(key)=node.child_by_field_name("key") {
+            if let Ok(name)=key.utf8_text(source.as_bytes()) {
+                let name=name.trim_matches(['"', '\'']);
+                if !name.is_empty(){symbols.push(SemanticSymbol{name:name.to_string(),qualified_name:name.to_string(),kind:SymbolKind::Constant,public:true});}
+            }
+        }
+    } else if matches!(node.kind(),"Name"|"tag_name") {
+        if let Ok(name)=node.utf8_text(source.as_bytes()) {
+            let name=name.trim();
+            if !name.is_empty(){symbols.push(SemanticSymbol{name:name.to_string(),qualified_name:name.to_string(),kind:SymbolKind::Module,public:true});}
+        }
+    }
+    let mut cursor=node.walk();for child in node.children(&mut cursor){walk_markup_ast(child,source,language,symbols);}
+}
+fn analyze_markup_source(path:&str,source:&str,language:SourceLanguage,grammar:tree_sitter::Language)->Result<SemanticAnalysis,AnalysisError>{
+    let mut parser=tree_sitter::Parser::new();parser.set_language(&grammar).map_err(|e|AnalysisError::Parse(e.to_string()))?;
+    let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("structured document parser returned no syntax tree".to_string()))?;
+    if tree.root_node().has_error(){return Err(AnalysisError::Parse("structured document contains syntax errors".to_string()));}
+    let mut symbols=Vec::new();walk_markup_ast(tree.root_node(),source,language,&mut symbols);
+    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));symbols.dedup_by(|a,b|a.qualified_name==b.qualified_name);
+    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies:Vec::new()})
+}
+\nfn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<String>, symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
     let kind=node.kind();
     let name=node.child_by_field_name("name").and_then(|n|n.utf8_text(source.as_bytes()).ok()).map(str::to_string);
     let symbol_kind=match kind {"function_definition"=>Some(SymbolKind::Function),"class_definition"=>Some(SymbolKind::Struct),_=>None};
@@ -400,6 +427,8 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
     if matches!(extension.as_str(), "py" | "pyi") { return analyze_python_source(path, source); }
     if extension == "json" { return analyze_json_source(path, source); }
     if extension == "toml" { return analyze_toml_source(path, source); }
+    if matches!(extension.as_str(), "yaml" | "yml") { return analyze_markup_source(path,source,SourceLanguage::Yaml,tree_sitter_yaml::LANGUAGE.into()); }
+    if extension == "xml" { return analyze_markup_source(path,source,SourceLanguage::Xml,tree_sitter_xml::LANGUAGE_XML.into()); }
     if extension != "rs" {
         return Err(AnalysisError::UnsupportedLanguage);
     }
@@ -510,6 +539,15 @@ mod tests {
         let hlsl=analyze_source("shaders/basic.hlsl",b"float4 VSMain(float4 position : POSITION) : SV_POSITION { return position; }").unwrap();
         assert_eq!(hlsl.language,SourceLanguage::Hlsl);
         assert!(hlsl.symbols.iter().any(|symbol|symbol.name=="VSMain"));
+    }
+    #[test]
+    fn parses_yaml_and_xml_structure() {
+        let yaml=analyze_source("settings.yaml",b"runtime:\\n  model: local\\n").unwrap();
+        assert_eq!(yaml.language,SourceLanguage::Yaml);
+        assert!(yaml.symbols.iter().any(|s|s.name=="runtime"));
+        let xml=analyze_source("project.xml",b"<project><name>CRAI</name></project>").unwrap();
+        assert_eq!(xml.language,SourceLanguage::Xml);
+        assert!(analyze_source("broken.xml",b"<project>").is_err());
     }
     #[test]
     fn parses_python_json_and_toml() {
