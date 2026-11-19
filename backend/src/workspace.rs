@@ -1120,12 +1120,12 @@ mod tests {
 
     #[test]
     fn task_title_accepts_200_korean_characters() {
-        assert!(valid_task_title(&"ÃªÂ°Â".repeat(200)));
+        assert!(valid_task_title(&"\\u{AC00}".repeat(200)));
     }
 
     #[test]
     fn task_title_rejects_more_than_200_characters() {
-        assert!(!valid_task_title(&"ÃªÂ°Â".repeat(201)));
+        assert!(!valid_task_title(&"\\u{AC00}".repeat(201)));
     }
 
     #[test]
