@@ -446,9 +446,13 @@ function App() {
           ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
         ])
       }
-      await load지식 베이스Sources()
+      try {
+        await load지식 베이스Sources()
+      } catch (refreshError) {
+        set지식 베이스Notice(`문서 버전 처리는 완료됐지만 Source 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? err.message : '문서 버전 확인에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? `문서 버전 처리 중 실패: ${err.message}` : '문서 버전 확인에 실패했어.')
     } finally {
       set지식 베이스Busy(false)
     }
@@ -509,10 +513,14 @@ function App() {
         { artifactId: extracted.artifact_id, title: candidate.title, sourceVersionId: acquired.source_version_id, claimCount: structured.saved_unverified_claims },
         ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
       ])
-      await load지식 베이스Sources()
       set지식 베이스Candidates((previous) => previous.map((item) => item.candidate_id === candidate.candidate_id ? { ...item, status: 'acquired' } : item))
+      try {
+        await load지식 베이스Sources()
+      } catch (refreshError) {
+        set지식 베이스Notice(`문서 획득과 구조화는 완료됐지만 Source 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? err.message : '문서 획득에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? `문서 획득 단계 중 실패: ${err.message}` : '문서 획득에 실패했어.')
     } finally {
       set지식 베이스Busy(false)
     }
@@ -531,11 +539,19 @@ function App() {
         return
       }
       const assessments: string[] = []
+      let failedClaim: string | null = null
       for (const claim of claims) {
-        const data = await apiRequest<{ assessment: string }>(`${API_BASE}/knowledge/acquisition/claims/${encodeURIComponent(claim.claim_id)}/review`, { method: 'POST' })
-        assessments.push(`${data.assessment}: ${claim.claim_text}`)
+        try {
+          const data = await apiRequest<{ assessment: string }>(`${API_BASE}/knowledge/acquisition/claims/${encodeURIComponent(claim.claim_id)}/review`, { method: 'POST' })
+          assessments.push(`${data.assessment}: ${claim.claim_text}`)
+        } catch (reviewError) {
+          failedClaim = reviewError instanceof Error ? reviewError.message : '알 수 없는 오류'
+          break
+        }
       }
-      set지식 베이스Notice(`LLM 자문 검토 완료. Claim은 모두 unverified 상태로 유지돼.\n${assessments.join('\n')}`)
+      set지식 베이스Notice(failedClaim
+        ? `Claim ${assessments.length}/${claims.length}개 검토 후 중단됐어: ${failedClaim}\n${assessments.join('\n')}`
+        : `LLM 자문 검토 완료. Claim은 모두 unverified 상태로 유지돼.\n${assessments.join('\n')}`)
     } catch (err) {
       set지식 베이스Notice(err instanceof Error ? err.message : 'Claim 검토에 실패했어.')
     } finally {
