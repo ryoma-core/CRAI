@@ -36,7 +36,7 @@ mod workspace_planning;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{header, HeaderValue, Method, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -49,6 +49,8 @@ use std::path::PathBuf;
 use std::{env, sync::Arc, time::Duration};
 use uuid::Uuid;
 use tower_http::cors::CorsLayer;
+
+const MAX_CHAT_AND_CONVERSATION_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct AppState {
     client: Client,
@@ -320,7 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/domains", get(domain_intelligence::list_domains))
         .route("/api/domains/{id}", get(domain_intelligence::get_domain))
         .route("/api/cognitive/experiences", get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience))
-        .route("/api/chat", post(chat))
+        .route("/api/chat", post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_BODY_BYTES)))
         .route(
             "/api/projects",
             get(workspace::list_projects).post(workspace::create_project),
@@ -415,7 +417,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/conversations",
-            get(workspace::list_conversations).post(workspace::save_conversation),
+            get(workspace::list_conversations)
+                .post(workspace::save_conversation)
+                .layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_BODY_BYTES)),
         )
         .route(
             "/api/conversations/{id}",
