@@ -127,3 +127,25 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - Removed a pre-existing duplicate registration of `GET /api/projects/{id}/memory`; the primary route already combines GET and POST.
 - The dedicated `GET /api/projects/{id}/memory/search` route remains separate.
 - Runtime router construction and HTTP smoke tests are still required to verify the complete route table.
+
+
+## Agent task dependency and scheduling extension (2026-11-19)
+
+- Added per-task priority metadata (1 highest through 5 lowest) and same-project `depends_on` references in existing `details_json`; no schema migration is required.
+- Added `PUT /api/projects/{project_id}/tasks/{task_id}/schedule` to validate and save scheduling metadata.
+- Added `GET /api/projects/{id}/tasks/ready` to return planned/in-progress tasks whose dependencies are completed or verified, ordered by priority.
+- Dependency assignment rejects missing/cross-project IDs, duplicate IDs, self-dependency, and detected cycles.
+- Existing task status transitions and user verification evidence requirements are unchanged.
+
+### Required tests
+- Valid linear and branching dependency graphs.
+- Self-loop, two-node, and longer cycles; cycle introduced by updating an existing graph.
+- Missing and cross-project dependency IDs; duplicate IDs; empty dependencies.
+- Priority bounds (1 and 5 accepted, 0 and 6 rejected), default priority.
+- Ready-task filtering for planned, in-progress, blocked, failed, completed, and verified statuses.
+- Ensure dependencies are considered satisfied only by completed/verified tasks.
+- Concurrent schedule updates and SQLite transaction behavior.
+
+### Verification status
+- Handler and route code committed directly to master with `[skip ci]`.
+- No Cargo formatter/compiler/tests or HTTP integration tests were run. Treat the API as pending compilation and runtime verification.

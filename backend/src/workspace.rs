@@ -1543,3 +1543,136 @@ mod tests {
         assert!(!valid_task_title("   \t\n"));
     }
 }
+
+
+#[derive(Deserialize)]
+pub struct TaskScheduleRequest {
+    pub priority: Option<i64>,
+    pub depends_on: Option<Vec<String>>,
+}
+
+/// Stores scheduling metadata in details_json to remain compatible with existing databases.
+pub async fn schedule_project_task(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(payload): Json<TaskScheduleRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let priority = payload.priority.unwrap_or(3);
+    if !(1..=5).contains(&priority) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "priority must be between 1 (highest) and 5 (lowest)"));
+    }
+    let dependencies = payload.depends_on.unwrap_or_default();
+    if dependencies.len() > 100 || dependencies.iter().any(|id| id == &task_id) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on must contain at most 100 task IDs and cannot include itself"));
+    }
+    let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
+    if unique.len() != dependencies.len() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on contains duplicate task IDs"));
+    }
+
+    let mut tx = state.agent_db.begin().await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let rows = sqlx::query("SELECT id, status, details_json FROM project_tasks WHERE project_id = ?")
+        .bind(&project_id).fetch_all(&mut *tx).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut tasks = std::collections::BTreeMap::<String, (String, Value)>::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let status: String = row.get("status");
+        let details: Option<String> = row.get("details_json");
+        let value = details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).unwrap_or_else(|| json!({}));
+        tasks.insert(id, (status, value));
+    }
+    let Some((_, current_details)) = tasks.get(&task_id) else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
+    };
+    for dependency in &dependencies {
+        if !tasks.contains_key(dependency) {
+            return Err(api_error(StatusCode::BAD_REQUEST, format!("Dependency task {dependency} does not exist in this project")));
+        }
+    }
+
+    // Validate the proposed graph with an iterative reachability walk before persisting.
+    let mut graph = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for (id, (_, details)) in &tasks {
+        let deps = details.get("depends_on").and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        graph.insert(id.clone(), deps);
+    }
+    graph.insert(task_id.clone(), dependencies.clone());
+    let mut visiting = std::collections::BTreeSet::new();
+    let mut visited = std::collections::BTreeSet::new();
+    let mut stack = vec![(task_id.clone(), false)];
+    while let Some((node, exiting)) = stack.pop() {
+        if exiting {
+            visiting.remove(&node);
+            visited.insert(node);
+            continue;
+        }
+        if visited.contains(&node) { continue; }
+        if !visiting.insert(node.clone()) {
+            return Err(api_error(StatusCode::CONFLICT, "Task dependency cycle detected"));
+        }
+        stack.push((node.clone(), true));
+        if let Some(next) = graph.get(&node) {
+            for child in next.iter().rev() {
+                if visiting.contains(child) {
+                    return Err(api_error(StatusCode::CONFLICT, "Task dependency cycle detected"));
+                }
+                if !visited.contains(child) { stack.push((child.clone(), false)); }
+            }
+        }
+    }
+
+    let mut details = current_details.clone();
+    if !details.is_object() { details = json!({"user_details": details}); }
+    if let Some(object) = details.as_object_mut() {
+        object.insert("priority".to_string(), json!(priority));
+        object.insert("depends_on".to_string(), json!(dependencies));
+    }
+    sqlx::query("UPDATE project_tasks SET details_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?")
+        .bind(details.to_string()).bind(&task_id).bind(&project_id)
+        .execute(&mut *tx).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({"project_id":project_id,"task_id":task_id,"priority":priority,"depends_on":dependencies})))
+}
+
+pub async fn list_ready_project_tasks(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rows = sqlx::query("SELECT id, title, status, details_json FROM project_tasks WHERE project_id = ?")
+        .bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut states = std::collections::BTreeMap::<String, String>::new();
+    let mut tasks = Vec::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let title: String = row.get("title");
+        let status: String = row.get("status");
+        let raw: Option<String> = row.get("details_json");
+        let details = raw.and_then(|value| serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(|| json!({}));
+        states.insert(id.clone(), status.clone());
+        tasks.push((id, title, status, details));
+    }
+    let mut ready = Vec::new();
+    for (id, title, status, details) in tasks {
+        if status != "planned" && status != "in_progress" { continue; }
+        let dependencies: Vec<String> = details.get("depends_on").and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        let blocked_by: Vec<String> = dependencies.iter().filter(|dependency| {
+            states.get(*dependency).is_none_or(|value| value != "completed" && value != "verified")
+        }).cloned().collect();
+        if blocked_by.is_empty() {
+            ready.push(json!({"id":id,"title":title,"status":status,
+                "priority":details.get("priority").and_then(Value::as_i64).unwrap_or(3),
+                "depends_on":dependencies}));
+        }
+    }
+    ready.sort_by(|a,b| a["priority"].as_i64().unwrap_or(3).cmp(&b["priority"].as_i64().unwrap_or(3))
+        .then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
+    Ok(Json(json!({"project_id":project_id,"ready_tasks":ready,"ready_count":ready.len()})))
+}
