@@ -19,7 +19,7 @@ These are implementation observations, not claims that the complete end-to-end w
 
 ## Current limitations
 
-1. Semantic source analysis is Rust-only. The read-only file endpoint is not a parser and does not provide symbol or call-graph analysis. The workspace inventory labels common C, C++, Python, JavaScript, TypeScript, GLSL, HLSL, and WGSL files, but language labeling is not parsing or semantic understanding.
+1. Rust uses syn and C++ now has a tree-sitter AST extraction path. C++ compiler-semantic resolution (templates, overloads, macros, types, and cross-translation-unit symbols) remains unimplemented. The read-only file endpoint is not a parser and does not provide symbol or call-graph analysis. The workspace inventory labels common C, C++, Python, JavaScript, TypeScript, GLSL, HLSL, and WGSL files, but language labeling is not parsing or semantic understanding.
 2. Cross-file symbol resolution, call graphs, and change-impact analysis are not established by the current Rust syn visitor.
 3. Project tasks now support an explicit implemented -> awaiting_user_verification -> verified lifecycle. The verified state requires user-supplied verification evidence, but a full multi-file patch planner and write engine are not yet implemented.
 4. The current acquisition workflow supports an explicitly supplied source URL. Autonomous gap detection, search, source selection, and acquisition orchestration remain separate work.
@@ -52,7 +52,7 @@ The agent must not silently execute shell commands or claim that local builds, t
 - Add explicit tests for language classification.
 - Preserve unknown extensions as unclassified rather than guessing.
 
-### B. Multi-language code intelligence
+### B. Multi-language code intelligence\n\n- Initial C++ AST extraction is implemented with tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. It is syntax analysis, not compiler semantic analysis.
 
 Add parser-backed analysis incrementally:
 - C and C++: translation units, declarations, namespaces, includes, types, and function definitions.

@@ -8,6 +8,7 @@ use syn::UseTree;
 #[serde(rename_all = "snake_case")]
 pub enum SourceLanguage {
     Rust,
+    Cpp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -58,7 +59,7 @@ impl std::fmt::Display for AnalysisError {
         match self {
             Self::UnsupportedLanguage => write!(formatter, "unsupported source language"),
             Self::InvalidUtf8 => write!(formatter, "source is not valid UTF-8"),
-            Self::Parse(message) => write!(formatter, "Rust syntax parse failed: {message}"),
+            Self::Parse(message) => write!(formatter, "source syntax parse failed: {message}"),
         }
     }
 }
@@ -231,6 +232,69 @@ impl<'ast> Visit<'ast> for RustSemanticVisitor {
     }
 }
 
+
+fn cpp_node_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if let Some(name) = node.child_by_field_name("name") {
+        let value = name.utf8_text(source.as_bytes()).ok()?.trim();
+        if !value.is_empty() { return Some(value.to_string()); }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if matches!(child.kind(), "identifier" | "type_identifier" | "namespace_identifier") {
+            let value = child.utf8_text(source.as_bytes()).ok()?.trim();
+            if !value.is_empty() { return Some(value.to_string()); }
+        }
+    }
+    None
+}
+fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<String>,
+    symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
+    let kind = node.kind();
+    let name = cpp_node_name(node, source);
+    if kind == "namespace_definition" {
+        if let Some(value) = name.as_ref() { scopes.push(value.clone()); }
+    }
+    let symbol_kind = match kind {
+        "function_definition" => Some(SymbolKind::Function),
+        "class_specifier" | "struct_specifier" => Some(SymbolKind::Struct),
+        "enum_specifier" => Some(SymbolKind::Enum),
+        "namespace_definition" => Some(SymbolKind::Module),
+        "alias_declaration" | "type_definition" => Some(SymbolKind::TypeAlias),
+        _ => None,
+    };
+    if let (Some(name), Some(kind)) = (name.clone(), symbol_kind) {
+        let scope = if scopes.is_empty() { "global".to_string() } else { scopes.join("::") };
+        symbols.push(SemanticSymbol { qualified_name: format!("{scope}::{name}"), name, kind, public: true });
+    }
+    if kind == "preproc_include" {
+        if let Some(path) = node.child_by_field_name("path") {
+            if let Ok(target) = path.utf8_text(source.as_bytes()) {
+                dependencies.push(ModuleDependency { source_module: scopes.join("::"),
+                    target: target.trim_matches(['<', '>', '"']).to_string(), dependency_kind: "include".to_string() });
+            }
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_cpp_ast(child, source, scopes, symbols, dependencies);
+    }
+    if kind == "namespace_definition" && name.is_some() { scopes.pop(); }
+}
+fn analyze_cpp_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_cpp::LANGUAGE.into()).map_err(|error| AnalysisError::Parse(error.to_string()))?;
+    let tree = parser.parse(source, None).ok_or_else(|| AnalysisError::Parse("C++ parser returned no syntax tree".to_string()))?;
+    if tree.root_node().has_error() {
+        return Err(AnalysisError::Parse("C++ syntax tree contains ERROR or missing nodes".to_string()));
+    }
+    let mut symbols = Vec::new();
+    let mut dependencies = Vec::new();
+    walk_cpp_ast(tree.root_node(), source, &mut Vec::new(), &mut symbols, &mut dependencies);
+    symbols.sort_by(|a,b| a.qualified_name.cmp(&b.qualified_name));
+    dependencies.sort_by(|a,b| (&a.source_module,&a.target,&a.dependency_kind).cmp(&(&b.source_module,&b.target,&b.dependency_kind)));
+    dependencies.dedup();
+    Ok(SemanticAnalysis { path: path.replace('\\', "/"), language: SourceLanguage::Cpp, symbols, dependencies })
+}
 pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, AnalysisError> {
     let extension = Path::new(path)
         .extension()
