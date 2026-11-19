@@ -1019,11 +1019,21 @@ pub async fn create_project(
         };
     }
 
+    let project_row = sqlx::query(
+        "SELECT created_at, updated_at FROM projects WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     Ok(Json(json!({
         "id": id,
         "name": name,
         "description": payload.description,
         "root_path": root_path,
+        "created_at": project_row.get::<String, _>("created_at"),
+        "updated_at": project_row.get::<String, _>("updated_at"),
         "connected": true,
         "conversation_id": conversation_id,
         "creation_warning": if creation_warnings.is_empty() { None } else { Some(creation_warnings.join("; ")) }
