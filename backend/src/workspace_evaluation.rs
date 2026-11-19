@@ -109,8 +109,10 @@ mod tests {
             )));
         }
         let expected = [
+            ("src/main.c", "", "helper.h", "include"),
             ("src/main.c", "run", "helper", "call"),
             ("src/audio.cpp", "audio::render", "helper", "call"),
+            ("src/main.py", "", "package.module", "import"),
             ("src/main.py", "run", "helper", "call"),
             ("src/lib.rs", "crate", "audio", "mod"),
             ("src/lib.rs", "crate", "crate::audio::helper", "use"),
