@@ -53,7 +53,10 @@ The agent must not silently execute shell commands or claim that local builds, t
 - Add explicit tests for language classification.
 - Preserve unknown extensions as unclassified rather than guessing.
 
-### B. Multi-language code intelligence\n\n- C, GLSL, and HLSL AST extraction is enabled. WGSL parser integration remains a follow-up. Python AST extraction covers class/function declarations and import statements. JSON/TOML structural parsing extracts nested keys. YAML/XML are parsed with dedicated grammars and basic mapping/tag symbols are extracted. Web-language parsing is intentionally excluded.\n\n- Initial C++ AST extraction is implemented with tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. It is syntax analysis, not compiler semantic analysis.
+### B. Multi-language code intelligence
+
+- C, GLSL, and HLSL AST extraction is enabled. WGSL parser integration is implemented through Naga. Python AST extraction covers class/function declarations and import statements. JSON/TOML structural parsing extracts nested keys. YAML/XML are parsed with dedicated grammars and basic mapping/tag symbols are extracted. Web-language parsing is intentionally excluded.
+- Initial C++ AST extraction is implemented with tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. It is syntax analysis, not compiler semantic analysis.
 
 Add parser-backed analysis incrementally:
 - C and C++: translation units, declarations, namespaces, includes, types, and function definitions.
@@ -88,7 +91,7 @@ Prefer established parsers and versioned grammar support over regex-only claims.
 - Detect knowledge gaps before answering or planning.
 - Search authoritative documentation and record source URL, product/version, retrieval time, and content hash.
 - Keep acquisition, extraction, indexing, and retrieval states observable.
-- Add domain packs for Windows/Linux internals, C++/Rust, Python, Graphics/Rendering, Blender, Bevy/Unreal, and frontend/backend development.
+- Maintain version-aware domain packs for Windows/Linux internals, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, shader engineering, Identity/Directory (including Quest products), Networking, Security Engineering and AI/Knowledge Systems.
 - Treat domain packs as curated knowledge sources, not as a substitute for code parsers or task evaluation.
 
 ### F. Evaluation
@@ -107,7 +110,7 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Workspace inventory reports supported language labels without overstating parser support.
 - Each language parser has valid, invalid, and edge-case fixtures.
 - Cross-file references include provenance and unresolved-reference reporting.
-- Every generated patch has a task ID, exact path list, and reviewable diff.
+- Every task-linked generated patch has a task ID, exact path list, and reviewable diff. Standalone patches remain explicitly unlinked.
 - No task is marked verified until user-provided execution evidence is recorded.
 - Domain capability claims are backed by versioned sources and reproducible evaluation cases.
 
@@ -120,7 +123,7 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Approval is batch-wide: all member proposals must still be in the proposed state or none are approved.
 - Apply requires explicit batch approval, acquires the existing per-proposal locks, validates every current file SHA-256 before the first write, and then applies the set.
 - If a later write or database status update fails, already changed files are restored only when their bytes still match the proposed SHA-256. Concurrently changed files are never overwritten by recovery.
-- New API: POST /api/projects/{id}/patch-batches; GET /api/projects/{project_id}/patch-batches/{batch_id}; POST approve; POST apply.
+- APIs: GET/POST /api/projects/{id}/patch-batches; GET /api/projects/{project_id}/patch-batches/{batch_id}; POST approve, apply and rollback.
 - This is a supervised multi-file patch transaction, not an autonomous command runner. It does not execute builds or tests.
 - Runtime filesystem fault-injection, crash-window and SQLite failure tests remain required before production use.
 
@@ -139,12 +142,12 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 ## Permission grants and execution audit foundation
 
-- Added project-scoped capabilities: workspace.read, workspace.write, process.execute, and knowledge.acquire.
+- Added project-scoped permission schema values for workspace.read, workspace.write, process.execute and knowledge.acquire. Only workspace.read and workspace.write are currently issuable through the API; the latter two remain reserved.
 - Grants have a bounded expiry (60 seconds to 30 days), optional one-time consumption, resource scope, and explicit revocation.
 - Default policy is deny. Applying, batch-applying, and rolling back workspace patches now require an active workspace.write grant in addition to patch approval.
 - Added append-only project execution audit records with per-project SHA-256 hash chaining. Audit update/delete is rejected by SQLite triggers.
 - Grant creation, revocation, and consumption are audited in the same database transaction as the grant mutation/consumption.
-- APIs: GET/POST /api/projects/{id}/permission-grants; DELETE /api/projects/{project_id}/permission-grants/{grant_id}; GET /api/projects/{id}/execution-audit.
+- APIs: GET/POST /api/projects/{id}/permission-grants; DELETE /api/projects/{project_id}/permission-grants/{grant_id}; GET /api/projects/{id}/execution-audit and /execution-audit/verify.
 - process.execute is only a declared capability; no process executor is implemented or exposed.
 - The current actor identity is local_user because authenticated multi-user identity is not yet implemented. Hash chaining detects accidental/tampered history but is not protection against an administrator who can replace the database and recompute the chain.
 
@@ -254,3 +257,10 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 - Task creation, task status transitions, scheduling changes, project-memory writes and plan creation append outcome events to the project audit chain.
 - Responses expose an `audit_recorded` boolean when the separate audit append succeeds.
+
+
+## Snapshot and task audit coverage
+
+- Snapshot creation and restoration append outcome events to the project audit chain.
+- Project task, planning, memory and patch lifecycle operations append resource-specific audit events where implemented.
+- Permission consumption events remain separate from outcome events. Some outcome audit appends occur after the underlying database/filesystem operation and therefore report `audit_recorded` in the API response rather than rolling back a completed operation if the audit append fails.
