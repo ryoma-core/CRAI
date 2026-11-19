@@ -121,3 +121,9 @@ The dependency report now includes bounded cycle paths and orphan-file candidate
 
 The current Agent database pool is SQLite with WAL journaling, foreign-key enforcement, a five-second busy timeout, and a single pooled connection. This is conservative for local operation and serializes database work; concurrency/load behavior should be measured before increasing the pool size. The project memory/task tables use project-scoped foreign keys and uniqueness for memory upserts. No schema migration was needed for the current graph and memory-search changes.
 
+
+## Route registration review
+
+- Removed a pre-existing duplicate registration of `GET /api/projects/{id}/memory`; the primary route already combines GET and POST.
+- The dedicated `GET /api/projects/{id}/memory/search` route remains separate.
+- Runtime router construction and HTTP smoke tests are still required to verify the complete route table.
