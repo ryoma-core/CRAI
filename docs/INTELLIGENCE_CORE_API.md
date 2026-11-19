@@ -31,7 +31,7 @@ All project endpoints below use the project ID in the route.
 | GET/POST | `/api/projects/{id}/tasks` | Read / `workspace.write` |
 | PUT | `/api/projects/{project_id}/tasks/{task_id}` | `workspace.write` |
 | PUT | `/api/projects/{project_id}/tasks/{task_id}/schedule` | `workspace.write` |
-| POST | `/api/projects/{id}/plan` | `workspace.write` |
+| POST | `/api/projects/{id}/plan` | `workspace.read` + `workspace.write` |
 | GET/POST | `/api/projects/{id}/patch-batches` | Read / `workspace.read` |
 | GET | `/api/projects/{id}/patch-batches/{batch_id}` | `workspace.read` |
 | POST | `/api/projects/{id}/patch-batches/{batch_id}/approve` | Explicit approval |
@@ -54,8 +54,8 @@ Candidate discovery does not automatically download or admit a source. The `know
 |---|---|---|
 | GET/POST | `/api/projects/{id}/permission-grants` | List/create project grants |
 | DELETE | `/api/projects/{id}/permission-grants/{grant_id}` | Revoke a grant |
-| GET | `/api/projects/{id}/execution-audit` | Read audit events |
-| GET | `/api/projects/{id}/execution-audit/verify` | Recompute and verify the SHA-256 event chain |
+| GET | `/api/projects/{id}/execution-audit` | `workspace.read` + read audit events |
+| GET | `/api/projects/{id}/execution-audit/verify` | `workspace.read` + recompute and verify the SHA-256 event chain |
 
 Only `workspace.read` and `workspace.write` can currently be granted. Grants default to project scope, can be narrowed to a normalized relative path prefix, expire between 60 seconds and 30 days, and may be one-time. No grant is issued by default.
 
