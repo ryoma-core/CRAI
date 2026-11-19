@@ -40,3 +40,29 @@ This plan is committed with the initial call-graph, project-manifest, planning, 
 ## Not executed for this commit
 
 No formatter, compiler, unit test, integration test, release build, or Evaluation Harness run was performed during implementation. All checks above remain pending.
+
+## Dependency graph extension (2026-11-19)
+
+The dependency report now includes bounded cycle paths and orphan-file candidates.
+
+- Cycle detection uses a color-marked depth-first traversal over resolved workspace file edges.
+- The report returns at most 100 cycles and exposes the configured limit/truncation indicator.
+- Orphan files are semantic files with neither resolved incoming nor outgoing file edges.
+- Orphan classification is a graph-isolation signal only; it is not proof of dead code or unused files.
+- Unresolved imports, external/system dependencies, and compiler search paths are excluded from graph topology.
+
+### Required tests
+
+- Direct self-cycle, two-node cycle, and multi-node cycle.
+- Acyclic chain and disconnected isolated file.
+- Multiple independent cycles and result-limit behavior.
+- Duplicate dependency records and unresolved targets.
+- Path normalization for slash and backslash separators.
+- Empty semantic index and malformed analysis JSON.
+- Large/deep graph behavior to check traversal stack limits.
+
+### Verification status
+
+- Added unit tests for indirect cycle detection, acyclic graphs, and cycle result limits.
+- GitLab repository update committed directly to master with `[skip ci]`.
+- Rust formatting, compilation, unit tests, integration tests, and runtime API checks were not executed in this environment. They remain required before release.
