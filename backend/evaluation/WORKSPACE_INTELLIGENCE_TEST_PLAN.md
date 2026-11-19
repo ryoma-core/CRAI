@@ -370,3 +370,10 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify a batch cannot be rolled back twice and that the rollback marker is included in batch list/detail responses.
 - Verify rollback requires workspace.write and emits a patch_batch.rolled_back audit event.
 - No compiler, formatter or runtime test was run for this implementation.
+
+
+## Single-file patch authoring checks
+
+- Load a UTF-8 file up to 1 MiB and verify its contents populate the editor.
+- Reject path traversal, missing files, binary/non-UTF-8 files and files larger than 1 MiB.
+- Create a single-file proposal and verify the preview contains expected/proposed SHA-256 values and a unified diff.

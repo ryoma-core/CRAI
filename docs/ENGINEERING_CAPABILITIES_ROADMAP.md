@@ -208,3 +208,9 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Files are restored under per-file locks; a write or database failure triggers hash-guarded compensation back to the proposed content.
 - A separate rollback marker preserves the historical batch status while recording the completed rollback and restored file hashes.
 - Project UI can reopen a batch and request a supervised rollback.
+
+
+## Single-file patch authoring UX
+
+- Project Engineering Panel can read an existing workspace file through the bounded read-only endpoint, edit the proposed full content, and create a single-file Patch Batch proposal.
+- Advanced JSON input remains available for multi-file proposals.

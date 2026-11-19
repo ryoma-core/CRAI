@@ -23,6 +23,8 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [result, setResult] = useState('')
   const [symbol, setSymbol] = useState('')
   const [batchTitle, setBatchTitle] = useState('Engineering Agent patch batch')
+  const [patchPath, setPatchPath] = useState('')
+  const [proposedContent, setProposedContent] = useState('')
   const [filesJson, setFilesJson] = useState(sampleFiles)
   const [batchId, setBatchId] = useState('')
   const [batchStatus, setBatchStatus] = useState('')
@@ -53,6 +55,33 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const inspectImpact = async () => {
     if (!symbol.trim()) { setError('분석할 Symbol 이름을 입력해 줘.'); return }
     await inspect('Change impact: ' + symbol, '/impact?symbol=' + encodeURIComponent(symbol.trim()))
+  }
+
+  const loadPatchFile = async () => {
+    if (!patchPath.trim()) { setError('Project-relative file path를 입력해 줘.'); return }
+    setBusy(true); setError('')
+    try {
+      const data = await api<{ content: string }>('/api/projects/' + projectId + '/file?path=' + encodeURIComponent(patchPath.trim()))
+      setProposedContent(data.content)
+      setNotice('') 
+      setResult('현재 파일을 읽었어. 수정할 내용을 편집한 뒤 Proposal을 생성해.')
+    } catch (err) { setError(err instanceof Error ? err.message : 'File read failed') }
+    finally { setBusy(false) }
+  }
+
+  const createSingleFileBatch = async () => {
+    if (!patchPath.trim() || !proposedContent) { setError('파일을 먼저 불러오고 변경 내용을 입력해 줘.'); return }
+    setBusy(true); setError('')
+    try {
+      const data = await api<{ batch_id: string; status: string }>('/api/projects/' + projectId + '/patch-batches', {
+        method: 'POST',
+        body: JSON.stringify({ title: batchTitle, files: [{ path: patchPath.trim(), proposed_content: proposedContent }] }),
+      })
+      setBatchId(data.batch_id); setBatchStatus(data.status); setRollbackStatus(null)
+      setResult(JSON.stringify(data, null, 2))
+      await loadBatches()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Single-file proposal failed') }
+    finally { setBusy(false) }
   }
 
   const createBatch = async () => {
@@ -150,7 +179,13 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <summary>Multi-file Patch Batch</summary>
         <p>각 항목에는 project-relative path와 변경 후 전체 파일 내용을 넣어 줘. 최대 20개 파일, 전체 5 MiB 제한이 적용돼.</p>
         <label>Batch title<input value={batchTitle} onChange={(event) => setBatchTitle(event.target.value)} maxLength={160} /></label>
-        <label>Files JSON<textarea value={filesJson} onChange={(event) => setFilesJson(event.target.value)} rows={10} spellCheck={false} /></label>
+        <div className="project-engineering-single-file">
+          <label>Project-relative file path<input value={patchPath} onChange={(event) => setPatchPath(event.target.value)} placeholder="src/main.rs" /></label>
+          <button onClick={() => void loadPatchFile()} disabled={busy || !patchPath.trim()}>Load Current File</button>
+          <label>Proposed full file content<textarea value={proposedContent} onChange={(event) => setProposedContent(event.target.value)} rows={12} spellCheck={false} /></label>
+          <button onClick={() => void createSingleFileBatch()} disabled={busy || !patchPath.trim() || !proposedContent}>Create Single-file Proposal</button>
+        </div>
+        <label>Advanced multi-file JSON<textarea value={filesJson} onChange={(event) => setFilesJson(event.target.value)} rows={10} spellCheck={false} /></label>
         <div className="project-engineering-actions">
           <button onClick={() => void createBatch()} disabled={busy}>Create Proposal</button>
           <button onClick={() => void loadBatch()} disabled={busy || !batchId}>Refresh Batch</button>
