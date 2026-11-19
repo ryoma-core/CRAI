@@ -146,3 +146,10 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - APIs: GET/POST /api/projects/{id}/permission-grants; DELETE /api/projects/{project_id}/permission-grants/{grant_id}; GET /api/projects/{id}/execution-audit.
 - process.execute is only a declared capability; no process executor is implemented or exposed.
 - The current actor identity is local_user because authenticated multi-user identity is not yet implemented. Hash chaining detects accidental/tampered history but is not protection against an administrator who can replace the database and recompute the chain.
+
+
+## Follow-up integration: cognitive recall and expanded domain routing
+
+- Cognitive chat context now retrieves up to three lexical matches from explicit experience records alongside the user-authored profile. The context is bounded and does not infer traits.
+- Domain guidance now includes dedicated Identity/Directory, Networking, Security Engineering, and AI/Knowledge Systems packs in addition to existing platform and engine packs.
+- These are implementation changes only; runtime/build validation remains pending.

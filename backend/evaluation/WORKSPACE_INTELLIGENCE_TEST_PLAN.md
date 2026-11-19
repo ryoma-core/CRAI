@@ -288,3 +288,11 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Confirm process.execute grants do not expose a process execution endpoint.
 - Verify workspace.read and knowledge.acquire are not accidentally treated as workspace.write.
 - No formatter, compiler, concurrency test or runtime security test was run for this implementation.
+
+
+## Cognitive and domain routing checks
+
+- Verify experience memory contributes at most three lexical matches, preserves Unicode terms, and never mutates profile/experience records during chat.
+- Verify no experience match is injected for unrelated questions.
+- Verify domain routing for AD/Entra/Kerberos, TCP/DNS/TLS, security engineering, RAG, Windows, Linux, C++/Rust, Blender, Bevy/Unreal and shader queries.
+- No compiler, formatter or runtime integration test was run for these changes.

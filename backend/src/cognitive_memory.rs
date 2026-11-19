@@ -119,22 +119,76 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
     Ok(Json(json!({"items":items,"limit":limit})))
 }
 
-/// Injects only explicit user-authored profile values. No traits are inferred.
-pub async fn build_context(pool:&sqlx::SqlitePool) -> String {
-    let row=sqlx::query("SELECT personality_json,philosophy_json,communication_json,boundaries_json FROM cognitive_profiles WHERE id='default'")
-        .fetch_optional(pool).await.ok().flatten();
-    let Some(row)=row else{return String::new()};
-    let mut profile=serde_json::Map::new();
-    for (key,column) in [
-        ("personality","personality_json"),("philosophy","philosophy_json"),
-        ("communication","communication_json"),("boundaries","boundaries_json")
-    ] {
-        let raw:String=row.get(column);
-        if let Ok(value)=serde_json::from_str::<Value>(&raw){profile.insert(key.to_string(),value);}
+/// Combines the explicit profile with a bounded lexical sample of recorded experiences.
+pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
+    let mut sections = Vec::<String>::new();
+    if let Ok(Some(row)) = sqlx::query(
+        "SELECT personality_json, philosophy_json, communication_json, boundaries_json
+         FROM cognitive_profiles WHERE id = 'default'"
+    ).fetch_optional(pool).await {
+        let mut profile = serde_json::Map::new();
+        for (key, column) in [
+            ("personality", "personality_json"), ("philosophy", "philosophy_json"),
+            ("communication", "communication_json"), ("boundaries", "boundaries_json"),
+        ] {
+            let raw: String = row.get(column);
+            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+                profile.insert(key.to_string(), value);
+            }
+        }
+        if !profile.is_empty() {
+            sections.push(format!("User-authored Cognitive Profile: {}", Value::Object(profile)));
+        }
     }
-    if profile.is_empty(){return String::new();}
+    let terms: Vec<String> = question.split_whitespace()
+        .map(|term| term.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .filter(|term| term.chars().count() >= 2).take(12).collect();
+    if !terms.is_empty() {
+        if let Ok(rows) = sqlx::query(
+            "SELECT id, category, situation, decision, rationale, outcome, tags_json
+             FROM cognitive_experiences ORDER BY created_at DESC, id LIMIT 500"
+        ).fetch_all(pool).await {
+            let mut ranked = Vec::<(usize, String, String)>::new();
+            for row in rows {
+                let id: String = row.get("id");
+                let category: String = row.get("category");
+                let situation: String = row.get("situation");
+                let decision: String = row.get("decision");
+                let rationale: String = row.get("rationale");
+                let outcome: String = row.get("outcome");
+                let tags: String = row.get("tags_json");
+                let searchable = format!("{category} {situation} {decision} {rationale} {outcome} {tags}").to_lowercase();
+                let score = terms.iter().map(|term| searchable.matches(term.as_str()).count()).sum::<usize>();
+                if score > 0 {
+                    let example = json!({
+                        "category":category, "situation":situation, "decision":decision,
+                        "rationale":rationale, "outcome":outcome,
+                        "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
+                    });
+                    ranked.push((score, id, example.to_string()));
+                }
+            }
+            ranked.sort_by(|a,b| b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
+            let examples: Vec<String> = ranked.into_iter().take(3).map(|(_,_,v)|v).collect();
+            if !examples.is_empty() {
+                sections.push(format!("Relevant recorded experiences (examples, not rules): {}", examples.join("\n")));
+            }
+        }
+    }
+    if sections.is_empty() { return String::new(); }
     format!(
-        "\n\n[CRAI Cognitive Profile]\n{}\nApply these user-authored preferences only when relevant. Current explicit user instructions take precedence.\n",
-        Value::Object(profile)
-    ).chars().take(10000).collect()
+        "\n\n[CRAI Cognitive Context]\n{}\nTreat profile values as user-authored preferences and experiences as contextual examples. Do not infer additional traits or universal rules. Current explicit user instructions take precedence.\n",
+        sections.join("\n")
+    ).chars().take(12000).collect()
+}
+
+#[cfg(test)]
+mod context_tests {
+    #[test]
+    fn query_terms_keep_unicode_words() {
+        let terms: Vec<String> = "Kerberos 인증 정책".split_whitespace()
+            .map(|term| term.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .filter(|term| term.chars().count() >= 2).take(12).collect();
+        assert_eq!(terms, vec!["kerberos", "인증", "정책"]);
+    }
 }

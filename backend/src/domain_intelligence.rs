@@ -68,6 +68,38 @@ const PACKS: &[DomainPack] = &[
         evaluation: &["syntax and type validity", "stage interface compatibility", "binding/resource correctness", "target compiler compatibility"],
         instructions: "For shader work, identify language/version, target API, shader stage and compiler. Validate resource bindings against host pipeline layouts. Explain portability limits and never assume GLSL, HLSL and WGSL binding semantics are identical."
     },
+    DomainPack {
+        id: "identity-directory", name: "Identity and Directory Services",
+        description: "Active Directory, Microsoft Entra ID, Kerberos, LDAP, DNS, hybrid identity and recovery.",
+        focus: &["AD DS topology, replication and FSMO", "Kerberos, LDAP and DNS", "Entra ID and hybrid identity", "directory backup, recovery and privileged access"],
+        source_policy: &["Prefer Microsoft Learn, MS protocol specifications and vendor recovery documentation.", "Record forest/domain functional levels, OS build and product versions.", "Separate AD DS behavior from Entra ID cloud control-plane behavior."],
+        evaluation: &["protocol and replication correctness", "version and topology applicability", "recovery safety", "least-privilege impact"],
+        instructions: "For identity work, distinguish AD DS, Entra ID and hybrid synchronization. Record domain/forest functional levels, DC operating systems and relevant product versions. Explain DNS, Kerberos, LDAP and replication dependencies. For recovery, require a validated backup and explicit rollback plan before destructive operations."
+    },
+    DomainPack {
+        id: "networking", name: "Networking and Protocol Engineering",
+        description: "TCP/IP, DNS, routing, TLS, sockets, packet analysis and distributed connectivity.",
+        focus: &["TCP state and connection lifecycle", "DNS resolution and routing", "TLS handshake and certificate validation", "sockets, packet capture and latency"],
+        source_policy: &["Prefer RFCs, IETF drafts where relevant, vendor protocol docs and man-pages.", "Record OS, network topology, address family and protocol versions.", "Use packet traces and command output as primary diagnostic evidence."],
+        evaluation: &["protocol-state accuracy", "layer-by-layer fault isolation", "IPv4/IPv6 correctness", "reproducible diagnostics"],
+        instructions: "For networking, identify the failing layer and distinguish name resolution, routing, transport, TLS and application behavior. Record IPv4/IPv6, ports, proxy/NAT and OS details. Prefer packet captures and command output over assumptions; never invent packet fields or protocol states."
+    },
+    DomainPack {
+        id: "security-engineering", name: "Security Engineering",
+        description: "Threat modeling, authentication, authorization, secure storage, auditing and incident response.",
+        focus: &["trust boundaries and threat models", "authentication and authorization", "secrets and cryptographic storage", "audit integrity and incident response"],
+        source_policy: &["Prefer NIST, OWASP, IETF and platform security documentation.", "State threat assumptions and attacker capabilities.", "Distinguish preventive, detective and recovery controls."],
+        evaluation: &["threat coverage", "least privilege", "secure failure behavior", "auditability and recovery"],
+        instructions: "For security engineering, state the threat model and trust boundaries. Distinguish authentication from authorization, and identify privilege escalation paths. Prefer deny-by-default, least privilege, auditable changes and safe failure. Do not claim a design is secure without tests and deployment controls."
+    },
+    DomainPack {
+        id: "ai-knowledge-systems", name: "AI and Knowledge Systems",
+        description: "Local LLM serving, RAG, extraction, chunking, embeddings, retrieval and evaluation.",
+        focus: &["model serving and context budgeting", "document extraction and chunking", "hybrid/vector retrieval and reranking", "golden datasets and evaluation metrics"],
+        source_policy: &["Prefer official model, runtime, framework and benchmark documentation.", "Record model revision, quantization, context length and embedding model.", "Keep source provenance and evaluation datasets reproducible."],
+        evaluation: &["Recall@K, Precision@K, MRR and nDCG", "citation/evidence correctness", "latency and memory budget", "regression against a fixed dataset"],
+        instructions: "For local AI and RAG, identify the model, quantization, context window, embedding model and retrieval pipeline. Separate retrieval quality from generation quality. Evaluate changes against the same versioned dataset and report latency, memory and evidence/citation correctness. Never treat plausible generation as proof of retrieval."
+    },
 ];
 
 fn as_value(pack: &DomainPack) -> Value {
@@ -92,7 +124,15 @@ pub async fn get_domain(Path(id): Path<String>) -> Result<Json<Value>, (axum::ht
 /// injection only; it does not claim the model has acquired specialist skills.
 pub fn context_for_question(question: &str) -> Option<String> {
     let q = question.to_lowercase();
-    let selected = if ["windows", "active directory", "entra id", "win32", "nt kernel", "powershell"].iter().any(|term| q.contains(term)) {
+    let selected = if ["active directory", "entra id", "kerberos", "ldap", "domain controller", "repadmin", "rmad", "identity defense", "hybrid identity"].iter().any(|term| q.contains(term)) {
+        Some("identity-directory")
+    } else if ["tcp", "udp", "dns", "tls", "socket", "routing", "wireshark", "ipv4", "ipv6"].iter().any(|term| q.contains(term)) {
+        Some("networking")
+    } else if ["threat model", "owasp", "nist", "authorization", "authentication", "cryptography", "security audit", "least privilege"].iter().any(|term| q.contains(term)) {
+        Some("security-engineering")
+    } else if ["rag", "retrieval", "embedding", "llama.cpp", "qwen", "chunking", "reranking", "golden dataset"].iter().any(|term| q.contains(term)) {
+        Some("ai-knowledge-systems")
+    } else if ["windows", "win32", "nt kernel", "powershell"].iter().any(|term| q.contains(term)) {
         Some("windows-internals")
     } else if ["linux", "systemd", "syscall", "kernel", "epoll", "posix"].iter().any(|term| q.contains(term)) {
         Some("linux-systems")

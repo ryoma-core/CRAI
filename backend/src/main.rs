@@ -3090,7 +3090,7 @@ async fn chat(
     })?;
 
     if user_query.is_some() {
-        let cognitive_context = cognitive_memory::build_context(&state.agent_db).await;
+        let cognitive_context = cognitive_memory::build_context(&state.agent_db, user_query.as_deref().unwrap_or_default()).await;
         if !cognitive_context.is_empty() {
             if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
                 .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
