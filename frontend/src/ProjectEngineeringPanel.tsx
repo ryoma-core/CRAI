@@ -74,7 +74,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   // Keep that distinction visible instead of reporting the whole action failed.
   const refreshTasksSafely = async () => {
     try {
-      await refreshTasksSafely()
+      setTasks(await loadTasks())
     } catch (refreshError) {
       setError(`작업은 서버에 반영됐지만 Task 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
     }
@@ -82,7 +82,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   const refreshBatchesSafely = async () => {
     try {
-      await refreshBatchesSafely()
+      setBatches(await loadBatches())
     } catch (refreshError) {
       setError(`작업은 서버에 반영됐지만 Patch Batch 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
     }
