@@ -733,6 +733,7 @@ fn resolve_symbol_targets<'a>(
     symbol_index: &'a std::collections::HashMap<String, Vec<String>>,
     target: &str,
 ) -> Option<&'a Vec<String>> {
+    let target = target.strip_suffix("::*").unwrap_or(target);
     let target_tail = target
         .rsplit(['.', ':', '>'])
         .find(|part| !part.is_empty())
@@ -1147,6 +1148,11 @@ mod tests {
         assert_eq!(
             resolve_source_symbol_id(&index, "src/main.py", "run"),
             "src/main.py::run"
+        );
+        index.insert("crate::audio".into(), vec!["src/lib.rs::crate::audio".into()]);
+        assert_eq!(
+            resolve_symbol_targets(&index, "crate::audio::*").unwrap()[0],
+            "src/lib.rs::crate::audio"
         );
         assert_eq!(
             resolve_symbol_targets(&index, "self.helper").unwrap()[0],
