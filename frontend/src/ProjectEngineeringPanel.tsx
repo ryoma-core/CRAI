@@ -111,7 +111,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!taskTitle.trim()) { setError('Task title을 입력해 줘.'); return }
     setBusy(true); setError('')
     try {
-      await api('/api/projects/' + projectId + '/tasks', {
+      await api('/api/projects/' + projectPath + '/tasks', {
         method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: task설명 } }),
       })
       setTaskTitle(''); setTask설명('')
@@ -125,7 +125,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!planGoal.trim() || !steps.length) { setError('계획 목표과 1개 이상의 step을 입력해 줘.'); return }
     setBusy(true); setError('')
     try {
-      const result = await api<unknown>('/api/projects/' + projectId + '/plan', {
+      const result = await api<unknown>('/api/projects/' + projectPath + '/plan', {
         method: 'POST', body: JSON.stringify({ goal: planGoal, steps }),
       })
       setResult(JSON.stringify(result, null, 2))
@@ -156,7 +156,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     }
     setBusy(true); setError('')
     try {
-      await api('/api/projects/' + projectId + '/tasks/' + task.id, {
+      await api('/api/projects/' + projectPath + '/tasks/' + encodeURIComponent(task.id), {
         method: 'PUT', body: JSON.stringify({ status, verification_evidence }),
       })
       setTasks(await loadTasks())
@@ -171,7 +171,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       : []
     setBusy(true); setError('')
     try {
-      await api('/api/projects/' + projectId + '/tasks/' + task.id + '/schedule', {
+      await api('/api/projects/' + projectPath + '/tasks/' + encodeURIComponent(task.id) + '/schedule', {
         method: 'PUT', body: JSON.stringify({ priority, depends_on: dependencies }),
       })
       setTasks(await loadTasks())
@@ -183,7 +183,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!patchPath.trim()) { setError('프로젝트 기준 파일 경로를 입력해 줘.'); return }
     setBusy(true); setError('')
     try {
-      const data = await api<{ content: string }>('/api/projects/' + projectId + '/file?path=' + encodeURIComponent(patchPath.trim()))
+      const data = await api<{ content: string }>('/api/projects/' + projectPath + '/file?path=' + encodeURIComponent(patchPath.trim()))
       setProposedContent(data.content)
       setPatchFileLoaded(true)
       setResult('현재 파일을 읽었어. 수정할 내용을 편집한 뒤 Proposal을 생성해.')
@@ -195,7 +195,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!patchPath.trim() || !patchFileLoaded) { setError('파일을 먼저 불러오고 변경 내용을 입력해 줘.'); return }
     setBusy(true); setError('')
     try {
-      const data = await api<{ batch_id: string; status: string }>('/api/projects/' + projectId + '/patch-batches', {
+      const data = await api<{ batch_id: string; status: string }>('/api/projects/' + projectPath + '/patch-batches', {
         method: 'POST',
         body: JSON.stringify({ title: batchTitle, task_id: selectedTaskId || null, files: [{ path: patchPath.trim(), proposed_content: proposedContent }] }),
       })
@@ -211,7 +211,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     try {
       const files = JSON.parse(filesJson)
       if (!Array.isArray(files)) throw new Error('Files must be a JSON array')
-      const data = await api<{ batch_id: string; status: string; file_count: number }>('/api/projects/' + projectId + '/patch-batches', {
+      const data = await api<{ batch_id: string; status: string; file_count: number }>('/api/projects/' + projectPath + '/patch-batches', {
         method: 'POST', body: JSON.stringify({ title: batchTitle, task_id: selectedTaskId || null, files }),
       })
       setBatchId(data.batch_id)
@@ -226,7 +226,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!batchId) { setError('먼저 Patch Batch를 생성해 줘.'); return }
     setBusy(true); setError('')
     try {
-      const data = await api<{ status?: string; rollback_status?: string | null }>('/api/projects/' + projectId + '/patch-batches/' + batchId)
+      const data = await api<{ status?: string; rollback_status?: string | null }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId))
       setBatchStatus(data.status || 'unknown')
       setRollbackStatus(data.rollback_status || null)
       setResult(JSON.stringify(data, null, 2))
@@ -238,7 +238,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!batchId) { setError('패치 묶음 ID가 없어.'); return }
     setBusy(true); setError('')
     try {
-      const data = await api<{ status: string }>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/approve', { method: 'POST' })
+      const data = await api<{ status: string }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/approve', { method: 'POST' })
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
       setBatches(await loadBatches())
@@ -254,7 +254,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!window.confirm('현재 파일이 적용 당시 Hash와 일치하는지 확인한 뒤 Batch 전체를 원본으로 복원해. 계속할까?')) return
     setBusy(true); setError('')
     try {
-      const data = await api<{ status: string; audit_recorded: boolean }>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/rollback', { method: 'POST' })
+      const data = await api<{ status: string; audit_recorded: boolean }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/rollback', { method: 'POST' })
       setRollbackStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
       setBatches(await loadBatches())
@@ -267,7 +267,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!window.confirm('승인된 Patch Batch가 Workspace 파일을 실제로 변경해. 적용할까?')) return
     setBusy(true); setError('')
     try {
-      const data = await api<unknown>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/apply', { method: 'POST' })
+      const data = await api<unknown>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/apply', { method: 'POST' })
       setBatchStatus('applied')
       setResult(JSON.stringify(data, null, 2))
       setBatches(await loadBatches())
