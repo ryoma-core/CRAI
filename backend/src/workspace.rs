@@ -1188,9 +1188,28 @@ pub async fn delete_project(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    // Check active file mutations and delete the project in one Agent DB
+    // transaction. This prevents a patch apply/rollback from acquiring a lock
+    // between the check and the cascading project delete.
+    let mut agent_tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let active_patch_locks = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM project_patch_locks WHERE project_id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&mut *agent_tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if active_patch_locks > 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            format!("Project has {active_patch_locks} active patch operation(s). Wait for them to finish before deleting the project."),
+        ));
+    }
+
     let result = sqlx::query("DELETE FROM projects WHERE id = ?")
         .bind(&id)
-        .execute(&state.agent_db)
+        .execute(&mut *agent_tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
@@ -1199,6 +1218,8 @@ pub async fn delete_project(
             "Project disappeared during deletion",
         ));
     }
+    agent_tx.commit().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     // The Agent DB deletion is committed at this point. Commit the detached
     // User DB references only after it has succeeded.
