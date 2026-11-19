@@ -269,7 +269,8 @@ function App() {
   const [knowledgeNotice, set지식 베이스Notice] = useState('')
   const [chat지식 베이스GapNotice, setChat지식 베이스GapNotice] = useState('')
 
-
+  const archiveRequestSequenceRef = useRef(0)
+  const projectListRequestSequenceRef = useRef(0)
 
   const fetch대화 보관함 = useCallback(async (): Promise<ArchivedChat[]> => {
     const data = await apiRequest<ArchiveApiResponse[]>(`${API_BASE}/archives`, { cache: 'no-store' })
@@ -289,24 +290,29 @@ function App() {
   }, [])
 
   const load대화 보관함 = useCallback(async () => {
+    const requestSequence = ++archiveRequestSequenceRef.current
     const items = await fetch대화 보관함()
-    set대화 보관함(items)
+    if (requestSequence === archiveRequestSequenceRef.current) set대화 보관함(items)
     return items
   }, [fetch대화 보관함])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
     let cancelled = false
+    const requestSequence = ++archiveRequestSequenceRef.current
 
     void fetch대화 보관함()
       .then((items) => {
-        if (!cancelled) set대화 보관함(items)
+        if (!cancelled && requestSequence === archiveRequestSequenceRef.current) set대화 보관함(items)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
+        if (!cancelled && requestSequence === archiveRequestSequenceRef.current) setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
       })
 
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (requestSequence === archiveRequestSequenceRef.current) archiveRequestSequenceRef.current += 1
+    }
   }, [backendStatus, fetch대화 보관함])
   const filtered대화 보관함 = archives
     .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
@@ -357,8 +363,9 @@ function App() {
   }, [])
 
   const load프로젝트 = useCallback(async () => {
+    const requestSequence = ++projectListRequestSequenceRef.current
     const items = await fetch프로젝트()
-    set프로젝트(items)
+    if (requestSequence === projectListRequestSequenceRef.current) set프로젝트(items)
     return items
   }, [fetch프로젝트])
 
@@ -592,12 +599,20 @@ function App() {
       if (!connected) {
         set프로젝트([])
         set대화 보관함([])
+        setSelectedProjectId(null)
+        setProjectSnapshots([])
+        setProjectScans({})
+        setProjectDiff(null)
         setRuntime('disconnected')
       }
     } catch {
       setBackendStatus('disconnected')
       set프로젝트([])
       set대화 보관함([])
+      setSelectedProjectId(null)
+      setProjectSnapshots([])
+      setProjectScans({})
+      setProjectDiff(null)
       setRuntime('disconnected')
     }
   }, [])
@@ -618,20 +633,24 @@ function App() {
   useEffect(() => {
     if (backendStatus !== 'connected') return
     let cancelled = false
+    const requestSequence = ++projectListRequestSequenceRef.current
 
     void fetch프로젝트()
       .then((items) => {
-        if (!cancelled) set프로젝트(items)
+        if (!cancelled && requestSequence === projectListRequestSequenceRef.current) set프로젝트(items)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load projects.')
+        if (!cancelled && requestSequence === projectListRequestSequenceRef.current) setError(err instanceof Error ? err.message : 'Failed to load projects.')
       })
 
     void fetchRuntimeStatus().then((status) => {
       if (!cancelled) setRuntime(status)
     })
 
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (requestSequence === projectListRequestSequenceRef.current) projectListRequestSequenceRef.current += 1
+    }
   }, [backendStatus, fetch프로젝트, fetchRuntimeStatus])
 
   useEffect(() => {
@@ -855,7 +874,13 @@ ${fileContext}`
     if (messages.length === 0 || loading) return
 
     await persistConversation(messages, true)
-    await load대화 보관함()
+    try {
+      await load대화 보관함()
+    } catch (refreshError) {
+      // Persistence succeeded. A secondary list refresh failure must not block
+      // starting a new chat or make the user believe the save was lost.
+      setError(`대화는 저장됐지만 Archive 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+    }
   }
 
   const openArchive = async (archive: ArchivedChat) => {
@@ -890,7 +915,11 @@ ${fileContext}`
 
       setActiveConversationId(archive.id)
       setActiveConversationProjectId(archive.projectId)
-      await load대화 보관함()
+      try {
+        await load대화 보관함()
+      } catch (refreshError) {
+        setError(`대화는 열렸지만 Archive 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
       setMessages(
         data.messages
           .filter((message) => message.role === 'user' || message.role === 'assistant')
