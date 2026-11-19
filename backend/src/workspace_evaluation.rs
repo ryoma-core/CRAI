@@ -92,9 +92,9 @@ mod tests {
     #[test]
     fn dependency_fixtures_score_call_and_module_resolution() {
         let fixtures = [
-            ("src/main.c", b"#include \"helper.h\"\\nint helper(void) { return 1; } int run(void) { return helper(); }".as_slice()),
+            ("src/main.c", b"#include \"helper.h\"\nint helper(void) { return 1; } int run(void) { return helper(); }".as_slice()),
             ("src/audio.cpp", b"namespace audio { void helper() {} void render() { helper(); } }".as_slice()),
-            ("src/main.py", b"from package.module import Thing\\ndef run():\\n    helper()\\n".as_slice()),
+            ("src/main.py", b"from package.module import Thing\ndef run():\n    helper()\n".as_slice()),
             ("src/lib.rs", b"mod audio; fn run() { helper(); }".as_slice()),
         ];
         let mut actual = Vec::new();
