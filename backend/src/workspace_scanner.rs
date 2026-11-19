@@ -1122,26 +1122,6 @@ mod tests {
         .expect("read created audit event");
         assert_eq!(created_events, 1);
 
-        let first_lock = sqlx::query(
-            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
-             SELECT id, project_id, 'apply' FROM project_patch_proposals
-             WHERE id = 'patch-1' AND project_id = 'project-1' AND status = 'proposed'",
-        )
-        .execute(&databases.pools.agent)
-        .await
-        .expect("acquire first operation lock");
-        assert_eq!(first_lock.rows_affected(), 1);
-
-        let second_lock = sqlx::query(
-            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
-             SELECT id, project_id, 'apply' FROM project_patch_proposals
-             WHERE id = 'patch-1' AND project_id = 'project-1' AND status = 'proposed'",
-        )
-        .execute(&databases.pools.agent)
-        .await
-        .expect("attempt duplicate operation lock");
-        assert_eq!(second_lock.rows_affected(), 0);
-
         sqlx::query("UPDATE project_patch_proposals SET status = 'approved' WHERE id = 'patch-1'")
             .execute(&databases.pools.agent)
             .await
@@ -1153,6 +1133,26 @@ mod tests {
         .await
         .expect("read approval audit event");
         assert_eq!(approval_events, 1);
+
+        let first_lock = sqlx::query(
+            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
+             SELECT id, project_id, 'apply' FROM project_patch_proposals
+             WHERE id = 'patch-1' AND project_id = 'project-1' AND status = 'approved'",
+        )
+        .execute(&databases.pools.agent)
+        .await
+        .expect("acquire first operation lock");
+        assert_eq!(first_lock.rows_affected(), 1);
+
+        let second_lock = sqlx::query(
+            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
+             SELECT id, project_id, 'apply' FROM project_patch_proposals
+             WHERE id = 'patch-1' AND project_id = 'project-1' AND status = 'approved'",
+        )
+        .execute(&databases.pools.agent)
+        .await
+        .expect("attempt duplicate operation lock");
+        assert_eq!(second_lock.rows_affected(), 0);
 
         databases.pools.user.close().await;
         databases.pools.agent.close().await;
