@@ -140,6 +140,11 @@ pub async fn approve_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let path: Option<String> = sqlx::query_scalar("SELECT path FROM project_patch_proposals WHERE id=? AND project_id=? AND status='proposed'")
+        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let path = path.ok_or_else(|| api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"))?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
     let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
         .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2174,6 +2179,7 @@ pub async fn approve_patch_batch(
     State(state): State<Arc<AppState>>,
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let mut tx = state.agent_db.begin().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query("SELECT status, file_count FROM project_patch_batches WHERE id = ? AND project_id = ?")
