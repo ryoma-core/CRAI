@@ -28,6 +28,7 @@ mod vector_search;
 mod workspace;
 mod workspace_diff;
 mod workspace_scanner;
+mod workspace_intelligence;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use axum::{
@@ -333,6 +334,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{id}/symbol-graph",
             get(workspace_scanner::get_project_symbol_graph),
+        )
+        .route(
+            "/api/projects/{id}/impact",
+            get(workspace_intelligence::analyze_impact),
         )
         .route(
             "/api/projects/{id}/memory",
