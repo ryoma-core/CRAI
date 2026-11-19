@@ -504,6 +504,15 @@ pub struct SaveMessage {
     pub content: String,
 }
 
+fn project_conversation_is_archived(project_id: Option<&str>, requested: Option<bool>) -> bool {
+    requested.unwrap_or(false) || project_id.is_some()
+}
+
+const RESTORE_ARCHIVE_SQL: &str =
+    "UPDATE conversations
+     SET is_archived = 0, updated_at = CURRENT_TIMESTAMP
+     WHERE id = ? AND is_archived = 1 AND project_id IS NULL";
+
 #[derive(Deserialize)]
 pub struct ProjectListQuery {
     limit: Option<i64>,
@@ -1263,7 +1272,7 @@ pub async fn save_conversation(
 
     // Project conversations are always archive-owned, even if an older or
     // malformed client omits is_archived or explicitly sends false.
-    let is_archived = payload.is_archived.unwrap_or(false) || payload.project_id.is_some();
+    let is_archived = project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
 
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM conversations WHERE id = ?")
         .bind(&id)
@@ -1506,11 +1515,7 @@ pub async fn restore_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query(
-        "UPDATE conversations
-         SET is_archived = 0, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND is_archived = 1 AND project_id IS NULL",
-    )
+    let result = sqlx::query(RESTORE_ARCHIVE_SQL)
     .bind(&id)
     .execute(&state.user_db)
     .await
@@ -1558,8 +1563,9 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_replace, restore_file_if_hash_matches, valid_relative_file_path,
-        valid_task_title, valid_task_status, valid_task_transition, valid_verification_evidence, Uuid,
+        atomic_replace, project_conversation_is_archived, restore_file_if_hash_matches,
+        valid_relative_file_path, valid_task_title, valid_task_status, valid_task_transition,
+        valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
     };
 
 
@@ -1589,6 +1595,38 @@ mod tests {
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"original");
 
         tokio::fs::remove_dir_all(&directory).await.expect("remove test directory");
+    }
+
+    #[test]
+    fn project_conversations_are_always_archive_owned() {
+        assert!(!project_conversation_is_archived(None, None));
+        assert!(!project_conversation_is_archived(None, Some(false)));
+        assert!(project_conversation_is_archived(None, Some(true)));
+        assert!(project_conversation_is_archived(Some("project-1"), None));
+        assert!(project_conversation_is_archived(Some("project-1"), Some(false)));
+        assert!(project_conversation_is_archived(Some("project-1"), Some(true)));
+    }
+
+    #[tokio::test]
+    async fn archive_restore_never_detaches_a_project_conversation() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("create in-memory test database");
+        sqlx::query("CREATE TABLE conversations (id TEXT PRIMARY KEY, project_id TEXT, is_archived INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            .execute(&pool).await.expect("create conversations table");
+        sqlx::query("INSERT INTO conversations (id, project_id, is_archived) VALUES ('personal', NULL, 1), ('project', 'project-1', 1)")
+            .execute(&pool).await.expect("insert archive fixtures");
+
+        let personal = sqlx::query(RESTORE_ARCHIVE_SQL).bind("personal").execute(&pool).await.unwrap();
+        let project = sqlx::query(RESTORE_ARCHIVE_SQL).bind("project").execute(&pool).await.unwrap();
+        assert_eq!(personal.rows_affected(), 1);
+        assert_eq!(project.rows_affected(), 0);
+        let project_archived: i64 = sqlx::query_scalar("SELECT is_archived FROM conversations WHERE id = 'project'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(project_archived, 1);
+        pool.close().await;
     }
 
     #[test]
