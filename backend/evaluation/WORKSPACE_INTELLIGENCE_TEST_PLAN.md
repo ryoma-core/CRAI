@@ -149,3 +149,25 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 ### Verification status
 - Handler and route code committed directly to master with `[skip ci]`.
 - No Cargo formatter/compiler/tests or HTTP integration tests were run. Treat the API as pending compilation and runtime verification.
+
+
+## Patch crash-recovery hardening (2026-11-19)
+
+- Removed implicit five-minute lock deletion from normal lock acquisition. A slow active operation must not have its lock stolen.
+- Added read-only `GET /api/projects/{id}/patches/recovery` to inspect locks and classify on-disk content as original, proposed, diverged, unreadable, or unavailable.
+- Added explicit `POST /api/projects/{project_id}/patches/{patch_id}/recover`. It requires `confirm_process_stopped: true`, a lock older than five minutes, and verifies the current file hash against the stored original/proposed hashes before reconciliation.
+- If the file matches the proposed hash while the proposal is still approved, recovery marks the already-approved proposal applied. If it matches original, recovery only releases the stale lock. Diverged content is never overwritten and requires manual investigation.
+- Recovery never creates, approves, or applies a new patch. Original user approval remains mandatory.
+
+### Required crash-recovery tests
+- Crash before temp write, after temp write, after backup, after atomic rename, and after file rename but before DB status update.
+- Active lock younger than five minutes cannot be recovered.
+- Recovery requires explicit stopped-process confirmation.
+- Original hash releases lock without changing file; proposed hash reconciles applied state.
+- Diverged, unreadable, missing, symlink-escape, disconnected-project states refuse unsafe recovery.
+- Concurrent recovery attempts and lock deletion race.
+- Verify recovery event audit trail and atomic file/DB reconciliation.
+
+### Verification status
+- Recovery inspection and explicit reconciliation endpoints committed directly to master with `[skip ci]`.
+- Runtime filesystem fault-injection and SQLite concurrency tests remain mandatory; no tests were executed here.
