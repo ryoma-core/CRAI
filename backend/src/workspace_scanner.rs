@@ -1155,7 +1155,6 @@ mod tests {
         databases.pools.user.close().await;
         databases.pools.agent.close().await;
     }
-}
     #[test]
     fn resolves_source_relative_import_include_and_module_files() {
         let files = vec![
@@ -1221,11 +1220,11 @@ mod tests {
         );
         index.insert("crate::audio".into(), vec!["src/lib.rs::crate::audio".into()]);
         assert_eq!(
-            resolve_symbol_targets(&index, "crate::audio::*").unwrap()[0],
+            resolve_symbol_targets(&index, "crate::audio::*")[0],
             "src/lib.rs::crate::audio"
         );
         assert_eq!(
-            resolve_symbol_targets(&index, "self.helper").unwrap()[0],
+            resolve_symbol_targets(&index, "self.helper")[0],
             "src/audio.cpp::global::audio::helper"
         );
         assert_eq!(
@@ -1290,5 +1289,4 @@ mod tests {
         databases.pools.user.close().await;
         databases.pools.agent.close().await;
     }
-
-
+}
