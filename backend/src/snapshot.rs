@@ -17,6 +17,7 @@ use std::{
 };
 use uuid::Uuid;
 
+use crate::agent_control;
 use crate::AppState;
 
 const MAX_FILES: usize = 50_000;
@@ -308,6 +309,7 @@ pub async fn create_snapshot(
     Path(project_id): Path<String>,
     Json(request): Json<CreateSnapshotRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     // Blob files are materialized before their DB references are committed.
     // Hold this lock through the DB commit so orphan cleanup cannot delete them
     // in the gap between filesystem creation and snapshot_files insertion.
@@ -424,6 +426,7 @@ pub async fn list_snapshots(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
         "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE project_id = ? ORDER BY created_at_unix DESC"
     )
@@ -453,6 +456,7 @@ pub async fn get_snapshot(
     State(state): State<Arc<AppState>>,
     Path((project_id, snapshot_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let snapshot = sqlx::query(
         "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE id = ? AND project_id = ?"
     )
@@ -498,6 +502,7 @@ pub async fn verify_snapshot(
     State(state): State<Arc<AppState>>,
     Path((project_id, snapshot_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let _storage_guard = state.snapshot_storage_lock.lock().await;
     let snapshot = sqlx::query(
         "SELECT manifest_sha256, manifest_json FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'",
@@ -1107,6 +1112,7 @@ pub async fn restore_snapshot(
     Path((project_id, snapshot_id)): Path<(String, String)>,
     Json(request): Json<RestoreSnapshotRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     // Keep referenced blobs alive until the restore has finished reading them.
     let _storage_guard = state.snapshot_storage_lock.lock().await;
     if !request.confirm {

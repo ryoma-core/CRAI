@@ -9,6 +9,7 @@ use sqlx::Row;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use crate::agent_control;
 use crate::AppState;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -86,6 +87,7 @@ pub async fn diff_project(
     Path(project_id): Path<String>,
     Query(query): Query<DiffQuery>,
 ) -> Result<Json<WorkspaceDiffReport>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let from_run = sqlx::query(
         "SELECT root_path, truncated, scan_errors \
          FROM workspace_scan_runs WHERE id = ? AND project_id = ?",

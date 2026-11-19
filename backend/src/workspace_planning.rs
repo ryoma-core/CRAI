@@ -28,6 +28,7 @@ pub async fn project_manifest(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let root: Option<String> = sqlx::query_scalar(
         "SELECT root_path FROM projects WHERE id = ?"
     ).bind(&project_id).fetch_optional(&state.agent_db).await
@@ -226,6 +227,7 @@ pub async fn search_memory(
     Path(project_id): Path<String>,
     Query(query): Query<MemorySearchQuery>,
 ) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let terms: Vec<String> = query.q.split_whitespace()
         .map(|term| term.to_lowercase())
         .filter(|term| !term.is_empty())

@@ -328,3 +328,13 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify batch proposal and approval events appear in audit history and the audit verifier validates the chain.
 - Verify failed DB state commit triggers guarded file restoration and refuses to overwrite externally changed files.
 - No compiler, formatter or runtime integration test was run for this change.
+
+
+## Workspace access and Knowledge-gap UI checks
+
+- Verify project manifest and project memory search are denied without workspace.read.
+- Verify snapshot list/create/verify require workspace.read and restore requires workspace.write.
+- Verify scan diff requires workspace.read.
+- Ask a chat question with insufficient local retrieval and verify returned gap candidates appear in the Knowledge workspace with the original research request ID, enabling explicit candidate acquisition.
+- Verify no source is automatically downloaded or admitted from a chat-time gap search.
+- No compiler, formatter, frontend build or runtime test was run for this change.

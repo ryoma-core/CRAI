@@ -691,6 +691,16 @@ ${fileContext}`
         )
       }
 
+      const gap = data.crai_knowledge_gap
+      if (gap?.detected) {
+        if (typeof gap.request_id === 'string') setKnowledgeRequestId(gap.request_id)
+        if (Array.isArray(gap.candidates)) setKnowledgeCandidates(gap.candidates)
+        const count = Array.isArray(gap.candidates) ? gap.candidates.length : 0
+        setKnowledgeNotice(count > 0
+          ? 'Chat에서 로컬 Knowledge 공백을 감지해 외부 후보 ' + count + '개를 찾았어. Knowledge 화면에서 검토하고 필요한 출처만 획득해.'
+          : 'Chat에서 Knowledge 공백을 감지했지만 외부 후보를 가져오지 못했어. Provider 설정과 Knowledge 화면을 확인해 줘.')
+      }
+
       const answer = data.choices?.[0]?.message?.content?.trim()
       const finishReason = data.choices?.[0]?.finish_reason
 

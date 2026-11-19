@@ -172,3 +172,11 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Added project-scoped Security & Agent Control UI to issue/revoke workspace.read and workspace.write grants, inspect audit events and verify the audit hash chain.
 - Shell/process execution is intentionally not exposed.
 - Frontend build and API integration validation remain pending.
+
+
+## Additional workspace access coverage
+
+- Project manifest and project memory search require workspace.read.
+- Snapshot listing, creation and verification require workspace.read; snapshot restore requires workspace.write.
+- Workspace scan diff requires workspace.read.
+- Chat responses now pass detected Knowledge-gap candidate sets into the Knowledge workspace, where the user can inspect and explicitly acquire them.
