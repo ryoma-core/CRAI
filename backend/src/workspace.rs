@@ -943,9 +943,29 @@ pub async fn create_project(
         .execute(&mut *tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut creation_warnings = Vec::new();
+    if let Err(commit_error) = tx.commit().await {
+        // SQLite may report a commit error after the transaction outcome became
+        // durable. Verify the project row before deciding whether to create its
+        // companion archive or return an error that could hide a partial commit.
+        match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.agent_db)
+            .await
+        {
+            Ok(1) => creation_warnings.push(format!(
+                "Agent DB commit returned an error, but the project row was verified: {commit_error}"
+            )),
+            Ok(_) => return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Project creation transaction failed and no committed project row was found: {commit_error}"),
+            )),
+            Err(verify_error) => return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Project creation commit outcome could not be verified: {commit_error}; verification: {verify_error}"),
+            )),
+        }
+    }
 
     // Every project owns one persistent archive conversation from creation.
     let conversation_id = Uuid::new_v4().to_string();
@@ -999,10 +1019,15 @@ pub async fn create_project(
         };
     }
 
-    Ok(Json(
-        json!({ "id": id, "name": name, "description": payload.description,
-        "root_path": root_path, "connected": true, "conversation_id": conversation_id }),
-    ))
+    Ok(Json(json!({
+        "id": id,
+        "name": name,
+        "description": payload.description,
+        "root_path": root_path,
+        "connected": true,
+        "conversation_id": conversation_id,
+        "creation_warning": if creation_warnings.is_empty() { None } else { Some(creation_warnings.join("; ")) }
+    })))
 }
 
 pub async fn list_projects(
@@ -1233,12 +1258,32 @@ pub async fn delete_project(
             "Project disappeared during deletion",
         ));
     }
-    agent_tx.commit().await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    // The Agent DB deletion is committed at this point. Commit the detached
-    // User DB references only after it has succeeded.
     let mut cleanup_warnings = Vec::new();
+    if let Err(commit_error) = agent_tx.commit().await {
+        // Resolve an ambiguous Agent DB commit before committing the User DB
+        // transaction. If the project row is gone, continue detaching archives;
+        // if it remains, let the User DB transaction roll back.
+        match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.agent_db)
+            .await
+        {
+            Ok(0) => cleanup_warnings.push(format!(
+                "Agent DB commit returned an error, but project deletion was verified: {commit_error}"
+            )),
+            Ok(_) => return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Agent DB project deletion did not commit; User DB conversation changes were rolled back: {commit_error}"),
+            )),
+            Err(verify_error) => return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Agent DB deletion commit outcome could not be verified; User DB transaction was not committed: {commit_error}; verification: {verify_error}"),
+            )),
+        }
+    }
+
+    // The Agent DB deletion is committed or has been verified. Commit the
+    // detached User DB references only after that point.
     if let Err(commit_error) = user_tx.commit().await {
         // A cross-file commit can fail after the Agent DB deletion has already
         // committed. Retry the idempotent User DB cleanup and verify the final
