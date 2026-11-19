@@ -98,3 +98,26 @@ The dependency report now includes bounded cycle paths and orphan-file candidate
 - Memory search endpoint and route were committed directly to master with `[skip ci]`.
 - Dependency traversal robustness fix and deep-chain fixture were committed directly to master with `[skip ci]`.
 - No CI pipeline was requested or run. `cargo fmt --check`, `cargo check`, `cargo test`, and runtime HTTP/SQLite integration tests remain pending.
+
+
+## Build manifest analysis extension (2026-11-19)
+
+- Cargo.toml summaries now expose package name/version/edition/build script, dependency and feature counts, workspace member/default-member declarations, resolver, and workspace dependency count.
+- Cargo.lock, CMakePresets.json, pnpm-workspace.yaml, Directory.Build.props/targets, and global.json are included in the root manifest inventory.
+- package.json summaries now include packageManager, production/development dependency counts, scripts, and npm workspace package declarations.
+- TOML and JSON manifests are parsed structurally; Make/CMake/MSBuild/pnpm YAML remain inventory-only.
+- Cargo workspace glob patterns are reported but not expanded. No Cargo metadata command is executed.
+
+### Required manifest tests
+
+- Virtual Cargo workspace and package-plus-workspace root.
+- Workspace members, default-members, resolver, workspace.dependencies, and glob patterns.
+- Invalid TOML/JSON, missing files, non-UTF-8 files, and the 1 MiB limit.
+- npm workspaces array and object form, packageManager, and dependency counts.
+- Cargo.lock and CMake/MSBuild auxiliary manifest discovery.
+- Ensure manifest inspection remains read-only and does not execute build tools.
+
+## Database configuration review
+
+The current Agent database pool is SQLite with WAL journaling, foreign-key enforcement, a five-second busy timeout, and a single pooled connection. This is conservative for local operation and serializes database work; concurrency/load behavior should be measured before increasing the pool size. The project memory/task tables use project-scoped foreign keys and uniqueness for memory upserts. No schema migration was needed for the current graph and memory-search changes.
+
