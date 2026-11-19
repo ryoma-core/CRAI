@@ -25,6 +25,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 const pretty = (value: unknown) => JSON.stringify(value ?? {}, null, 2)
+const currentTimeMs = () => Date.now()
 
 export default function IntelligenceWorkspace({ projects, initialProjectId }: { projects: Project[]; initialProjectId?: string | null }) {
   const [tab, setTab] = useState<'cognitive' | 'domains' | 'security'>('cognitive')
@@ -182,7 +183,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       setAudit(refreshed.audit)
       setAuditLoadError(refreshed.auditLoadError)
       setAuditCheck(null)
-      setNow(Date.now())
+      setNow(currentTimeMs())
       setNotice('Permission Grant 폐기 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Grant revoke failed') }
     finally { setBusy(false) }

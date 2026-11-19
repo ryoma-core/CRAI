@@ -300,33 +300,30 @@ function App() {
     }
   }, [])
 
+  const fetchProjects = useCallback(async (): Promise<ProjectEntry[]> => {
+    const response = await fetch(`${API_BASE}/projects`)
+
+    if (!response.ok) {
+      throw new Error(`Failed to load projects: HTTP ${response.status}`)
+    }
+
+    const data: ProjectApiResponse[] = await response.json()
+    return data.map((project) => ({
+      id: project.id,
+      name: project.name,
+      description: project.description,
+      createdAt: project.created_at,
+      rootPath: project.root_path,
+    }))
+  }, [])
+
   const loadProjects = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE}/projects`)
-
-      if (!response.ok) {
-        throw new Error(`Failed to load projects: HTTP ${response.status}`)
-      }
-
-      const data: ProjectApiResponse[] = await response.json()
-
-      setProjects(
-        data.map((project) => ({
-          id: project.id,
-          name: project.name,
-          description: project.description,
-          createdAt: project.created_at,
-          rootPath: project.root_path,
-        })),
-      )
+      setProjects(await fetchProjects())
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to load projects.',
-      )
+      setError(err instanceof Error ? err.message : 'Failed to load projects.')
     }
-  }, [])
+  }, [fetchProjects])
 
   const fetchKnowledgeSources = useCallback(async (): Promise<KnowledgeSource[]> => {
     const response = await fetch(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
@@ -583,9 +580,19 @@ function App() {
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
-    void loadProjects()
+    let cancelled = false
+
+    void fetchProjects()
+      .then((items) => {
+        if (!cancelled) setProjects(items)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load projects.')
+      })
     void checkRuntime()
-  }, [backendStatus, loadProjects, checkRuntime])
+
+    return () => { cancelled = true }
+  }, [backendStatus, fetchProjects, checkRuntime])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
