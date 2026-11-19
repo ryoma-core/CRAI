@@ -23,7 +23,16 @@ Verify that workspace scanning identifies language families for:
 
 Unknown extensions must remain unclassified. Language labels must not be interpreted as successful semantic analysis.
 
-## Suite B: Parser-backed code intelligence
+## Suite B: Read-only workspace file access
+
+Verify GET /api/projects/{id}/file?path=relative/path:
+- Reads UTF-8 files up to 1 MiB.
+- Rejects empty, absolute, drive-prefixed, backslash-containing, and parent-traversal paths.
+- Rejects symlinks whose canonical target is outside the connected project root.
+- Rejects directories, missing files, binary/non-UTF-8 files, and files over the size limit.
+- Does not modify project files.
+
+## Suite C: Parser-backed code intelligence
 
 For every implemented parser, prepare fixtures covering:
 1. Public and private declarations.
@@ -40,7 +49,7 @@ Metrics:
 - Parse success rate.
 - Explicit unsupported/partial coverage rate.
 
-## Suite C: Engineering task workflow
+## Suite D: Engineering task workflow
 
 The project task API supports these lifecycle statuses: planned, in_progress, blocked, implemented, awaiting_user_verification, verified, completed, and cancelled. Setting status to verified requires a non-empty user-provided verification_evidence string (up to 16,384 characters); code generation alone is not verification.
 
@@ -60,7 +69,7 @@ Metrics:
 - Regression count.
 - User verification outcome.
 
-## Suite D: Domain-specific tasks
+## Suite E: Domain-specific tasks
 
 Build separate fixtures for:
 - Windows/Linux internals and diagnostic reasoning.

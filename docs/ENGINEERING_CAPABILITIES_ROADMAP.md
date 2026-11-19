@@ -7,7 +7,8 @@ This document tracks the transition from a knowledge assistant to a user-supervi
 ## Existing capabilities verified in the repository
 
 - Workspace registration and scanning are implemented.
-- Workspace scans record file metadata and bounded SHA-256 hashes.
+- Workspace scans record file metadata, bounded SHA-256 hashes, and source-language labels for common C/C++, Rust, Python, JavaScript/TypeScript, and shader extensions.
+- A read-only project file endpoint returns UTF-8 text files up to 1 MiB after canonical-path containment checks.
 - Workspace scan history, file-change observations, snapshots, and diffs have implementation modules.
 - Project tasks and project memory are persisted in the Agent database.
 - Rust source files are parsed with syn; symbols and use dependencies are persisted for the latest workspace scan.
@@ -18,7 +19,7 @@ These are implementation observations, not claims that the complete end-to-end w
 
 ## Current limitations
 
-1. Semantic source analysis is Rust-only. The workspace inventory labels common C, C++, Python, JavaScript, TypeScript, GLSL, HLSL, and WGSL files, but language labeling is not parsing or semantic understanding.
+1. Semantic source analysis is Rust-only. The read-only file endpoint is not a parser and does not provide symbol or call-graph analysis. The workspace inventory labels common C, C++, Python, JavaScript, TypeScript, GLSL, HLSL, and WGSL files, but language labeling is not parsing or semantic understanding.
 2. Cross-file symbol resolution, call graphs, and change-impact analysis are not established by the current Rust syn visitor.
 3. Project tasks now support an explicit implemented -> awaiting_user_verification -> verified lifecycle. The verified state requires user-supplied verification evidence, but a full multi-file patch planner and write engine are not yet implemented.
 4. The current acquisition workflow supports an explicitly supplied source URL. Autonomous gap detection, search, source selection, and acquisition orchestration remain separate work.
@@ -72,6 +73,7 @@ Prefer established parsers and versioned grammar support over regex-only claims.
 ### D. Task planning and patch workflow
 
 - Project task status now supports planned, in_progress, blocked, implemented, awaiting_user_verification, verified, completed, and cancelled.
+- GET /api/projects/{id}/file?path=relative/path reads one UTF-8 text file, rejects absolute/traversal paths and paths resolving outside the canonical project root, and enforces a 1 MiB limit. This endpoint is read-only.
 - The verified status requires non-empty user-provided verification_evidence (maximum 16,384 characters), stored in task details_json.
 - Existing task details are preserved when verification evidence is recorded; non-object details are retained under user_details.
 - Store task goal, constraints, acceptance criteria, plan steps, and status.
