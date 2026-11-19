@@ -1,6 +1,7 @@
 mod bm25;
 mod cognitive_core;
 mod cognitive_memory;
+mod domain_intelligence;
 mod completeness_validator;
 mod config;
 mod context_builder;
@@ -307,6 +308,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}", get(get_knowledge_artifact))
         .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
         .route("/api/cognitive/profile", get(cognitive_memory::get_profile).put(cognitive_memory::update_profile))
+        .route("/api/domains", get(domain_intelligence::list_domains))
+        .route("/api/domains/{id}", get(domain_intelligence::get_domain))
         .route("/api/cognitive/experiences", get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience))
         .route("/api/chat", post(chat))
         .route(
@@ -3089,6 +3092,16 @@ async fn chat(
                 .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
                 let existing = system_message["content"].as_str().unwrap_or_default().to_string();
                 system_message["content"] = json!(format!("{existing}{cognitive_context}"));
+            }
+        }
+    }
+
+    if let Some(query) = user_query.as_deref() {
+        if let Some(domain_context) = domain_intelligence::context_for_question(query) {
+            if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
+                .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
+                let existing = system_message["content"].as_str().unwrap_or_default().to_string();
+                system_message["content"] = json!(format!("{existing}{domain_context}"));
             }
         }
     }

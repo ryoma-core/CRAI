@@ -1,0 +1,114 @@
+use axum::{extract::Path, Json};
+use serde_json::{json, Value};
+
+struct DomainPack {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    focus: &'static [&'static str],
+    source_policy: &'static [&'static str],
+    evaluation: &'static [&'static str],
+    instructions: &'static str,
+}
+
+const PACKS: &[DomainPack] = &[
+    DomainPack {
+        id: "windows-internals", name: "Windows Internals",
+        description: "Windows process, memory, object manager, I/O, security and directory services.",
+        focus: &["process and thread lifecycle", "virtual memory and kernel objects", "I/O manager and drivers", "LSASS, authentication and Active Directory"],
+        source_policy: &["Prefer Microsoft Learn, Windows driver documentation and official protocol specifications.", "Record Windows build, Server/client edition and architecture.", "Separate documented API contracts from reverse-engineered implementation details."],
+        evaluation: &["API and structure correctness", "version/build applicability", "security boundary reasoning", "reproducible diagnostic steps"],
+        instructions: "For Windows internals, identify the Windows build and edition when behavior may vary. Distinguish documented contracts from implementation observations. Explain the relevant user/kernel boundary and security implications. Prefer Microsoft documentation and protocol specifications; never invent undocumented structure offsets."
+    },
+    DomainPack {
+        id: "linux-systems", name: "Linux Systems",
+        description: "Linux kernel, system programming, networking, filesystems and service operations.",
+        focus: &["kernel and syscall behavior", "process, memory and scheduling", "network stack and sockets", "filesystems, systemd and observability"],
+        source_policy: &["Prefer kernel.org documentation, man-pages and distribution vendor documentation.", "Record kernel version, distribution and architecture.", "Separate POSIX guarantees from Linux-specific behavior."],
+        evaluation: &["kernel-version accuracy", "command safety", "syscall and ABI correctness", "failure diagnosis"],
+        instructions: "For Linux system work, distinguish POSIX behavior from Linux-specific implementation. Ask for or infer cautiously the kernel version, distribution and architecture. Explain privilege, namespace and capability boundaries. Mark destructive commands and provide read-only verification first."
+    },
+    DomainPack {
+        id: "cpp-rust", name: "C++ and Rust Engineering",
+        description: "Systems programming, language semantics, memory, concurrency, ABI and build systems.",
+        focus: &["ownership, lifetimes and memory safety", "C++ object model and RAII", "concurrency and synchronization", "FFI, ABI and build tooling"],
+        source_policy: &["Prefer ISO C++ drafts, cppreference, The Rust Reference and official compiler documentation.", "Record language edition, compiler and target triple.", "Treat compiler diagnostics and minimal reproductions as primary evidence."],
+        evaluation: &["semantic correctness", "memory and lifetime safety", "concurrency correctness", "ABI and portability"],
+        instructions: "For C++ and Rust, state the language edition, compiler and target assumptions. Explain ownership, lifetime, aliasing, synchronization and ABI effects. Do not equate Rust safety with absence of logic or FFI hazards. Prefer minimal compilable examples and identify undefined behavior explicitly."
+    },
+    DomainPack {
+        id: "graphics-rendering", name: "Graphics and Rendering",
+        description: "Rendering architecture, GPU resources, pipelines, shaders and graphics APIs.",
+        focus: &["GPU pipeline and synchronization", "resource lifetime and descriptors", "render graph and frame scheduling", "CPU/GPU profiling"],
+        source_policy: &["Prefer Khronos, Microsoft DirectX, GPU vendor and engine-maintained documentation.", "Record API, shader model, GPU vendor and driver.", "Separate API guarantees from vendor-specific behavior."],
+        evaluation: &["pipeline correctness", "resource synchronization", "GPU compatibility", "performance evidence"],
+        instructions: "For graphics work, identify the API (Vulkan, Direct3D, OpenGL or WebGPU), shader language/version, GPU and driver when relevant. Distinguish CPU and GPU synchronization. Do not assume resource lifetime or barriers are interchangeable across APIs."
+    },
+    DomainPack {
+        id: "blender", name: "Blender Engineering",
+        description: "Blender Python automation, scene graph, mesh data, modifiers and asset pipelines.",
+        focus: &["bpy API and context", "Object and Collection hierarchy", "mesh data and modifiers", "automation and export pipelines"],
+        source_policy: &["Prefer Blender API documentation and release notes.", "Record Blender version and background/UI execution mode.", "Distinguish operator context requirements from direct data API operations."],
+        evaluation: &["version-specific API validity", "scene hierarchy integrity", "idempotent automation", "export artifact checks"],
+        instructions: "For Blender scripting, establish the Blender version and whether execution is in UI or background mode. Prefer direct bpy.data operations when possible; operators may require a valid context. Make scripts idempotent and verify object names, collections, transforms and exported artifacts."
+    },
+    DomainPack {
+        id: "bevy-unreal", name: "Bevy and Unreal Engine",
+        description: "Game-engine architecture, ECS, gameplay systems, assets, networking and tooling.",
+        focus: &["Bevy ECS and schedules", "Unreal Actors, Components and reflection", "asset lifecycle and serialization", "networking and multiplayer authority"],
+        source_policy: &["Prefer official Bevy and Unreal documentation and versioned release notes.", "Record engine version, Rust edition or Unreal toolchain.", "Identify plugin and platform dependencies."],
+        evaluation: &["engine-version compatibility", "lifecycle and scheduling correctness", "network authority and replication", "asset pipeline reproducibility"],
+        instructions: "For Bevy and Unreal, identify exact engine version and plugin/toolchain versions. Explain lifecycle, scheduling and ownership boundaries. For multiplayer, distinguish client prediction from server authority. Avoid assuming APIs from a different engine release."
+    },
+    DomainPack {
+        id: "shader-engineering", name: "Shader Engineering",
+        description: "GLSL, HLSL and WGSL syntax, shader stages, bindings and GPU interfaces.",
+        focus: &["vertex, fragment and compute stages", "resource bindings and layouts", "shader compilation and validation", "cross-API portability"],
+        source_policy: &["Prefer Khronos GLSL specifications, Microsoft HLSL documentation and W3C WebGPU/WGSL specifications.", "Record language version, target API and shader compiler.", "Validate stage interfaces and binding layouts against the host pipeline."],
+        evaluation: &["syntax and type validity", "stage interface compatibility", "binding/resource correctness", "target compiler compatibility"],
+        instructions: "For shader work, identify language/version, target API, shader stage and compiler. Validate resource bindings against host pipeline layouts. Explain portability limits and never assume GLSL, HLSL and WGSL binding semantics are identical."
+    },
+];
+
+fn as_value(pack: &DomainPack) -> Value {
+    json!({
+        "id": pack.id, "name": pack.name, "description": pack.description,
+        "focus": pack.focus, "source_policy": pack.source_policy,
+        "evaluation": pack.evaluation, "instructions": pack.instructions
+    })
+}
+
+pub async fn list_domains() -> Json<Value> {
+    Json(json!({"domains": PACKS.iter().map(as_value).collect::<Vec<_>>(), "count": PACKS.len()}))
+}
+
+pub async fn get_domain(Path(id): Path<String>) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let pack = PACKS.iter().find(|pack| pack.id == id)
+        .ok_or_else(|| (axum::http::StatusCode::NOT_FOUND, Json(json!({"error":"Domain pack not found"}))))?;
+    Ok(Json(as_value(pack)))
+}
+
+/// Selects a single relevant pack using explicit domain terms. This is guidance
+/// injection only; it does not claim the model has acquired specialist skills.
+pub fn context_for_question(question: &str) -> Option<String> {
+    let q = question.to_lowercase();
+    let selected = if ["windows", "active directory", "entra id", "win32", "nt kernel", "powershell"].iter().any(|term| q.contains(term)) {
+        Some("windows-internals")
+    } else if ["linux", "systemd", "syscall", "kernel", "epoll", "posix"].iter().any(|term| q.contains(term)) {
+        Some("linux-systems")
+    } else if ["c++", "rust", "cargo", "ownership", "borrow checker", "cmake"].iter().any(|term| q.contains(term)) {
+        Some("cpp-rust")
+    } else if ["blender", "bpy", "mesh", "collection"].iter().any(|term| q.contains(term)) {
+        Some("blender")
+    } else if ["bevy", "unreal", "ue5", "ecs", "actor component"].iter().any(|term| q.contains(term)) {
+        Some("bevy-unreal")
+    } else if ["wgsl", "hlsl", "glsl", "shader", "vulkan", "direct3d", "opengl"].iter().any(|term| q.contains(term)) {
+        Some("shader-engineering")
+    } else if ["rendering", "render graph", "gpu pipeline", "graphics api"].iter().any(|term| q.contains(term)) {
+        Some("graphics-rendering")
+    } else {
+        None
+    }?;
+    let pack = PACKS.iter().find(|pack| pack.id == selected)?;
+    Some(format!("\n\n[CRAI Domain Guidance: {}]\n{}\n", pack.name, pack.instructions))
+}
