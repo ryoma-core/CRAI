@@ -241,3 +241,10 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 - Identity/Directory guidance now explicitly covers Quest RMAD, Forest Recovery Console, Identity Defense and Change Auditor with product-version separation.
 - Cognitive Profile UI includes an editable starter profile for explanation depth, decision priorities, communication and safety boundaries. The starter is not persisted until the user saves it.
+
+
+## Project task and planning workspace
+
+- Project Engineering Panel can create tasks, generate bounded plans, transition task states, attach user-provided verification evidence, and update priority/dependency metadata.
+- Patch Batch proposals can optionally link to an existing project task.
+- A task marked verified still requires explicit user evidence; CRAI does not execute commands or tests to mark it verified.

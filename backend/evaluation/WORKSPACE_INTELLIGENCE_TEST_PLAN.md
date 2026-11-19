@@ -405,3 +405,13 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify identity routing includes Quest RMAD/FRC/Identity Defense/Change Auditor guidance.
 - Verify starter profile values are only persisted after explicit Save and can be fully edited before saving.
 - Verify resource scope validation rejects absolute paths, drive-qualified paths, empty/dot/dot-dot segments and backslash separators.
+
+
+## Project task and planning UI checks
+
+- Create a task and verify it appears in the project task list.
+- Generate a plan and verify sequential dependency metadata is stored.
+- Verify invalid task state transitions are rejected.
+- Verify the verified transition requires user-supplied verification evidence.
+- Change task priority and verify scheduling metadata persists.
+- Link a Patch Batch to a task and verify task_id appears in batch detail.

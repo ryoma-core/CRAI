@@ -11,6 +11,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
+type ProjectTask = { id: string; title: string; status: string; details?: Record<string, unknown> | null; updated_at: string }
 
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
@@ -30,6 +31,12 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [batchStatus, setBatchStatus] = useState('')
   const [rollbackStatus, setRollbackStatus] = useState<string | null>(null)
   const [batches, setBatches] = useState<BatchSummary[]>([])
+  const [tasks, setTasks] = useState<ProjectTask[]>([])
+  const [taskTitle, setTaskTitle] = useState('')
+  const [taskDescription, setTaskDescription] = useState('')
+  const [planGoal, setPlanGoal] = useState('')
+  const [planSteps, setPlanSteps] = useState('')
+  const [selectedTaskId, setSelectedTaskId] = useState('')
 
   const loadBatches = useCallback(async () => {
     try {
@@ -40,7 +47,16 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     }
   }, [projectId])
 
-  useEffect(() => { void loadBatches() }, [loadBatches])
+  const loadTasks = useCallback(async () => {
+    try {
+      const data = await api<{ items: ProjectTask[] }>('/api/projects/' + projectId + '/tasks')
+      setTasks(data.items || [])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Project task list failed')
+    }
+  }, [projectId])
+
+  useEffect(() => { void loadBatches(); void loadTasks() }, [loadBatches, loadTasks])
 
   const inspect = async (name: string, path: string) => {
     setBusy(true); setError('')
@@ -55,6 +71,77 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const inspectImpact = async () => {
     if (!symbol.trim()) { setError('분석할 Symbol 이름을 입력해 줘.'); return }
     await inspect('Change impact: ' + symbol, '/impact?symbol=' + encodeURIComponent(symbol.trim()))
+  }
+
+  const createTask = async () => {
+    if (!taskTitle.trim()) { setError('Task title을 입력해 줘.'); return }
+    setBusy(true); setError('')
+    try {
+      await api('/api/projects/' + projectId + '/tasks', {
+        method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: taskDescription } }),
+      })
+      setTaskTitle(''); setTaskDescription('')
+      await loadTasks()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Task creation failed') }
+    finally { setBusy(false) }
+  }
+
+  const createPlan = async () => {
+    const steps = planSteps.split('\n').map((step) => step.trim()).filter(Boolean)
+    if (!planGoal.trim() || !steps.length) { setError('Plan goal과 1개 이상의 step을 입력해 줘.'); return }
+    setBusy(true); setError('')
+    try {
+      const result = await api<unknown>('/api/projects/' + projectId + '/plan', {
+        method: 'POST', body: JSON.stringify({ goal: planGoal, steps }),
+      })
+      setResult(JSON.stringify(result, null, 2))
+      setPlanGoal(''); setPlanSteps('')
+      await loadTasks()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Plan creation failed') }
+    finally { setBusy(false) }
+  }
+
+  const allowedTransitions: Record<string, string[]> = {
+    planned: ['in_progress', 'blocked', 'cancelled'],
+    in_progress: ['blocked', 'failed', 'implemented', 'cancelled'],
+    blocked: ['in_progress', 'cancelled'],
+    failed: ['in_progress', 'cancelled'],
+    implemented: ['awaiting_user_verification', 'in_progress', 'blocked'],
+    awaiting_user_verification: ['verified', 'implemented', 'blocked'],
+    verified: ['completed', 'implemented'],
+    completed: [],
+    cancelled: [],
+  }
+
+  const updateTask = async (task: ProjectTask, status: string) => {
+    let verification_evidence: string | undefined
+    if (status === 'verified') {
+      const evidence = window.prompt('검증에 사용한 테스트 출력이나 증거를 입력해 줘.')
+      if (!evidence?.trim()) return
+      verification_evidence = evidence
+    }
+    setBusy(true); setError('')
+    try {
+      await api('/api/projects/' + projectId + '/tasks/' + task.id, {
+        method: 'PUT', body: JSON.stringify({ status, verification_evidence }),
+      })
+      await loadTasks()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Task update failed') }
+    finally { setBusy(false) }
+  }
+
+  const scheduleTask = async (task: ProjectTask, priority: number) => {
+    const dependencies = Array.isArray(task.details?.depends_on)
+      ? task.details.depends_on.filter((value): value is string => typeof value === 'string')
+      : []
+    setBusy(true); setError('')
+    try {
+      await api('/api/projects/' + projectId + '/tasks/' + task.id + '/schedule', {
+        method: 'PUT', body: JSON.stringify({ priority, depends_on: dependencies }),
+      })
+      await loadTasks()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Task scheduling failed') }
+    finally { setBusy(false) }
   }
 
   const loadPatchFile = async () => {
@@ -75,7 +162,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     try {
       const data = await api<{ batch_id: string; status: string }>('/api/projects/' + projectId + '/patch-batches', {
         method: 'POST',
-        body: JSON.stringify({ title: batchTitle, files: [{ path: patchPath.trim(), proposed_content: proposedContent }] }),
+        body: JSON.stringify({ title: batchTitle, task_id: selectedTaskId || null, files: [{ path: patchPath.trim(), proposed_content: proposedContent }] }),
       })
       setBatchId(data.batch_id); setBatchStatus(data.status); setRollbackStatus(null)
       setResult(JSON.stringify(data, null, 2))
@@ -90,7 +177,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const files = JSON.parse(filesJson)
       if (!Array.isArray(files)) throw new Error('Files must be a JSON array')
       const data = await api<{ batch_id: string; status: string; file_count: number }>('/api/projects/' + projectId + '/patch-batches', {
-        method: 'POST', body: JSON.stringify({ title: batchTitle, files }),
+        method: 'POST', body: JSON.stringify({ title: batchTitle, task_id: selectedTaskId || null, files }),
       })
       setBatchId(data.batch_id)
       setBatchStatus(data.status)
@@ -157,8 +244,35 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     <section className="project-engineering-panel">
       <div className="project-management-heading">ENGINEERING AGENT · CODE INTELLIGENCE</div>
       <p className="project-engineering-help">Workspace 분석 결과를 확인하고, 다중 파일 Patch를 제안·검토·승인·적용해. 분석과 Patch 제안에는 workspace.read, 실제 적용에는 workspace.write 권한이 필요해.</p>
+      <details className="project-engineering-patch" open>
+        <summary>Project Tasks & Planning · {tasks.length}</summary>
+        <div className="project-engineering-task-create">
+          <label>New task title<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={200} /></label>
+          <label>Description<textarea value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} rows={2} maxLength={4096} /></label>
+          <button onClick={() => void createTask()} disabled={busy || !taskTitle.trim()}>Create Task</button>
+        </div>
+        <div className="project-engineering-task-create">
+          <label>Plan goal<input value={planGoal} onChange={(event) => setPlanGoal(event.target.value)} maxLength={4096} /></label>
+          <label>Plan steps · one per line<textarea value={planSteps} onChange={(event) => setPlanSteps(event.target.value)} rows={4} /></label>
+          <button onClick={() => void createPlan()} disabled={busy || !planGoal.trim() || !planSteps.trim()}>Generate Task Plan</button>
+        </div>
+        <div className="project-engineering-task-list">{tasks.map((task) => <article key={task.id}>
+          <strong>{task.title}</strong><small>{task.status} · {task.id}</small>
+          {typeof task.details?.description === 'string' && <p>{task.details.description}</p>}
+          <div className="project-engineering-task-controls">
+            <select value="" onChange={(event) => { if (event.target.value) void updateTask(task, event.target.value) }} disabled={busy}>
+              <option value="">Transition status</option>
+              {(allowedTransitions[task.status] || []).map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
+            <select value={Number(task.details?.priority || 3)} onChange={(event) => void scheduleTask(task, Number(event.target.value))} disabled={busy}>
+              <option value={1}>Priority 1 · Highest</option><option value={2}>Priority 2</option><option value={3}>Priority 3</option><option value={4}>Priority 4</option><option value={5}>Priority 5 · Lowest</option>
+            </select>
+            <button onClick={() => setSelectedTaskId(task.id)} className={selectedTaskId === task.id ? 'selected' : ''}>Link Patch Batch</button>
+          </div>
+        </article>)}{!tasks.length && <small>No project tasks yet.</small>}</div>
+      </details>
       <div className="project-engineering-actions">
-        <button onClick={() => void inspect('Project manifest', '/manifest')} disabled={busy}>Manifest</button>
+        <button onClick={() => void inspect('Project manifest', '/manifest') disabled={busy}>Manifest</button>
         <button onClick={() => void inspect('Semantic analysis', '/semantic')} disabled={busy}>Semantic Analysis</button>
         <button onClick={() => void inspect('Symbol graph', '/symbol-graph')} disabled={busy}>Symbol Graph</button>
         <button onClick={() => void inspect('Call graph', '/call-graph?depth=2&limit=500')} disabled={busy}>Call Graph</button>
@@ -179,6 +293,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <summary>Multi-file Patch Batch</summary>
         <p>각 항목에는 project-relative path와 변경 후 전체 파일 내용을 넣어 줘. 최대 20개 파일, 전체 5 MiB 제한이 적용돼.</p>
         <label>Batch title<input value={batchTitle} onChange={(event) => setBatchTitle(event.target.value)} maxLength={160} /></label>
+        <label>Associated task<select value={selectedTaskId} onChange={(event) => setSelectedTaskId(event.target.value)}>
+          <option value="">No task link</option>{tasks.map((task) => <option key={task.id} value={task.id}>{task.title} · {task.status}</option>)}
+        </select></label>
         <div className="project-engineering-single-file">
           <label>Project-relative file path<input value={patchPath} onChange={(event) => { setPatchPath(event.target.value); setPatchFileLoaded(false) }} placeholder="src/main.rs" /></label>
           <button onClick={() => void loadPatchFile()} disabled={busy || !patchPath.trim()}>Load Current File</button>
