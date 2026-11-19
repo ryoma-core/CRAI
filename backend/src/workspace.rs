@@ -1446,6 +1446,35 @@ mod tests {
         valid_verification_evidence,
     };
 
+
+    #[tokio::test]
+    async fn atomic_patch_replace_and_hash_guard_restore_files() {
+        let directory = std::env::temp_dir().join(format!("crai-patch-test-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&directory).await.expect("create test directory");
+        let path = directory.join("target.rs");
+        tokio::fs::write(&path, b"original").await.expect("write original file");
+
+        atomic_replace(&path, b"proposed").await.expect("atomic replacement");
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"proposed");
+
+        let refused = restore_file_if_hash_matches(
+            &path,
+            "not-the-current-hash",
+            b"original",
+        ).await.expect("hash mismatch should be a safe refusal");
+        assert!(!refused);
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"proposed");
+
+        let proposed_hash = crate::patch_engine::sha256_hex(b"proposed");
+        let restored = restore_file_if_hash_matches(&path, &proposed_hash, b"original")
+            .await
+            .expect("restore original file");
+        assert!(restored);
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"original");
+
+        tokio::fs::remove_dir_all(&directory).await.expect("remove test directory");
+    }
+
     #[test]
     fn project_file_paths_must_be_normalized_and_relative() {
         assert!(valid_relative_file_path("src/main.rs"));
