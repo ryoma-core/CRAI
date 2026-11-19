@@ -122,3 +122,14 @@ There is currently no frontend test script in `frontend/package.json`; the front
 The Backend uses an in-process project lifecycle mutex to serialize project creation, project deletion, and conversation persistence. This closes the race for the intended single CRAI Backend process. It is not a distributed lock: do not run multiple Backend processes against the same User/Agent SQLite files without replacing it with a cross-process coordination mechanism.
 
 Project deletion also refuses HTTP 409 while Patch Batch apply/rollback locks are active. Snapshot creation/deletion remains serialized by the existing snapshot storage lock.
+
+
+### Request body size contract
+
+The frontend allows up to 4 MiB of attached source files, and conversation persistence resends the accumulated message history. The Backend therefore applies a 16 MiB body limit specifically to `POST /api/chat` and `POST /api/conversations`, rather than relying on Axum's smaller default JSON body limit.
+
+1. Send a chat request with attachments whose combined size is greater than 2 MiB but no greater than the frontend's 4 MiB cap.
+2. Confirm the request reaches chat processing instead of being rejected by the framework body limit.
+3. Save a conversation whose serialized payload is greater than 2 MiB and below 16 MiB.
+4. Confirm the conversation is persisted and can be reopened.
+5. Confirm payloads above 16 MiB are rejected by the Backend and the frontend displays the HTTP error without a JSON parsing exception.
