@@ -311,6 +311,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/projects/{id}",
             axum::routing::delete(workspace::delete_project).put(workspace::update_project),
         )
+        .route("/api/projects/{id}/patches", post(workspace::create_patch_proposal))
+        .route("/api/projects/{project_id}/patches/{patch_id}/approve", post(workspace::approve_patch_proposal))
+        .route("/api/projects/{project_id}/patches/{patch_id}/reject", post(workspace::reject_patch_proposal))
+        .route("/api/projects/{project_id}/patches/{patch_id}/apply", post(workspace::apply_patch_proposal))
+        .route("/api/projects/{project_id}/patches/{patch_id}/rollback", post(workspace::rollback_patch_proposal))
         .route(
             "/api/projects/{id}/file",
             get(workspace::read_project_file),
