@@ -205,6 +205,36 @@ async fn restore_file_if_hash_matches(
     Ok(true)
 }
 
+async fn acquire_patch_lock(
+    state: &AppState,
+    project_id: &str,
+    patch_id: &str,
+    operation: &str,
+    expected_status: &str,
+) -> Result<bool, (StatusCode, Json<Value>)> {
+    sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ? AND created_at < datetime('now', '-5 minutes')")
+        .bind(patch_id)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = sqlx::query("INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation) SELECT id, project_id, ? FROM project_patch_proposals WHERE id = ? AND project_id = ? AND status = ?")
+        .bind(operation)
+        .bind(patch_id)
+        .bind(project_id)
+        .bind(expected_status)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(result.rows_affected() == 1)
+}
+
+async fn release_patch_lock(state: &AppState, patch_id: &str) {
+    let _ = sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ?")
+        .bind(patch_id)
+        .execute(&state.agent_db)
+        .await;
+}
+
 pub async fn apply_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
@@ -219,22 +249,38 @@ pub async fn apply_patch_proposal(
     let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let path: String = row.get("path");
     let file = project_patch_file(&root, &path).await?;
-    let current = tokio::fs::read(&file).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !acquire_patch_lock(&state, &project_id, &patch_id, "apply", "approved").await? {
+        return Err(api_error(StatusCode::CONFLICT, "Patch is already being processed or is no longer approved"));
+    }
+    let current = match tokio::fs::read(&file).await {
+        Ok(current) => current,
+        Err(error) => {
+            release_patch_lock(&state, &patch_id).await;
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
     let expected_sha256: String = row.get("expected_sha256");
     let proposed_sha256: String = row.get("proposed_sha256");
     let original_content: String = row.get("original_content");
     let proposed_content: String = row.get("proposed_content");
     let proposal = PatchProposal { path, expected_sha256, proposed_sha256: proposed_sha256.clone(),
         original_content: original_content.clone(), proposed_content: proposed_content.clone(), unified_diff: String::new() };
-    let bytes = patch_engine::approved_patch_bytes(&proposal, &current, true)
-        .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    let bytes = match patch_engine::approved_patch_bytes(&proposal, &current, true) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            release_patch_lock(&state, &patch_id).await;
+            return Err(api_error(StatusCode::CONFLICT, error));
+        }
+    };
     let actual_hash = patch_engine::sha256_hex(&bytes);
     if actual_hash != proposed_sha256 {
+        release_patch_lock(&state, &patch_id).await;
         return Err(api_error(StatusCode::CONFLICT, "Stored proposal hash does not match proposed content"));
     }
-    atomic_replace(&file, &bytes).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Err(error) = atomic_replace(&file, &bytes).await {
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
     let update_result = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
         .bind(&actual_hash).bind(&patch_id).bind(&project_id).execute(&state.agent_db).await;
     match update_result {
@@ -246,6 +292,7 @@ pub async fn apply_patch_proposal(
             } else {
                 "Patch state changed during apply; file changed concurrently and automatic restore was refused"
             };
+            release_patch_lock(&state, &patch_id).await;
             return Err(api_error(StatusCode::CONFLICT, message));
         }
         Err(error) => {
@@ -255,9 +302,11 @@ pub async fn apply_patch_proposal(
             } else {
                 format!("Database state update failed and automatic restore was refused: {error}")
             };
+            release_patch_lock(&state, &patch_id).await;
             return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
         }
     }
+    release_patch_lock(&state, &patch_id).await;
     Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash})))
 }
 
@@ -275,17 +324,28 @@ pub async fn rollback_patch_proposal(
     let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let path: String = row.get("path");
     let file = project_patch_file(&root, &path).await?;
-    let current = tokio::fs::read(&file).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !acquire_patch_lock(&state, &project_id, &patch_id, "rollback", "applied").await? {
+        return Err(api_error(StatusCode::CONFLICT, "Patch is already being processed or is no longer applied"));
+    }
+    let current = match tokio::fs::read(&file).await {
+        Ok(current) => current,
+        Err(error) => {
+            release_patch_lock(&state, &patch_id).await;
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
     let applied_hash: Option<String> = row.get("applied_sha256");
     if applied_hash.as_deref() != Some(patch_engine::sha256_hex(&current).as_str()) {
+        release_patch_lock(&state, &patch_id).await;
         return Err(api_error(StatusCode::CONFLICT, "File changed after patch apply; rollback refused"));
     }
     let original: String = row.get("original_content");
     let proposed: String = row.get("proposed_content");
     let restored_hash = patch_engine::sha256_hex(original.as_bytes());
-    atomic_replace(&file, original.as_bytes()).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Err(error) = atomic_replace(&file, original.as_bytes()).await {
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
     let update_result = sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied' AND applied_sha256 = ?")
         .bind(&patch_id).bind(&project_id).bind(applied_hash.as_deref().unwrap_or_default())
         .execute(&state.agent_db).await;
@@ -298,6 +358,7 @@ pub async fn rollback_patch_proposal(
             } else {
                 "Patch state changed during rollback; file changed concurrently and automatic restore was refused"
             };
+            release_patch_lock(&state, &patch_id).await;
             return Err(api_error(StatusCode::CONFLICT, message));
         }
         Err(error) => {
@@ -307,9 +368,11 @@ pub async fn rollback_patch_proposal(
             } else {
                 format!("Database state update failed and automatic restore was refused: {error}")
             };
+            release_patch_lock(&state, &patch_id).await;
             return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
         }
     }
+    release_patch_lock(&state, &patch_id).await;
     Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash})))
 }
 

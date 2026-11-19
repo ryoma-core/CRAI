@@ -124,6 +124,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             VALUES
                 (lower(hex(randomblob(16))), NEW.id, NEW.project_id, NEW.status, OLD.status, NEW.status, 'api_client');
         END;
+        CREATE TABLE IF NOT EXISTS project_patch_locks (
+            proposal_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            operation TEXT NOT NULL CHECK(operation IN ('apply', 'rollback')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(proposal_id) REFERENCES project_patch_proposals(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS workspace_scan_runs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
