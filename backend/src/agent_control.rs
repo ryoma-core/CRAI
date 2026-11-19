@@ -119,6 +119,7 @@ pub async fn revoke_grant(State(state):State<Arc<AppState>>,Path((project_id,gra
     Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
 }
 pub async fn verify_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult {
+    require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
         "SELECT id,event_type,resource_id,details_json,previous_hash,event_hash,created_at_unix
          FROM project_execution_audit WHERE project_id=? ORDER BY created_at_unix ASC,rowid ASC"
@@ -161,6 +162,7 @@ pub async fn record_event(
 }
 
 pub async fn list_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
+    require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY created_at_unix DESC,rowid DESC LIMIT 500")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let events:Vec<Value>=rows.into_iter().map(|r|{let details:String=r.get("details_json");json!({
