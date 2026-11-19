@@ -19,6 +19,11 @@ fn valid_capability(value: &str) -> bool {
     matches!(value, "workspace.read" | "workspace.write")
 }
 
+fn scope_matches(scope: &str, resource: &str) -> bool {
+    scope == "project" || resource == scope
+        || resource.strip_prefix(scope).is_some_and(|suffix| suffix.starts_with('/'))
+}
+
 #[cfg(test)]
 mod capability_tests {
     use super::valid_capability;
@@ -30,6 +35,15 @@ mod capability_tests {
         assert!(!valid_capability("process.execute"));
         assert!(!valid_capability("knowledge.acquire"));
         assert!(!valid_capability("unknown"));
+    }
+
+    #[test]
+    fn resource_scopes_match_only_complete_path_prefixes() {
+        assert!(super::scope_matches("project", "src/main.rs"));
+        assert!(super::scope_matches("src", "src/main.rs"));
+        assert!(super::scope_matches("src/main.rs", "src/main.rs"));
+        assert!(!super::scope_matches("src", "src2/main.rs"));
+        assert!(!super::scope_matches("src/main.rs", "src/lib.rs"));
     }
 }
 async fn append_audit(
@@ -161,11 +175,12 @@ pub async fn list_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<
 /// in the same transaction as one-time grant consumption.
 pub async fn require_permission(state:&AppState,project_id:&str,capability:&str,resource:&str)->Result<(),(StatusCode,Json<Value>)>{
     let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) ORDER BY created_at_unix DESC LIMIT 1")
-        .bind(project_id).bind(capability).bind(now()).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) AND (resource_scope='project' OR resource_scope=? OR (length(?)>length(resource_scope) AND substr(?,1,length(resource_scope)+1)=resource_scope || '/')) ORDER BY created_at_unix DESC LIMIT 1")
+        .bind(project_id).bind(capability).bind(now()).bind(resource).bind(resource).bind(resource)
+        .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let Some(row)=row else{return Err(err(StatusCode::FORBIDDEN,format!("Permission denied: {capability} grant required")));};
     let grant_id:String=row.get("id");let scope:String=row.get("resource_scope");let one_time:i64=row.get("one_time");
-    if scope!="project" && !(resource==scope || resource.starts_with(&(scope.trim_end_matches('/').to_string()+"/"))){
+    if !scope_matches(&scope, resource) {
         return Err(err(StatusCode::FORBIDDEN,"Permission grant does not cover this resource"));
     }
     if one_time!=0 {
