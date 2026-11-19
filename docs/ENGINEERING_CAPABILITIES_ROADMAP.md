@@ -248,3 +248,9 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Project Engineering Panel can create tasks, generate bounded plans, transition task states, attach user-provided verification evidence, and update priority/dependency metadata.
 - Patch Batch proposals can optionally link to an existing project task.
 - A task marked verified still requires explicit user evidence; CRAI does not execute commands or tests to mark it verified.
+
+
+## Project task and memory audit events
+
+- Task creation, task status transitions, scheduling changes, project-memory writes and plan creation append outcome events to the project audit chain.
+- Responses expose an `audit_recorded` boolean when the separate audit append succeeds.

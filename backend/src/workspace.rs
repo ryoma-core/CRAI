@@ -651,12 +651,14 @@ pub async fn create_project_task(
     .execute(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let audit_recorded = agent_control::record_event(&state, &project_id, "task.created", Some(&id), json!({"title":title})).await.is_ok();
 
     Ok(Json(json!({
         "id": id,
         "project_id": project_id,
         "title": title,
-        "status": "planned"
+        "status": "planned",
+        "audit_recorded": audit_recorded
     })))
 }
 
@@ -736,12 +738,17 @@ pub async fn update_project_task(
     .execute(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let audit_recorded = agent_control::record_event(&state, &project_id, "task.status_changed", Some(&task_id), json!({
+        "from":current_status,"to":payload.status,
+        "verification_evidence_supplied":payload.verification_evidence.as_ref().is_some_and(|value|!value.trim().is_empty())
+    })).await.is_ok();
 
     Ok(Json(json!({
         "id": task_id,
         "project_id": project_id,
         "status": payload.status,
-        "verification_evidence": payload.verification_evidence.map(|value| value.trim().to_string())
+        "verification_evidence": payload.verification_evidence.map(|value| value.trim().to_string()),
+        "audit_recorded": audit_recorded
     })))
 }
 
@@ -1665,7 +1672,8 @@ pub async fn schedule_project_task(
         .execute(&mut *tx).await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     tx.commit().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(json!({"project_id":project_id,"task_id":task_id,"priority":priority,"depends_on":dependencies})))
+    let audit_recorded = agent_control::record_event(&state, &project_id, "task.scheduled", Some(&task_id), json!({"priority":priority,"depends_on":dependencies})).await.is_ok();
+    Ok(Json(json!({"project_id":project_id,"task_id":task_id,"priority":priority,"depends_on":dependencies,"audit_recorded":audit_recorded})))
 }
 
 pub async fn list_ready_project_tasks(

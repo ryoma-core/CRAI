@@ -415,3 +415,9 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify the verified transition requires user-supplied verification evidence.
 - Change task priority and verify scheduling metadata persists.
 - Link a Patch Batch to a task and verify task_id appears in batch detail.
+
+
+## Task and memory audit checks
+
+- Verify task creation, status transitions, scheduling, project-memory writes and plan creation produce audit events with resource identifiers and bounded metadata.
+- Verify audit_recorded accurately reports audit append failure without misreporting the already-committed task/memory operation.
