@@ -144,6 +144,14 @@ type ApiErrorBody = {
   message?: unknown
 }
 
+function isAmbiguousApiCompletion(message: string): boolean {
+  return message.startsWith('Backend 연결에 실패했습니다:') ||
+    message === 'Backend 연결에 실패했습니다.' ||
+    message.startsWith('Backend 응답 수신 중 연결이 끊겼습니다:') ||
+    message === 'Backend 응답 수신 중 연결이 끊겼습니다.' ||
+    message.startsWith('Backend가 유효하지 않은 JSON 응답을 반환했습니다')
+}
+
 function describeApiError(body: unknown, fallback: string): string {
   if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500)
   if (body && typeof body === 'object') {
@@ -176,7 +184,14 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
       : 'Backend 연결에 실패했습니다.')
   }
 
-  const raw = await response.text()
+  let raw: string
+  try {
+    raw = await response.text()
+  } catch (error) {
+    throw new Error(error instanceof Error
+      ? `Backend 응답 수신 중 연결이 끊겼습니다: ${error.message}`
+      : 'Backend 응답 수신 중 연결이 끊겼습니다.')
+  }
   let body: unknown = null
   if (raw.trim()) {
     try {
@@ -955,7 +970,7 @@ ${fileContext}`
       }
     } catch (err) {
       const originalError = err instanceof Error ? err.message : 'Archive를 삭제하지 못했습니다.'
-      if (originalError.startsWith('Backend 연결에 실패했습니다:') || originalError === 'Backend 연결에 실패했습니다.') {
+      if (isAmbiguousApiCompletion(originalError)) {
         try {
           const freshArchives = await fetch대화 보관함()
           set대화 보관함(freshArchives)
@@ -1245,7 +1260,7 @@ ${fileContext}`
       )
     } catch (err) {
       const originalError = err instanceof Error ? err.message : '프로젝트 삭제에 실패했습니다.'
-      if (originalError.startsWith('Backend 연결에 실패했습니다:') || originalError === 'Backend 연결에 실패했습니다.') {
+      if (isAmbiguousApiCompletion(originalError)) {
         // DELETE may have committed even if the response was lost. Reconcile
         // against both databases' read models before showing a false failure.
         try {
