@@ -111,12 +111,14 @@ export default function EvaluationWorkspace() {
       </div>
       {notice && <pre className="knowledge-notice" role="status">{notice}</pre>}
       <div className="knowledge-grid">
-        <section className="knowledge-panel">
+        <section className="evaluation-panel evaluation-dataset-panel">
           <h2>Golden Dataset</h2>
-          <label>File name<input value={fileName} onChange={(event) => setFileName(event.target.value)} /></label>
-          <label>Version<input value={version} onChange={(event) => setVersion(event.target.value)} /></label>
-          <label>Cases JSON<textarea rows={12} value={casesText} onChange={(event) => setCasesText(event.target.value)} spellCheck={false} /></label>
-          <button className="new-chat-button" onClick={() => void createDataset()} disabled={busy || !fileName.trim() || !version.trim()}>Create immutable dataset</button>
+          <div className="evaluation-fields">
+            <label className="evaluation-field"><span>File name</span><input value={fileName} onChange={(event) => setFileName(event.target.value)} /></label>
+            <label className="evaluation-field"><span>Version</span><input value={version} onChange={(event) => setVersion(event.target.value)} /></label>
+            <label className="evaluation-field evaluation-json-field"><span>Cases JSON</span><textarea rows={12} value={casesText} onChange={(event) => setCasesText(event.target.value)} spellCheck={false} /></label>
+          </div>
+          <button className="new-chat-button evaluation-create-button" onClick={() => void createDataset()} disabled={busy || !fileName.trim() || !version.trim()}>Create immutable dataset</button>
           <h3>Datasets · {datasets.length}</h3>
           {datasets.map((dataset) => <article className="knowledge-result" key={dataset.file_name}>
             <strong>{dataset.file_name}</strong><span>v{dataset.version} · {dataset.case_count} cases</span>
@@ -124,7 +126,7 @@ export default function EvaluationWorkspace() {
           </article>)}
           {datasets.length === 0 && <p>No datasets found.</p>}
         </section>
-        <section className="knowledge-panel">
+        <section className="evaluation-panel evaluation-runs-panel">
           <h2>Evaluation Runs</h2>
           <label>Retrieval mode<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="bm25">BM25</option><option value="hybrid">Hybrid</option><option value="planned_hybrid">Planned Hybrid</option></select></label>
           <label>Top K<input type="number" min={1} max={100} value={topK} onChange={(event) => setTopK(Math.max(1, Math.min(100, Number(event.target.value) || 1)))} /></label>

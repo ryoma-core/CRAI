@@ -1170,21 +1170,26 @@ input:focus-visible {
 }
 
 /* Evaluation Harness layout */
-.evaluation-page .workspace-page-heading,
-.evaluation-page > .knowledge-grid {
+.evaluation-page .workspace-page-heading {
   width: min(1160px, 100%);
-  margin-right: auto;
-  margin-left: auto;
+  margin: 0 auto 30px;
 }
 
-.evaluation-page > .knowledge-grid {
+.evaluation-page .knowledge-notice {
+  width: min(1160px, 100%);
+  margin: 0 auto 18px;
+}
+
+.evaluation-page .knowledge-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: start;
   gap: 18px;
+  width: min(1160px, 100%);
+  margin: 0 auto;
 }
 
-.evaluation-page .knowledge-panel {
+.evaluation-page .evaluation-panel {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1195,21 +1200,30 @@ input:focus-visible {
   background: #FFFFFF;
 }
 
-.evaluation-page .knowledge-panel h2 {
+.evaluation-page .evaluation-panel h2 {
   margin: 0 0 4px;
   font-size: 19px;
   font-weight: 900;
 }
 
-.evaluation-page .knowledge-panel h3 {
+.evaluation-page .evaluation-panel h3 {
   margin: 12px 0 0;
   font-size: 15px;
   font-weight: 900;
 }
 
-.evaluation-page .knowledge-panel label {
+.evaluation-page .evaluation-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.evaluation-page .evaluation-field {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 7px;
   min-width: 0;
   color: #756D58;
@@ -1217,9 +1231,15 @@ input:focus-visible {
   font-weight: 850;
 }
 
-.evaluation-page .knowledge-panel input,
-.evaluation-page .knowledge-panel select,
-.evaluation-page .knowledge-panel textarea {
+.evaluation-page .evaluation-field > span {
+  display: block;
+}
+
+.evaluation-page .evaluation-field input,
+.evaluation-page .evaluation-field select,
+.evaluation-page .evaluation-field textarea,
+.evaluation-page .evaluation-runs-panel input,
+.evaluation-page .evaluation-runs-panel select {
   display: block;
   box-sizing: border-box;
   width: 100%;
@@ -1233,24 +1253,28 @@ input:focus-visible {
   font-size: 12px;
 }
 
-.evaluation-page .knowledge-panel textarea {
-  min-height: 260px;
+.evaluation-page .evaluation-json-field {
+  grid-column: 1 / -1;
+}
+
+.evaluation-page .evaluation-field textarea {
+  min-height: 240px;
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   line-height: 1.5;
 }
 
-.evaluation-page .knowledge-panel > button {
+.evaluation-page .evaluation-create-button {
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
 }
 
-.evaluation-page .knowledge-panel .knowledge-result {
+.evaluation-page .evaluation-panel .knowledge-result {
   width: 100%;
   box-sizing: border-box;
 }
 
-.evaluation-page .knowledge-panel .project-card-actions {
+.evaluation-page .evaluation-panel .project-card-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -1263,13 +1287,18 @@ input:focus-visible {
 }
 
 @media (max-width: 900px) {
-  .evaluation-page > .knowledge-grid {
+  .evaluation-page .knowledge-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .evaluation-page .evaluation-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .evaluation-page .workspace-page-heading {
-    align-items: flex-start;
-    flex-direction: column;
+  .evaluation-page .evaluation-json-field {
+    grid-column: auto;
   }
 }
 
