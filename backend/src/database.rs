@@ -654,6 +654,13 @@ pub async fn initialize_split(
 
     initialize_user_schema(&user).await?;
     initialize_agent_schema(&agent).await?;
+    // Backfill a stable archive entry for projects created before project-chat support.
+    sqlx::query(
+        "INSERT OR IGNORE INTO conversations (id, project_id, title, is_archived)
+         SELECT 'project-' || id, id, name || ' 프로젝트', 1 FROM projects",
+    )
+    .execute(&user)
+    .await?;
     if let Some(legacy) = legacy_path {
         let legacy_file = PathBuf::from(legacy);
         if legacy_file.is_file() {

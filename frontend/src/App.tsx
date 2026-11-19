@@ -1070,7 +1070,7 @@ ${fileContext}`
   }
 
   const deleteProject = async (id: string) => {
-    if (!window.confirm('Delete this project?')) return
+    if (!window.confirm('프로젝트와 프로젝트에 연결된 대화 기록을 함께 삭제할까요? 이 작업은 되돌릴 수 없습니다.')) return
 
     try {
       const response = await fetch(`${API_BASE}/projects/${id}`, {
@@ -1085,12 +1085,17 @@ ${fileContext}`
         )
       }
 
-      await loadProjects()
+      await Promise.all([loadProjects(), loadArchives()])
+      if (selectedProjectId === id) {
+        setSelectedProjectId(null)
+        setProjectSnapshots([])
+      }
+      setProjectNotice('프로젝트와 연결된 대화 기록을 삭제했습니다.')
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Failed to delete project.',
+          : '프로젝트 삭제에 실패했습니다.',
       )
     }
   }
@@ -1485,8 +1490,12 @@ ${fileContext}`
                       </span>
                     </div>
                     <div className="workspace-item-actions">
-                      <button className="archive-open-button" onClick={() => void openArchive(archive)}>Open conversation</button>
-                      <button className="danger-action" onClick={() => void deleteArchive(archive.id)}>Delete</button>
+                      <button className="archive-open-button" onClick={() => void openArchive(archive)}>대화 열기</button>
+                      {archive.projectId ? (
+                        <span className="project-archive-lock" title="프로젝트에서만 삭제할 수 있습니다.">프로젝트 전용</span>
+                      ) : (
+                        <button className="danger-action" onClick={() => void deleteArchive(archive.id)}>삭제</button>
+                      )}
                     </div>
                   </article>
                 ))}
