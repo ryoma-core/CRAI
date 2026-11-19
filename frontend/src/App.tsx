@@ -1224,7 +1224,41 @@ ${fileContext}`
           : `프로젝트와 연결된 대화 기록을 삭제했습니다. Snapshot Blob ${result.orphaned_blobs_reclaimed}개를 정리했습니다.`,
       )
     } catch (err) {
-      setError(err instanceof Error ? err.message : '프로젝트 삭제에 실패했습니다.')
+      const originalError = err instanceof Error ? err.message : '프로젝트 삭제에 실패했습니다.'
+      if (originalError.startsWith('Backend 연결에 실패했습니다:') || originalError === 'Backend 연결에 실패했습니다.') {
+        // DELETE may have committed even if the response was lost. Reconcile
+        // against both databases' read models before showing a false failure.
+        try {
+          const [freshProjects, freshArchives] = await Promise.all([fetch프로젝트(), fetch대화 보관함()])
+          set프로젝트(freshProjects)
+          set대화 보관함(freshArchives)
+          const projectRemains = freshProjects.some((project) => project.id === id)
+          const archiveRemains = freshArchives.some((archive) => archive.projectId === id)
+          if (!projectRemains && !archiveRemains) {
+            if (selectedProjectId === id) {
+              snapshotRequestSequenceRef.current += 1
+              setSelectedProjectId(null)
+              setProjectSnapshots([])
+              setProjectDiff(null)
+            }
+            setProjectScans((previous) => {
+              const next = { ...previous }
+              delete next[id]
+              return next
+            })
+            setError('')
+            setProjectNotice('삭제 응답이 유실됐지만 서버 재조회 결과 프로젝트와 Archive 모두 삭제된 것을 확인했습니다.')
+            return
+          }
+          setError(!projectRemains && archiveRemains
+            ? '프로젝트 레코드는 삭제됐지만 프로젝트 Archive가 남아 있습니다. Backend DB 상태를 추가 확인해야 합니다.'
+            : originalError)
+        } catch (verificationError) {
+          setError(`${originalError} 삭제 결과도 재조회로 확인하지 못했습니다: ${verificationError instanceof Error ? verificationError.message : '알 수 없는 오류'}`)
+        }
+      } else {
+        setError(originalError)
+      }
     } finally {
       setProjectBusy(false)
     }
