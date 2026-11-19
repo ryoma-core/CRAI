@@ -331,10 +331,7 @@ function App() {
 
   const fetchRuntimeStatus = useCallback(async (): Promise<'connected' | 'disconnected'> => {
     try {
-      const response = await fetch(`${API_BASE}/runtime/status`)
-      if (!response.ok) throw new Error('Runtime unavailable')
-
-      const data: RuntimeStatus = await response.json()
+      const data = await apiRequest<RuntimeStatus>(`${API_BASE}/runtime/status`, { cache: 'no-store' })
       return data.status === 'connected' ? 'connected' : 'disconnected'
     } catch {
       return 'disconnected'
@@ -370,28 +367,26 @@ function App() {
   }, [fetch프로젝트])
 
   const fetch지식 베이스Sources = useCallback(async (): Promise<지식 베이스Source[]> => {
-    const response = await fetch(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.details || data.error || `지식 베이스 source load failed: HTTP ${response.status}`)
-    return Array.isArray(data.sources) ? data.sources : []
+    const data = await apiRequest<{ sources?: 지식 베이스Source[] }>(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
+    if (!Array.isArray(data.sources)) throw new Error('Backend 지식 베이스 Source 응답 형식이 올바르지 않습니다.')
+    return data.sources
   }, [])
 
   const fetch지식 베이스Artifacts = useCallback(async (): Promise<지식 베이스ArtifactEntry[]> => {
-    const response = await fetch(`${API_BASE}/knowledge/acquisition/artifacts`, { cache: 'no-store' })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.details || data.error || `지식 베이스 artifact load failed: HTTP ${response.status}`)
-    return Array.isArray(data.artifacts) ? data.artifacts.map((artifact: {
+    const data = await apiRequest<{ artifacts?: {
       artifact_id: string
       title: string | null
       canonical_url: string
       source_version_id: string
       unverified_claim_count: number
-    }) => ({
+    }[] }>(`${API_BASE}/knowledge/acquisition/artifacts`, { cache: 'no-store' })
+    if (!Array.isArray(data.artifacts)) throw new Error('Backend 지식 베이스 Artifact 응답 형식이 올바르지 않습니다.')
+    return data.artifacts.map((artifact) => ({
       artifactId: artifact.artifact_id,
       title: artifact.title || artifact.canonical_url,
       sourceVersionId: artifact.source_version_id,
       claimCount: artifact.unverified_claim_count,
-    })) : []
+    }))
   }, [])
 
   const load지식 베이스Sources = useCallback(async () => {
@@ -424,9 +419,7 @@ function App() {
     if (knowledgeBusy) return
     set지식 베이스Busy(true)
     try {
-      const response = await fetch(`${API_BASE}/knowledge/acquisition/sources/${source.source_id}/diff`)
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
+      const data = await apiRequest<{ summary: { added: number; removed: number; modified: number; unchanged: number } }>(`${API_BASE}/knowledge/acquisition/sources/${encodeURIComponent(source.source_id)}/diff`)
       const summary = data.summary
       set지식 베이스Notice(`버전 비교 완료: 추가 ${summary.added}, 삭제 ${summary.removed}, 수정 ${summary.modified}, 동일 ${summary.unchanged}. 현재 비교는 Section 위치 기준의 정확한 텍스트 비교야.`)
     } catch (err) {
@@ -441,18 +434,12 @@ function App() {
     set지식 베이스Busy(true)
     set지식 베이스Notice(`공식 문서의 새 버전을 확인하는 중: ${source.title || source.canonical_url}`)
     try {
-      const response = await fetch(`${API_BASE}/knowledge/acquisition/sources/${source.source_id}/refresh`, { method: 'POST' })
-      const refreshed = await response.json()
-      if (!response.ok) throw new Error(refreshed.details || refreshed.error || `HTTP ${response.status}`)
+      const refreshed = await apiRequest<{ duplicate_content: boolean; source_version_id: string }>(`${API_BASE}/knowledge/acquisition/sources/${encodeURIComponent(source.source_id)}/refresh`, { method: 'POST' })
       if (refreshed.duplicate_content) {
         set지식 베이스Notice('변경 없음: 원본 SHA-256이 기존 버전과 동일해. 새 버전을 만들지 않았어.')
       } else {
-        const extractResponse = await fetch(`${API_BASE}/knowledge/acquisition/versions/${refreshed.source_version_id}/extract`, { method: 'POST' })
-        const extracted = await extractResponse.json()
-        if (!extractResponse.ok) throw new Error(extracted.details || extracted.error || `HTTP ${extractResponse.status}`)
-        const structureResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${extracted.artifact_id}/structure`, { method: 'POST' })
-        const structured = await structureResponse.json()
-        if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
+        const extracted = await apiRequest<{ artifact_id: string; section_count: number }>(`${API_BASE}/knowledge/acquisition/versions/${encodeURIComponent(refreshed.source_version_id)}/extract`, { method: 'POST' })
+        const structured = await apiRequest<{ verified_evidence_items: number; saved_unverified_claims: number }>(`${API_BASE}/knowledge/acquisition/artifacts/${encodeURIComponent(extracted.artifact_id)}/structure`, { method: 'POST' })
         set지식 베이스Notice(`새 문서 버전 보존 완료. ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개.`)
         set지식 베이스Artifacts((previous) => [
           { artifactId: extracted.artifact_id, title: source.title || source.canonical_url, sourceVersionId: refreshed.source_version_id, claimCount: structured.saved_unverified_claims },
@@ -475,22 +462,17 @@ function App() {
     set지식 베이스Candidates([])
     set지식 베이스Hits([])
     try {
-      const requestResponse = await fetch(`${API_BASE}/knowledge/acquisition/requests`, {
+      const requestData = await apiRequest<{ request_id: string }>(`${API_BASE}/knowledge/acquisition/requests`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query }),
       })
-      const requestData = await requestResponse.json()
-      if (!requestResponse.ok) throw new Error(requestData.error || `HTTP ${requestResponse.status}`)
+      if (!requestData.request_id) throw new Error('Backend가 Research Request ID를 반환하지 않았습니다.')
       set지식 베이스RequestId(requestData.request_id)
 
-      const searchResponse = await fetch(`${API_BASE}/knowledge/acquisition/search-sources`, {
+      const searchData = await apiRequest<{ candidates?: 지식 베이스Candidate[] }>(`${API_BASE}/knowledge/acquisition/search-sources`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ request_id: requestData.request_id, query, limit: 10 }),
       })
-      const searchData = await searchResponse.json()
-      if (!searchResponse.ok) throw new Error(searchData.details || searchData.error || `HTTP ${searchResponse.status}`)
       set지식 베이스Candidates(searchData.candidates ?? [])
       set지식 베이스Notice(`검색 후보 ${(searchData.candidates ?? []).length}개를 찾았어.`)
     } catch (err) {
@@ -505,9 +487,8 @@ function App() {
     set지식 베이스Busy(true)
     set지식 베이스Notice(`원본 보관 및 추출 중: ${candidate.title}`)
     try {
-      const acquireResponse = await fetch(`${API_BASE}/knowledge/acquisition/sources`, {
+      const acquired = await apiRequest<{ source_version_id: string }>(`${API_BASE}/knowledge/acquisition/sources`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: candidate.url,
           title: candidate.title,
@@ -517,16 +498,9 @@ function App() {
           candidate_id: candidate.candidate_id,
         }),
       })
-      const acquired = await acquireResponse.json()
-      if (!acquireResponse.ok) throw new Error(acquired.details || acquired.error || `HTTP ${acquireResponse.status}`)
 
-      const extractResponse = await fetch(`${API_BASE}/knowledge/acquisition/versions/${acquired.source_version_id}/extract`, { method: 'POST' })
-      const extracted = await extractResponse.json()
-      if (!extractResponse.ok) throw new Error(extracted.details || extracted.error || `HTTP ${extractResponse.status}`)
-
-      const structureResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${extracted.artifact_id}/structure`, { method: 'POST' })
-      const structured = await structureResponse.json()
-      if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
+      const extracted = await apiRequest<{ artifact_id: string; section_count: number }>(`${API_BASE}/knowledge/acquisition/versions/${encodeURIComponent(acquired.source_version_id)}/extract`, { method: 'POST' })
+      const structured = await apiRequest<{ verified_evidence_items: number; saved_unverified_claims: number }>(`${API_BASE}/knowledge/acquisition/artifacts/${encodeURIComponent(extracted.artifact_id)}/structure`, { method: 'POST' })
 
       set지식 베이스Notice(`완료: 원본 보관, ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개, 미검증 Claim ${structured.saved_unverified_claims}개 저장.`)
       set지식 베이스Artifacts((previous) => [
@@ -547,19 +521,16 @@ function App() {
     set지식 베이스Busy(true)
     set지식 베이스Notice(`근거 검토 중: ${artifact.title}`)
     try {
-      const listResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${artifact.artifactId}/claims`)
-      const listData = await listResponse.json()
-      if (!listResponse.ok) throw new Error(listData.details || listData.error || `HTTP ${listResponse.status}`)
+      const listData = await apiRequest<{ claims?: { claim_id: string; claim_text: string }[] }>(`${API_BASE}/knowledge/acquisition/artifacts/${encodeURIComponent(artifact.artifactId)}/claims`)
       const claims = listData.claims ?? []
+      if (!Array.isArray(claims)) throw new Error('Backend Claim 응답 형식이 올바르지 않습니다.')
       if (claims.length === 0) {
         set지식 베이스Notice('검토할 Claim이 없어.')
         return
       }
       const assessments: string[] = []
       for (const claim of claims) {
-        const response = await fetch(`${API_BASE}/knowledge/acquisition/claims/${claim.claim_id}/review`, { method: 'POST' })
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
+        const data = await apiRequest<{ assessment: string }>(`${API_BASE}/knowledge/acquisition/claims/${encodeURIComponent(claim.claim_id)}/review`, { method: 'POST' })
         assessments.push(`${data.assessment}: ${claim.claim_text}`)
       }
       set지식 베이스Notice(`LLM 자문 검토 완료. Claim은 모두 unverified 상태로 유지돼.\n${assessments.join('\n')}`)
@@ -575,13 +546,10 @@ function App() {
     if (!query || knowledgeBusy) return
     set지식 베이스Busy(true)
     try {
-      const response = await fetch(`${API_BASE}/knowledge/acquisition/search`, {
+      const data = await apiRequest<{ results?: 지식 베이스SearchHit[] }>(`${API_BASE}/knowledge/acquisition/search`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, limit: 10 }),
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
       set지식 베이스Hits(data.results ?? [])
       set지식 베이스Notice(`획득한 지식에서 ${(data.results ?? []).length}개 결과를 찾았어.`)
     } catch (err) {
