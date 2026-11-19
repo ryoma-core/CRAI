@@ -507,6 +507,9 @@ mod tests {
         assert!(shader.symbols.iter().any(|s|s.name=="main"));
         let c=analyze_source("src/main.c",b"struct Engine { int value; }; int run(void) { return 0; }").unwrap();
         assert_eq!(c.language,SourceLanguage::C);
+        let hlsl=analyze_source("shaders/basic.hlsl",b"float4 VSMain(float4 position : POSITION) : SV_POSITION { return position; }").unwrap();
+        assert_eq!(hlsl.language,SourceLanguage::Hlsl);
+        assert!(hlsl.symbols.iter().any(|symbol|symbol.name=="VSMain"));
     }
     #[test]
     fn parses_python_json_and_toml() {
