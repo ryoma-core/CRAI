@@ -473,8 +473,10 @@ function App() {
         method: 'POST',
         body: JSON.stringify({ request_id: requestData.request_id, query, limit: 10 }),
       })
-      set지식 베이스Candidates(searchData.candidates ?? [])
-      set지식 베이스Notice(`검색 후보 ${(searchData.candidates ?? []).length}개를 찾았어.`)
+      const candidates = searchData.candidates ?? []
+      if (!Array.isArray(candidates)) throw new Error('Backend 검색 후보 응답 형식이 올바르지 않습니다.')
+      set지식 베이스Candidates(candidates)
+      set지식 베이스Notice(`검색 후보 ${candidates.length}개를 찾았어.`)
     } catch (err) {
       set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 검색에 실패했어.')
     } finally {
@@ -550,8 +552,10 @@ function App() {
         method: 'POST',
         body: JSON.stringify({ query, limit: 10 }),
       })
-      set지식 베이스Hits(data.results ?? [])
-      set지식 베이스Notice(`획득한 지식에서 ${(data.results ?? []).length}개 결과를 찾았어.`)
+      const results = data.results ?? []
+      if (!Array.isArray(results)) throw new Error('Backend 검색 결과 응답 형식이 올바르지 않습니다.')
+      set지식 베이스Hits(results)
+      set지식 베이스Notice(`획득한 지식에서 ${results.length}개 결과를 찾았어.`)
     } catch (err) {
       set지식 베이스Notice(err instanceof Error ? err.message : 'Acquired 지식 베이스 검색에 실패했어.')
     } finally {
