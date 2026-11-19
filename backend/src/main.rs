@@ -3093,14 +3093,14 @@ async fn chat(
         let project_name: String = sqlx::Row::get(&project, "name");
         let root_path: Option<String> = sqlx::Row::get(&project, "root_path");
         let mut project_context = format!(
-            "\\n\\n[활성 프로젝트]\\n프로젝트: {project_name}\\n"
+            "\n\n[활성 프로젝트]\n프로젝트: {project_name}\n"
         );
         if let Some(root) = root_path {
             let root = tokio::fs::canonicalize(&root).await.map_err(|error| (
                 StatusCode::CONFLICT,
                 Json(json!({ "error": "Project directory is unavailable", "details": error.to_string() })),
             ))?;
-            project_context.push_str(&format!("프로젝트 경로: {}\\n", root.display()));
+            project_context.push_str(&format!("프로젝트 경로: {}\n", root.display()));
             let manifest_names = [
                 "README.md", "Cargo.toml", "package.json", "CMakeLists.txt",
                 "pyproject.toml", "go.mod", "Makefile", "*.sln",
@@ -3117,12 +3117,12 @@ async fn chat(
                 let take = bytes.len().min(remaining);
                 let content = String::from_utf8_lossy(&bytes[..take]);
                 project_context.push_str(&format!(
-                    "\\n<project_file path=\"{name}\">\\n{content}\\n</project_file>\\n"
+                    "\n<project_file path=\"{name}\">\n{content}\n</project_file>\n"
                 ));
                 remaining -= take;
             }
         } else {
-            project_context.push_str("프로젝트 디렉터리가 아직 연결되지 않았습니다.\\n");
+            project_context.push_str("프로젝트 디렉터리가 아직 연결되지 않았습니다.\n");
         }
         if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
             .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
