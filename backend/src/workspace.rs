@@ -1168,12 +1168,20 @@ pub async fn delete_project(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let reclaimed_blobs = crate::snapshot::collect_orphaned_blobs(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(
-        json!({ "deleted": true, "id": id, "orphaned_blobs_reclaimed": reclaimed_blobs }),
-    ))
+    // Project deletion is already committed in both databases. Blob garbage
+    // collection is post-commit maintenance: a filesystem cleanup failure must
+    // not turn a successful deletion into an HTTP error that leaves the UI stale.
+    let (reclaimed_blobs, cleanup_warning) =
+        match crate::snapshot::collect_orphaned_blobs(&state.agent_db).await {
+            Ok(count) => (count, None),
+            Err(error) => (0, Some(error)),
+        };
+    Ok(Json(json!({
+        "deleted": true,
+        "id": id,
+        "orphaned_blobs_reclaimed": reclaimed_blobs,
+        "cleanup_warning": cleanup_warning
+    })))
 }
 
 pub async fn save_conversation(

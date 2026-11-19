@@ -1073,31 +1073,45 @@ ${fileContext}`
   const deleteProject = async (id: string) => {
     if (!window.confirm('프로젝트와 프로젝트에 연결된 대화 기록을 함께 삭제할까요? 이 작업은 되돌릴 수 없습니다.')) return
 
+    setProjectBusy(true)
+    setError('')
+    setProjectNotice('')
     try {
-      const response = await fetch(`${API_BASE}/projects/${id}`, {
-        method: 'DELETE',
-      })
+      const result = await projectRequest<{
+        deleted: boolean
+        orphaned_blobs_reclaimed: number
+        cleanup_warning?: string | null
+      }>(`${API_BASE}/projects/${id}`, { method: 'DELETE' })
 
-      if (!response.ok) {
-        const data = await response.json().catch(() => null)
-
-        throw new Error(
-          data?.error || `Failed to delete project: HTTP ${response.status}`,
-        )
-      }
-
-      await Promise.all([load프로젝트(), load대화 보관함()])
+      // Refresh the authoritative project list first. Archive refresh is kept
+      // separate so a secondary list failure cannot hide a successful deletion.
+      await load프로젝트()
       if (selectedProjectId === id) {
         setSelectedProjectId(null)
         setProjectSnapshots([])
+        setProjectDiff(null)
+        setProjectScans((previous) => {
+          const next = { ...previous }
+          delete next[id]
+          return next
+        })
       }
-      setProjectNotice('프로젝트와 연결된 대화 기록을 삭제했습니다.')
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : '프로젝트 삭제에 실패했습니다.',
+
+      try {
+        await load대화 보관함()
+      } catch (refreshError) {
+        setError(`프로젝트는 삭제됐지만 Archive 목록을 새로고침하지 못했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
+
+      setProjectNotice(
+        result.cleanup_warning
+          ? `프로젝트를 삭제했습니다. Snapshot 정리 작업은 나중에 재시도해야 합니다: ${result.cleanup_warning}`
+          : `프로젝트와 연결된 대화 기록을 삭제했습니다. Snapshot Blob ${result.orphaned_blobs_reclaimed}개를 정리했습니다.`,
       )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '프로젝트 삭제에 실패했습니다.')
+    } finally {
+      setProjectBusy(false)
     }
   }
   const newChat = () => {
