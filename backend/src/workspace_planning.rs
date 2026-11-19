@@ -149,6 +149,7 @@ pub async fn create_plan(
     Path(project_id): Path<String>,
     Json(payload): Json<PlanRequest>,
 ) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let goal = payload.goal.trim();
     if goal.is_empty() || goal.len() > 4096 || payload.steps.is_empty()
