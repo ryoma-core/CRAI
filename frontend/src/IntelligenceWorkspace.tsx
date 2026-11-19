@@ -102,25 +102,20 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     if (tab !== 'security') return
     let cancelled = false
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
-    if (selectedProject) {
-      void loadProjectSecurity(selectedProject)
-        .then((result) => {
-          if (cancelled) return
-          setGrants(result.grants)
-          setAudit(result.audit)
-          setAuditLoadError(result.auditLoadError)
-          setAuditCheck(null)
-          setNow(Date.now())
-        })
-        .catch((err) => {
-          if (!cancelled) setError(err instanceof Error ? err.message : 'Security data load failed')
-        })
-    } else {
-      setGrants([])
-      setAudit([])
-      setAuditLoadError('')
-      setAuditCheck(null)
-    }
+
+    void loadProjectSecurity(selectedProject)
+      .then((result) => {
+        if (cancelled) return
+        setGrants(result.grants)
+        setAudit(result.audit)
+        setAuditLoadError(result.auditLoadError)
+        setAuditCheck(null)
+        setNow(Date.now())
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Security data load failed')
+      })
+
     return () => {
       cancelled = true
       window.clearInterval(timer)
