@@ -410,6 +410,7 @@ pub async fn create_snapshot(
     tx.commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let audit_recorded = agent_control::record_event(&state, &project_id, "snapshot.created", Some(&snapshot_id), json!({"name":name,"file_count":manifest.files.len(),"total_bytes":total_bytes,"manifest_sha256":manifest_hash})).await.is_ok();
 
     Ok(Json(json!({
         "id": snapshot_id,
@@ -418,7 +419,8 @@ pub async fn create_snapshot(
         "file_count": manifest.files.len(),
         "total_bytes": total_bytes,
         "manifest_sha256": manifest_hash,
-        "status": "complete"
+        "status": "complete",
+        "audit_recorded": audit_recorded
     })))
 }
 
@@ -1244,10 +1246,12 @@ pub async fn restore_snapshot(
     })?
     .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
 
+    let audit_recorded = agent_control::record_event(&state, &project_id, "snapshot.restored", Some(&snapshot_id), json!({"restored_files":restored_files,"mode":"overlay","preserved_untracked_files":true})).await.is_ok();
     Ok(Json(json!({
         "success": true,
         "snapshot_id": snapshot_id,
         "restored_files": restored_files,
+        "audit_recorded": audit_recorded,
         "mode": "overlay",
         "preserved_untracked_files": true,
         "backup_path": backup_path,
