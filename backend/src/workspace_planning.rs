@@ -1,0 +1,45 @@
+use axum::{extract::{Path,Query,State},http::StatusCode,Json};
+use serde::Deserialize;
+use serde_json::{json,Value};
+use sqlx::Row;
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
+use std::sync::Arc;
+use uuid::Uuid;
+use crate::AppState;
+type ApiResult=Result<Json<Value>,(StatusCode,Json<Value>)>;
+fn api_error(status:StatusCode,message:impl ToString)->(StatusCode,Json<Value>){(status,Json(json!({"error":message.to_string()})))}
+#[derive(Deserialize)]pub struct GraphQuery{pub symbol:Option<String>,pub depth:Option<usize>,pub limit:Option<usize>}
+pub async fn call_graph(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Query(query):Query<GraphQuery>)->ApiResult{
+ let scan_id:Option<String>=sqlx::query_scalar("SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1").bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+ let scan_id=scan_id.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project has no workspace scan"))?;
+ let rows=sqlx::query("SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000").bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+ let mut edges=Vec::new();let mut malformed=0usize;let mut adjacency=BTreeMap::<String,Vec<String>>::new();
+ for row in rows{let path:String=row.get("path");let raw:String=row.get("analysis_json");let analysis=match serde_json::from_str::<Value>(&raw){Ok(v)=>v,Err(_)=>{malformed+=1;continue;}};
+  if let Some(deps)=analysis.get("dependencies").and_then(Value::as_array){for dep in deps{if dep.get("dependency_kind").and_then(Value::as_str)==Some("call"){let caller=dep.get("source_module").and_then(Value::as_str).unwrap_or("");let callee=dep.get("target").and_then(Value::as_str).unwrap_or("");if !callee.is_empty(){edges.push(json!({"file":path,"caller":caller,"callee":callee}));adjacency.entry(caller.to_string()).or_default().push(callee.to_string());}}}}
+ }
+ let limit=query.limit.unwrap_or(500).clamp(1,2000);let symbol=query.symbol.as_deref().map(str::trim).filter(|s|!s.is_empty());
+ let filtered:Vec<Value>=edges.into_iter().filter(|e|symbol.is_none_or(|s|{let a=e["caller"].as_str().unwrap_or("");let b=e["callee"].as_str().unwrap_or("");a==s||a.ends_with(&format!("::{s}"))||b==s||b.ends_with(&format!("::{s}"))})).take(limit).collect();
+ let mut reachable=Vec::new();if let Some(start)=symbol{let max_depth=query.depth.unwrap_or(2).clamp(1,8);let mut queue=VecDeque::from([(start.to_string(),0usize)]);let mut seen=BTreeSet::new();while let Some((node,depth))=queue.pop_front(){if !seen.insert(node.clone()){continue;}reachable.push(node.clone());if depth<max_depth{if let Some(next)=adjacency.get(&node){for item in next{queue.push_back((item.clone(),depth+1));}}}}}
+ Ok(Json(json!({"project_id":project_id,"scan_id":scan_id,"edges":filtered,"reachable":reachable,"summary":{"malformed_records":malformed},"limitations":["Call references are syntax-derived and are not compiler-resolved.","Overloads, receiver dispatch, macros, function pointers and dynamic calls may be missing."]})))
+}
+pub async fn project_manifest(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
+ let root:Option<String>=sqlx::query_scalar("SELECT root_path FROM projects WHERE id=?").bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?.flatten();
+ let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;let root=tokio::fs::canonicalize(root).await.map_err(|e|api_error(StatusCode::NOT_FOUND,e))?;
+ let names=["Cargo.toml","CMakeLists.txt","Makefile","package.json","pyproject.toml","requirements.txt","go.mod"];let mut manifests=Vec::new();
+ for name in names{let path=root.join(name);if let Ok(meta)=tokio::fs::metadata(&path).await{if meta.is_file()&&meta.len()<=1048576{let content=tokio::fs::read_to_string(&path).await.unwrap_or_default();let summary=if name.ends_with(".toml"){toml::from_str::<toml::Value>(&content).ok().map(|v|json!({"package":v.get("package"),"workspace":v.get("workspace"),"dependency_count":v.get("dependencies").and_then(toml::Value::as_table).map_or(0,|t|t.len())}))}else if name=="package.json"{serde_json::from_str::<Value>(&content).ok().map(|v|json!({"name":v.get("name"),"version":v.get("version"),"scripts":v.get("scripts"),"dependency_count":v.get("dependencies").and_then(Value::as_object).map_or(0,|o|o.len())}))}else{Some(json!({"line_count":content.lines().count()}))};manifests.push(json!({"path":name,"size_bytes":meta.len(),"parsed":summary.is_some(),"summary":summary}));}}}
+ Ok(Json(json!({"project_id":project_id,"root_path":root,"manifests":manifests,"limitations":["Only root-level manifests are inspected.","CMake and Make are inventoried lexically, not evaluated as full build graphs."]})))
+}
+#[derive(Deserialize)]pub struct RememberRequest{pub memory_type:String,pub memory_key:String,pub content:Value}
+pub async fn remember(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(payload):Json<RememberRequest>)->ApiResult{
+ let kind=payload.memory_type.trim();let key=payload.memory_key.trim();let content=payload.content.to_string();if kind.is_empty()||kind.len()>64||key.is_empty()||key.len()>256||content.len()>65536{return Err(api_error(StatusCode::BAD_REQUEST,"Invalid memory type, key or content size"));}
+ let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;if exists==0{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+ let id=Uuid::new_v4().to_string();sqlx::query("INSERT INTO project_memory(id,project_id,memory_type,memory_key,content_json) VALUES(?,?,?,?,?) ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET content_json=excluded.content_json,updated_at=CURRENT_TIMESTAMP").bind(id).bind(&project_id).bind(kind).bind(key).bind(content).execute(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+ Ok(Json(json!({"project_id":project_id,"memory_type":kind,"memory_key":key,"saved":true})))
+}
+#[derive(Deserialize)]pub struct PlanRequest{pub goal:String,pub steps:Vec<String>}
+pub async fn create_plan(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(payload):Json<PlanRequest>)->ApiResult{
+ let goal=payload.goal.trim();if goal.is_empty()||goal.len()>4096||payload.steps.is_empty()||payload.steps.len()>50||payload.steps.iter().any(|s|s.trim().is_empty()||s.chars().count()>200){return Err(api_error(StatusCode::BAD_REQUEST,"Provide a goal and 1-50 bounded non-empty steps"));}
+ let mut tx=state.agent_db.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;if exists==0{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+ let plan_id=Uuid::new_v4().to_string();let mut tasks=Vec::new();for(index,step)in payload.steps.iter().enumerate(){let id=Uuid::new_v4().to_string();let details=json!({"plan_id":plan_id,"goal":goal,"sequence":index+1,"file_changes_require_explicit_user_approval":true});sqlx::query("INSERT INTO project_tasks(id,project_id,title,details_json)VALUES(?,?,?,?)").bind(&id).bind(&project_id).bind(step.trim()).bind(details.to_string()).execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;tasks.push(json!({"id":id,"sequence":index+1,"title":step.trim(),"status":"planned"}));}
+ tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;Ok(Json(json!({"plan_id":plan_id,"project_id":project_id,"goal":goal,"status":"planned","execution_started":false,"tasks":tasks,"note":"Planning only. No commands are executed and no workspace files are changed."})))
+}
