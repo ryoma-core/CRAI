@@ -133,3 +133,16 @@ The frontend allows up to 4 MiB of attached source files, and conversation persi
 3. Save a conversation whose serialized payload is greater than 2 MiB and below 16 MiB.
 4. Confirm the conversation is persisted and can be reopened.
 5. Confirm payloads above 16 MiB are rejected by the Backend and the frontend displays the HTTP error without a JSON parsing exception.
+
+
+### Ambiguous network completion and idempotent retries
+
+1. Start a new conversation and send a message.
+2. Use a test proxy to drop the connection after the Backend commits `POST /api/conversations` but before the response reaches the browser.
+3. Send another message or trigger an Archive save retry.
+4. Confirm the frontend reuses the same client-generated conversation ID.
+5. Confirm the User DB contains one conversation row for that ID, with the latest complete message set, rather than duplicate conversation rows.
+6. For project deletion, drop the DELETE response after the Backend commits. Confirm the frontend re-reads both project and Archive lists and only reports confirmed deletion when both records are absent.
+7. Repeat with a project-owned Archive deliberately left behind in a disposable test database. Confirm the UI reports a split-database inconsistency instead of claiming full deletion.
+8. Repeat personal Archive deletion with a dropped response. Confirm the refreshed Archive list determines whether deletion completed.
+
