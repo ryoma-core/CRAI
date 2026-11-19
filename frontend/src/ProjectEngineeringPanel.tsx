@@ -243,7 +243,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   return (
     <section className="project-engineering-panel">
       <div className="project-management-heading">ENGINEERING AGENT · CODE INTELLIGENCE</div>
-      <p className="project-engineering-help">Workspace 분석 결과를 확인하고, 다중 파일 Patch를 제안·검토·승인·적용해. 분석과 Patch 제안에는 workspace.read, 실제 적용에는 workspace.write 권한이 필요해.</p>
+      <p className="project-engineering-help">Workspace 분석 결과를 확인하고, 다중 파일 Patch를 제안·검토·승인·적용해. 분석과 Patch 제안에는 workspace.read, Task 생성·상태 변경·Plan과 실제 파일 적용에는 workspace.write가 필요해. Plan은 read/write 모두 필요해.</p>
       <details className="project-engineering-patch" open>
         <summary>Project Tasks & Planning · {tasks.length}</summary>
         <div className="project-engineering-task-create">
