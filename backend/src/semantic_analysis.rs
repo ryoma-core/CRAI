@@ -163,7 +163,32 @@ impl<'ast> Visit<'ast> for RustSemanticVisitor {
             SymbolKind::Function,
             matches!(item.vis, syn::Visibility::Public(_)),
         );
+        self.module_stack.push(item.sig.ident.to_string());
         visit::visit_item_fn(self, item);
+        self.module_stack.pop();
+    }
+
+    fn visit_expr_call(&mut self, expression: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = expression.func.as_ref() {
+            let target = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect::<Vec<_>>().join("::");
+            if !target.is_empty() {
+                self.dependencies.push(ModuleDependency {
+                    source_module: self.current_module(),
+                    target,
+                    dependency_kind: "call".to_string(),
+                });
+            }
+        }
+        visit::visit_expr_call(self, expression);
+    }
+
+    fn visit_expr_method_call(&mut self, expression: &'ast syn::ExprMethodCall) {
+        self.dependencies.push(ModuleDependency {
+            source_module: self.current_module(),
+            target: expression.method.to_string(),
+            dependency_kind: "call".to_string(),
+        });
+        visit::visit_expr_method_call(self, expression);
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
@@ -269,7 +294,7 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
     symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
     let kind = node.kind();
     let name = cpp_node_name(node, source);
-    if kind == "namespace_definition" {
+    if kind == "namespace_definition" || kind == "function_definition" {
         if let Some(value) = name.as_ref() { scopes.push(value.clone()); }
     }
     let symbol_kind = match kind {
@@ -284,6 +309,17 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
         let scope = if scopes.is_empty() { "global".to_string() } else { scopes.join("::") };
         symbols.push(SemanticSymbol { qualified_name: format!("{scope}::{name}"), name, kind, public: true });
     }
+    if kind == "call_expression" {
+        if let Some(function) = node.child_by_field_name("function") {
+            if let Ok(target) = function.utf8_text(source.as_bytes()) {
+                dependencies.push(ModuleDependency {
+                    source_module: scopes.join("::"),
+                    target: target.trim().to_string(),
+                    dependency_kind: "call".to_string(),
+                });
+            }
+        }
+    }
     if kind == "preproc_include" {
         if let Some(path) = node.child_by_field_name("path") {
             if let Ok(target) = path.utf8_text(source.as_bytes()) {
@@ -296,7 +332,7 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
     for child in node.children(&mut cursor) {
         walk_cpp_ast(child, source, scopes, symbols, dependencies);
     }
-    if kind == "namespace_definition" && name.is_some() { scopes.pop(); }
+    if (kind == "namespace_definition" || kind == "function_definition") && name.is_some() { scopes.pop(); }
 }
 fn analyze_cpp_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
     let mut parser = tree_sitter::Parser::new();
@@ -413,6 +449,13 @@ fn analyze_markup_source(path:&str,source:&str,language:SourceLanguage,grammar:t
         let q=if scope.is_empty(){name.clone()}else{format!("{}::{name}",scope.join("::"))};
         symbols.push(SemanticSymbol{name:name.clone(),qualified_name:q,kind:sk,public:!name.starts_with('_')});
         scope.push(name);
+    }
+    if kind=="call" {
+        if let Some(function)=node.child_by_field_name("function") {
+            if let Ok(target)=function.utf8_text(source.as_bytes()) {
+                dependencies.push(ModuleDependency{source_module:scope.join("::"),target:target.trim().to_string(),dependency_kind:"call".to_string()});
+            }
+        }
     }
     if kind=="import_statement"||kind=="import_from_statement" {
         if let Ok(text)=node.utf8_text(source.as_bytes()){dependencies.push(ModuleDependency{source_module:scope.join("::"),target:text.trim().to_string(),dependency_kind:"import".to_string()});}
