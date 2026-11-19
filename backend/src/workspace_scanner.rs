@@ -621,6 +621,70 @@ pub async fn get_project_semantic_analysis(
     })))
 }
 
+pub async fn get_project_symbol_graph(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use std::collections::HashMap;
+    let scan_id = latest_scan_id(&state.agent_db, &id).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project has no workspace scan"))?;
+    let rows = sqlx::query("SELECT path, language, analysis_json FROM workspace_semantic_files WHERE scan_id = ? AND analysis_json IS NOT NULL ORDER BY path LIMIT 500")
+        .bind(&scan_id).fetch_all(&state.agent_db).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut nodes = Vec::<Value>::new();
+    let mut edges = Vec::<Value>::new();
+    let mut symbol_index = HashMap::<String, Vec<String>>::new();
+    let mut pending = Vec::<(String, String, String)>::new();
+    for row in rows {
+        let path: String = row.get("path");
+        let language: String = row.get("language");
+        let raw: String = row.get("analysis_json");
+        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { continue };
+        if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
+            for symbol in symbols {
+                let Some(name) = symbol.get("name").and_then(Value::as_str) else { continue };
+                let Some(qualified) = symbol.get("qualified_name").and_then(Value::as_str) else { continue };
+                let node_id = format!("{path}::{qualified}");
+                symbol_index.entry(qualified.to_string()).or_default().push(node_id.clone());
+                nodes.push(serde_json::json!({
+                    "id": node_id, "path": path, "language": language,
+                    "name": name, "qualified_name": qualified,
+                    "kind": symbol.get("kind").cloned().unwrap_or(Value::Null),
+                    "public": symbol.get("public").and_then(Value::as_bool).unwrap_or(false)
+                }));
+            }
+        }
+        if let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) {
+            for dependency in dependencies {
+                let source_module = dependency.get("source_module").and_then(Value::as_str).unwrap_or_default();
+                let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
+                let kind = dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or("dependency");
+                pending.push((format!("{path}::{source_module}"), target.to_string(), kind.to_string()));
+            }
+        }
+    }
+    let mut unresolved = 0usize;
+    for (source, target, kind) in pending {
+        let candidates = symbol_index.get(&target).or_else(|| {
+            symbol_index.iter().find(|(name, _)| name.ends_with(&format!("::{target}"))).map(|(_, ids)| ids)
+        });
+        if let Some(destinations) = candidates {
+            for destination in destinations {
+                edges.push(serde_json::json!({"source":source,"target":destination,"kind":kind}));
+            }
+        } else {
+            unresolved += 1;
+        }
+    }
+    let node_count = nodes.len();
+    let edge_count = edges.len();
+    Ok(Json(serde_json::json!({
+        "project_id": id, "scan_id": scan_id, "nodes": nodes, "edges": edges,
+        "summary": {"nodes": node_count, "resolved_edges": edge_count, "unresolved_dependencies": unresolved}
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

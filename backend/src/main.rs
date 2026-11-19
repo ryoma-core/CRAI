@@ -322,6 +322,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(workspace_scanner::get_project_semantic_analysis),
         )
         .route(
+            "/api/projects/{id}/symbol-graph",
+            get(workspace_scanner::get_project_symbol_graph),
+        )
+        .route(
             "/api/projects/{id}/memory",
             get(workspace::list_project_memory),
         )
