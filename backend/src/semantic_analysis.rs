@@ -12,6 +12,7 @@ pub enum SourceLanguage {
     C,
     Glsl,
     Hlsl,
+    Wgsl,
     Python,
     Json,
     Toml,
@@ -337,6 +338,49 @@ fn analyze_graphics_source(path:&str,source:&str,language:SourceLanguage,grammar
     Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies:Vec::new()})
 }
 
+
+fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
+    let module = naga::front::wgsl::parse_str(source)
+        .map_err(|error| AnalysisError::Parse(error.emit_to_string(source)))?;
+    let mut symbols = Vec::new();
+    for (_, ty) in module.types.iter() {
+        if let Some(name) = ty.name.as_deref() {
+            symbols.push(SemanticSymbol {
+                name: name.to_string(),
+                qualified_name: name.to_string(),
+                kind: SymbolKind::Struct,
+                public: true,
+            });
+        }
+    }
+    for (_, function) in module.functions.iter() {
+        if let Some(name) = function.name.as_deref() {
+            symbols.push(SemanticSymbol {
+                name: name.to_string(),
+                qualified_name: name.to_string(),
+                kind: SymbolKind::Function,
+                public: true,
+            });
+        }
+    }
+    for entry in &module.entry_points {
+        symbols.push(SemanticSymbol {
+            name: entry.name.clone(),
+            qualified_name: entry.name.clone(),
+            kind: SymbolKind::Function,
+            public: true,
+        });
+    }
+    symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    symbols.dedup_by(|a, b| a.qualified_name == b.qualified_name);
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language: SourceLanguage::Wgsl,
+        symbols,
+        dependencies: Vec::new(),
+    })
+}
+
 fn walk_markup_ast(node:tree_sitter::Node<'_>,source:&str,language:SourceLanguage,symbols:&mut Vec<SemanticSymbol>){
     if node.kind()=="block_mapping_pair" {
         if let Some(key)=node.child_by_field_name("key") {
@@ -409,6 +453,7 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
         .unwrap_or_default()
         .to_ascii_lowercase();
     let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
+    if extension == "wgsl" { return analyze_wgsl_source(path, source); }
     if matches!(extension.as_str(), "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++") {
         return analyze_cpp_source(path, source);
     }
@@ -560,6 +605,23 @@ mod tests {
         assert!(toml.symbols.iter().any(|s| s.qualified_name == "package.name"));
         assert!(analyze_source("broken.json", b"{").is_err());
         assert!(analyze_source("broken.py", b"def (").is_err());
+    }
+
+
+    #[test]
+    fn parses_wgsl_modules_and_entry_points() {
+        let source = br#"
+            struct VertexInput { @location(0) position: vec3<f32>, };
+            @vertex
+            fn vertex_main(input: VertexInput) -> @builtin(position) vec4<f32> {
+                return vec4<f32>(input.position, 1.0);
+            }
+        "#;
+        let result = analyze_source("shaders/basic.wgsl", source).expect("valid WGSL");
+        assert_eq!(result.language, SourceLanguage::Wgsl);
+        assert!(result.symbols.iter().any(|symbol| symbol.name == "VertexInput"));
+        assert!(result.symbols.iter().any(|symbol| symbol.name == "vertex_main"));
+        assert!(analyze_source("shaders/broken.wgsl", b"fn broken( {").is_err());
     }
 
     #[test]
