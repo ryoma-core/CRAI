@@ -821,6 +821,13 @@ mod tests {
     }
 
 
+        let includes = analyze_source("src/main.cpp", b"#include <vector>\\n#include \"local.hpp\"\\n").unwrap();
+        assert!(includes.dependencies.iter().any(|dependency| {
+            dependency.target == "vector" && dependency.dependency_kind == "system_include"
+        }));
+        assert!(includes.dependencies.iter().any(|dependency| {
+            dependency.target == "local.hpp" && dependency.dependency_kind == "include"
+        }));
     #[test]
     fn records_callers_and_import_targets_for_graph_resolution() {
         let cpp = analyze_source(

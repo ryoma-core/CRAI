@@ -101,7 +101,7 @@ mod tests {
         let mut actual = Vec::new();
         for (path, source) in fixtures {
             let analysis = analyze_source(path, source).unwrap();
-            actual.extend(analysis.dependencies.into_iter().map(|dependency| (
+            actual.extend(analysis.dependencies.into_iter().filter(|dependency| dependency.dependency_kind != "system_include").map(|dependency| (
                 path.to_string(),
                 dependency.source_module,
                 dependency.target,

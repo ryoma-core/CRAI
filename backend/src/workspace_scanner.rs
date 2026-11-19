@@ -808,6 +808,9 @@ pub async fn get_project_symbol_graph(
     let mut unresolved_symbols = 0usize;
     let mut unresolved_files = 0usize;
     for (source_path, source_module, target, kind) in pending {
+        if kind == "system_include" {
+            continue;
+        }
         if matches!(kind.as_str(), "include" | "import" | "mod") {
             let destination = resolve_dependency_file(&source_path, &source_module, &target, &kind, &file_paths);
             if let Some(destination) = destination {
