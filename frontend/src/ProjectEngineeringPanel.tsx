@@ -39,24 +39,28 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [selectedTaskId, setSelectedTaskId] = useState('')
 
   const loadBatches = useCallback(async () => {
-    try {
-      const data = await api<{ batches: BatchSummary[] }>('/api/projects/' + projectId + '/patch-batches')
-      setBatches(data.batches || [])
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Patch Batch list failed')
-    }
+    const data = await api<{ batches: BatchSummary[] }>('/api/projects/' + projectId + '/patch-batches')
+    return data.batches || []
   }, [projectId])
 
   const loadTasks = useCallback(async () => {
-    try {
-      const data = await api<{ items: ProjectTask[] }>('/api/projects/' + projectId + '/tasks')
-      setTasks(data.items || [])
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Project task list failed')
-    }
+    const data = await api<{ items: ProjectTask[] }>('/api/projects/' + projectId + '/tasks')
+    return data.items || []
   }, [projectId])
 
-  useEffect(() => { void loadBatches(); void loadTasks() }, [loadBatches, loadTasks])
+  useEffect(() => {
+    let cancelled = false
+    void Promise.all([loadBatches(), loadTasks()])
+      .then(([nextBatches, nextTasks]) => {
+        if (cancelled) return
+        setBatches(nextBatches)
+        setTasks(nextTasks)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Project engineering data load failed')
+      })
+    return () => { cancelled = true }
+  }, [loadBatches, loadTasks])
 
   const inspect = async (name: string, path: string) => {
     setBusy(true); setError('')
@@ -81,7 +85,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: taskDescription } }),
       })
       setTaskTitle(''); setTaskDescription('')
-      await loadTasks()
+      setTasks(await loadTasks())
     } catch (err) { setError(err instanceof Error ? err.message : 'Task creation failed') }
     finally { setBusy(false) }
   }
@@ -96,7 +100,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       })
       setResult(JSON.stringify(result, null, 2))
       setPlanGoal(''); setPlanSteps('')
-      await loadTasks()
+      setTasks(await loadTasks())
     } catch (err) { setError(err instanceof Error ? err.message : 'Plan creation failed') }
     finally { setBusy(false) }
   }
@@ -125,7 +129,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       await api('/api/projects/' + projectId + '/tasks/' + task.id, {
         method: 'PUT', body: JSON.stringify({ status, verification_evidence }),
       })
-      await loadTasks()
+      setTasks(await loadTasks())
     } catch (err) { setError(err instanceof Error ? err.message : 'Task update failed') }
     finally { setBusy(false) }
   }
@@ -140,7 +144,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       await api('/api/projects/' + projectId + '/tasks/' + task.id + '/schedule', {
         method: 'PUT', body: JSON.stringify({ priority, depends_on: dependencies }),
       })
-      await loadTasks()
+      setTasks(await loadTasks())
     } catch (err) { setError(err instanceof Error ? err.message : 'Task scheduling failed') }
     finally { setBusy(false) }
   }
@@ -167,7 +171,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       })
       setBatchId(data.batch_id); setBatchStatus(data.status); setRollbackStatus(null)
       setResult(JSON.stringify(data, null, 2))
-      await loadBatches()
+      setBatches(await loadBatches())
     } catch (err) { setError(err instanceof Error ? err.message : 'Single-file proposal failed') }
     finally { setBusy(false) }
   }
@@ -183,7 +187,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setBatchId(data.batch_id)
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
-      await loadBatches()
+      setBatches(await loadBatches())
     } catch (err) { setError(err instanceof Error ? err.message : 'Patch Batch creation failed') }
     finally { setBusy(false) }
   }
@@ -207,7 +211,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<{ status: string }>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/approve', { method: 'POST' })
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
-      await loadBatches()
+      setBatches(await loadBatches())
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch approval failed') }
     finally { setBusy(false) }
   }
@@ -223,7 +227,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<{ status: string; audit_recorded: boolean }>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/rollback', { method: 'POST' })
       setRollbackStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
-      await loadBatches()
+      setBatches(await loadBatches())
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch rollback failed') }
     finally { setBusy(false) }
   }
@@ -236,7 +240,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<unknown>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/apply', { method: 'POST' })
       setBatchStatus('applied')
       setResult(JSON.stringify(data, null, 2))
-      await loadBatches()
+      setBatches(await loadBatches())
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch apply failed') }
     finally { setBusy(false) }
   }

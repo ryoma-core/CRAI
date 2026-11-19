@@ -17,14 +17,24 @@ export default function KnowledgeRefreshSchedules({ sources }: { sources: Source
   const [notice, setNotice] = useState('')
   const [busyId, setBusyId] = useState('')
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<Schedule[]> => {
     const response = await fetch('/api/knowledge/acquisition/schedules', { cache: 'no-store' })
     const data = await response.json()
     if (!response.ok) throw new Error(data.details || data.error || 'Refresh schedule load failed')
-    setSchedules(Array.isArray(data.schedules) ? data.schedules : [])
+    return Array.isArray(data.schedules) ? data.schedules : []
   }, [])
 
-  useEffect(() => { void load().catch((error) => setNotice(error instanceof Error ? error.message : 'Schedule 목록 조회 실패')) }, [load])
+  useEffect(() => {
+    let cancelled = false
+    void load()
+      .then((items) => {
+        if (!cancelled) setSchedules(items)
+      })
+      .catch((error) => {
+        if (!cancelled) setNotice(error instanceof Error ? error.message : 'Schedule 목록 조회 실패')
+      })
+    return () => { cancelled = true }
+  }, [load])
 
   const save = async (sourceId: string, intervalSeconds: number) => {
     setBusyId(sourceId)
@@ -36,7 +46,7 @@ export default function KnowledgeRefreshSchedules({ sources }: { sources: Source
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.details || data.error || 'Schedule 저장 실패')
-      await load()
+      setSchedules(await load())
       setNotice('자동 갱신 일정을 저장했습니다.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Schedule 저장 실패') }
     finally { setBusyId('') }
@@ -49,7 +59,7 @@ export default function KnowledgeRefreshSchedules({ sources }: { sources: Source
       const response = await fetch(`/api/knowledge/acquisition/sources/${encodeURIComponent(sourceId)}/schedule`, { method: 'DELETE' })
       const data = await response.json()
       if (!response.ok) throw new Error(data.details || data.error || 'Schedule 삭제 실패')
-      await load()
+      setSchedules(await load())
       setNotice('자동 갱신 일정을 삭제했습니다.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Schedule 삭제 실패') }
     finally { setBusyId('') }

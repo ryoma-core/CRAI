@@ -234,36 +234,39 @@ function App() {
 
 
 
-  const loadArchives = useCallback(async () => {
+  const fetchArchives = useCallback(async (): Promise<ArchivedChat[]> => {
     const response = await fetch(`${API_BASE}/archives`)
-
     if (!response.ok) {
       throw new Error(`Archive load failed: HTTP ${response.status}`)
     }
 
     const data: ArchiveApiResponse[] = await response.json()
-
-    setArchives(
-      data.map((item) => ({
-        id: item.id,
-        title: item.title,
-        savedAt: item.updated_at || item.created_at,
-        messageCount: item.message_count,
-      })),
-    )
+    return data.map((item) => ({
+      id: item.id,
+      title: item.title,
+      savedAt: item.updated_at || item.created_at,
+      messageCount: item.message_count,
+    }))
   }, [])
+
+  const loadArchives = useCallback(async () => {
+    setArchives(await fetchArchives())
+  }, [fetchArchives])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
+    let cancelled = false
 
-    void loadArchives().catch((err) => {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Archive 목록을 불러오지 못했습니다.',
-      )
-    })
-  }, [backendStatus, loadArchives])
+    void fetchArchives()
+      .then((items) => {
+        if (!cancelled) setArchives(items)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
+      })
+
+    return () => { cancelled = true }
+  }, [backendStatus, fetchArchives])
   const filteredArchives = archives
     .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
     .sort((a, b) => {
@@ -325,18 +328,18 @@ function App() {
     }
   }, [])
 
-  const loadKnowledgeSources = useCallback(async () => {
+  const fetchKnowledgeSources = useCallback(async (): Promise<KnowledgeSource[]> => {
     const response = await fetch(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
     const data = await response.json()
     if (!response.ok) throw new Error(data.details || data.error || `Knowledge source load failed: HTTP ${response.status}`)
-    setKnowledgeSources(Array.isArray(data.sources) ? data.sources : [])
+    return Array.isArray(data.sources) ? data.sources : []
   }, [])
 
-  const loadKnowledgeArtifacts = useCallback(async () => {
+  const fetchKnowledgeArtifacts = useCallback(async (): Promise<KnowledgeArtifactEntry[]> => {
     const response = await fetch(`${API_BASE}/knowledge/acquisition/artifacts`, { cache: 'no-store' })
     const data = await response.json()
     if (!response.ok) throw new Error(data.details || data.error || `Knowledge artifact load failed: HTTP ${response.status}`)
-    setKnowledgeArtifacts(Array.isArray(data.artifacts) ? data.artifacts.map((artifact: {
+    return Array.isArray(data.artifacts) ? data.artifacts.map((artifact: {
       artifact_id: string
       title: string | null
       canonical_url: string
@@ -347,22 +350,34 @@ function App() {
       title: artifact.title || artifact.canonical_url,
       sourceVersionId: artifact.source_version_id,
       claimCount: artifact.unverified_claim_count,
-    })) : [])
+    })) : []
   }, [])
+
+  const loadKnowledgeSources = useCallback(async () => {
+    setKnowledgeSources(await fetchKnowledgeSources())
+  }, [fetchKnowledgeSources])
+
+  const loadKnowledgeArtifacts = useCallback(async () => {
+    setKnowledgeArtifacts(await fetchKnowledgeArtifacts())
+  }, [fetchKnowledgeArtifacts])
 
   useEffect(() => {
     if (backendStatus !== 'connected' || activeView !== 'knowledge') return
     let cancelled = false
-    setKnowledgeNotice('저장된 Knowledge를 불러오는 중...')
-    void Promise.all([loadKnowledgeSources(), loadKnowledgeArtifacts()])
-      .then(() => {
-        if (!cancelled) setKnowledgeNotice('')
+
+    void Promise.all([fetchKnowledgeSources(), fetchKnowledgeArtifacts()])
+      .then(([sources, artifacts]) => {
+        if (cancelled) return
+        setKnowledgeSources(sources)
+        setKnowledgeArtifacts(artifacts)
+        setKnowledgeNotice('')
       })
       .catch((err) => {
         if (!cancelled) setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 불러오지 못했습니다.')
       })
+
     return () => { cancelled = true }
-  }, [backendStatus, activeView, loadKnowledgeSources, loadKnowledgeArtifacts])
+  }, [backendStatus, activeView, fetchKnowledgeSources, fetchKnowledgeArtifacts])
 
   const compareKnowledgeSourceVersions = async (source: KnowledgeSource) => {
     if (knowledgeBusy) return
@@ -538,9 +553,18 @@ function App() {
   const checkBackend = useCallback(async () => {
     try {
       const response = await fetch('/health', { cache: 'no-store' })
-      setBackendStatus(response.ok ? 'connected' : 'disconnected')
+      const connected = response.ok
+      setBackendStatus(connected ? 'connected' : 'disconnected')
+      if (!connected) {
+        setProjects([])
+        setArchives([])
+        setRuntime('disconnected')
+      }
     } catch {
       setBackendStatus('disconnected')
+      setProjects([])
+      setArchives([])
+      setRuntime('disconnected')
     }
   }, [])
 
@@ -558,12 +582,7 @@ function App() {
   }, [checkBackend])
 
   useEffect(() => {
-    if (backendStatus !== 'connected') {
-      setProjects([])
-      setArchives([])
-      setRuntime('disconnected')
-      return
-    }
+    if (backendStatus !== 'connected') return
     void loadProjects()
     void checkRuntime()
   }, [backendStatus, loadProjects, checkRuntime])

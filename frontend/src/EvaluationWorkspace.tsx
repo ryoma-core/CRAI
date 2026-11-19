@@ -35,17 +35,36 @@ export default function EvaluationWorkspace() {
     const reportData = await reportResponse.json()
     if (!datasetResponse.ok) throw new Error(datasetData.details || datasetData.error || 'Dataset 목록 조회 실패')
     if (!reportResponse.ok) throw new Error(reportData.details || reportData.error || 'Report 목록 조회 실패')
-    setDatasets(Array.isArray(datasetData.datasets) ? datasetData.datasets : [])
-    setReports(Array.isArray(reportData.reports) ? reportData.reports : [])
+    return {
+      datasets: Array.isArray(datasetData.datasets) ? datasetData.datasets as DatasetSummary[] : [],
+      reports: Array.isArray(reportData.reports) ? reportData.reports as ReportSummary[] : [],
+    }
   }, [])
 
-  useEffect(() => { void load().catch((error) => setNotice(error instanceof Error ? error.message : 'Evaluation 데이터를 불러오지 못했습니다.')) }, [load])
+  useEffect(() => {
+    let cancelled = false
+    void load()
+      .then(({ datasets: nextDatasets, reports: nextReports }) => {
+        if (cancelled) return
+        setDatasets(nextDatasets)
+        setReports(nextReports)
+      })
+      .catch((error) => {
+        if (!cancelled) setNotice(error instanceof Error ? error.message : 'Evaluation 데이터를 불러오지 못했습니다.')
+      })
+    return () => { cancelled = true }
+  }, [load])
 
   const run = async (action: () => Promise<void>) => {
     if (busy) return
     setBusy(true)
     setNotice('')
-    try { await action(); await load() }
+    try {
+      await action()
+      const refreshed = await load()
+      setDatasets(refreshed.datasets)
+      setReports(refreshed.reports)
+    }
     catch (error) { setNotice(error instanceof Error ? error.message : 'Evaluation 작업 실패') }
     finally { setBusy(false) }
   }

@@ -33,7 +33,9 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [domains, setDomains] = useState<DomainPack[]>([])
   const [domainEvaluation, setDomainEvaluation] = useState<{ total: number; passed: number; failed: number; accuracy: number; results: { case: string; expected: string; actual: string; passed: boolean }[] } | null>(null)
   const [selectedDomain, setSelectedDomain] = useState('')
-  const [selectedProject, setSelectedProject] = useState(initialProjectId || '')
+  const [selectedProjectOverride, setSelectedProject] = useState('')
+  const selectedProject = selectedProjectOverride || initialProjectId || projects[0]?.id || ''
+  const [now, setNow] = useState(0)
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
   const [auditLoadError, setAuditLoadError] = useState('')
@@ -49,46 +51,79 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
 
   const loadProfile = useCallback(async () => {
     const data = await request<{ profile: Profile }>('/cognitive/profile')
-    const next = data.profile || emptyProfile
-    setProfileDraft({ personality: pretty(next.personality), philosophy: pretty(next.philosophy), communication: pretty(next.communication), boundaries: pretty(next.boundaries) })
+    return data.profile || emptyProfile
   }, [])
   const loadExperiences = useCallback(async () => {
     const data = await request<{ items: Experience[] }>('/cognitive/experiences?limit=100')
-    setExperiences(data.items || [])
+    return data.items || []
   }, [])
   const loadDomains = useCallback(async () => {
     const data = await request<{ domains: DomainPack[] }>('/domains')
-    setDomains(data.domains || [])
-    setSelectedDomain((current) => current || data.domains?.[0]?.id || '')
+    return data.domains || []
   }, [])
   const loadProjectSecurity = useCallback(async (projectId: string) => {
-    if (!projectId) { setGrants([]); setAudit([]); setAuditCheck(null); setAuditLoadError(''); return }
+    if (!projectId) {
+      return { grants: [] as Grant[], audit: [] as AuditEvent[], auditLoadError: '' }
+    }
     const grantResult = await request<{ grants: Grant[] }>('/projects/' + projectId + '/permission-grants')
-    setGrants(grantResult.grants || [])
+    let auditEvents: AuditEvent[] = []
+    let auditError = ''
     try {
       const auditResult = await request<{ events: AuditEvent[] }>('/projects/' + projectId + '/execution-audit')
-      setAudit(auditResult.events || [])
-      setAuditLoadError('')
+      auditEvents = auditResult.events || []
     } catch (err) {
-      setAudit([])
-      setAuditLoadError(err instanceof Error ? err.message : 'Audit requires workspace.read')
+      auditError = err instanceof Error ? err.message : 'Audit requires workspace.read'
     }
-    setAuditCheck(null)
+    return { grants: grantResult.grants || [], audit: auditEvents, auditLoadError: auditError }
   }, [])
 
   useEffect(() => {
+    let cancelled = false
     void Promise.all([loadProfile(), loadExperiences(), loadDomains()])
-      .catch((err) => setError(err instanceof Error ? err.message : 'Intelligence data load failed'))
+      .then(([profile, nextExperiences, nextDomains]) => {
+        if (cancelled) return
+        setProfileDraft({
+          personality: pretty(profile.personality),
+          philosophy: pretty(profile.philosophy),
+          communication: pretty(profile.communication),
+          boundaries: pretty(profile.boundaries),
+        })
+        setExperiences(nextExperiences)
+        setDomains(nextDomains)
+        setSelectedDomain((current) => current || nextDomains[0]?.id || '')
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Intelligence data load failed')
+      })
+    return () => { cancelled = true }
   }, [loadProfile, loadExperiences, loadDomains])
+
   useEffect(() => {
-    if (initialProjectId) setSelectedProject(initialProjectId)
-  }, [initialProjectId])
-  useEffect(() => {
-    if (!selectedProject && projects.length) setSelectedProject(projects[0].id)
-  }, [projects, selectedProject])
-  useEffect(() => {
-    if (tab === 'security' && selectedProject) {
-      void loadProjectSecurity(selectedProject).catch((err) => setError(err instanceof Error ? err.message : 'Security data load failed'))
+    if (tab !== 'security') return
+    let cancelled = false
+    const timer = window.setInterval(() => setNow(Date.now()), 60000)
+    if (selectedProject) {
+      void loadProjectSecurity(selectedProject)
+        .then((result) => {
+          if (cancelled) return
+          setGrants(result.grants)
+          setAudit(result.audit)
+          setAuditLoadError(result.auditLoadError)
+          setAuditCheck(null)
+          setNow(Date.now())
+        })
+        .catch((err) => {
+          if (!cancelled) setError(err instanceof Error ? err.message : 'Security data load failed')
+        })
+    } else {
+      setGrants([])
+      setAudit([])
+      setAuditLoadError('')
+      setAuditCheck(null)
+    }
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
     }
   }, [tab, selectedProject, loadProjectSecurity])
 
@@ -116,7 +151,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         tags: experience.tags.split(',').map((tag) => tag.trim()).filter(Boolean), confidence: Number(experience.confidence),
       }) })
       setExperience({ category: 'decision', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
-      await loadExperiences()
+      setExperiences(await loadExperiences())
       setNotice('Experience Memory 기록 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Experience save failed') }
     finally { setBusy(false) }
@@ -131,7 +166,12 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       await request('/projects/' + selectedProject + '/permission-grants', { method: 'POST', body: JSON.stringify({
         capability: grantCapability, resource_scope: grantScope, expires_in_seconds: ttl, one_time: grantCapability === 'workspace.write' && oneTime,
       }) })
-      await loadProjectSecurity(selectedProject)
+      const refreshed = await loadProjectSecurity(selectedProject)
+      setGrants(refreshed.grants)
+      setAudit(refreshed.audit)
+      setAuditLoadError(refreshed.auditLoadError)
+      setAuditCheck(null)
+      setNow(Date.now())
       setNotice(grantCapability + ' 권한 발급 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Grant creation failed') }
     finally { setBusy(false) }
@@ -142,7 +182,12 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     setBusy(true); setError('')
     try {
       await request('/projects/' + selectedProject + '/permission-grants/' + grantId, { method: 'DELETE' })
-      await loadProjectSecurity(selectedProject)
+      const refreshed = await loadProjectSecurity(selectedProject)
+      setGrants(refreshed.grants)
+      setAudit(refreshed.audit)
+      setAuditLoadError(refreshed.auditLoadError)
+      setAuditCheck(null)
+      setNow(Date.now())
       setNotice('Permission Grant 폐기 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Grant revoke failed') }
     finally { setBusy(false) }
@@ -258,7 +303,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
             </div>
             <div className="intelligence-record-list">{grants.map((grant) => <article key={grant.id}>
               <strong>{grant.capability}</strong><span>Scope: {grant.resource_scope} · {grant.one_time ? 'one-time' : 'reusable'}</span>
-              <small>{grant.revoked_at_unix ? 'Revoked' : grant.consumed_at_unix ? 'Consumed' : grant.expires_at_unix && grant.expires_at_unix * 1000 < Date.now() ? 'Expired' : 'Active'}</small>
+              <small>{grant.revoked_at_unix ? 'Revoked' : grant.consumed_at_unix ? 'Consumed' : grant.expires_at_unix && now > 0 && grant.expires_at_unix * 1000 < now ? 'Expired' : 'Active'}</small>
               {!grant.revoked_at_unix && <button className="danger-action" onClick={() => void revokeGrant(grant.id)} disabled={busy}>Revoke</button>}
             </article>)}{!grants.length && <p className="intelligence-help">발급된 권한이 없어. 기본 정책은 Deny야.</p>}</div>
           </> : <p className="intelligence-help">권한을 관리할 프로젝트를 선택해 줘.</p>}
