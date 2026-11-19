@@ -30,6 +30,7 @@ const MAX_SEMANTIC_FILES: usize = 200;
 pub struct WorkspaceFile {
     path: String,
     extension: Option<String>,
+    language: Option<String>,
     size_bytes: u64,
     modified_unix: Option<u64>,
     sha256: Option<String>,
@@ -91,6 +92,24 @@ fn should_visit(entry: &DirEntry) -> bool {
             | "coverage"
             | "backup"
     )
+}
+
+fn detect_source_language(extension: Option<&str>) -> Option<&'static str> {
+    match extension? {
+        "rs" => Some("rust"),
+        "c" | "h" => Some("c"),
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Some("cpp"),
+        "py" | "pyi" => Some("python"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
+        "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
+        "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" => Some("glsl"),
+        "hlsl" | "fx" => Some("hlsl"),
+        "wgsl" => Some("wgsl"),
+        "json" => Some("json"),
+        "toml" => Some("toml"),
+        "cmake" => Some("cmake"),
+        _ => None,
+    }
 }
 
 fn calculate_sha256(path: &FsPath) -> io::Result<String> {
@@ -277,9 +296,12 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             }
         }
 
+        let language = detect_source_language(extension.as_deref()).map(str::to_string);
+
         files.push(WorkspaceFile {
             path: relative_path,
             extension,
+            language,
             size_bytes,
             modified_unix,
             sha256,
@@ -649,6 +671,27 @@ mod tests {
         .expect("insert test project");
 
         TestDatabases { _dir: dir, pools }
+    }
+
+    #[test]
+    fn detects_common_engineering_and_graphics_source_languages() {
+        let cases = [
+            ("src/main.rs", Some("rust")),
+            ("src/engine.cpp", Some("cpp")),
+            ("include/engine.hpp", Some("cpp")),
+            ("tools/character.py", Some("python")),
+            ("ui/App.tsx", Some("typescript")),
+            ("ui/app.jsx", Some("javascript")),
+            ("shaders/lighting.wgsl", Some("wgsl")),
+            ("shaders/material.hlsl", Some("hlsl")),
+            ("shaders/basic.frag", Some("glsl")),
+            ("README.md", None),
+        ];
+
+        for (path, expected) in cases {
+            let extension = FsPath::new(path).extension().and_then(|value| value.to_str());
+            assert_eq!(detect_source_language(extension), expected, "language detection for {path}");
+        }
     }
 
     #[test]
