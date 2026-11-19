@@ -1097,6 +1097,7 @@ pub async fn connect_project(
     }
 
     let root_path = canonical_path.to_string_lossy().to_string();
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
 
     let mut tx = state
         .agent_db
@@ -1157,6 +1158,7 @@ pub async fn update_project(
         ));
     }
 
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
     let result = sqlx::query(
         "UPDATE projects
          SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP
