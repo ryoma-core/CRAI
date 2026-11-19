@@ -282,23 +282,21 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const messageIdRef = useRef(0)
 
-  const checkRuntime = useCallback(async () => {
+  const fetchRuntimeStatus = useCallback(async (): Promise<'connected' | 'disconnected'> => {
     try {
       const response = await fetch(`${API_BASE}/runtime/status`)
-
-      if (!response.ok) {
-        throw new Error('Runtime unavailable')
-      }
+      if (!response.ok) throw new Error('Runtime unavailable')
 
       const data: RuntimeStatus = await response.json()
-
-      setRuntime(
-        data.status === 'connected' ? 'connected' : 'disconnected',
-      )
+      return data.status === 'connected' ? 'connected' : 'disconnected'
     } catch {
-      setRuntime('disconnected')
+      return 'disconnected'
     }
   }, [])
+
+  const checkRuntime = useCallback(async () => {
+    setRuntime(await fetchRuntimeStatus())
+  }, [fetchRuntimeStatus])
 
   const fetchProjects = useCallback(async (): Promise<ProjectEntry[]> => {
     const response = await fetch(`${API_BASE}/projects`)
@@ -589,16 +587,21 @@ function App() {
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load projects.')
       })
-    void checkRuntime()
+
+    void fetchRuntimeStatus().then((status) => {
+      if (!cancelled) setRuntime(status)
+    })
 
     return () => { cancelled = true }
-  }, [backendStatus, fetchProjects, checkRuntime])
+  }, [backendStatus, fetchProjects, fetchRuntimeStatus])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
-    const timer = window.setInterval(() => void checkRuntime(), 15000)
+    const timer = window.setInterval(() => {
+      void fetchRuntimeStatus().then((status) => setRuntime(status))
+    }, 15000)
     return () => window.clearInterval(timer)
-  }, [backendStatus, checkRuntime])
+  }, [backendStatus, fetchRuntimeStatus])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
