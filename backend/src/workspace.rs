@@ -934,9 +934,23 @@ pub async fn create_project(
     tx.commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    // Every project owns one persistent archive conversation from creation.
+    let conversation_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO conversations (id, project_id, title, is_archived)
+         VALUES (?, ?, ?, 1)",
+    )
+    .bind(&conversation_id)
+    .bind(&id)
+    .bind(format!("{} 프로젝트", name))
+    .execute(&state.user_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     Ok(Json(
         json!({ "id": id, "name": name, "description": payload.description,
-        "root_path": root_path, "connected": true }),
+        "root_path": root_path, "connected": true, "conversation_id": conversation_id }),
     ))
 }
 
