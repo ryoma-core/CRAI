@@ -641,14 +641,20 @@ fn resolve_dependency_file(source_path: &str, target: &str, file_paths: &[String
     let target = target.trim().trim_matches(['<', '>', '"', '\'']);
     if target.is_empty() { return None; }
     let source_parent = std::path::Path::new(source_path).parent().unwrap_or_else(|| std::path::Path::new(""));
+    let leading_dots = target.chars().take_while(|character| *character == '.').count();
+    let target = target.trim_start_matches('.');
+    let mut import_parent = source_parent.to_path_buf();
+    for _ in 1..leading_dots {
+        import_parent.pop();
+    }
     let module_path = target.replace('.', "/").replace("::", "/");
     let mut candidates = vec![
-        normalize_workspace_candidate(&source_parent.join(target)),
+        normalize_workspace_candidate(&import_parent.join(target)),
         normalize_workspace_candidate(std::path::Path::new(target)),
-        normalize_workspace_candidate(&source_parent.join(format!("{module_path}.py"))),
-        normalize_workspace_candidate(&source_parent.join(format!("{module_path}.rs"))),
-        normalize_workspace_candidate(&source_parent.join(format!("{module_path}/mod.rs"))),
-        normalize_workspace_candidate(&source_parent.join(format!("{module_path}/__init__.py"))),
+        normalize_workspace_candidate(&import_parent.join(format!("{module_path}.py"))),
+        normalize_workspace_candidate(&import_parent.join(format!("{module_path}.rs"))),
+        normalize_workspace_candidate(&import_parent.join(format!("{module_path}/mod.rs"))),
+        normalize_workspace_candidate(&import_parent.join(format!("{module_path}/__init__.py"))),
     ];
     if !target.contains('/') && !target.contains('.') && !target.contains("::") {
         candidates.push(normalize_workspace_candidate(&source_parent.join(format!("{target}.h"))));
@@ -1059,6 +1065,10 @@ mod tests {
         );
         assert_eq!(
             resolve_dependency_file("src/main.py", "pkg.module", &files).as_deref(),
+            Some("src/pkg/module.py")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/pkg/__init__.py", ".module", &files).as_deref(),
             Some("src/pkg/module.py")
         );
         assert_eq!(
