@@ -301,11 +301,13 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
+    if matches!(extension.as_str(), "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx") {
+        return analyze_cpp_source(path, source);
+    }
     if extension != "rs" {
         return Err(AnalysisError::UnsupportedLanguage);
     }
-
-    let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
     let syntax =
         syn::parse_file(source).map_err(|error| AnalysisError::Parse(error.to_string()))?;
     let mut visitor = RustSemanticVisitor::new();
@@ -381,6 +383,34 @@ mod tests {
             .dependencies
             .iter()
             .any(|d| { d.target == "std::sync::*" && d.dependency_kind == "glob_use" }));
+    }
+
+    #[test]
+    fn parses_cpp_ast_declarations_and_includes() {
+        let source = br#"
+            #include <vector>
+            namespace audio {
+                class Mixer {};
+                struct Buffer {};
+                enum class State { Ready, Running };
+                using Sample = float;
+                int render(int frames) { return frames; }
+            }
+        "#;
+        let result = analyze_source("src/audio.cpp", source).expect("valid C++");
+        assert_eq!(result.language, SourceLanguage::Cpp);
+        for name in ["audio::Mixer", "audio::Buffer", "audio::State", "audio::Sample", "audio::render"] {
+            assert!(result.symbols.iter().any(|symbol| symbol.qualified_name == name), "missing {name}");
+        }
+        assert!(result.dependencies.iter().any(|dependency| dependency.target == "vector"));
+    }
+
+    #[test]
+    fn rejects_invalid_cpp_syntax() {
+        assert!(matches!(
+            analyze_source("src/broken.cpp", b"namespace { class {"),
+            Err(AnalysisError::Parse(_))
+        ));
     }
 
     #[test]
