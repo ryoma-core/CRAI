@@ -1083,7 +1083,11 @@ ${fileContext}`
         cleanup_warning?: string | null
       }>(`${API_BASE}/projects/${id}`, { method: 'DELETE' })
 
-      // Refresh the authoritative project list first. Archive refresh is kept
+      // Remove the deleted project immediately after the server confirms success.
+      // A later list refresh must not be able to leave a stale card visible.
+      set프로젝트((previous) => previous.filter((project) => project.id !== id))
+
+      // Refresh the authoritative project list. Archive refresh is kept
       // separate so a secondary list failure cannot hide a successful deletion.
       await load프로젝트()
       if (selectedProjectId === id) {
