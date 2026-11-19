@@ -1202,19 +1202,63 @@ pub async fn delete_project(
 
     // The Agent DB deletion is committed at this point. Commit the detached
     // User DB references only after it has succeeded.
-    user_tx
-        .commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut cleanup_warnings = Vec::new();
+    if let Err(commit_error) = user_tx.commit().await {
+        // A cross-file commit can fail after the Agent DB deletion has already
+        // committed. Retry the idempotent User DB cleanup and verify the final
+        // state instead of blindly reporting a failed delete with an orphaned
+        // project archive.
+        match sqlx::query("DELETE FROM conversations WHERE project_id = ?")
+            .bind(&id)
+            .execute(&state.user_db)
+            .await
+        {
+            Ok(_) => cleanup_warnings.push(format!(
+                "User DB commit returned an error; fallback cleanup was applied: {commit_error}"
+            )),
+            Err(cleanup_error) => {
+                let remaining = sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM conversations WHERE project_id = ?",
+                )
+                .bind(&id)
+                .fetch_one(&state.user_db)
+                .await;
+                match remaining {
+                    Ok(0) => cleanup_warnings.push(format!(
+                        "User DB commit and fallback cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {cleanup_error}"
+                    )),
+                    Ok(count) => return Err(api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!(
+                            "Project was deleted from Agent DB, but {count} project conversation(s) remain in User DB. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}"
+                        ),
+                    )),
+                    Err(verify_error) => return Err(api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!(
+                            "Project was deleted from Agent DB, but User DB cleanup could not be verified. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}; verification: {verify_error}"
+                        ),
+                    )),
+                }
+            }
+        }
+    }
 
-    // Project deletion is already committed in both databases. Blob garbage
-    // collection is post-commit maintenance: a filesystem cleanup failure must
-    // not turn a successful deletion into an HTTP error that leaves the UI stale.
-    let (reclaimed_blobs, cleanup_warning) =
+    // Blob garbage collection is post-commit maintenance. It must never turn a
+    // confirmed project deletion into a failed DELETE response.
+    let reclaimed_blobs =
         match crate::snapshot::collect_orphaned_blobs(&state.agent_db).await {
-            Ok(count) => (count, None),
-            Err(error) => (0, Some(error)),
+            Ok(count) => count,
+            Err(error) => {
+                cleanup_warnings.push(format!("Snapshot Blob cleanup deferred: {error}"));
+                0
+            }
         };
+    let cleanup_warning = if cleanup_warnings.is_empty() {
+        None
+    } else {
+        Some(cleanup_warnings.join("; "))
+    };
     Ok(Json(json!({
         "deleted": true,
         "id": id,
