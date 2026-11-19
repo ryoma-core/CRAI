@@ -12,6 +12,7 @@ This file defines the boundary between CRAI's in-process tests and the independe
 6. **Retrieval benchmark**: explicit opt-in only. It runs BM25, Hybrid, and PlannedHybrid against the same registered dataset and generation. It writes Evaluation Report records, so it is not a read-only check.
 7. **Golden Dataset source validation**: local read-only validation of 50 labeled cases against the user's Knowledge Sources directory.
 8. **Database integrity**: read-only SQLite quick_check and foreign_key_check. Missing DBs are SKIP in the aggregate run and FAIL when the database suite is selected directly.
+9. **Disposable lifecycle integration**: the opt-in isolated suite starts a separately built release binary with temporary configuration, User/Agent SQLite databases, empty Knowledge storage and a disposable workspace. It tests default-deny grants, capability/scope validation, task creation, Patch Batch approval/apply/rollback, file restoration and audit-chain verification.
 
 ## Safety constraints
 
@@ -32,7 +33,7 @@ This file defines the boundary between CRAI's in-process tests and the independe
 - Knowledge acquisition lifecycle, source version diff, extraction, claim review, and acquisition evaluation.
 - Frontend browser interaction tests for permission dialogs, Patch Batch lifecycle, Cognitive UI, and Knowledge gap review.
 
-These scenarios require an isolated backend process and disposable state. They are not executed against the user's live CRAI service by the default CRAI_Tester run.
+These scenarios require an isolated backend process and disposable state. The opt-in `isolated` suite currently covers the permission/task/Patch Batch happy path and key denial cases. It does not yet cover process crashes, concurrent requests, one-time grant races, full snapshot recovery, or Knowledge acquisition lifecycle. No mutation suite runs against the user's live CRAI service.
 
 ## Interpretation
 
