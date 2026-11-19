@@ -615,6 +615,7 @@ function App() {
       setBackendStatus('disconnected')
       set프로젝트([])
       set대화 보관함([])
+      selectedProjectIdRef.current = null
       setSelectedProjectId(null)
       setProjectSnapshots([])
       setProjectScans({})
@@ -1300,7 +1301,7 @@ ${fileContext}`
             if (selectedProjectId === id) {
               snapshotRequestSequenceRef.current += 1
               selectedProjectIdRef.current = null
-        setSelectedProjectId(null)
+              setSelectedProjectId(null)
               setProjectSnapshots([])
               setProjectDiff(null)
             }
@@ -1798,7 +1799,7 @@ ${fileContext}`
                           <div className="project-management-heading">WORKSPACE OPERATIONS</div>
                           <div className="project-card-actions">
                             <button onClick={() => void scanProject(project)} disabled={projectBusy}>프로젝트 검색</button>
-                            <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>관리 permissions</button>
+                            <button onClick={() => { selectedProjectIdRef.current = project.id; setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>관리 permissions</button>
                             <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>스냅샷 생성</button>
                             <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>검색 결과 비교</button>
                           </div>
