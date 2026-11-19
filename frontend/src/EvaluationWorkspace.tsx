@@ -107,7 +107,7 @@ export default function EvaluationWorkspace() {
     <section className="workspace-page evaluation-page">
       <div className="workspace-page-heading">
         <div><span className="welcome-eyebrow">RETRIEVAL QUALITY · REGRESSION</span><h1>Evaluation Harness</h1><p>Golden Dataset을 관리하고 검색 모드별 품질과 회귀를 비교해.</p></div>
-        <button className="secondary-button" onClick={() => void run(async () => { await load(); setNotice('Evaluation 목록을 새로고침했습니다.') })} disabled={busy}>Refresh</button>
+        <button className="secondary-button" onClick={() => void run(async () => { const refreshed = await load(); setDatasets(refreshed.datasets); setReports(refreshed.reports); setNotice('Evaluation 목록을 새로고침했습니다.') })} disabled={busy}>Refresh</button>
       </div>
       {notice && <pre className="knowledge-notice" role="status">{notice}</pre>}
       <div className="knowledge-grid">
