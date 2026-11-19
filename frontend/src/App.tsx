@@ -17,6 +17,7 @@ type WorkspaceView = 'general' | 'archives' | 'projects' | 'knowledge' | 'evalua
 
 type ArchivedChat = {
   id: string
+  projectId: string | null
   title: string
   savedAt: string
   messageCount: number
@@ -172,6 +173,7 @@ function App() {
   const [archiveQuery, setArchiveQuery] = useState('')
   const [archiveSort, setArchiveSort] = useState<'recent' | 'oldest' | 'title'>('recent')
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
+  const [activeConversationProjectId, setActiveConversationProjectId] = useState<string | null>(null)
 
   const [projects, setProjects] = useState<ProjectEntry[]>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
@@ -220,6 +222,7 @@ function App() {
     const data: ArchiveApiResponse[] = await response.json()
     return data.map((item) => ({
       id: item.id,
+      projectId: item.project_id,
       title: item.title,
       savedAt: item.updated_at || item.created_at,
       messageCount: item.message_count,
@@ -772,8 +775,9 @@ ${fileContext}`
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: activeConversationId,
+        project_id: activeConversationProjectId,
         title,
-        is_archived: isArchived,
+        is_archived: isArchived || activeConversationProjectId !== null,
         messages: conversationMessages.map((message) => ({
           role: message.role,
           content: message.content,
@@ -815,15 +819,18 @@ ${fileContext}`
 
       const data: ConversationApiResponse = await response.json()
 
-      const restoreResponse = await fetch(
-        `${API_BASE}/archives/${archive.id}/restore`,
-        { method: 'POST' },
-      )
-      if (!restoreResponse.ok) {
-        throw new Error(`Archive restore failed: HTTP ${restoreResponse.status}`)
+      if (!archive.projectId) {
+        const restoreResponse = await fetch(
+          `${API_BASE}/archives/${archive.id}/restore`,
+          { method: 'POST' },
+        )
+        if (!restoreResponse.ok) {
+          throw new Error(`Archive restore failed: HTTP ${restoreResponse.status}`)
+        }
       }
 
       setActiveConversationId(archive.id)
+      setActiveConversationProjectId(archive.projectId)
       await loadArchives()
       setMessages(
         data.messages.map((message) => ({
@@ -904,7 +911,7 @@ ${fileContext}`
         throw new Error(data?.error || `프로젝트 생성 실패: HTTP ${response.status}`)
       }
 
-      await loadProjects()
+      await Promise.all([loadProjects(), loadArchives()])
       setProjectDialogOpen(false)
       setProjectName('')
       setProjectRootPath('')
@@ -1098,6 +1105,7 @@ ${fileContext}`
 
         setMessages([])
         setActiveConversationId(null)
+        setActiveConversationProjectId(null)
         setInput('')
         setSelectedFiles([])
         setError('')
@@ -1516,6 +1524,7 @@ ${fileContext}`
                 {projects.map((project) => {
                   const selected = selectedProjectId === project.id
                   const scans = projectScans[project.id] || []
+                  const projectArchive = archives.find((archive) => archive.projectId === project.id)
                   return (
                     <article className={`project-card ${selected ? 'selected-project-card' : ''}`} key={project.id}>
                       <div className="project-card-heading">
@@ -1528,6 +1537,11 @@ ${fileContext}`
                       <span>등록일 {new Date(project.createdAt).toLocaleDateString('ko-KR')}</span>
                       {project.rootPath && <small className="project-root-path" title={project.rootPath}>{project.rootPath}</small>}
                       <div className="project-card-actions">
+                        {projectArchive && (
+                          <button onClick={() => void openArchive(projectArchive)} disabled={projectBusy || loading}>
+                            프로젝트 채팅 열기
+                          </button>
+                        )}
                         <button onClick={() => void connectProject(project)} disabled={projectBusy}>
                           {project.rootPath ? 'Change directory' : 'Connect directory'}
                         </button>
