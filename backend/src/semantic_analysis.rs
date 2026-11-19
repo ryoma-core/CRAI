@@ -421,10 +421,11 @@ fn walk_graphics_ast(
     if kind == "preproc_include" {
         if let Some(path) = node.child_by_field_name("path") {
             if let Ok(target) = path.utf8_text(source.as_bytes()) {
+                let is_system_include = target.trim_start().starts_with('<');
                 dependencies.push(ModuleDependency {
                     source_module: scope.join("::"),
                     target: target.trim_matches(['<', '>', '"']).to_string(),
-                    dependency_kind: "include".to_string(),
+                    dependency_kind: if is_system_include { "system_include" } else { "include" }.to_string(),
                 });
             }
         }
