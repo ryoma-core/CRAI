@@ -25,43 +25,46 @@ fn dependency_matches(target: &str, query: &str) -> bool {
 /// Returns bounded dependency cycles using a color-marked DFS.
 /// Nodes are file paths and edges are statically resolved workspace file dependencies.
 fn find_dependency_cycles(adjacency: &BTreeMap<String, BTreeSet<String>>, limit: usize) -> Vec<Vec<String>> {
-    fn visit(
-        node: &str,
-        adjacency: &BTreeMap<String, BTreeSet<String>>,
-        colors: &mut BTreeMap<String, u8>,
-        stack: &mut Vec<String>,
-        cycles: &mut Vec<Vec<String>>,
-        limit: usize,
-    ) {
-        if cycles.len() >= limit { return; }
-        colors.insert(node.to_string(), 1);
-        stack.push(node.to_string());
-        if let Some(neighbors) = adjacency.get(node) {
-            for next in neighbors {
-                match colors.get(next).copied().unwrap_or(0) {
-                    0 => visit(next, adjacency, colors, stack, cycles, limit),
-                    1 => {
-                        if let Some(start) = stack.iter().position(|item| item == next) {
-                            let mut cycle = stack[start..].to_vec();
-                            cycle.push(next.clone());
-                            cycles.push(cycle);
-                            if cycles.len() >= limit { break; }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        stack.pop();
-        colors.insert(node.to_string(), 2);
-    }
-
-    let mut colors = BTreeMap::new();
-    let mut stack = Vec::new();
+    let mut colors = BTreeMap::<String, u8>::new();
     let mut cycles = Vec::new();
-    for node in adjacency.keys() {
-        if colors.get(node).copied().unwrap_or(0) == 0 {
-            visit(node, adjacency, &mut colors, &mut stack, &mut cycles, limit);
+
+    // Explicit frames avoid consuming the async/runtime thread stack on large graphs.
+    for start in adjacency.keys() {
+        if colors.get(start).copied().unwrap_or(0) != 0 { continue; }
+        colors.insert(start.clone(), 1);
+        let initial_neighbors = adjacency.get(start)
+            .map(|items| items.iter().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut stack = vec![(start.clone(), initial_neighbors, 0usize)];
+
+        while let Some((node, neighbors, next_index)) = stack.last_mut() {
+            if *next_index >= neighbors.len() {
+                colors.insert(node.clone(), 2);
+                stack.pop();
+                continue;
+            }
+
+            let next = neighbors[*next_index].clone();
+            *next_index += 1;
+            match colors.get(&next).copied().unwrap_or(0) {
+                0 => {
+                    colors.insert(next.clone(), 1);
+                    let next_neighbors = adjacency.get(&next)
+                        .map(|items| items.iter().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    stack.push((next, next_neighbors, 0));
+                }
+                1 => {
+                    if let Some(position) = stack.iter().position(|(item, _, _)| item == &next) {
+                        let mut cycle = stack[position..].iter()
+                            .map(|(item, _, _)| item.clone()).collect::<Vec<_>>();
+                        cycle.push(next);
+                        cycles.push(cycle);
+                        if cycles.len() >= limit { return cycles; }
+                    }
+                }
+                _ => {}
+            }
         }
         if cycles.len() >= limit { break; }
     }
@@ -118,7 +121,7 @@ pub async fn analyze_dependencies(
     let cycles = find_dependency_cycles(&adjacency, 100);
     let connected: BTreeSet<String> = adjacency.iter()
         .filter(|(_, targets)| !targets.is_empty())
-        .flat_map(|(source, targets)| std::iter::once(source.clone()).chain(targets.iter().cloned()))
+        .flat_map(|(source, targets)| std::iter::once((*source).clone()).chain(targets.iter().cloned()))
         .collect();
     let orphan_files: Vec<String> = paths.difference(&connected).cloned().collect();
     Ok(Json(json!({
@@ -251,6 +254,22 @@ mod tests {
             ("a.rs".to_string(), BTreeSet::from(["b.rs".to_string()])),
             ("b.rs".to_string(), BTreeSet::new()),
         ]);
+        assert!(find_dependency_cycles(&graph, 10).is_empty());
+    }
+
+    #[test]
+    fn handles_deep_dependency_chains_without_recursive_stack_growth() {
+        let mut graph = BTreeMap::new();
+        for index in 0..4000 {
+            graph.insert(
+                format!("file-{index}"),
+                if index < 3999 {
+                    BTreeSet::from([format!("file-{}", index + 1)])
+                } else {
+                    BTreeSet::new()
+                },
+            );
+        }
         assert!(find_dependency_cycles(&graph, 10).is_empty());
     }
 
