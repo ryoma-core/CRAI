@@ -233,20 +233,29 @@ impl<'ast> Visit<'ast> for RustSemanticVisitor {
 }
 
 
+fn cpp_find_identifier(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if matches!(node.kind(), "identifier" | "type_identifier" | "namespace_identifier") {
+        return node.utf8_text(source.as_bytes()).ok().map(str::to_string);
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if let Some(name) = cpp_find_identifier(child, source) { return Some(name); }
+    }
+    None
+}
 fn cpp_node_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     if let Some(name) = node.child_by_field_name("name") {
         let value = name.utf8_text(source.as_bytes()).ok()?.trim();
         if !value.is_empty() { return Some(value.to_string()); }
     }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if matches!(child.kind(), "identifier" | "type_identifier" | "namespace_identifier") {
-            let value = child.utf8_text(source.as_bytes()).ok()?.trim();
-            if !value.is_empty() { return Some(value.to_string()); }
+    if node.kind() == "function_definition" {
+        if let Some(declarator) = node.child_by_field_name("declarator") {
+            return cpp_find_identifier(declarator, source);
         }
     }
     None
 }
+
 fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<String>,
     symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
     let kind = node.kind();
