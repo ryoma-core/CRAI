@@ -39,7 +39,13 @@ fn unified_diff(path: &str, before: &str, after: &str) -> String {
     if old == new {
         return out;
     }
-    out.push_str(&format!("@@ -1,{} +1,{} @@\n", old.len(), new.len()));
+    let old_start = if old.is_empty() { 0 } else { 1 };
+    let new_start = if new.is_empty() { 0 } else { 1 };
+    out.push_str(&format!(
+        "@@ -{old_start},{} +{new_start},{} @@\n",
+        old.len(),
+        new.len()
+    ));
     for line in old {
         out.push('-');
         out.push_str(line);
@@ -91,6 +97,14 @@ mod tests {
         assert!(p.unified_diff.contains("-fn old() {}"));
         assert!(p.unified_diff.contains("+fn new() {}"));
     }
+    #[test]
+    fn unified_diff_uses_zero_based_empty_file_ranges() {
+        let added = create_proposal("src/new.rs", b"", b"fn main() {}\n").unwrap();
+        assert!(added.unified_diff.contains("@@ -0,0 +1,1 @@"));
+        let removed = create_proposal("src/removed.rs", b"old\n", b"").unwrap();
+        assert!(removed.unified_diff.contains("@@ -1,1 +0,0 @@"));
+    }
+
     #[test]
     fn unified_diff_preserves_missing_final_newline() {
         let proposal = create_proposal("src/no-newline.rs", b"old", b"new").unwrap();
