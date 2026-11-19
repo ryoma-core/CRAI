@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import './ProjectEngineeringPanel.css'
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -28,16 +28,16 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [batchStatus, setBatchStatus] = useState('')
   const [batches, setBatches] = useState<BatchSummary[]>([])
 
-  const loadBatches = async () => {
+  const loadBatches = useCallback(async () => {
     try {
       const data = await api<{ batches: BatchSummary[] }>('/api/projects/' + projectId + '/patch-batches')
       setBatches(data.batches || [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Patch Batch list failed')
     }
-  }
+  }, [projectId])
 
-  useEffect(() => { void loadBatches() }, [projectId])
+  useEffect(() => { void loadBatches() }, [loadBatches])
 
   const inspect = async (name: string, path: string) => {
     setBusy(true); setError('')

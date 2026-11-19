@@ -96,6 +96,7 @@ pub async fn get_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let row = sqlx::query("SELECT id, path, expected_sha256, proposed_sha256, unified_diff, status, created_at, updated_at FROM project_patch_proposals WHERE id = ? AND project_id = ?")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -117,6 +118,7 @@ pub async fn get_patch_events(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query("SELECT event_type, from_status, to_status, actor, created_at FROM project_patch_events WHERE project_id = ? AND proposal_id = ? ORDER BY created_at ASC, rowid ASC")
         .bind(&project_id)
         .bind(&patch_id)
@@ -1697,6 +1699,7 @@ pub async fn inspect_patch_recovery(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
         "SELECT l.proposal_id, l.operation, l.created_at, p.path, p.status,
                 p.expected_sha256, p.proposed_sha256, pr.root_path
