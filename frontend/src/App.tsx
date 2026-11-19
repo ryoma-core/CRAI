@@ -1542,7 +1542,7 @@ ${fileContext}`
                           <div className="project-management-heading">WORKSPACE OPERATIONS</div>
                           <div className="project-card-actions">
                             <button onClick={() => void scanProject(project)} disabled={projectBusy}>Scan workspace</button>
-                            <button onClick={() => setActiveView('intelligence')} disabled={projectBusy}>Manage permissions</button>
+                            <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>Manage permissions</button>
                             <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>Create snapshot</button>
                             <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>Compare scans</button>
                           </div>

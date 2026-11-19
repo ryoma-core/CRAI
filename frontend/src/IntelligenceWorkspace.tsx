@@ -73,8 +73,10 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   }, [loadProfile, loadExperiences, loadDomains])
   useEffect(() => {
     if (initialProjectId) setSelectedProject(initialProjectId)
-    else if (!selectedProject && projects.length) setSelectedProject(projects[0].id)
-  }, [initialProjectId, projects, selectedProject])
+  }, [initialProjectId])
+  useEffect(() => {
+    if (!selectedProject && projects.length) setSelectedProject(projects[0].id)
+  }, [projects, selectedProject])
   useEffect(() => {
     if (tab === 'security' && selectedProject) {
       void loadProjectSecurity(selectedProject).catch((err) => setError(err instanceof Error ? err.message : 'Security data load failed'))
