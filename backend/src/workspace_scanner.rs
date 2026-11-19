@@ -661,6 +661,10 @@ fn resolve_dependency_file(
         normalize_workspace_candidate(&import_parent.join(format!("{module_path}.rs"))),
         normalize_workspace_candidate(&import_parent.join(format!("{module_path}/mod.rs"))),
         normalize_workspace_candidate(&import_parent.join(format!("{module_path}/__init__.py"))),
+        normalize_workspace_candidate(std::path::Path::new(&format!("{module_path}.py"))),
+        normalize_workspace_candidate(std::path::Path::new(&format!("{module_path}/__init__.py"))),
+        normalize_workspace_candidate(std::path::Path::new(&format!("{module_path}.rs"))),
+        normalize_workspace_candidate(std::path::Path::new(&format!("{module_path}/mod.rs"))),
     ];
     if dependency_kind == "mod" {
         let file_name = std::path::Path::new(source_path)
