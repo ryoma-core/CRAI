@@ -76,6 +76,23 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS project_patch_proposals (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            expected_sha256 TEXT NOT NULL,
+            proposed_sha256 TEXT NOT NULL,
+            original_content TEXT NOT NULL,
+            proposed_content TEXT NOT NULL,
+            unified_diff TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('proposed', 'approved', 'applied', 'rejected', 'rolled_back')),
+            applied_sha256 TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_patch_proposals_project
+            ON project_patch_proposals(project_id, created_at DESC);
         CREATE TABLE IF NOT EXISTS workspace_scan_runs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
-use uuid::Uuid;
+use uuid::Uuid;\nuse crate::patch_engine::{self, PatchProposal};
 
 use crate::AppState;
 
@@ -32,6 +32,165 @@ fn valid_relative_file_path(path: &str) -> bool {
     candidate.components().all(|component| {
         matches!(component, Component::Normal(_))
     })
+}
+
+
+#[derive(Deserialize)]
+pub struct CreatePatchProposal {
+    path: String,
+    proposed_content: String,
+}
+
+async fn project_patch_file(root: &str, relative: &str) -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
+    if !patch_engine::valid_patch_path(relative) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Patch path must be normalized and project-relative"));
+    }
+    let root = tokio::fs::canonicalize(root).await
+        .map_err(|_| api_error(StatusCode::CONFLICT, "Project directory is unavailable"))?;
+    let file = tokio::fs::canonicalize(root.join(relative)).await
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Patch target file not found"))?;
+    if !file.starts_with(&root) {
+        return Err(api_error(StatusCode::FORBIDDEN, "Patch target resolves outside project root"));
+    }
+    let metadata = tokio::fs::metadata(&file).await
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    if !metadata.is_file() || metadata.len() > patch_engine::MAX_PATCH_BYTES as u64 {
+        return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch target must be a regular file no larger than 1 MiB"));
+    }
+    Ok(file)
+}
+
+pub async fn create_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<CreatePatchProposal>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+        .bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let root: Option<String> = row.get("root_path");
+    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let file = project_patch_file(&root, &payload.path).await?;
+    let current = tokio::fs::read(&file).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let proposal = patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    let id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
+        .bind(&id).bind(&project_id).bind(&proposal.path).bind(&proposal.expected_sha256)
+        .bind(&proposal.proposed_sha256).bind(&proposal.original_content).bind(&proposal.proposed_content)
+        .bind(&proposal.unified_diff).execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"id": id, "project_id": project_id, "path": proposal.path,
+        "status": "proposed", "expected_sha256": proposal.expected_sha256,
+        "proposed_sha256": proposal.proposed_sha256, "unified_diff": proposal.unified_diff,
+        "applied": false})))
+}
+
+pub async fn approve_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
+        .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"));
+    }
+    Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false})))
+}
+
+pub async fn reject_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = sqlx::query("UPDATE project_patch_proposals SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status IN ('proposed', 'approved')")
+        .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if result.rows_affected() == 0 {
+        return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"));
+    }
+    Ok(Json(json!({"id": patch_id, "status": "rejected"})))
+}
+
+async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent"))?;
+    let temp = parent.join(format!(".crai-patch-{}.tmp", Uuid::new_v4()));
+    tokio::fs::write(&temp, bytes).await?;
+    if let Ok(metadata) = tokio::fs::metadata(path).await {
+        tokio::fs::set_permissions(&temp, metadata.permissions()).await?;
+    }
+    if let Err(error) = tokio::fs::rename(&temp, path).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub async fn apply_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT p.path, p.expected_sha256, p.proposed_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
+        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
+    let status: String = row.get("status");
+    if status != "approved" { return Err(api_error(StatusCode::CONFLICT, "Patch must be explicitly approved before apply")); }
+    let root: Option<String> = row.get("root_path");
+    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let path: String = row.get("path");
+    let file = project_patch_file(&root, &path).await?;
+    let current = tokio::fs::read(&file).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let expected_sha256: String = row.get("expected_sha256");
+    let proposed_sha256: String = row.get("proposed_sha256");
+    let original_content: String = row.get("original_content");
+    let proposed_content: String = row.get("proposed_content");
+    let proposal = PatchProposal { path, expected_sha256, proposed_sha256: proposed_sha256.clone(),
+        original_content, proposed_content, unified_diff: String::new() };
+    let bytes = patch_engine::approved_patch_bytes(&proposal, &current, true)
+        .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    atomic_replace(&file, &bytes).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let actual_hash = patch_engine::sha256_hex(&bytes);
+    if actual_hash != proposed_sha256 {
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "Applied patch hash does not match proposal"));
+    }
+    sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
+        .bind(&actual_hash).bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash})))
+}
+
+pub async fn rollback_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT p.path, p.applied_sha256, p.original_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
+        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
+    let status: String = row.get("status");
+    if status != "applied" { return Err(api_error(StatusCode::CONFLICT, "Only applied patches can be rolled back")); }
+    let root: Option<String> = row.get("root_path");
+    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let path: String = row.get("path");
+    let file = project_patch_file(&root, &path).await?;
+    let current = tokio::fs::read(&file).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let applied_hash: Option<String> = row.get("applied_sha256");
+    if applied_hash.as_deref() != Some(patch_engine::sha256_hex(&current).as_str()) {
+        return Err(api_error(StatusCode::CONFLICT, "File changed after patch apply; rollback refused"));
+    }
+    let original: String = row.get("original_content");
+    atomic_replace(&file, original.as_bytes()).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied'")
+        .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": patch_engine::sha256_hex(original.as_bytes())})))
 }
 
 pub async fn read_project_file(
