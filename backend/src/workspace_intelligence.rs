@@ -2,7 +2,7 @@ use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use crate::AppState;
 
@@ -22,6 +22,51 @@ fn dependency_matches(target: &str, query: &str) -> bool {
         || target.ends_with(&format!(".{query}"))
 }
 
+/// Returns bounded dependency cycles using a color-marked DFS.
+/// Nodes are file paths and edges are statically resolved workspace file dependencies.
+fn find_dependency_cycles(adjacency: &BTreeMap<String, BTreeSet<String>>, limit: usize) -> Vec<Vec<String>> {
+    fn visit(
+        node: &str,
+        adjacency: &BTreeMap<String, BTreeSet<String>>,
+        colors: &mut BTreeMap<String, u8>,
+        stack: &mut Vec<String>,
+        cycles: &mut Vec<Vec<String>>,
+        limit: usize,
+    ) {
+        if cycles.len() >= limit { return; }
+        colors.insert(node.to_string(), 1);
+        stack.push(node.to_string());
+        if let Some(neighbors) = adjacency.get(node) {
+            for next in neighbors {
+                match colors.get(next).copied().unwrap_or(0) {
+                    0 => visit(next, adjacency, colors, stack, cycles, limit),
+                    1 => {
+                        if let Some(start) = stack.iter().position(|item| item == next) {
+                            let mut cycle = stack[start..].to_vec();
+                            cycle.push(next.clone());
+                            cycles.push(cycle);
+                            if cycles.len() >= limit { break; }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        colors.insert(node.to_string(), 2);
+    }
+
+    let mut colors = BTreeMap::new();
+    let mut stack = Vec::new();
+    let mut cycles = Vec::new();
+    for node in adjacency.keys() {
+        if colors.get(node).copied().unwrap_or(0) == 0 {
+            visit(node, adjacency, &mut colors, &mut stack, &mut cycles, limit);
+        }
+        if cycles.len() >= limit { break; }
+    }
+    cycles
+}
 
 pub async fn analyze_dependencies(
     State(state): State<Arc<AppState>>,
@@ -36,44 +81,58 @@ pub async fn analyze_dependencies(
         "SELECT path, analysis_json FROM workspace_semantic_files WHERE scan_id = ? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
     ).bind(&scan_id).fetch_all(&state.agent_db).await
       .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not load semantic records","details":e.to_string()}))))?;
-    let paths:BTreeSet<String> = rows.iter().map(|row|row.get::<String,_>("path")).collect();
-    let mut by_kind=std::collections::BTreeMap::<String,usize>::new();
-    let mut file_edges=Vec::<Value>::new();
-    let mut unresolved=Vec::<Value>::new();
-    let mut symbol_edges=0usize;
-    let mut malformed=0usize;
+    let paths: BTreeSet<String> = rows.iter().map(|row| row.get::<String,_>("path")).collect();
+    let mut by_kind = std::collections::BTreeMap::<String,usize>::new();
+    let mut file_edges = Vec::<Value>::new();
+    let mut unresolved = Vec::<Value>::new();
+    let mut adjacency = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut symbol_edges = 0usize;
+    let mut malformed = 0usize;
     for row in &rows {
-        let source:String=row.get("path");
-        let raw:String=row.get("analysis_json");
-        let Ok(analysis)=serde_json::from_str::<Value>(&raw) else {malformed+=1;continue};
-        let Some(dependencies)=analysis.get("dependencies").and_then(Value::as_array) else {continue};
+        let source: String = row.get("path");
+        let raw: String = row.get("analysis_json");
+        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { malformed += 1; continue };
+        let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) else { continue };
         for dep in dependencies {
-            let kind=dep.get("dependency_kind").and_then(Value::as_str).unwrap_or("dependency");
-            if kind=="system_include" {continue;}
-            *by_kind.entry(kind.to_string()).or_default()+=1;
-            let target=dep.get("target").and_then(Value::as_str).unwrap_or_default();
-            if matches!(kind,"include"|"import"|"mod") {
-                let normalized=target.replace('\\',"");
-                let matched=paths.iter().find(|candidate| candidate.as_str()==normalized
+            let kind = dep.get("dependency_kind").and_then(Value::as_str).unwrap_or("dependency");
+            if kind == "system_include" { continue; }
+            *by_kind.entry(kind.to_string()).or_default() += 1;
+            let target = dep.get("target").and_then(Value::as_str).unwrap_or_default();
+            if matches!(kind, "include" | "import" | "mod") {
+                let normalized = target.replace('\\', "/");
+                let matched = paths.iter().find(|candidate| candidate.as_str() == normalized
                     || candidate.ends_with(&format!("/{normalized}"))
-                    || (kind=="mod" && candidate.ends_with(&format!("/{normalized}.rs"))));
-                if let Some(destination)=matched {
+                    || (kind == "mod" && candidate.ends_with(&format!("/{normalized}.rs"))));
+                if let Some(destination) = matched {
                     file_edges.push(json!({"source":source,"target":destination,"kind":kind}));
+                    adjacency.entry(source.clone()).or_default().insert(destination.clone());
+                    adjacency.entry(destination.clone()).or_default();
                 } else {
                     unresolved.push(json!({"source":source,"target":target,"kind":kind}));
                 }
             } else {
-                symbol_edges+=1;
+                symbol_edges += 1;
             }
         }
     }
+    let cycles = find_dependency_cycles(&adjacency, 100);
+    let connected: BTreeSet<String> = adjacency.iter()
+        .filter(|(_, targets)| !targets.is_empty())
+        .flat_map(|(source, targets)| std::iter::once(source.clone()).chain(targets.iter().cloned()))
+        .collect();
+    let orphan_files: Vec<String> = paths.difference(&connected).cloned().collect();
     Ok(Json(json!({
         "project_id":project_id,"scan_id":scan_id,
         "summary":{"semantic_files":rows.len(),"file_edges":file_edges.len(),"symbol_references":symbol_edges,
-            "unresolved_file_dependencies":unresolved.len(),"malformed_records":malformed},
+            "unresolved_file_dependencies":unresolved.len(),"malformed_records":malformed,
+            "dependency_cycles":cycles.len(),"orphan_files":orphan_files.len()},
         "dependency_kinds":by_kind,"file_edges":file_edges,"unresolved_file_dependencies":unresolved,
+        "dependency_cycles":cycles,"orphan_files":orphan_files,
+        "cycle_detection":{"algorithm":"depth_first_search","cycle_limit":100,"truncated":cycles.len()>=100},
         "limitations":["File matching is a conservative path-suffix heuristic and may not honor compiler search paths or package aliases.",
-            "Symbol references are counted but not compiler-resolved by this report."]
+            "Symbol references are counted but not compiler-resolved by this report.",
+            "Orphan means a semantic file with no resolved incoming or outgoing file edge; it does not imply dead code.",
+            "Cycles and orphan results only include dependencies resolved by the current static extractor."]
     })))
 }
 
@@ -97,21 +156,21 @@ pub async fn analyze_impact(
     ).bind(&scan_id).fetch_all(&state.agent_db).await
       .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not load semantic records","details":e.to_string()}))))?;
 
-    let mut definitions=Vec::<Value>::new();
-    let mut definition_paths=BTreeSet::<String>::new();
-    let mut parsed=0usize;
-    let mut malformed=0usize;
+    let mut definitions = Vec::<Value>::new();
+    let mut definition_paths = BTreeSet::<String>::new();
+    let mut parsed = 0usize;
+    let mut malformed = 0usize;
     for row in &rows {
-        let path:String=row.get("path");
-        let language:String=row.get("language");
-        let raw:String=row.get("analysis_json");
-        let analysis:Value=match serde_json::from_str(&raw) { Ok(v)=>v, Err(_)=>{malformed+=1;continue;} };
-        parsed+=1;
-        if let Some(symbols)=analysis.get("symbols").and_then(Value::as_array) {
+        let path: String = row.get("path");
+        let language: String = row.get("language");
+        let raw: String = row.get("analysis_json");
+        let analysis: Value = match serde_json::from_str(&raw) { Ok(v) => v, Err(_) => { malformed += 1; continue; } };
+        parsed += 1;
+        if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
             for item in symbols {
-                let name=item.get("name").and_then(Value::as_str).unwrap_or_default();
-                let qualified=item.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
-                if symbol_matches(name,symbol)||symbol_matches(qualified,symbol) {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+                let qualified = item.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
+                if symbol_matches(name, symbol) || symbol_matches(qualified, symbol) {
                     definition_paths.insert(path.clone());
                     definitions.push(json!({"path":path,"language":language,"name":name,"qualified_name":qualified,
                         "kind":item.get("kind").cloned().unwrap_or(Value::Null),
@@ -125,25 +184,25 @@ pub async fn analyze_impact(
             "project_id":project_id,"scan_id":scan_id,"symbol":symbol,"parsed_files":parsed,"malformed_files":malformed}))));
     }
 
-    let mut impacted=BTreeSet::<String>::new();
-    let mut incoming=0usize;
-    let mut unresolved=0usize;
+    let mut impacted = BTreeSet::<String>::new();
+    let mut incoming = 0usize;
+    let mut unresolved = 0usize;
     for row in &rows {
-        let path:String=row.get("path");
-        let raw:String=row.get("analysis_json");
-        let Ok(analysis)=serde_json::from_str::<Value>(&raw) else {continue};
-        if let Some(dependencies)=analysis.get("dependencies").and_then(Value::as_array) {
+        let path: String = row.get("path");
+        let raw: String = row.get("analysis_json");
+        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { continue };
+        if let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) {
             for dependency in dependencies {
-                let target=dependency.get("target").and_then(Value::as_str).unwrap_or_default();
-                if dependency_matches(target,symbol) {
-                    incoming+=1;
+                let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
+                if dependency_matches(target, symbol) {
+                    incoming += 1;
                     if !definition_paths.contains(&path) { impacted.insert(path.clone()); }
-                    if dependency.get("source_module").and_then(Value::as_str).unwrap_or_default().is_empty() {unresolved+=1;}
+                    if dependency.get("source_module").and_then(Value::as_str).unwrap_or_default().is_empty() { unresolved += 1; }
                 }
             }
         }
     }
-    let files:Vec<Value>=impacted.iter().take(limit).map(|path|json!({"path":path})).collect();
+    let files: Vec<Value> = impacted.iter().take(limit).map(|path| json!({"path":path})).collect();
     Ok(Json(json!({
         "project_id":project_id,"scan_id":scan_id,"query":symbol,
         "resolution":{"status":if definitions.len()==1 {"unique"} else {"ambiguous"},"definition_count":definitions.len(),"definitions":definitions},
@@ -158,15 +217,49 @@ pub async fn analyze_impact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn matches_qualified_and_short_names() {
         assert!(symbol_matches("crate::audio::Mixer","Mixer"));
         assert!(symbol_matches("Mixer","Mixer"));
         assert!(!symbol_matches("MixerFactory","Mixer"));
     }
+
     #[test]
     fn dependency_matching_avoids_prefix_collisions() {
         assert!(dependency_matches("crate::audio::Mixer","Mixer"));
         assert!(!dependency_matches("MixerFactory","Mixer"));
+    }
+
+    #[test]
+    fn detects_direct_and_indirect_dependency_cycles() {
+        let graph = BTreeMap::from([
+            ("a.rs".to_string(), BTreeSet::from(["b.rs".to_string()])),
+            ("b.rs".to_string(), BTreeSet::from(["c.rs".to_string()])),
+            ("c.rs".to_string(), BTreeSet::from(["a.rs".to_string()])),
+            ("isolated.rs".to_string(), BTreeSet::new()),
+        ]);
+        let cycles = find_dependency_cycles(&graph, 10);
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].first(), cycles[0].last());
+        assert_eq!(cycles[0].len(), 4);
+    }
+
+    #[test]
+    fn acyclic_graph_has_no_dependency_cycles() {
+        let graph = BTreeMap::from([
+            ("a.rs".to_string(), BTreeSet::from(["b.rs".to_string()])),
+            ("b.rs".to_string(), BTreeSet::new()),
+        ]);
+        assert!(find_dependency_cycles(&graph, 10).is_empty());
+    }
+
+    #[test]
+    fn cycle_reporting_respects_result_limit() {
+        let graph = BTreeMap::from([
+            ("a".to_string(), BTreeSet::from(["a".to_string()])),
+            ("b".to_string(), BTreeSet::from(["b".to_string()])),
+        ]);
+        assert_eq!(find_dependency_cycles(&graph, 1).len(), 1);
     }
 }
