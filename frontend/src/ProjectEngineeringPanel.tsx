@@ -2,10 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import './ProjectEngineeringPanel.css'
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
-  })
+  const headers = new Headers(init?.headers)
+  if (init?.body) headers.set('Content-Type', 'application/json')
+  const response = await fetch(url, { ...init, headers })
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new Error(data?.error || data?.details || 'HTTP ' + response.status)
   return data as T

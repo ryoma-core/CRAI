@@ -12,10 +12,9 @@ const API = '/api'
 const emptyProfile: Profile = { personality: {}, philosophy: {}, communication: {}, boundaries: {} }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(API + path, {
-    ...init,
-    headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
-  })
+  const headers = new Headers(init?.headers)
+  if (init?.body) headers.set('Content-Type', 'application/json')
+  const response = await fetch(API + path, { ...init, headers })
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new Error(data?.error || data?.details || 'HTTP ' + response.status)
   return data as T
