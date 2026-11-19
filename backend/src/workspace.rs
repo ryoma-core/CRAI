@@ -185,7 +185,10 @@ async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std:
     let nonce = Uuid::new_v4();
     let temp = parent.join(format!(".crai-patch-{nonce}.tmp"));
     let backup = parent.join(format!(".crai-patch-{nonce}.bak"));
-    tokio::fs::write(&temp, bytes).await?;
+    if let Err(error) = tokio::fs::write(&temp, bytes).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(error);
+    }
     if let Ok(metadata) = tokio::fs::metadata(path).await {
         if let Err(error) = tokio::fs::set_permissions(&temp, metadata.permissions()).await {
             let _ = tokio::fs::remove_file(&temp).await;

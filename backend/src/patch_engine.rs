@@ -24,9 +24,12 @@ impl std::error::Error for PatchError {}
 pub fn sha256_hex(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
 
 pub fn valid_patch_path(path: &str) -> bool {
-    use std::path::Component;
-    !path.trim().is_empty() && !path.contains('\\') && path.as_bytes().get(1) != Some(&b':')
-        && std::path::Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
+    !path.trim().is_empty()
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && path.as_bytes().get(1) != Some(&b':')
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && std::path::Path::new(path).is_relative()
 }
 
 fn unified_diff(path: &str, before: &str, after: &str) -> String {
@@ -110,6 +113,9 @@ mod tests {
         assert!(!valid_patch_path("../outside"));
         assert!(!valid_patch_path("C:/outside"));
         assert!(!valid_patch_path("src\\file.rs"));
+        assert!(!valid_patch_path("."));
+        assert!(!valid_patch_path("src/./file.rs"));
+        assert!(!valid_patch_path("src//file.rs"));
         assert_eq!(create_proposal("src/file.rs", &vec![0; MAX_PATCH_BYTES + 1], b"x").unwrap_err(), PatchError::TooLarge);
     }
 }
