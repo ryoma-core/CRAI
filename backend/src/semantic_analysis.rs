@@ -542,7 +542,7 @@ mod tests {
     }
     #[test]
     fn parses_yaml_and_xml_structure() {
-        let yaml=analyze_source("settings.yaml",b"runtime:\\n  model: local\\n").unwrap();
+        let yaml=analyze_source("settings.yaml",b"runtime:\n  model: local\n").unwrap();
         assert_eq!(yaml.language,SourceLanguage::Yaml);
         assert!(yaml.symbols.iter().any(|s|s.name=="runtime"));
         let xml=analyze_source("project.xml",b"<project><name>CRAI</name></project>").unwrap();
@@ -581,8 +581,8 @@ mod tests {
             SourceLanguage::Cpp
         );
         assert_eq!(
-            analyze_source("src/main.py", b"def main(): pass").unwrap_err(),
-            AnalysisError::UnsupportedLanguage
+            analyze_source("src/main.py", b"def main(): pass").unwrap().language,
+            SourceLanguage::Python
         );
     }
 }
