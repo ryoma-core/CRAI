@@ -958,7 +958,7 @@ pub async fn connect_project(
     Path(id): Path<String>,
     Json(payload): Json<ConnectProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
     let input = payload.root_path.trim();
 
     if input.is_empty() {
@@ -1037,6 +1037,7 @@ pub async fn update_project(
     Path(id): Path<String>,
     Json(payload): Json<UpdateProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
     let name = payload.name.trim();
 
     if name.is_empty() {
@@ -1084,7 +1085,7 @@ pub async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
     // Serialize project deletion and blob reclamation with Snapshot creation.
     let _storage_guard = state.snapshot_storage_lock.lock().await;
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
