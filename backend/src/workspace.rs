@@ -89,6 +89,27 @@ pub async fn create_patch_proposal(
         "applied": false})))
 }
 
+pub async fn get_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT id, path, expected_sha256, proposed_sha256, unified_diff, status, created_at, updated_at FROM project_patch_proposals WHERE id = ? AND project_id = ?")
+        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
+    Ok(Json(json!({
+        "id": row.get::<String, _>("id"),
+        "project_id": project_id,
+        "path": row.get::<String, _>("path"),
+        "expected_sha256": row.get::<String, _>("expected_sha256"),
+        "proposed_sha256": row.get::<String, _>("proposed_sha256"),
+        "unified_diff": row.get::<String, _>("unified_diff"),
+        "status": row.get::<String, _>("status"),
+        "created_at": row.get::<String, _>("created_at"),
+        "updated_at": row.get::<String, _>("updated_at")
+    })))
+}
+
 pub async fn approve_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
