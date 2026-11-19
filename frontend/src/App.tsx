@@ -1007,12 +1007,14 @@ ${fileContext}`
     setProjectBusy(true)
     setProjectNotice('')
     try {
-      await projectRequest(`${API_BASE}/projects/${project.id}/connect`, {
+      const connected = await projectRequest<{ id: string; root_path: string; connected: boolean }>(`${API_BASE}/projects/${encodeURIComponent(project.id)}/connect`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ root_path: rootPath.trim() }),
       })
-      set프로젝트((previous) => previous.map((item) => item.id === project.id ? { ...item, rootPath: rootPath.trim() } : item))
+      if (connected.id !== project.id || typeof connected.root_path !== 'string' || !connected.root_path) {
+        throw new Error('Backend 프로젝트 연결 응답이 올바르지 않습니다.')
+      }
+      set프로젝트((previous) => previous.map((item) => item.id === project.id ? { ...item, rootPath: connected.root_path } : item))
       try {
         await load프로젝트()
         setProjectNotice(`${project.name} connected successfully.`)
@@ -1056,7 +1058,7 @@ ${fileContext}`
     setProjectNotice('')
     setProjectDiff(null)
     try {
-      const report = await projectRequest<ProjectScan>(`${API_BASE}/projects/${project.id}/scan`, { method: 'POST' })
+      const report = await projectRequest<ProjectScan>(`${API_BASE}/projects/${encodeURIComponent(project.id)}/scan`, { method: 'POST' })
       setProjectScans((previous) => ({
         ...previous,
         [project.id]: [report, ...(previous[project.id] || [])].slice(0, 2),
@@ -1076,7 +1078,7 @@ ${fileContext}`
     setProjectNotice('')
     try {
       const report = await projectRequest<ProjectDiff>(
-        `${API_BASE}/projects/${projectId}/diff?from=${encodeURIComponent(scans[1].scan_id)}&to=${encodeURIComponent(scans[0].scan_id)}`,
+        `${API_BASE}/projects/${encodeURIComponent(projectId)}/diff?from=${encodeURIComponent(scans[1].scan_id)}&to=${encodeURIComponent(scans[0].scan_id)}`,
       )
       setProjectDiff(report)
       setProjectNotice('Workspace comparison completed.')
@@ -1093,7 +1095,7 @@ ${fileContext}`
     setProjectBusy(true)
     setProjectNotice('')
     try {
-      await projectRequest(`${API_BASE}/projects/${project.id}/snapshots`, {
+      await projectRequest(`${API_BASE}/projects/${encodeURIComponent(project.id)}/snapshots`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: name.trim() }),
@@ -1112,7 +1114,7 @@ ${fileContext}`
     setProjectNotice('')
     try {
       const result = await projectRequest<{ valid: boolean; verified_files: number; failed_files: number; failures: unknown[] }>(
-        `${API_BASE}/projects/${projectId}/snapshots/${snapshotId}/verify`,
+        `${API_BASE}/projects/${encodeURIComponent(projectId)}/snapshots/${snapshotId}/verify`,
         { method: 'POST' },
       )
       setProjectNotice(result.valid
@@ -1134,7 +1136,7 @@ ${fileContext}`
     setProjectNotice('')
     try {
       const result = await projectRequest<{ restored_files: number; backup_path: string }>(
-        `${API_BASE}/projects/${project.id}/snapshots/${snapshot.id}/restore`,
+        `${API_BASE}/projects/${encodeURIComponent(project.id)}/snapshots/${snapshot.id}/restore`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1161,7 +1163,7 @@ ${fileContext}`
         deleted: boolean
         orphaned_blobs_reclaimed: number
         cleanup_warning?: string | null
-      }>(`${API_BASE}/projects/${id}`, { method: 'DELETE' })
+      }>(`${API_BASE}/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
       // Remove the deleted project immediately after the server confirms success.
       // A later list refresh must not be able to leave a stale card visible.
