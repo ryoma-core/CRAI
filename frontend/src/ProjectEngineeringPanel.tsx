@@ -131,8 +131,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   }
 
   const scheduleTask = async (task: ProjectTask, priority: number) => {
-    const dependencies = Array.isArray(task.details?.depends_on)
-      ? task.details.depends_on.filter((value): value is string => typeof value === 'string')
+    const rawDependencies = task.details?.depends_on
+    const dependencies = Array.isArray(rawDependencies)
+      ? rawDependencies.filter((value): value is string => typeof value === 'string')
       : []
     setBusy(true); setError('')
     try {
