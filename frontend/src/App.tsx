@@ -973,8 +973,7 @@ ${fileContext}`
       const originalError = err instanceof Error ? err.message : 'Archive를 삭제하지 못했습니다.'
       if (isAmbiguousApiCompletion(originalError)) {
         try {
-          const freshArchives = await fetch대화 보관함()
-          set대화 보관함(freshArchives)
+          const freshArchives = await load대화 보관함()
           if (!freshArchives.some((archive) => archive.id === id)) {
             setError('')
             setProjectNotice('삭제 응답이 유실됐지만 서버 재조회 결과 Archive가 삭제된 것을 확인했습니다.')
@@ -1046,9 +1045,7 @@ ${fileContext}`
     } catch (err) {
       const originalError = err instanceof Error ? err.message : '프로젝트 생성에 실패했어.'
       if (isAmbiguousApiCompletion(originalError)) {
-        const [projectRefresh, archiveRefresh] = await Promise.allSettled([fetch프로젝트(), fetch대화 보관함()])
-        if (projectRefresh.status === 'fulfilled') set프로젝트(projectRefresh.value)
-        if (archiveRefresh.status === 'fulfilled') set대화 보관함(archiveRefresh.value)
+        const [projectRefresh, archiveRefresh] = await Promise.allSettled([load프로젝트(), load대화 보관함()])
         const refreshFailures = [projectRefresh, archiveRefresh]
           .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
         setProjectNotice(refreshFailures.length > 0
@@ -1279,9 +1276,7 @@ ${fileContext}`
         // DELETE may have committed even if the response was lost. Reconcile
         // against both databases' read models before showing a false failure.
         try {
-          const [freshProjects, freshArchives] = await Promise.all([fetch프로젝트(), fetch대화 보관함()])
-          set프로젝트(freshProjects)
-          set대화 보관함(freshArchives)
+          const [freshProjects, freshArchives] = await Promise.all([load프로젝트(), load대화 보관함()])
           const projectRemains = freshProjects.some((project) => project.id === id)
           const archiveRemains = freshArchives.some((archive) => archive.projectId === id)
           if (!projectRemains && !archiveRemains) {
