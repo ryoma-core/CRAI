@@ -96,6 +96,7 @@ mod tests {
             ("src/audio.cpp", b"namespace audio { void helper() {} void render() { helper(); } }".as_slice()),
             ("src/main.py", b"from package.module import Thing\ndef run():\n    helper()\n".as_slice()),
             ("src/lib.rs", b"mod audio; fn run() { helper(); }".as_slice()),
+            ("shaders/main.wgsl", b"fn helper() {} @compute @workgroup_size(1) fn compute_main() { helper(); }".as_slice()),
         ];
         let mut actual = Vec::new();
         for (path, source) in fixtures {
@@ -112,6 +113,7 @@ mod tests {
             ("src/audio.cpp", "audio::render", "helper", "call"),
             ("src/main.py", "run", "helper", "call"),
             ("src/lib.rs", "crate", "audio", "mod"),
+            ("shaders/main.wgsl", "compute_main", "helper", "call"),
         ];
         let score = score_dependencies(&expected, &actual);
         assert!(score.recall >= 0.75, "dependency recall below threshold: {:?}", score);
