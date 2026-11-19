@@ -288,6 +288,7 @@ function App() {
   const archiveRequestSequenceRef = useRef(0)
   const projectListRequestSequenceRef = useRef(0)
   const selectedProjectIdRef = useRef<string | null>(null)
+  const activeConversationProjectIdRef = useRef<string | null>(null)
 
   const fetch대화 보관함 = useCallback(async (): Promise<ArchivedChat[]> => {
     const data = await apiRequest<ArchiveApiResponse[]>(`${API_BASE}/archives`, { cache: 'no-store' })
@@ -925,6 +926,7 @@ ${fileContext}`
       }
 
       setActiveConversationId(archive.id)
+      activeConversationProjectIdRef.current = archive.projectId
       setActiveConversationProjectId(archive.projectId)
       try {
         await load대화 보관함()
@@ -1248,15 +1250,16 @@ ${fileContext}`
       } catch (refreshError) {
         setError(`프로젝트 삭제는 완료됐지만 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
-      if (activeConversationProjectId === id) {
+      if (activeConversationProjectIdRef.current === id) {
         setMessages([])
         setActiveConversationId(null)
+        activeConversationProjectIdRef.current = null
         setActiveConversationProjectId(null)
         setInput('')
         setSelectedFiles([])
         setActiveView('general')
       }
-      if (selectedProjectId === id) {
+      if (selectedProjectIdRef.current === id) {
         snapshotRequestSequenceRef.current += 1
         selectedProjectIdRef.current = null
         setSelectedProjectId(null)
@@ -1290,15 +1293,16 @@ ${fileContext}`
           const projectRemains = freshProjects.some((project) => project.id === id)
           const archiveRemains = freshArchives.some((archive) => archive.projectId === id)
           if (!projectRemains && !archiveRemains) {
-            if (activeConversationProjectId === id) {
+            if (activeConversationProjectIdRef.current === id) {
               setMessages([])
               setActiveConversationId(null)
-              setActiveConversationProjectId(null)
+              activeConversationProjectIdRef.current = null
+        setActiveConversationProjectId(null)
               setInput('')
               setSelectedFiles([])
               setActiveView('general')
             }
-            if (selectedProjectId === id) {
+            if (selectedProjectIdRef.current === id) {
               snapshotRequestSequenceRef.current += 1
               selectedProjectIdRef.current = null
               setSelectedProjectId(null)
@@ -1338,6 +1342,7 @@ ${fileContext}`
 
         setMessages([])
         setActiveConversationId(null)
+        activeConversationProjectIdRef.current = null
         setActiveConversationProjectId(null)
         setInput('')
         setSelectedFiles([])
