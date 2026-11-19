@@ -1085,7 +1085,9 @@ mod tests {
             "src/helper.h".to_string(),
             "src/pkg/module.py".to_string(),
             "src/audio.rs".to_string(),
+            "src/audio/effects.rs".to_string(),
             "src/nested/mod.rs".to_string(),
+            "src/nested/child.rs".to_string(),
             "include/shared.hpp".to_string(),
         ];
         assert_eq!(
@@ -1106,11 +1108,11 @@ mod tests {
         );
         assert_eq!(
             resolve_dependency_file("src/lib.rs", "crate::audio", "effects", "mod", &files).as_deref(),
-            Some("src/audio.rs")
+            Some("src/audio/effects.rs")
         );
         assert_eq!(
-            resolve_dependency_file("src/nested/lib.rs", "crate::nested", "mod", "mod", &files).as_deref(),
-            Some("src/nested/mod.rs")
+            resolve_dependency_file("src/nested/mod.rs", "crate::nested", "child", "mod", &files).as_deref(),
+            Some("src/nested/child.rs")
         );
         assert_eq!(
             resolve_dependency_file("src/main.c", "", "../include/shared.hpp", "include", &files).as_deref(),
