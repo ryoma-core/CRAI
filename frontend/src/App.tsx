@@ -831,10 +831,16 @@ ${fileContext}`
       firstUserMessage?.content || 'Untitled conversation'
     ).slice(0, 60)
 
+    // Generate the ID on the client before sending. If the network drops after
+    // the server commits but before its response arrives, the next save retries
+    // the same ID instead of creating a duplicate conversation.
+    const conversationId = activeConversationId ?? window.crypto.randomUUID()
+    if (!activeConversationId) setActiveConversationId(conversationId)
+
     const saved = await apiRequest<{ id?: string; saved?: boolean }>(`${API_BASE}/conversations`, {
       method: 'POST',
       body: JSON.stringify({
-        id: activeConversationId,
+        id: conversationId,
         project_id: activeConversationProjectId,
         title,
         is_archived: isArchived || activeConversationProjectId !== null,
@@ -844,12 +850,12 @@ ${fileContext}`
         })),
       }),
     })
-    if (!saved.id) {
-      throw new Error('Backend did not return conversation ID.')
+    if (saved.id !== conversationId || saved.saved !== true) {
+      throw new Error('Backend conversation save acknowledgement did not match the requested conversation ID.')
     }
 
-    setActiveConversationId(saved.id)
-    return saved.id
+    setActiveConversationId(conversationId)
+    return conversationId
   }
 
   const saveCurrentArchive = async (): Promise<string | null> => {
