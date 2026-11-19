@@ -891,6 +891,9 @@ ${fileContext}`
         `${API_BASE}/conversations/${encodeURIComponent(archive.id)}`,
         { cache: 'no-store' },
       )
+      if (!data || !data.conversation || !Array.isArray(data.messages)) {
+        throw new Error('Backend Conversation 응답 형식이 올바르지 않습니다.')
+      }
 
       // The archive list can be stale. Never open a conversation under a
       // different project context than the server's authoritative owner.
@@ -1193,6 +1196,9 @@ ${fileContext}`
         orphaned_blobs_reclaimed: number
         cleanup_warning?: string | null
       }>(`${API_BASE}/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      if (result?.deleted !== true) {
+        throw new Error('Backend가 프로젝트 삭제 완료를 확인하지 않았습니다.')
+      }
 
       // Remove the deleted project immediately after the server confirms success.
       // A later list refresh must not be able to leave a stale card visible.
