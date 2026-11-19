@@ -287,6 +287,7 @@ function App() {
 
   const archiveRequestSequenceRef = useRef(0)
   const projectListRequestSequenceRef = useRef(0)
+  const selectedProjectIdRef = useRef<string | null>(null)
 
   const fetch대화 보관함 = useCallback(async (): Promise<ArchivedChat[]> => {
     const data = await apiRequest<ArchiveApiResponse[]>(`${API_BASE}/archives`, { cache: 'no-store' })
@@ -603,6 +604,7 @@ function App() {
       if (!connected) {
         set프로젝트([])
         set대화 보관함([])
+        selectedProjectIdRef.current = null
         setSelectedProjectId(null)
         setProjectSnapshots([])
         setProjectScans({})
@@ -1093,12 +1095,18 @@ ${fileContext}`
   const loadProjectSnapshots = async (projectId: string, requestSequence = ++snapshotRequestSequenceRef.current) => {
     const snapshots = await projectRequest<ProjectSnapshot[]>(`${API_BASE}/projects/${encodeURIComponent(projectId)}/snapshots`)
     if (!Array.isArray(snapshots)) throw new Error('Backend Snapshot 응답 형식이 배열이 아닙니다.')
-    if (requestSequence === snapshotRequestSequenceRef.current) setProjectSnapshots(snapshots)
+    if (
+      requestSequence === snapshotRequestSequenceRef.current &&
+      selectedProjectIdRef.current === projectId
+    ) {
+      setProjectSnapshots(snapshots)
+    }
     return snapshots
   }
 
   const selectProject = async (project: ProjectEntry) => {
     const requestSequence = ++snapshotRequestSequenceRef.current
+    selectedProjectIdRef.current = project.id
     setSelectedProjectId(project.id)
     setProjectSnapshots([])
     setProjectDiff(null)
@@ -1249,6 +1257,7 @@ ${fileContext}`
       }
       if (selectedProjectId === id) {
         snapshotRequestSequenceRef.current += 1
+        selectedProjectIdRef.current = null
         setSelectedProjectId(null)
         setProjectSnapshots([])
         setProjectDiff(null)
@@ -1290,7 +1299,8 @@ ${fileContext}`
             }
             if (selectedProjectId === id) {
               snapshotRequestSequenceRef.current += 1
-              setSelectedProjectId(null)
+              selectedProjectIdRef.current = null
+        setSelectedProjectId(null)
               setProjectSnapshots([])
               setProjectDiff(null)
             }
@@ -1771,7 +1781,7 @@ ${fileContext}`
                         <button onClick={() => void connectProject(project)} disabled={projectBusy}>
                           {project.rootPath ? '작업 폴더 변경' : '작업 폴더 연결'}
                         </button>
-                        <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>
+                        <button onClick={() => { selectedProjectIdRef.current = project.id; setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>
                           권한 관리
                         </button>
                         {project.rootPath && (
