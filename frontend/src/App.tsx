@@ -1212,6 +1212,14 @@ ${fileContext}`
       } catch (refreshError) {
         setError(`프로젝트 삭제는 완료됐지만 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
+      if (activeConversationProjectId === id) {
+        setMessages([])
+        setActiveConversationId(null)
+        setActiveConversationProjectId(null)
+        setInput('')
+        setSelectedFiles([])
+        setActiveView('general')
+      }
       if (selectedProjectId === id) {
         snapshotRequestSequenceRef.current += 1
         setSelectedProjectId(null)
@@ -1247,6 +1255,14 @@ ${fileContext}`
           const projectRemains = freshProjects.some((project) => project.id === id)
           const archiveRemains = freshArchives.some((archive) => archive.projectId === id)
           if (!projectRemains && !archiveRemains) {
+            if (activeConversationProjectId === id) {
+              setMessages([])
+              setActiveConversationId(null)
+              setActiveConversationProjectId(null)
+              setInput('')
+              setSelectedFiles([])
+              setActiveView('general')
+            }
             if (selectedProjectId === id) {
               snapshotRequestSequenceRef.current += 1
               setSelectedProjectId(null)
