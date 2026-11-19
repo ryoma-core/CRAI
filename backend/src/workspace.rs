@@ -960,19 +960,34 @@ pub async fn create_project(
     .await;
 
     if let Err(archive_error) = archive_result {
-        // Creation spans two independent SQLite files and cannot use one
-        // atomic transaction. Compensate the Agent DB insert if archive
-        // initialization fails so callers never receive a false 500 while
-        // leaving an invisible, duplicate-blocking project behind.
-        let compensation = sqlx::query("DELETE FROM projects WHERE id = ?")
+        // The insert result can be ambiguous if the database reports an error
+        // during commit. Remove a possibly persisted archive row as well as
+        // compensating the Agent DB project row.
+        let archive_cleanup = sqlx::query(
+            "DELETE FROM conversations WHERE id = ? AND project_id = ?",
+        )
+        .bind(&conversation_id)
+        .bind(&id)
+        .execute(&state.user_db)
+        .await;
+        let project_cleanup = sqlx::query("DELETE FROM projects WHERE id = ?")
             .bind(&id)
             .execute(&state.agent_db)
             .await;
-        return match compensation {
-            Ok(result) if result.rows_affected() == 1 => Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Project archive initialization failed; project creation was rolled back: {archive_error}"),
-            )),
+
+        let archive_cleanup_note = archive_cleanup
+            .err()
+            .map(|error| format!("archive cleanup failed: {error}"));
+        return match project_cleanup {
+            Ok(result) if result.rows_affected() == 1 => {
+                let cleanup_note = archive_cleanup_note
+                    .map(|note| format!("; {note}"))
+                    .unwrap_or_default();
+                Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Project archive initialization failed; project creation was compensated: {archive_error}{cleanup_note}"),
+                ))
+            }
             Ok(_) => Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Project archive initialization failed and project rollback found no row: {archive_error}"),
