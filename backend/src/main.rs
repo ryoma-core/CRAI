@@ -3096,6 +3096,7 @@ async fn chat(
     // Retrieve local Knowledge and build a citation registry.
     let mut citation_sources: Vec<context_builder::CitationSource> = Vec::new();
     let mut acquisition_citations: Vec<Value> = Vec::new();
+    let mut knowledge_gap_report: Option<Value> = None;
 
     if let Some(query) = user_query.as_deref() {
         let retriever = state.retriever.read().await.clone();
@@ -3133,6 +3134,62 @@ async fn chat(
             chunks.len(),
             citation_sources.len()
         );
+
+        // Search for source candidates only when local retrieval has insufficient
+        // evidence. Downloading and admitting a source still requires explicit selection.
+        let auto_search_enabled = env::var("CRAI_AUTONOMOUS_KNOWLEDGE_SEARCH")
+            .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(true);
+        if chunks.len() < 2 && auto_search_enabled && env::var("CRAI_SEARCH_ENDPOINT").is_ok() {
+            let request_id = Uuid::new_v4().to_string();
+            match unix_timestamp() {
+                Ok(now) => {
+                    let saved = sqlx::query(
+                        "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
+                    ).bind(&request_id).bind(query).bind("{\"trigger\":\"chat_knowledge_gap\"}")
+                     .bind(now).bind(now).execute(&state.agent_db).await;
+                    if saved.is_ok() {
+                        let request = KnowledgeWebSearchRequest {
+                            request_id: Some(request_id.clone()),
+                            query: query.to_string(),
+                            limit: 5,
+                        };
+                        match search_knowledge_sources(State(state.clone()), Json(request)).await {
+                            Ok(Json(result)) => {
+                                let candidates = result.get("candidates").cloned().unwrap_or_else(|| json!([]));
+                                knowledge_gap_report = Some(json!({
+                                    "detected": true, "local_retrieval_count": chunks.len(),
+                                    "search_status": "candidates_found", "request_id": request_id,
+                                    "candidates": candidates,
+                                    "next_step": "User selection is required before source acquisition."
+                                }));
+                            }
+                            Err((status, error)) => {
+                                knowledge_gap_report = Some(json!({
+                                    "detected": true, "local_retrieval_count": chunks.len(),
+                                    "search_status": "failed", "request_id": request_id,
+                                    "http_status": status.as_u16(),
+                                    "error": error.0.get("error").cloned().unwrap_or(Value::Null),
+                                    "details": error.0.get("details").cloned().unwrap_or(Value::Null)
+                                }));
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    knowledge_gap_report = Some(json!({
+                        "detected": true, "local_retrieval_count": chunks.len(),
+                        "search_status": "failed", "error": error.1 .0.get("error").cloned().unwrap_or(Value::Null)
+                    }));
+                }
+            }
+        } else if chunks.len() < 2 {
+            knowledge_gap_report = Some(json!({
+                "detected": true, "local_retrieval_count": chunks.len(),
+                "search_status": if auto_search_enabled { "provider_not_configured" } else { "disabled" }
+            }));
+        }
+
         let (acquisition_context, citations) =
             retrieve_acquisition_context(&state.agent_db, query).await;
         acquisition_citations = citations;
@@ -3247,6 +3304,9 @@ async fn chat(
     validate_acquisition_citations(&mut body, &acquisition_citations);
 
     completeness_validator::validate_response(&mut body, &question);
+    if let Some(report) = knowledge_gap_report {
+        body["crai_knowledge_gap"] = report;
+    }
 
     // Never expose runtime reasoning fields through the CRAI API.
     if let Some(choices) = body.get_mut("choices").and_then(Value::as_array_mut) {
