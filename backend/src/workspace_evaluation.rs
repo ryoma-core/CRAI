@@ -23,6 +23,33 @@ pub fn score_symbols(expected: &[&str], actual: &[String]) -> SymbolScore {
     SymbolScore { expected: expected_set.len(), actual: actual_set.len(), true_positive, precision, recall, f1 }
 }
 
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DependencyScore {
+    pub expected: usize,
+    pub actual: usize,
+    pub true_positive: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub f1: f64,
+}
+
+pub fn score_dependencies(
+    expected: &[(&str, &str, &str)],
+    actual: &[(String, String, String)],
+) -> DependencyScore {
+    let expected_set: BTreeSet<(&str, &str, &str)> = expected.iter().copied().collect();
+    let actual_set: BTreeSet<(&str, &str, &str)> = actual
+        .iter()
+        .map(|(source, target, kind)| (source.as_str(), target.as_str(), kind.as_str()))
+        .collect();
+    let true_positive = expected_set.intersection(&actual_set).count();
+    let precision = if actual_set.is_empty() { 0.0 } else { true_positive as f64 / actual_set.len() as f64 };
+    let recall = if expected_set.is_empty() { 1.0 } else { true_positive as f64 / expected_set.len() as f64 };
+    let f1 = if precision + recall == 0.0 { 0.0 } else { 2.0 * precision * recall / (precision + recall) };
+    DependencyScore { expected: expected_set.len(), actual: actual_set.len(), true_positive, precision, recall, f1 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +86,35 @@ mod tests {
         }
         assert_eq!(parse_success, 11);
         assert!(total_found as f64 / total_expected as f64 >= 0.75);
+    }
+
+
+    #[test]
+    fn dependency_fixtures_score_call_and_module_resolution() {
+        let fixtures = [
+            ("src/main.c", b"#include \"helper.h\"\\nint helper(void) { return 1; } int run(void) { return helper(); }".as_slice()),
+            ("src/audio.cpp", b"namespace audio { void helper() {} void render() { helper(); } }".as_slice()),
+            ("src/main.py", b"from package.module import Thing\\ndef run():\\n    helper()\\n".as_slice()),
+            ("src/lib.rs", b"mod audio; fn run() { helper(); }".as_slice()),
+        ];
+        let mut actual = Vec::new();
+        for (path, source) in fixtures {
+            let analysis = analyze_source(path, source).unwrap();
+            actual.extend(analysis.dependencies.into_iter().map(|dependency| (
+                dependency.source_module,
+                dependency.target,
+                dependency.dependency_kind,
+            )));
+        }
+        let expected = [
+            ("run", "helper", "call"),
+            ("audio::render", "helper", "call"),
+            ("run", "helper", "call"),
+            ("crate", "audio", "mod"),
+        ];
+        let score = score_dependencies(&expected, &actual);
+        assert!(score.recall >= 0.75, "dependency recall below threshold: {:?}", score);
+        assert!(score.precision >= 0.75, "dependency precision below threshold: {:?}", score);
     }
 
     #[test]
