@@ -11,6 +11,7 @@ pub enum SourceLanguage {
     Cpp,
     C,
     Glsl,
+    Hlsl,
     Python,
     Json,
     Toml,
@@ -311,25 +312,17 @@ fn analyze_cpp_source(path: &str, source: &str) -> Result<SemanticAnalysis, Anal
 }
 
 
+fn graphics_find_identifier(node:tree_sitter::Node<'_>,source:&str)->Option<String>{
+    if matches!(node.kind(),"identifier"|"type_identifier"){return node.utf8_text(source.as_bytes()).ok().map(str::to_string);}
+    let mut cursor=node.walk();for child in node.children(&mut cursor){if let Some(name)=graphics_find_identifier(child,source){return Some(name);}}None
+}
 fn walk_graphics_ast(node:tree_sitter::Node<'_>,source:&str,scope:&mut Vec<String>,symbols:&mut Vec<SemanticSymbol>){
-    let kind=node.kind();
-    let symbol_kind=match kind{
-        "function_definition"|"function_declaration"=>Some(SymbolKind::Function),
-        "struct_specifier"|"struct_declaration"=>Some(SymbolKind::Struct),
-        "type_definition"|"alias_declaration"=>Some(SymbolKind::TypeAlias),
-        _=>None
-    };
-    if let Some(sk)=symbol_kind{
-        let mut cursor=node.walk();let mut found=None;
-        for child in node.children(&mut cursor){
-            if matches!(child.kind(),"identifier"|"type_identifier"){
-                if let Ok(v)=child.utf8_text(source.as_bytes()){found=Some(v.to_string());}
-            }
-        }
-        if let Some(name)=found{
-            let q=if scope.is_empty(){name.clone()}else{format!("{}::{name}",scope.join("::"))};
-            symbols.push(SemanticSymbol{name,qualified_name:q,kind:sk,public:true});
-        }
+    let kind=node.kind();let sk=match kind{"function_definition"|"function_declaration"=>Some(SymbolKind::Function),"struct_specifier"|"struct_declaration"=>Some(SymbolKind::Struct),"type_definition"|"alias_declaration"=>Some(SymbolKind::TypeAlias),_=>None};
+    if let Some(kind)=sk{
+        let name=node.child_by_field_name("name").and_then(|n|n.utf8_text(source.as_bytes()).ok()).map(str::to_string)
+            .or_else(||node.child_by_field_name("declarator").and_then(|n|graphics_find_identifier(n,source)))
+            .or_else(||graphics_find_identifier(node,source));
+        if let Some(name)=name{let q=if scope.is_empty(){name.clone()}else{format!("{}::{name}",scope.join("::"))};symbols.push(SemanticSymbol{name,qualified_name:q,kind,public:true});}
     }
     let mut cursor=node.walk();for child in node.children(&mut cursor){walk_graphics_ast(child,source,scope,symbols);}
 }
@@ -400,6 +393,7 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
         let mut symbols=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols);
         return Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::C,symbols,dependencies:Vec::new()});
     }
+    if matches!(extension.as_str(), "hlsl" | "fx") { return analyze_graphics_source(path,source,SourceLanguage::Hlsl,tree_sitter_hlsl::LANGUAGE_HLSL.into()); }
     if matches!(extension.as_str(), "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp") {
         return analyze_graphics_source(path,source,SourceLanguage::Glsl,tree_sitter_glsl::LANGUAGE_GLSL.into());
     }

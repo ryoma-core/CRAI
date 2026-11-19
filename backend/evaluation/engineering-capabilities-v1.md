@@ -32,7 +32,7 @@ Verify GET /api/projects/{id}/file?path=relative/path:
 - Rejects directories, missing files, binary/non-UTF-8 files, and files over the size limit.
 - Does not modify project files.
 
-## Suite C: Parser-backed code intelligence\n\nC and GLSL AST extraction use tree-sitter-c and tree-sitter-glsl. Python AST extraction uses tree-sitter-python; JSON and TOML are structurally parsed with serde_json and toml. C++ AST extraction uses tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. This is syntax-tree extraction, not compiler semantic analysis: overload resolution, templates, macros, types, and cross-translation-unit symbols are not resolved.
+## Suite C: Parser-backed code intelligence\n\nC, GLSL, and HLSL AST extraction use tree-sitter-c, tree-sitter-glsl, and tree-sitter-hlsl. Python AST extraction uses tree-sitter-python; JSON and TOML are structurally parsed with serde_json and toml. C++ AST extraction uses tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. This is syntax-tree extraction, not compiler semantic analysis: overload resolution, templates, macros, types, and cross-translation-unit symbols are not resolved.
 
 For every implemented parser, prepare fixtures covering:
 1. Public and private declarations.
