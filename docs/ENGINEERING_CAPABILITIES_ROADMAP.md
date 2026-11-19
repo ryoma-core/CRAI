@@ -1,0 +1,106 @@
+# CRAI Engineering Capabilities Roadmap
+
+## Purpose
+
+This document tracks the transition from a knowledge assistant to a user-supervised engineering agent. It records verified repository capabilities separately from planned work. It does not create a new Phase or renumber the existing Phase 0-18 roadmap.
+
+## Existing capabilities verified in the repository
+
+- Workspace registration and scanning are implemented.
+- Workspace scans record file metadata and bounded SHA-256 hashes.
+- Workspace scan history, file-change observations, snapshots, and diffs have implementation modules.
+- Project tasks and project memory are persisted in the Agent database.
+- Rust source files are parsed with syn; symbols and use dependencies are persisted for the latest workspace scan.
+- Knowledge retrieval and URL-based source acquisition have separate implementations.
+- Retrieval evaluation and acquisition-evidence evaluation exist as separate evaluation paths.
+
+These are implementation observations, not claims that the complete end-to-end workflows have passed runtime tests.
+
+## Current limitations
+
+1. Semantic source analysis is Rust-only. The workspace inventory labels common C, C++, Python, JavaScript, TypeScript, GLSL, HLSL, and WGSL files, but language labeling is not parsing or semantic understanding.
+2. Cross-file symbol resolution, call graphs, and change-impact analysis are not established by the current Rust syn visitor.
+3. A complete task lifecycle that plans a multi-file change, produces a reviewable patch, and tracks user verification is not yet established.
+4. The current acquisition workflow supports an explicitly supplied source URL. Autonomous gap detection, search, source selection, and acquisition orchestration remain separate work.
+5. PDF and Office extraction support must be verified against the actual extractor implementation and representative documents before being advertised as supported.
+6. Graphics, rendering, Blender Python, Bevy, and Unreal knowledge need domain-specific evaluation tasks and source coverage.
+7. Permission and audit enforcement remains a design document. No write or process-execution capability should be exposed on the strength of the design document alone.
+
+## Engineering workflow target
+
+The initial operating model is user-supervised:
+
+1. Understand the requested outcome and explicit acceptance criteria.
+2. Inspect the connected project and identify relevant files and dependencies.
+3. Retrieve project context and version-appropriate technical references.
+4. Produce a plan listing intended file changes, rationale, and risks.
+5. Generate a patch or complete file contents for review.
+6. Report exact changed paths and a concise diff summary.
+7. Ask the user to run the application, build, or tests.
+8. Analyze user-provided output and prepare a follow-up patch when needed.
+9. Record task status and verification evidence without claiming an unrun test passed.
+
+The agent must not silently execute shell commands or claim that local builds, tests, Blender scenes, or generated assets were verified when the user has not run them.
+
+## Implementation sequence
+
+### A. Workspace language inventory
+
+- Classify source files by extension without claiming semantic parsing.
+- Keep Rust semantic analysis behavior unchanged.
+- Add explicit tests for language classification.
+- Preserve unknown extensions as unclassified rather than guessing.
+
+### B. Multi-language code intelligence
+
+Add parser-backed analysis incrementally:
+- C and C++: translation units, declarations, namespaces, includes, types, and function definitions.
+- Python: modules, imports, classes, functions, and decorators.
+- TypeScript and JavaScript: modules, imports/exports, classes, functions, interfaces, and types.
+- GLSL, HLSL, and WGSL: entry points, resources, bindings, and shader stages.
+
+Prefer established parsers and versioned grammar support over regex-only claims. Persist parser identity/version and analysis errors. Do not silently mix heuristic extraction with parser-backed semantic results.
+
+### C. Project graph and impact analysis
+
+- Resolve symbols across files and project boundaries.
+- Build import/include and call/reference edges.
+- Identify unresolved or ambiguous references.
+- Explain which files may be affected by a proposed change.
+- Mark confidence and parser coverage in results.
+
+### D. Task planning and patch workflow
+
+- Store task goal, constraints, acceptance criteria, plan steps, and status.
+- Associate every proposed edit with a task and project.
+- Generate reviewable diffs and preserve pre-change content before writes.
+- Keep user-run build/test verification as an explicit task state.
+- Store exact commands as suggestions only until a separately secured executor is designed.
+
+### E. Knowledge and domain expansion
+
+- Detect knowledge gaps before answering or planning.
+- Search authoritative documentation and record source URL, product/version, retrieval time, and content hash.
+- Keep acquisition, extraction, indexing, and retrieval states observable.
+- Add domain packs for Windows/Linux internals, C++/Rust, Python, Graphics/Rendering, Blender, Bevy/Unreal, and frontend/backend development.
+- Treat domain packs as curated knowledge sources, not as a substitute for code parsers or task evaluation.
+
+### F. Evaluation
+
+Maintain separate, measurable suites:
+- Retrieval quality: Recall@K, Precision@K, MRR, nDCG.
+- Source acquisition: URL validation, fetch/archive integrity, extraction coverage, evidence quality.
+- Code intelligence: parser coverage, symbol precision/recall, dependency resolution.
+- Engineering tasks: requirement coverage, patch correctness, regression rate, user verification outcome.
+- Domain tasks: Blender API correctness, shader analysis, engine-specific task completion.
+
+Do not fabricate expected answers or source labels. Build gold cases only from inspected source material or independently reproducible fixtures. Record dataset version, environment, model/runtime identity, and evidence.
+
+## Acceptance criteria for the next milestones
+
+- Workspace inventory reports supported language labels without overstating parser support.
+- Each language parser has valid, invalid, and edge-case fixtures.
+- Cross-file references include provenance and unresolved-reference reporting.
+- Every generated patch has a task ID, exact path list, and reviewable diff.
+- No task is marked verified until user-provided execution evidence is recorded.
+- Domain capability claims are backed by versioned sources and reproducible evaluation cases.

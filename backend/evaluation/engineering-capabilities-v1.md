@@ -1,0 +1,75 @@
+# Engineering Capability Evaluation v1
+
+## Status
+
+Protocol definition only. This file does not contain fabricated gold answers or claim that any capability has passed.
+
+## Evaluation principles
+
+- Use isolated, reproducible fixtures for code-analysis tests.
+- Use real project files only with the project owner's permission.
+- Keep parser-backed results separate from heuristic results.
+- Record CRAI commit, runtime/model identity, operating system, dataset version, and test date.
+- A task is not verified merely because code was generated. User execution output is required for execution-level verification.
+
+## Suite A: Workspace inventory
+
+Verify that workspace scanning identifies language families for:
+- Rust: .rs
+- C/C++: .c, .h, .cc, .cpp, .cxx, .hpp
+- Python: .py, .pyi
+- JavaScript/TypeScript: .js, .jsx, .mjs, .cjs, .ts, .tsx, .mts, .cts
+- Graphics shaders: .glsl, .vert, .frag, .geom, .tesc, .tese, .hlsl, .fx, .wgsl
+
+Unknown extensions must remain unclassified. Language labels must not be interpreted as successful semantic analysis.
+
+## Suite B: Parser-backed code intelligence
+
+For every implemented parser, prepare fixtures covering:
+1. Public and private declarations.
+2. Nested modules, namespaces, and packages.
+3. Imports/includes and aliases.
+4. Duplicate names and overloaded declarations where applicable.
+5. Syntax errors and invalid UTF-8.
+6. Generated/vendor/build directories and size limits.
+7. Cross-file references, including unresolved references.
+
+Metrics:
+- Symbol precision and recall.
+- Dependency-edge precision and recall.
+- Parse success rate.
+- Explicit unsupported/partial coverage rate.
+
+## Suite C: Engineering task workflow
+
+Create tasks from actual, reviewable repository changes. For each task record:
+- User request and acceptance criteria.
+- Relevant project files and retrieved references.
+- Proposed plan and intended file list.
+- Patch/diff and changed-file inventory.
+- Static review findings.
+- User-run build/test commands and unmodified output.
+- Final status: proposed, implemented, awaiting_user_verification, verified, or blocked.
+
+Metrics:
+- Acceptance-criteria coverage.
+- Patch completeness.
+- Unintended file-change count.
+- Regression count.
+- User verification outcome.
+
+## Suite D: Domain-specific tasks
+
+Build separate fixtures for:
+- Windows/Linux internals and diagnostic reasoning.
+- C++ and Rust code comprehension.
+- Python automation and Blender API usage.
+- Graphics pipeline and shader analysis.
+- Bevy and Unreal project structure.
+- React/TypeScript and backend API changes.
+
+Every expected result must cite the fixture or versioned primary documentation used to label it. Blender tasks should be checked in the target Blender version by the user until a controlled Blender test runner exists.
+
+## Reporting
+
+Publish per-suite results and failure examples. Do not collapse retrieval, parser, generation, and execution outcomes into one aggregate accuracy score. A strong retrieval score does not prove that generated code builds or that a Blender scene is correct.
