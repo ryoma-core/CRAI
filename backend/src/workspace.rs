@@ -85,11 +85,11 @@ pub async fn create_patch_proposal(
         .bind(&proposal.proposed_sha256).bind(&proposal.original_content).bind(&proposal.proposed_content)
         .bind(&proposal.unified_diff).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    agent_control::record_event(&state, &project_id, "patch.proposed", Some(&id), json!({"path":proposal.path,"expected_sha256":proposal.expected_sha256,"proposed_sha256":proposal.proposed_sha256})).await?;
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.proposed", Some(&id), json!({"path":proposal.path,"expected_sha256":proposal.expected_sha256,"proposed_sha256":proposal.proposed_sha256})).await.is_ok();
     Ok(Json(json!({"id": id, "project_id": project_id, "path": proposal.path,
         "status": "proposed", "expected_sha256": proposal.expected_sha256,
         "proposed_sha256": proposal.proposed_sha256, "unified_diff": proposal.unified_diff,
-        "applied": false})))
+        "applied": false, "audit_recorded": audit_recorded})))
 }
 
 pub async fn get_patch_proposal(
@@ -146,8 +146,8 @@ pub async fn approve_patch_proposal(
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"));
     }
-    agent_control::record_event(&state, &project_id, "patch.approved", Some(&patch_id), json!({})).await?;
-    Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false})))
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.approved", Some(&patch_id), json!({})).await.is_ok();
+    Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false, "audit_recorded":audit_recorded})))
 }
 
 pub async fn reject_patch_proposal(
@@ -160,8 +160,8 @@ pub async fn reject_patch_proposal(
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"));
     }
-    agent_control::record_event(&state, &project_id, "patch.rejected", Some(&patch_id), json!({})).await?;
-    Ok(Json(json!({"id": patch_id, "status": "rejected"})))
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.rejected", Some(&patch_id), json!({})).await.is_ok();
+    Ok(Json(json!({"id": patch_id, "status": "rejected", "audit_recorded":audit_recorded})))
 }
 
 async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
@@ -1918,11 +1918,11 @@ pub async fn create_patch_batch(
         }));
     }
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    agent_control::record_event(&state, &project_id, "patch_batch.proposed", Some(&batch_id), json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes})).await?;
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch_batch.proposed", Some(&batch_id), json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes})).await.is_ok();
     Ok(Json(json!({
         "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
         "title": title, "status": "proposed", "file_count": previews.len(),
-        "total_bytes": total_bytes, "files": previews,
+        "total_bytes": total_bytes, "files": previews, "audit_recorded": audit_recorded,
         "approval_required": true, "applied": false
     })))
 }
@@ -2187,8 +2187,8 @@ pub async fn approve_patch_batch(
         .bind(&batch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    agent_control::record_event(&state, &project_id, "patch_batch.approved", Some(&batch_id), json!({"file_count":expected_count})).await?;
-    Ok(Json(json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false})))
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch_batch.approved", Some(&batch_id), json!({"file_count":expected_count})).await.is_ok();
+    Ok(Json(json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false, "audit_recorded":audit_recorded})))
 }
 
 /// Applies every approved file in a batch as one supervised operation.
