@@ -1,0 +1,88 @@
+# CRAI Intelligence Core API
+
+This document describes the current implementation contract for the six engineering capability areas. It records implemented API surfaces and their current trust boundaries; it does not imply that a build or runtime verification has passed.
+
+## Cognitive Core
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/cognitive/profile` | Read the user-authored Personality, Philosophy, Communication and Boundaries profile |
+| PUT | `/api/cognitive/profile` | Replace the four profile sections; each must be a JSON object up to 8 KiB |
+| GET | `/api/cognitive/experiences?limit=100` | List recorded experiences |
+| POST | `/api/cognitive/experiences` | Record situation, decision, rationale, outcome, tags and confidence |
+
+Chat context includes the saved profile and up to three lexically relevant experience examples. Confidence affects ranking, but examples are explicitly treated as contextual evidence rather than universal rules. No personality inference or automatic profile mutation is performed.
+
+## Code Intelligence and Engineering Agent
+
+All project endpoints below use the project ID in the route.
+
+| Method | Endpoint | Capability |
+|---|---|---|
+| GET | `/api/projects/{id}/file?path=...` | `workspace.read` |
+| POST | `/api/projects/{id}/scan` | `workspace.read` |
+| GET | `/api/projects/{id}/manifest` | `workspace.read` |
+| GET | `/api/projects/{id}/semantic` | `workspace.read` |
+| GET | `/api/projects/{id}/symbol-graph` | `workspace.read` |
+| GET | `/api/projects/{id}/call-graph` | `workspace.read` |
+| GET | `/api/projects/{id}/dependencies` | `workspace.read` |
+| GET | `/api/projects/{id}/impact?symbol=...` | `workspace.read` |
+| GET | `/api/projects/{id}/diff?from=...&to=...` | `workspace.read` |
+| GET/POST | `/api/projects/{id}/tasks` | Read / `workspace.write` |
+| PUT | `/api/projects/{project_id}/tasks/{task_id}` | `workspace.write` |
+| PUT | `/api/projects/{project_id}/tasks/{task_id}/schedule` | `workspace.write` |
+| POST | `/api/projects/{id}/plan` | `workspace.write` |
+| GET/POST | `/api/projects/{id}/patch-batches` | Read / `workspace.read` |
+| GET | `/api/projects/{id}/patch-batches/{batch_id}` | `workspace.read` |
+| POST | `/api/projects/{id}/patch-batches/{batch_id}/approve` | Explicit approval |
+| POST | `/api/projects/{id}/patch-batches/{batch_id}/apply` | `workspace.write` |
+| POST | `/api/projects/{id}/patch-batches/{batch_id}/rollback` | `workspace.write` |
+
+Patch Batch accepts 1-20 project-relative files and at most 5 MiB total proposed content. Each file has a stored original/proposed SHA-256 and unified diff. Apply checks every original and stored content hash before the first write. Rollback checks every applied hash before restoring any file and uses guarded compensation if a later operation fails.
+
+Project task state `verified` requires user-supplied verification evidence. CRAI does not execute tests or commands to mark a task verified.
+
+## Knowledge Intelligence
+
+Chat responses may include a `crai_knowledge_gap` field when local retrieval returns fewer than two chunks. If the search provider is configured, the response includes source candidates and a research request ID. The frontend transfers those candidates into the Knowledge workspace so the user can review and explicitly acquire selected sources.
+
+Candidate discovery does not automatically download or admit a source. The `knowledge.acquire` permission capability is reserved and cannot currently be issued through the permission API.
+
+## Security & Agent Control
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET/POST | `/api/projects/{id}/permission-grants` | List/create project grants |
+| DELETE | `/api/projects/{id}/permission-grants/{grant_id}` | Revoke a grant |
+| GET | `/api/projects/{id}/execution-audit` | Read audit events |
+| GET | `/api/projects/{id}/execution-audit/verify` | Recompute and verify the SHA-256 event chain |
+
+Only `workspace.read` and `workspace.write` can currently be granted. Grants default to project scope, can be narrowed to a normalized relative path prefix, expire between 60 seconds and 30 days, and may be one-time. No grant is issued by default.
+
+The process execution capability is reserved and no shell or command execution endpoint exists.
+
+**Trust boundary:** grant-management endpoints do not yet have user authentication or identity binding. They must only be exposed behind a trusted local/private access boundary. The audit chain is tamper-evident for modifications that do not recompute the entire chain; it is not immutable against an administrator with direct SQLite file access.
+
+## Domain Intelligence
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/domains` | List domain packs |
+| GET | `/api/domains/{id}` | Read a domain pack |
+| GET | `/api/domains/evaluation` | Run deterministic keyword-router smoke cases |
+
+The router can inject up to three relevant domain packs for mixed technical questions. The routing smoke suite evaluates keyword-to-pack selection only; it does not measure LLM answer quality or specialist competence.
+
+## Frontend entry points
+
+- **Projects:** project task planning, code intelligence inspection, single/multi-file patch proposal, approval, apply and rollback.
+- **Intelligence Core:** Cognitive Profile, Experience Memory, Domain Packs, permission grants and audit verification.
+- **Knowledge:** review source candidates surfaced by chat-time gap detection and explicitly acquire selected sources.
+
+## Current non-goals and limitations
+
+- No shell/process execution.
+- No compiler-grade C++ semantic analysis or complete cross-translation-unit resolution.
+- No autonomous source ingestion without user selection.
+- No authenticated operator identity for permission administration.
+- No production verification until the user runs the backend/frontend builds and the documented integration tests.
