@@ -567,7 +567,8 @@ fn analyze_markup_source(path:&str,source:&str,language:SourceLanguage,grammar:t
     symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));symbols.dedup_by(|a,b|a.qualified_name==b.qualified_name);
     Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies:Vec::new()})
 }
-\nfn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<String>, symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
+
+fn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<String>, symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
     let kind=node.kind();
     let name=node.child_by_field_name("name").and_then(|n|n.utf8_text(source.as_bytes()).ok()).map(str::to_string);
     let symbol_kind=match kind {"function_definition"=>Some(SymbolKind::Function),"class_definition"=>Some(SymbolKind::Struct),_=>None};
