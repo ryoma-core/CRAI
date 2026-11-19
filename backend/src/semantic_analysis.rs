@@ -311,7 +311,7 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
         .unwrap_or_default()
         .to_ascii_lowercase();
     let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
-    if matches!(extension.as_str(), "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx") {
+    if matches!(extension.as_str(), "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++") {
         return analyze_cpp_source(path, source);
     }
     if extension != "rs" {
@@ -429,7 +429,11 @@ mod tests {
             Err(AnalysisError::Parse(_))
         ));
         assert_eq!(
-            analyze_source("src/main.cpp", b"int main() {}").unwrap_err(),
+            analyze_source("src/main.cpp", b"int main() {}").unwrap().language,
+            SourceLanguage::Cpp
+        );
+        assert_eq!(
+            analyze_source("src/main.py", b"def main(): pass").unwrap_err(),
             AnalysisError::UnsupportedLanguage
         );
     }
