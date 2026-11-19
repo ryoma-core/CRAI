@@ -647,8 +647,16 @@ fn resolve_dependency_file(
     let target = target.trim().trim_matches(['<', '>', '"', '\'']);
     if target.is_empty() { return None; }
     let source_parent = std::path::Path::new(source_path).parent().unwrap_or_else(|| std::path::Path::new(""));
-    let leading_dots = target.chars().take_while(|character| *character == '.').count();
-    let target = target.trim_start_matches('.');
+    let leading_dots = if dependency_kind == "import" {
+        target.chars().take_while(|character| *character == '.').count()
+    } else {
+        0
+    };
+    let target = if dependency_kind == "import" {
+        target.trim_start_matches('.')
+    } else {
+        target
+    };
     let mut import_parent = source_parent.to_path_buf();
     for _ in 1..leading_dots {
         import_parent.pop();
