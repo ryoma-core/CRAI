@@ -145,7 +145,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
         .filter(|term| term.chars().count() >= 2).take(12).collect();
     if !terms.is_empty() {
         if let Ok(rows) = sqlx::query(
-            "SELECT id, category, situation, decision, rationale, outcome, tags_json
+            "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence
              FROM cognitive_experiences ORDER BY created_at DESC, id LIMIT 500"
         ).fetch_all(pool).await {
             let mut ranked = Vec::<(usize, String, String)>::new();
@@ -157,18 +157,20 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 let rationale: String = row.get("rationale");
                 let outcome: String = row.get("outcome");
                 let tags: String = row.get("tags_json");
+                let confidence: f64 = row.get("confidence");
                 let searchable = format!("{category} {situation} {decision} {rationale} {outcome} {tags}").to_lowercase();
-                let score = terms.iter().map(|term| searchable.matches(term.as_str()).count()).sum::<usize>();
-                if score > 0 {
+                let lexical_score = terms.iter().map(|term| searchable.matches(term.as_str()).count()).sum::<usize>();
+                if lexical_score > 0 {
+                    let score = lexical_score as f64 * (0.5 + confidence.clamp(0.0, 1.0));
                     let example = json!({
                         "category":category, "situation":situation, "decision":decision,
-                        "rationale":rationale, "outcome":outcome,
+                        "rationale":rationale, "outcome":outcome, "confidence":confidence,
                         "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
                     });
                     ranked.push((score, id, example.to_string()));
                 }
             }
-            ranked.sort_by(|a,b| b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
+            ranked.sort_by(|a,b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
             let examples: Vec<String> = ranked.into_iter().take(3).map(|(_,_,v)|v).collect();
             if !examples.is_empty() {
                 sections.push(format!("Relevant recorded experiences (examples, not rules): {}", examples.join("\n")));

@@ -214,3 +214,10 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 - Project Engineering Panel can read an existing workspace file through the bounded read-only endpoint, edit the proposed full content, and create a single-file Patch Batch proposal.
 - Advanced JSON input remains available for multi-file proposals.
+
+
+## Cognitive experience confidence weighting
+
+- Experience retrieval now incorporates the user-supplied confidence value into lexical ranking and includes confidence in the injected example.
+- Higher confidence increases relevance weight but does not turn an experience into a universal rule.
+- The UI exposes the confidence value instead of assigning a fixed default for every record.

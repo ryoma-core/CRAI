@@ -377,3 +377,10 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Load a UTF-8 file up to 1 MiB and verify its contents populate the editor.
 - Reject path traversal, missing files, binary/non-UTF-8 files and files larger than 1 MiB.
 - Create a single-file proposal and verify the preview contains expected/proposed SHA-256 values and a unified diff.
+
+
+## Cognitive confidence checks
+
+- Verify confidence 0.0 and 1.0 are accepted, values outside the range and non-finite values are rejected.
+- Verify confidence affects ranking among otherwise matching experience records and is preserved in prompt context.
+- Verify low-confidence examples remain explicitly labeled as contextual examples.

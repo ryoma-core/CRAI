@@ -36,7 +36,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
   const [oneTime, setOneTime] = useState(false)
-  const [experience, setExperience] = useState({ category: 'decision', situation: '', decision: '', rationale: '', outcome: '', tags: '' })
+  const [experience, setExperience] = useState({ category: 'decision', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -104,9 +104,9 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       await request('/cognitive/experiences', { method: 'POST', body: JSON.stringify({
         category: experience.category, situation: experience.situation, decision: experience.decision,
         rationale: experience.rationale, outcome: experience.outcome,
-        tags: experience.tags.split(',').map((tag) => tag.trim()).filter(Boolean), confidence: 0.5,
+        tags: experience.tags.split(',').map((tag) => tag.trim()).filter(Boolean), confidence: Number(experience.confidence),
       }) })
-      setExperience({ category: 'decision', situation: '', decision: '', rationale: '', outcome: '', tags: '' })
+      setExperience({ category: 'decision', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
       await loadExperiences()
       setNotice('Experience Memory 기록 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Experience save failed') }
@@ -195,6 +195,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
             <label>Rationale<textarea value={experience.rationale} onChange={(e) => setExperience((v) => ({ ...v, rationale: e.target.value }))} rows={2} maxLength={4096} /></label>
             <label>Outcome<textarea value={experience.outcome} onChange={(e) => setExperience((v) => ({ ...v, outcome: e.target.value }))} rows={2} maxLength={4096} /></label>
             <label>Tags<input value={experience.tags} onChange={(e) => setExperience((v) => ({ ...v, tags: e.target.value }))} placeholder="Rust, memory, design" /></label>
+            <label>Confidence (0.0 - 1.0)<input type="number" min={0} max={1} step={0.05} value={experience.confidence} onChange={(e) => setExperience((v) => ({ ...v, confidence: e.target.value }))} /></label>
             <button className="new-chat-button" onClick={() => void createExperience()} disabled={busy}>Record Experience</button>
           </div>
           <div className="intelligence-record-list">{experiences.map((item) => <article key={item.id}>
