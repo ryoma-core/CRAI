@@ -113,6 +113,7 @@ mod tests {
             ("src/audio.cpp", "audio::render", "helper", "call"),
             ("src/main.py", "run", "helper", "call"),
             ("src/lib.rs", "crate", "audio", "mod"),
+            ("src/lib.rs", "crate::run", "helper", "call"),
             ("shaders/main.wgsl", "compute_main", "helper", "call"),
         ];
         let score = score_dependencies(&expected, &actual);
