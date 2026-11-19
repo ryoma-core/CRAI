@@ -163,7 +163,9 @@ async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std:
         }
         return Err(error);
     }
-    tokio::fs::remove_file(&backup).await?;
+    // Replacement is already committed. A failed cleanup must not report the
+    // write as failed because callers would otherwise retry against a changed file.
+    let _ = tokio::fs::remove_file(&backup).await;
     Ok(())
 }
 
@@ -191,15 +193,19 @@ pub async fn apply_patch_proposal(
         original_content, proposed_content, unified_diff: String::new() };
     let bytes = patch_engine::approved_patch_bytes(&proposal, &current, true)
         .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    atomic_replace(&file, &bytes).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let actual_hash = patch_engine::sha256_hex(&bytes);
     if actual_hash != proposed_sha256 {
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, "Applied patch hash does not match proposal"));
+        return Err(api_error(StatusCode::CONFLICT, "Stored proposal hash does not match proposed content"));
     }
-    sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
+    atomic_replace(&file, &bytes).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let update = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
         .bind(&actual_hash).bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if update.rows_affected() != 1 {
+        // Do not claim success if another request changed the lifecycle state.
+        return Err(api_error(StatusCode::CONFLICT, "Patch state changed while applying"));
+    }
     Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash})))
 }
 
@@ -224,12 +230,17 @@ pub async fn rollback_patch_proposal(
         return Err(api_error(StatusCode::CONFLICT, "File changed after patch apply; rollback refused"));
     }
     let original: String = row.get("original_content");
+    let restored_hash = patch_engine::sha256_hex(original.as_bytes());
     atomic_replace(&file, original.as_bytes()).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied'")
-        .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+    let update = sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied' AND applied_sha256 = ?")
+        .bind(&patch_id).bind(&project_id).bind(applied_hash.as_deref().unwrap_or_default())
+        .execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": patch_engine::sha256_hex(original.as_bytes())})))
+    if update.rows_affected() != 1 {
+        return Err(api_error(StatusCode::CONFLICT, "Patch state changed while rolling back"));
+    }
+    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash})))
 }
 
 pub async fn read_project_file(
