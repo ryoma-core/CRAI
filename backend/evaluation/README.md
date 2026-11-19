@@ -114,3 +114,44 @@ Labeling rules:
 The current repository does not contain the user's local `Knowledge/Sources` corpus. Therefore the committed three-case Global Catalog dataset is an existing example, not a verified 50-case Golden Dataset. A 50-case file must not be fabricated until the actual source corpus is available for inspection.
 
 The CRAI_Tester `dataset` suite can validate the completed file's 50-case structure and verify that each `expected_sources` path resolves inside the local Knowledge Sources root. That path check does not prove semantic relevance; human source review is still required.
+
+## Workspace semantic and patch evaluation
+
+The Rust unit fixtures in `backend/src/semantic_analysis.rs`,
+`backend/src/workspace_scanner.rs`, `backend/src/patch_engine.rs`, and
+`backend/src/workspace_evaluation.rs` cover parser extraction, dependency
+resolution, graph node identity, patch integrity, approval gating, and rollback
+safety.
+
+Run them from `backend/`:
+
+```bash
+cargo test semantic_analysis
+cargo test workspace_scanner
+cargo test patch_engine
+cargo test workspace_evaluation
+```
+
+### Acceptance thresholds
+
+| Area | Metric / assertion | Minimum |
+|---|---|---:|
+| Parser coverage | All committed language fixtures parse | 100% |
+| Symbol extraction | Aggregate symbol Recall | 0.75 |
+| Per-language symbol extraction | Fixture Recall | 0.50 |
+| Dependency graph | Dependency Precision | 0.75 |
+| Dependency graph | Dependency Recall | 0.75 |
+| Patch proposal | Original/proposed SHA-256 integrity | Exact match |
+| Patch approval | Apply without approved state | Must reject |
+| Patch concurrency | Second operation lock for same proposal | Must reject |
+| Rollback | File changed after apply | Must reject |
+| Diff generation | Empty-file ranges and missing final newline | Correct unified diff markers |
+
+The parser and dependency fixtures are deterministic unit tests, not a claim of
+compiler-grade name resolution. C++ overloads, macro expansion, template
+instantiation, dynamic dispatch, Python runtime imports, and platform-specific
+include search paths remain outside the current static resolver's guarantees.
+
+Patch lifecycle tests verify database audit triggers and exclusive operation
+locks. End-to-end filesystem tests on both Windows and Linux are still required
+before treating the Patch API as production-ready.
