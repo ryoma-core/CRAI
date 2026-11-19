@@ -310,6 +310,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::delete(workspace::delete_project).put(workspace::update_project),
         )
         .route(
+            "/api/projects/{id}/file",
+            get(workspace::read_project_file),
+        )
+        .route(
             "/api/projects/{id}/scan",
             post(workspace_scanner::scan_project),
         )
