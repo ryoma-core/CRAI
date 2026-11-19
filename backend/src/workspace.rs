@@ -21,7 +21,10 @@ pub struct ProjectFileReadQuery {
 fn valid_relative_file_path(path: &str) -> bool {
     use std::path::Component;
 
-    if path.trim().is_empty() || path.contains('\\') {
+    if path.trim().is_empty()
+        || path.contains('\\')
+        || path.as_bytes().get(1) == Some(&b':')
+    {
         return false;
     }
 
