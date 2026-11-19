@@ -67,6 +67,26 @@ pub struct CreateProjectTask {
 #[derive(Deserialize)]
 pub struct UpdateProjectTask {
     status: String,
+    verification_evidence: Option<String>,
+}
+
+fn valid_task_status(status: &str) -> bool {
+    matches!(
+        status,
+        "planned"
+            | "in_progress"
+            | "blocked"
+            | "implemented"
+            | "awaiting_user_verification"
+            | "verified"
+            | "completed"
+            | "cancelled"
+    )
+}
+
+fn valid_verification_evidence(evidence: &str) -> bool {
+    let length = evidence.trim().chars().count();
+    (1..=16_384).contains(&length)
 }
 
 pub async fn list_project_tasks(
@@ -168,31 +188,74 @@ pub async fn update_project_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(payload): Json<UpdateProjectTask>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !matches!(
-        payload.status.as_str(),
-        "planned" | "in_progress" | "blocked" | "completed" | "cancelled"
-    ) {
+    if !valid_task_status(&payload.status) {
         return Err(api_error(StatusCode::BAD_REQUEST, "Invalid task status"));
     }
 
-    let result = sqlx::query(
-        "UPDATE project_tasks SET status = ?, updated_at = CURRENT_TIMESTAMP
+    if payload.status == "verified" {
+        let evidence = payload.verification_evidence.as_deref().unwrap_or_default();
+        if !valid_verification_evidence(evidence) {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Verified tasks require 1 to 16384 characters of user-provided verification_evidence",
+            ));
+        }
+    } else if payload.verification_evidence.is_some() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "verification_evidence can only be supplied when status is verified",
+        ));
+    }
+
+    let row = sqlx::query(
+        "SELECT details_json FROM project_tasks WHERE id = ? AND project_id = ?",
+    )
+    .bind(&task_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
+    };
+
+    let raw_details: Option<String> = row.get("details_json");
+    let mut details = raw_details
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or_else(|| json!({}));
+
+    if let Some(evidence) = payload.verification_evidence.as_deref() {
+        if !details.is_object() {
+            details = json!({ "user_details": details });
+        }
+        if let Some(object) = details.as_object_mut() {
+            object.insert(
+                "verification_evidence".to_string(),
+                Value::String(evidence.trim().to_string()),
+            );
+        }
+    }
+
+    sqlx::query(
+        "UPDATE project_tasks
+         SET status = ?, details_json = ?, updated_at = CURRENT_TIMESTAMP
          WHERE id = ? AND project_id = ?",
     )
     .bind(&payload.status)
+    .bind(details.to_string())
     .bind(&task_id)
     .bind(&project_id)
     .execute(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if result.rows_affected() == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
-    }
 
     Ok(Json(json!({
         "id": task_id,
         "project_id": project_id,
-        "status": payload.status
+        "status": payload.status,
+        "verification_evidence": payload.verification_evidence.map(|value| value.trim().to_string())
     })))
 }
 
@@ -915,16 +978,43 @@ pub async fn delete_archive(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_task_title;
+    use super::{valid_task_title, valid_task_status, valid_verification_evidence};
+
+    #[test]
+    fn task_status_supports_user_verification_lifecycle() {
+        for status in [
+            "planned",
+            "in_progress",
+            "blocked",
+            "implemented",
+            "awaiting_user_verification",
+            "verified",
+            "completed",
+            "cancelled",
+        ] {
+            assert!(valid_task_status(status), "status {status}");
+        }
+        assert!(!valid_task_status("approved"));
+        assert!(!valid_task_status("executed"));
+    }
+
+    #[test]
+    fn verification_evidence_must_be_non_empty_and_bounded() {
+        assert!(!valid_verification_evidence(""));
+        assert!(!valid_verification_evidence("  "));
+        assert!(valid_verification_evidence("cargo test: 42 passed"));
+        assert!(valid_verification_evidence(&"x".repeat(16_384)));
+        assert!(!valid_verification_evidence(&"x".repeat(16_385)));
+    }
 
     #[test]
     fn task_title_accepts_200_korean_characters() {
-        assert!(valid_task_title(&"가".repeat(200)));
+        assert!(valid_task_title(&"ê°".repeat(200)));
     }
 
     #[test]
     fn task_title_rejects_more_than_200_characters() {
-        assert!(!valid_task_title(&"가".repeat(201)));
+        assert!(!valid_task_title(&"ê°".repeat(201)));
     }
 
     #[test]
