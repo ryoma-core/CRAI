@@ -329,8 +329,12 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
     if kind == "preproc_include" {
         if let Some(path) = node.child_by_field_name("path") {
             if let Ok(target) = path.utf8_text(source.as_bytes()) {
-                dependencies.push(ModuleDependency { source_module: scopes.join("::"),
-                    target: target.trim_matches(['<', '>', '"']).to_string(), dependency_kind: "include".to_string() });
+                let is_system_include = target.trim_start().starts_with('<');
+                dependencies.push(ModuleDependency {
+                    source_module: scopes.join("::"),
+                    target: target.trim_matches(['<', '>', '"']).to_string(),
+                    dependency_kind: if is_system_include { "system_include" } else { "include" }.to_string(),
+                });
             }
         }
     }
