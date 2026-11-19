@@ -221,3 +221,29 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - Stable JSON schema and report version across revisions.
 - Regression dataset snapshots and baseline comparison.
 
+
+
+## Consolidated implementation handoff (2026-11-19)
+
+Implemented directly on `master` in the follow-up batch:
+
+- Dependency-aware task scheduling, ready-task listing, priority metadata, cycle rejection, and failed/retry lifecycle.
+- Project memory retrieval during plan creation; generated plan steps are linked sequentially.
+- Symbol resolver now prefers exact qualified matches and reports ambiguity rather than selecting a nondeterministic namespace match.
+- Patch lock expiry is no longer automatic. Read-only recovery inspection and explicit stale-lock recovery require process-stopped confirmation and stored content-hash verification.
+- Workspace semantic evaluation JSON API accepts bounded fixtures and reports precision/recall/F1 plus per-case parse results.
+- Existing explicit user approval remains required before patch application.
+
+### Verification not performed
+
+No CI pipeline was started, as requested. The GitLab connector provides repository operations but no interactive Rust build/test execution in this session. The following remain mandatory in the backend environment:
+
+```powershell
+cd backend
+cargo fmt --check
+cargo check
+cargo test
+cargo build --release
+```
+
+Then run HTTP integration tests for task scheduling, memory-assisted plan creation, workspace evaluation, and patch recovery with filesystem fault injection. Do not treat this implementation batch as compile-verified until those commands pass.
