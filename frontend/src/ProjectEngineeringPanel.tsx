@@ -14,7 +14,12 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new Error(error instanceof Error ? `Backend 연결 실패: ${error.message}` : 'Backend 연결 실패')
   }
-  const raw = await response.text()
+  let raw: string
+  try {
+    raw = await response.text()
+  } catch (error) {
+    throw new Error(error instanceof Error ? `Backend 응답 수신 중 연결이 끊겼습니다: ${error.message}` : 'Backend 응답 수신 중 연결이 끊겼습니다.')
+  }
   let data: unknown = null
   if (raw.trim()) {
     try { data = JSON.parse(raw) } catch { data = raw }
