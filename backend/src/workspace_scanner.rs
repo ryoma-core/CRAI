@@ -690,7 +690,11 @@ mod tests {
 
         for (path, expected) in cases {
             let extension = FsPath::new(path).extension().and_then(|value| value.to_str());
-            assert_eq!(detect_source_language(extension), expected, "language detection for {path}");
+            assert_eq!(
+                detect_source_language(extension),
+                expected,
+                "language detection for {path}"
+            );
         }
     }
 
