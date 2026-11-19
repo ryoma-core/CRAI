@@ -203,3 +203,21 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - failed -> cancelled and invalid failed -> completed transition.
 - A task depending on a failed task is not returned as ready.
 - A retry does not silently reset verification evidence or dependencies.
+
+
+## Workspace Evaluation Harness API (2026-11-19)
+
+- Added `POST /api/evaluation/workspace/score` for bounded source fixtures.
+- Request contains a dataset name and 1-100 unique cases with path, source, expected symbols, and expected dependencies.
+- Each case is processed by the existing semantic analyzer; report includes parse status, symbol precision/recall/F1, dependency precision/recall/F1, thresholds, and per-case counts.
+- Input is bounded to 1 MiB per source and 10 MiB total. This endpoint does not read project files or execute build commands.
+- JSON report version is 1. The fixed pass thresholds are 0.75 precision and recall for both symbol and dependency extraction, with zero parse failures.
+
+### Required evaluation tests
+- Perfect, partial, zero-match, empty expected sets, and duplicate IDs.
+- Unsupported language and malformed source behavior.
+- Source and dataset size boundaries, 100-case cap, duplicate IDs.
+- Dependency extraction false positives and false negatives.
+- Stable JSON schema and report version across revisions.
+- Regression dataset snapshots and baseline comparison.
+

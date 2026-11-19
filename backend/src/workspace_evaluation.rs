@@ -135,3 +135,104 @@ mod tests {
         assert_eq!(score_symbols(&[], &[]).f1, 0.0);
     }
 }
+
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct WorkspaceEvaluationCase {
+    pub id: String,
+    pub path: String,
+    pub source: String,
+    #[serde(default)]
+    pub expected_symbols: Vec<String>,
+    #[serde(default)]
+    pub expected_dependencies: Vec<WorkspaceExpectedDependency>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct WorkspaceExpectedDependency {
+    pub source_module: String,
+    pub target: String,
+    pub dependency_kind: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct WorkspaceEvaluationRequest {
+    pub dataset_name: String,
+    pub cases: Vec<WorkspaceEvaluationCase>,
+}
+
+pub async fn run_workspace_evaluation(
+    axum::extract::State(_state): axum::extract::State<std::sync::Arc<crate::AppState>>,
+    axum::Json(request): axum::Json<WorkspaceEvaluationRequest>,
+) -> Result<axum::Json<serde_json::Value>, (axum::http::StatusCode, axum::Json<serde_json::Value>)> {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    if request.dataset_name.trim().is_empty() || request.dataset_name.len() > 128
+        || request.cases.is_empty() || request.cases.len() > 100
+    {
+        return Err((StatusCode::BAD_REQUEST, axum::Json(json!({"error":"dataset_name and 1-100 cases are required"}))));
+    }
+    let total_bytes: usize = request.cases.iter().map(|case| case.source.len()).sum();
+    if total_bytes > 10 * 1024 * 1024
+        || request.cases.iter().any(|case| case.id.trim().is_empty() || case.id.len() > 128
+            || case.path.trim().is_empty() || case.path.len() > 1024
+            || case.source.is_empty() || case.source.len() > 1024 * 1024)
+    {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, axum::Json(json!({"error":"case fields or total source size exceed evaluation limits"}))));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    if request.cases.iter().any(|case| !ids.insert(case.id.as_str())) {
+        return Err((StatusCode::BAD_REQUEST, axum::Json(json!({"error":"case IDs must be unique"}))));
+    }
+
+    let mut case_results = Vec::new();
+    let mut expected_symbols = Vec::<String>::new();
+    let mut actual_symbols = Vec::<String>::new();
+    let mut expected_dependencies = Vec::<(String,String,String,String)>::new();
+    let mut actual_dependencies = Vec::<(String,String,String,String)>::new();
+    let mut parse_failures = 0usize;
+    for case in &request.cases {
+        match analyze_source(&case.path, case.source.as_bytes()) {
+            Ok(analysis) => {
+                let symbols: Vec<String> = analysis.symbols.iter().map(|symbol| symbol.name.clone()).collect();
+                let dependencies: Vec<(String,String,String,String)> = analysis.dependencies.iter()
+                    .filter(|dependency| dependency.dependency_kind != "system_include")
+                    .map(|dependency| (case.path.clone(), dependency.source_module.clone(),
+                        dependency.target.clone(), dependency.dependency_kind.clone())).collect();
+                expected_symbols.extend(case.expected_symbols.iter().cloned());
+                actual_symbols.extend(symbols.iter().cloned());
+                expected_dependencies.extend(case.expected_dependencies.iter().map(|dependency| (
+                    case.path.clone(), dependency.source_module.clone(), dependency.target.clone(), dependency.dependency_kind.clone()
+                )));
+                actual_dependencies.extend(dependencies.iter().cloned());
+                case_results.push(json!({"id":case.id,"path":case.path,"status":"parsed",
+                    "expected_symbol_count":case.expected_symbols.len(),"actual_symbol_count":symbols.len(),
+                    "expected_dependency_count":case.expected_dependencies.len(),"actual_dependency_count":dependencies.len()}));
+            }
+            Err(error) => {
+                parse_failures += 1;
+                case_results.push(json!({"id":case.id,"path":case.path,"status":"parse_failed","error":error}));
+            }
+        }
+    }
+    let expected_symbol_refs: Vec<&str> = expected_symbols.iter().map(String::as_str).collect();
+    let symbol_score = score_symbols(&expected_symbol_refs, &actual_symbols);
+    let expected_dependency_refs: Vec<(&str,&str,&str,&str)> = expected_dependencies.iter()
+        .map(|(path,module,target,kind)|(path.as_str(),module.as_str(),target.as_str(),kind.as_str())).collect();
+    let dependency_score = score_dependencies(&expected_dependency_refs, &actual_dependencies);
+    let passed = parse_failures == 0 && symbol_score.recall >= 0.75
+        && dependency_score.recall >= 0.75 && symbol_score.precision >= 0.75
+        && dependency_score.precision >= 0.75;
+    Ok(axum::Json(json!({
+        "report_version":1,"dataset_name":request.dataset_name,
+        "status":if passed {"passed"} else {"needs_review"},
+        "summary":{"case_count":request.cases.len(),"parse_failures":parse_failures,
+            "total_source_bytes":total_bytes},
+        "metrics":{"symbols":symbol_score,"dependencies":dependency_score},
+        "thresholds":{"minimum_precision":0.75,"minimum_recall":0.75},
+        "cases":case_results,
+        "limitations":["This endpoint evaluates syntax extraction on supplied fixtures, not compiler-grade resolution.",
+            "A parse failure contributes no extracted symbols or dependencies.",
+            "Thresholds are fixed for this report version; maintain a versioned labeled dataset for regression comparisons."]
+    })))
+}
