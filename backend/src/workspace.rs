@@ -11,6 +11,102 @@ use uuid::Uuid;
 
 use crate::AppState;
 
+const MAX_PROJECT_FILE_READ_BYTES: u64 = 1024 * 1024;
+
+#[derive(Deserialize)]
+pub struct ProjectFileReadQuery {
+    path: String,
+}
+
+fn valid_relative_file_path(path: &str) -> bool {
+    use std::path::Component;
+
+    if path.trim().is_empty() || path.contains('\\') {
+        return false;
+    }
+
+    let candidate = std::path::Path::new(path);
+    candidate.components().all(|component| {
+        matches!(component, Component::Normal(_))
+    })
+}
+
+pub async fn read_project_file(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Query(query): Query<ProjectFileReadQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !valid_relative_file_path(&query.path) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "path must be a normalized project-relative file path",
+        ));
+    }
+
+    let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let Some(row) = row else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    };
+
+    let root_path: Option<String> = row.get("root_path");
+    let Some(root_path) = root_path else {
+        return Err(api_error(StatusCode::CONFLICT, "Project directory is not connected"));
+    };
+
+    let canonical_root = tokio::fs::canonicalize(&root_path)
+        .await
+        .map_err(|_| api_error(StatusCode::CONFLICT, "Project directory is unavailable"))?;
+    let candidate = canonical_root.join(&query.path);
+    let canonical_file = tokio::fs::canonicalize(&candidate)
+        .await
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Project file not found"))?;
+
+    if !canonical_file.starts_with(&canonical_root) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Project file path resolves outside the connected project",
+        ));
+    }
+
+    let metadata = tokio::fs::metadata(&canonical_file)
+        .await
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    if !metadata.is_file() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Requested path is not a file"));
+    }
+    if metadata.len() > MAX_PROJECT_FILE_READ_BYTES {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Project file exceeds the 1 MiB read limit",
+        ));
+    }
+
+    let bytes = tokio::fs::read(&canonical_file)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if bytes.len() as u64 > MAX_PROJECT_FILE_READ_BYTES {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Project file grew beyond the 1 MiB read limit",
+        ));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|_| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Project file is not valid UTF-8 text"))?;
+
+    Ok(Json(json!({
+        "project_id": project_id,
+        "path": query.path,
+        "size_bytes": metadata.len(),
+        "content": content,
+        "read_only": true
+    })))
+}
+
 #[derive(Deserialize)]
 pub struct CreateProject {
     pub name: String,
@@ -978,7 +1074,22 @@ pub async fn delete_archive(
 
 #[cfg(test)]
 mod tests {
-    use super::{valid_task_title, valid_task_status, valid_verification_evidence};
+    use super::{
+        valid_relative_file_path, valid_task_title, valid_task_status,
+        valid_verification_evidence,
+    };
+
+    #[test]
+    fn project_file_paths_must_be_normalized_and_relative() {
+        assert!(valid_relative_file_path("src/main.rs"));
+        assert!(valid_relative_file_path("assets/characters/hero.py"));
+        assert!(!valid_relative_file_path(""));
+        assert!(!valid_relative_file_path("../secrets.txt"));
+        assert!(!valid_relative_file_path("src/../secrets.txt"));
+        assert!(!valid_relative_file_path("/etc/passwd"));
+        assert!(!valid_relative_file_path("C:/Windows/win.ini"));
+        assert!(!valid_relative_file_path("src\\\\main.rs"));
+    }
 
     #[test]
     fn task_status_supports_user_verification_lifecycle() {
@@ -1009,12 +1120,12 @@ mod tests {
 
     #[test]
     fn task_title_accepts_200_korean_characters() {
-        assert!(valid_task_title(&"ê°".repeat(200)));
+        assert!(valid_task_title(&"ÃªÂ°Â".repeat(200)));
     }
 
     #[test]
     fn task_title_rejects_more_than_200_characters() {
-        assert!(!valid_task_title(&"ê°".repeat(201)));
+        assert!(!valid_task_title(&"ÃªÂ°Â".repeat(201)));
     }
 
     #[test]
