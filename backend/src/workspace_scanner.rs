@@ -626,20 +626,32 @@ pub async fn get_project_symbol_graph(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     use std::collections::HashMap;
+
     let scan_id = latest_scan_id(&state.agent_db, &id).await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project has no workspace scan"))?;
     let rows = sqlx::query("SELECT path, language, analysis_json FROM workspace_semantic_files WHERE scan_id = ? AND analysis_json IS NOT NULL ORDER BY path LIMIT 500")
         .bind(&scan_id).fetch_all(&state.agent_db).await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     let mut nodes = Vec::<Value>::new();
     let mut edges = Vec::<Value>::new();
     let mut symbol_index = HashMap::<String, Vec<String>>::new();
-    let mut pending = Vec::<(String, String, String)>::new();
+    let mut file_paths = Vec::<String>::new();
+    let mut pending = Vec::<(String, String, String, String)>::new();
+
     for row in rows {
         let path: String = row.get("path");
         let language: String = row.get("language");
         let raw: String = row.get("analysis_json");
+        file_paths.push(path.clone());
+        nodes.push(serde_json::json!({
+            "id": format!("file:{path}"),
+            "path": path,
+            "language": language,
+            "kind": "file"
+        }));
+
         let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { continue };
         if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
             for symbol in symbols {
@@ -647,6 +659,7 @@ pub async fn get_project_symbol_graph(
                 let Some(qualified) = symbol.get("qualified_name").and_then(Value::as_str) else { continue };
                 let node_id = format!("{path}::{qualified}");
                 symbol_index.entry(qualified.to_string()).or_default().push(node_id.clone());
+                symbol_index.entry(name.to_string()).or_default().push(node_id.clone());
                 nodes.push(serde_json::json!({
                     "id": node_id, "path": path, "language": language,
                     "name": name, "qualified_name": qualified,
@@ -660,28 +673,72 @@ pub async fn get_project_symbol_graph(
                 let source_module = dependency.get("source_module").and_then(Value::as_str).unwrap_or_default();
                 let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
                 let kind = dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or("dependency");
-                pending.push((format!("{path}::{source_module}"), target.to_string(), kind.to_string()));
+                pending.push((path.clone(), source_module.to_string(), target.to_string(), kind.to_string()));
             }
         }
     }
-    let mut unresolved = 0usize;
-    for (source, target, kind) in pending {
-        let candidates = symbol_index.get(&target).or_else(|| {
-            symbol_index.iter().find(|(name, _)| name.ends_with(&format!("::{target}"))).map(|(_, ids)| ids)
-        });
-        if let Some(destinations) = candidates {
-            for destination in destinations {
-                edges.push(serde_json::json!({"source":source.as_str(),"target":destination.as_str(),"kind":kind.as_str()}));
+
+    let mut unresolved_symbols = 0usize;
+    let mut unresolved_files = 0usize;
+    for (source_path, source_module, target, kind) in pending {
+        if matches!(kind.as_str(), "include" | "import" | "use" | "glob_use") {
+            let normalized = target.trim_matches(['<', '>', '"', '\'']).replace('.', "/");
+            let module_path = normalized.replace("::", "/");
+            let candidates = [
+                normalized.clone(),
+                format!("{normalized}.py"),
+                format!("{module_path}.rs"),
+                format!("{module_path}/mod.rs"),
+            ];
+            let destination = file_paths.iter().find(|candidate| {
+                candidates.iter().any(|wanted| {
+                    candidate.as_str() == wanted
+                        || candidate.ends_with(&format!("/{wanted}"))
+                        || candidate.ends_with(&format!("/{target}"))
+                })
+            });
+            if let Some(destination) = destination {
+                edges.push(serde_json::json!({
+                    "source": format!("file:{source_path}"),
+                    "target": format!("file:{destination}"),
+                    "kind": "file_dependency",
+                    "dependency_kind": kind
+                }));
+            } else {
+                unresolved_files += 1;
             }
         } else {
-            unresolved += 1;
+            let source_id = format!("{source_path}::{source_module}");
+            let candidates = symbol_index.get(&target).or_else(|| {
+                symbol_index.iter().find(|(name, _)| name.ends_with(&format!("::{target}"))).map(|(_, ids)| ids)
+            });
+            if let Some(destinations) = candidates {
+                for destination in destinations {
+                    edges.push(serde_json::json!({
+                        "source": source_id,
+                        "target": destination,
+                        "kind": kind
+                    }));
+                }
+            } else {
+                unresolved_symbols += 1;
+            }
         }
     }
+
     let node_count = nodes.len();
     let edge_count = edges.len();
     Ok(Json(serde_json::json!({
-        "project_id": id, "scan_id": scan_id, "nodes": nodes, "edges": edges,
-        "summary": {"nodes": node_count, "resolved_edges": edge_count, "unresolved_dependencies": unresolved}
+        "project_id": id,
+        "scan_id": scan_id,
+        "nodes": nodes,
+        "edges": edges,
+        "summary": {
+            "nodes": node_count,
+            "resolved_edges": edge_count,
+            "unresolved_symbol_references": unresolved_symbols,
+            "unresolved_file_dependencies": unresolved_files
+        }
     })))
 }
 
