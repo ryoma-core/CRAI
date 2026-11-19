@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
-use uuid::Uuid;\nuse crate::patch_engine::{self, PatchProposal};
+use uuid::Uuid;
+use crate::patch_engine::{self, PatchProposal};
 
 use crate::AppState;
 
