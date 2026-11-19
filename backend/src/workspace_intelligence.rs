@@ -22,6 +22,61 @@ fn dependency_matches(target: &str, query: &str) -> bool {
         || target.ends_with(&format!(".{query}"))
 }
 
+
+pub async fn analyze_dependencies(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let scan_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1"
+    ).bind(&project_id).fetch_optional(&state.agent_db).await
+      .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not load latest scan","details":e.to_string()}))))?;
+    let scan_id = scan_id.ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error":"Project has no workspace scan"}))))?;
+    let rows = sqlx::query(
+        "SELECT path, analysis_json FROM workspace_semantic_files WHERE scan_id = ? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(&state.agent_db).await
+      .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not load semantic records","details":e.to_string()}))))?;
+    let paths:BTreeSet<String> = rows.iter().map(|row|row.get::<String,_>("path")).collect();
+    let mut by_kind=std::collections::BTreeMap::<String,usize>::new();
+    let mut file_edges=Vec::<Value>::new();
+    let mut unresolved=Vec::<Value>::new();
+    let mut symbol_edges=0usize;
+    let mut malformed=0usize;
+    for row in &rows {
+        let source:String=row.get("path");
+        let raw:String=row.get("analysis_json");
+        let Ok(analysis)=serde_json::from_str::<Value>(&raw) else {malformed+=1;continue};
+        let Some(dependencies)=analysis.get("dependencies").and_then(Value::as_array) else {continue};
+        for dep in dependencies {
+            let kind=dep.get("dependency_kind").and_then(Value::as_str).unwrap_or("dependency");
+            if kind=="system_include" {continue;}
+            *by_kind.entry(kind.to_string()).or_default()+=1;
+            let target=dep.get("target").and_then(Value::as_str).unwrap_or_default();
+            if matches!(kind,"include"|"import"|"mod") {
+                let normalized=target.replace('\\',"");
+                let matched=paths.iter().find(|candidate| candidate.as_str()==normalized
+                    || candidate.ends_with(&format!("/{normalized}"))
+                    || (kind=="mod" && candidate.ends_with(&format!("/{normalized}.rs"))));
+                if let Some(destination)=matched {
+                    file_edges.push(json!({"source":source,"target":destination,"kind":kind}));
+                } else {
+                    unresolved.push(json!({"source":source,"target":target,"kind":kind}));
+                }
+            } else {
+                symbol_edges+=1;
+            }
+        }
+    }
+    Ok(Json(json!({
+        "project_id":project_id,"scan_id":scan_id,
+        "summary":{"semantic_files":rows.len(),"file_edges":file_edges.len(),"symbol_references":symbol_edges,
+            "unresolved_file_dependencies":unresolved.len(),"malformed_records":malformed},
+        "dependency_kinds":by_kind,"file_edges":file_edges,"unresolved_file_dependencies":unresolved,
+        "limitations":["File matching is a conservative path-suffix heuristic and may not honor compiler search paths or package aliases.",
+            "Symbol references are counted but not compiler-resolved by this report."]
+    })))
+}
+
 pub async fn analyze_impact(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,

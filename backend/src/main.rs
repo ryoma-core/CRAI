@@ -340,6 +340,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(workspace_intelligence::analyze_impact),
         )
         .route(
+            "/api/projects/{id}/dependencies",
+            get(workspace_intelligence::analyze_dependencies),
+        )
+        .route(
             "/api/projects/{id}/memory",
             get(workspace::list_project_memory),
         )
