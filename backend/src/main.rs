@@ -1,5 +1,6 @@
 mod bm25;
 mod cognitive_core;
+mod cognitive_memory;
 mod completeness_validator;
 mod config;
 mod context_builder;
@@ -305,6 +306,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/artifacts", get(list_knowledge_acquisition_artifacts))
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}", get(get_knowledge_artifact))
         .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
+        .route("/api/cognitive/profile", get(cognitive_memory::get_profile).put(cognitive_memory::update_profile))
+        .route("/api/cognitive/experiences", get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience))
         .route("/api/chat", post(chat))
         .route(
             "/api/projects",
@@ -3078,6 +3081,17 @@ async fn chat(
             })),
         )
     })?;
+
+    if user_query.is_some() {
+        let cognitive_context = cognitive_memory::build_context(&state.agent_db).await;
+        if !cognitive_context.is_empty() {
+            if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
+                .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
+                let existing = system_message["content"].as_str().unwrap_or_default().to_string();
+                system_message["content"] = json!(format!("{existing}{cognitive_context}"));
+            }
+        }
+    }
 
     // Retrieve local Knowledge and build a citation registry.
     let mut citation_sources: Vec<context_builder::CitationSource> = Vec::new();

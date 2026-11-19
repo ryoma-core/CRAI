@@ -262,3 +262,15 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify batch status and every member proposal status remain consistent.
 - Verify no shell/build/test process is executed by proposal, approval or apply endpoints.
 - No formatter, compiler, unit test or filesystem fault-injection test was run for this implementation.
+
+ 
+## Cognitive profile and experience memory coverage
+
+- Profile default response, upsert, Unicode, object-only validation and 8 KiB section boundary.
+- Experience creation with optional fields, tags, confidence boundaries and field-size limits.
+- Experience list category/query filtering and bounded result count.
+- Chat context injection is bounded to 10,000 characters and only includes user-authored profile data.
+- Empty profile must not inject content.
+- Explicit current user instructions take precedence over stored profile preferences.
+- No automatic inference, verification, or profile mutation occurs during chat.
+- No formatter, compiler, unit test or HTTP integration test was run for this implementation.

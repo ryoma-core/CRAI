@@ -122,3 +122,15 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - New API: POST /api/projects/{id}/patch-batches; GET /api/projects/{project_id}/patch-batches/{batch_id}; POST approve; POST apply.
 - This is a supervised multi-file patch transaction, not an autonomous command runner. It does not execute builds or tests.
 - Runtime filesystem fault-injection, crash-window and SQLite failure tests remain required before production use.
+
+ 
+## Cognitive Core profile and experience memory
+
+- Added a persistent user-authored Cognitive Profile with separate Personality, Philosophy, Communication, and Boundaries JSON sections.
+- Added explicit experience records with category, situation, decision, rationale, outcome, tags, and confidence.
+- Added profile read/update and experience create/list APIs.
+- /api/chat injects bounded profile data into the system context.
+- Current explicit user instructions take precedence; profile values are applied only when relevant.
+- No automatic personality inference or confidence promotion occurs. This is a persistence/context foundation, not a learned value system or autonomous behavioral policy.
+- APIs: GET/PUT /api/cognitive/profile; GET/POST /api/cognitive/experiences.
+- Each profile section is limited to 8 KiB; experience fields and tags are bounded.

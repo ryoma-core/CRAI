@@ -54,6 +54,27 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
         CREATE INDEX IF NOT EXISTS idx_conversations_archived ON conversations(is_archived);
         CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
+        CREATE TABLE IF NOT EXISTS cognitive_profiles (
+            id TEXT PRIMARY KEY CHECK(id = 'default'),
+            personality_json TEXT NOT NULL DEFAULT '{}',
+            philosophy_json TEXT NOT NULL DEFAULT '{}',
+            communication_json TEXT NOT NULL DEFAULT '{}',
+            boundaries_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS cognitive_experiences (
+            id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            situation TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            rationale TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            confidence REAL NOT NULL DEFAULT 0.5 CHECK(confidence >= 0 AND confidence <= 1),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_created
+            ON cognitive_experiences(created_at DESC, category);
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
