@@ -107,6 +107,23 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_patch_events_proposal
             ON project_patch_events(proposal_id, created_at ASC);
+        CREATE TRIGGER IF NOT EXISTS trg_project_patch_created
+        AFTER INSERT ON project_patch_proposals
+        BEGIN
+            INSERT INTO project_patch_events
+                (id, proposal_id, project_id, event_type, from_status, to_status, actor)
+            VALUES
+                (lower(hex(randomblob(16))), NEW.id, NEW.project_id, 'created', NULL, NEW.status, 'api_client');
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_project_patch_status_changed
+        AFTER UPDATE OF status ON project_patch_proposals
+        WHEN OLD.status <> NEW.status
+        BEGIN
+            INSERT INTO project_patch_events
+                (id, proposal_id, project_id, event_type, from_status, to_status, actor)
+            VALUES
+                (lower(hex(randomblob(16))), NEW.id, NEW.project_id, NEW.status, OLD.status, NEW.status, 'api_client');
+        END;
         CREATE TABLE IF NOT EXISTS workspace_scan_runs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,

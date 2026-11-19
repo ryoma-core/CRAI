@@ -61,27 +61,6 @@ async fn project_patch_file(root: &str, relative: &str) -> Result<std::path::Pat
     Ok(file)
 }
 
-async fn record_patch_event(
-    state: &AppState,
-    project_id: &str,
-    patch_id: &str,
-    event_type: &str,
-    from_status: Option<&str>,
-    to_status: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    sqlx::query("INSERT INTO project_patch_events (id, proposal_id, project_id, event_type, from_status, to_status) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(Uuid::new_v4().to_string())
-        .bind(patch_id)
-        .bind(project_id)
-        .bind(event_type)
-        .bind(from_status)
-        .bind(to_status)
-        .execute(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(())
-}
-
 pub async fn create_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -104,7 +83,6 @@ pub async fn create_patch_proposal(
         .bind(&proposal.proposed_sha256).bind(&proposal.original_content).bind(&proposal.proposed_content)
         .bind(&proposal.unified_diff).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    record_patch_event(&state, &project_id, &id, "created", None, "proposed").await?;
     Ok(Json(json!({"id": id, "project_id": project_id, "path": proposal.path,
         "status": "proposed", "expected_sha256": proposal.expected_sha256,
         "proposed_sha256": proposal.proposed_sha256, "unified_diff": proposal.unified_diff,
@@ -162,7 +140,6 @@ pub async fn approve_patch_proposal(
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"));
     }
-    record_patch_event(&state, &project_id, &patch_id, "approved", Some("proposed"), "approved").await?;
     Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false})))
 }
 
@@ -176,7 +153,6 @@ pub async fn reject_patch_proposal(
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"));
     }
-    record_patch_event(&state, &project_id, &patch_id, "rejected", Some("proposed_or_approved"), "rejected").await?;
     Ok(Json(json!({"id": patch_id, "status": "rejected"})))
 }
 
@@ -252,7 +228,6 @@ pub async fn apply_patch_proposal(
     if update.rows_affected() != 1 {
         return Err(api_error(StatusCode::CONFLICT, "Patch state changed while applying"));
     }
-    record_patch_event(&state, &project_id, &patch_id, "applied", Some("approved"), "applied").await?;
     Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash})))
 }
 
@@ -287,7 +262,6 @@ pub async fn rollback_patch_proposal(
     if update.rows_affected() != 1 {
         return Err(api_error(StatusCode::CONFLICT, "Patch state changed while rolling back"));
     }
-    record_patch_event(&state, &project_id, &patch_id, "rolled_back", Some("applied"), "rolled_back").await?;
     Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash})))
 }
 
