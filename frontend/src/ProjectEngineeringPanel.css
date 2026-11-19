@@ -1,0 +1,19 @@
+.project-engineering-panel{display:flex;flex-direction:column;gap:12px;margin-top:16px;padding-top:15px;border-top:1px solid var(--border,#2b2d35)}
+.project-engineering-help{margin:0;color:var(--muted,#9295a2);font-size:11px;line-height:1.55}
+.project-engineering-actions{display:flex;flex-wrap:wrap;gap:7px}
+.project-engineering-actions button,.project-engineering-impact button{padding:8px 10px;border:1px solid var(--border,#393b44);border-radius:7px;background:var(--surface,rgba(255,255,255,.03));color:var(--text,#eee);font-size:11px;cursor:pointer}
+.project-engineering-actions button:disabled,.project-engineering-impact button:disabled{opacity:.5;cursor:not-allowed}
+.project-engineering-impact{display:flex;gap:8px}
+.project-engineering-impact input,.project-engineering-patch input,.project-engineering-patch textarea{min-width:0;flex:1;padding:9px 10px;border:1px solid var(--border,#393b44);border-radius:7px;background:var(--background,#15161b);color:var(--text,#eee);font:inherit;font-size:11px}
+.project-engineering-patch{padding:11px;border:1px solid var(--border,#2b2d35);border-radius:9px}
+.project-engineering-patch summary{cursor:pointer;font-size:12px;font-weight:800}
+.project-engineering-patch p{color:var(--muted,#9295a2);font-size:11px;line-height:1.5}
+.project-engineering-patch label{display:flex;flex-direction:column;gap:6px;margin:10px 0;color:var(--muted,#aaa);font-size:11px}
+.project-engineering-patch textarea{width:100%;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;line-height:1.45}
+.project-engineering-actions .project-engineering-apply{border-color:rgba(220,170,80,.5)}
+.project-engineering-batch-state{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:11px}
+.project-engineering-batch-state span{color:var(--muted,#9295a2)}
+.project-engineering-batch-state code{overflow-wrap:anywhere}
+.project-engineering-batch-state strong{text-transform:uppercase}
+.project-engineering-error{padding:9px;border-radius:7px;color:#ef8b82;background:rgba(220,70,60,.1);font-size:11px}
+.project-engineering-result{max-height:360px;overflow:auto;padding:12px;border:1px solid var(--border,#2b2d35);border-radius:8px;background:var(--background,#15161b);color:var(--muted,#b8bac4);font-size:10px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}

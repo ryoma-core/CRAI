@@ -4,6 +4,7 @@ import './App.css'
 import EvaluationWorkspace from './EvaluationWorkspace'
 import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
+import ProjectEngineeringPanel from './ProjectEngineeringPanel'
 
 type Message = {
   id: number
@@ -1572,6 +1573,7 @@ ${fileContext}`
                               </div>
                             </div>
                           ))}
+                          <ProjectEngineeringPanel projectId={project.id} />
                         </div>
                       )}
                     </article>
