@@ -905,6 +905,9 @@ pub async fn create_project(
         ));
     }
     let root_path = canonical_path.to_string_lossy().to_string();
+    // The project row and its archive live in separate SQLite databases. Keep
+    // lifecycle operations serialized until both sides have been initialized.
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -937,7 +940,7 @@ pub async fn create_project(
 
     // Every project owns one persistent archive conversation from creation.
     let conversation_id = Uuid::new_v4().to_string();
-    sqlx::query(
+    let archive_result = sqlx::query(
         "INSERT INTO conversations (id, project_id, title, is_archived)
          VALUES (?, ?, ?, 1)",
     )
@@ -945,8 +948,32 @@ pub async fn create_project(
     .bind(&id)
     .bind(format!("{} 프로젝트", name))
     .execute(&state.user_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .await;
+
+    if let Err(archive_error) = archive_result {
+        // Creation spans two independent SQLite files and cannot use one
+        // atomic transaction. Compensate the Agent DB insert if archive
+        // initialization fails so callers never receive a false 500 while
+        // leaving an invisible, duplicate-blocking project behind.
+        let compensation = sqlx::query("DELETE FROM projects WHERE id = ?")
+            .bind(&id)
+            .execute(&state.agent_db)
+            .await;
+        return match compensation {
+            Ok(result) if result.rows_affected() == 1 => Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Project archive initialization failed; project creation was rolled back: {archive_error}"),
+            )),
+            Ok(_) => Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Project archive initialization failed and project rollback found no row: {archive_error}"),
+            )),
+            Err(rollback_error) => Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Project archive initialization failed: {archive_error}; project rollback also failed: {rollback_error}"),
+            )),
+        };
+    }
 
     Ok(Json(
         json!({ "id": id, "name": name, "description": payload.description,
@@ -1121,6 +1148,9 @@ pub async fn delete_project(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // Project deletion is an owner-level lifecycle operation, not an Agent write
     // capability. A missing workspace.write grant must never strand a project.
+    // Serialize lifecycle changes with conversation saves. Acquire lifecycle
+    // before storage everywhere to keep a single lock order.
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
     // Serialize project deletion and blob reclamation with Snapshot creation.
     let _storage_guard = state.snapshot_storage_lock.lock().await;
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
@@ -1210,6 +1240,9 @@ pub async fn save_conversation(
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+    // Prevent project deletion from racing the cross-database ownership check
+    // and the User DB conversation commit.
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
     let mut tx = state
         .user_db
         .begin()
@@ -1227,6 +1260,10 @@ pub async fn save_conversation(
             return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
         }
     }
+
+    // Project conversations are always archive-owned, even if an older or
+    // malformed client omits is_archived or explicitly sends false.
+    let is_archived = payload.is_archived.unwrap_or(false) || payload.project_id.is_some();
 
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM conversations WHERE id = ?")
         .bind(&id)
@@ -1257,7 +1294,7 @@ pub async fn save_conversation(
         )
         .bind(&payload.project_id)
         .bind(title)
-        .bind(payload.is_archived.unwrap_or(false))
+        .bind(is_archived)
         .bind(&id)
         .execute(&mut *tx)
         .await
@@ -1472,7 +1509,7 @@ pub async fn restore_archive(
     let result = sqlx::query(
         "UPDATE conversations
          SET is_archived = 0, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND is_archived = 1",
+         WHERE id = ? AND is_archived = 1 AND project_id IS NULL",
     )
     .bind(&id)
     .execute(&state.user_db)

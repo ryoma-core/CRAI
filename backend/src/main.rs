@@ -59,6 +59,8 @@ pub struct AppState {
     pub agent_db: sqlx::SqlitePool,
     pipeline_lock: tokio::sync::Mutex<()>,
     snapshot_storage_lock: tokio::sync::Mutex<()>,
+    // Serializes project creation/deletion with conversation persistence across the split databases.
+    project_lifecycle_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +259,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         agent_db: databases.agent,
         pipeline_lock: tokio::sync::Mutex::new(()),
         snapshot_storage_lock: tokio::sync::Mutex::new(()),
+        project_lifecycle_lock: tokio::sync::Mutex::new(()),
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
