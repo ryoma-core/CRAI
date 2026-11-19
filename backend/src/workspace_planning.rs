@@ -86,7 +86,7 @@ pub async fn search_memory(
         let memory_key: String = row.get("memory_key");
         let raw: String = row.get("content_json");
         let haystack = format!("{} {} {}", memory_type, memory_key, raw).to_lowercase();
-        let score = terms.iter().map(|term| haystack.matches(term).count()).sum::<usize>();
+        let score = terms.iter().map(|term| haystack.matches(term.as_str()).count()).sum::<usize>();
         if score == 0 { continue; }
         let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
         ranked.push((score, id.clone(), json!({
