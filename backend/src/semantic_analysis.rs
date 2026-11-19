@@ -258,6 +258,12 @@ impl<'ast> Visit<'ast> for RustSemanticVisitor {
                 self.visit_item(child);
             }
             self.module_stack.pop();
+        } else {
+            self.dependencies.push(ModuleDependency {
+                source_module: self.current_module(),
+                target: name,
+                dependency_kind: "mod".to_string(),
+            });
         }
     }
 
@@ -526,7 +532,21 @@ fn analyze_markup_source(path:&str,source:&str,language:SourceLanguage,grammar:t
         }
     }
     if kind=="import_statement"||kind=="import_from_statement" {
-        if let Ok(text)=node.utf8_text(source.as_bytes()){dependencies.push(ModuleDependency{source_module:scope.join("::"),target:text.trim().to_string(),dependency_kind:"import".to_string()});}
+        if let Ok(text)=node.utf8_text(source.as_bytes()) {
+            let trimmed = text.trim();
+            let target = if let Some(rest) = trimmed.strip_prefix("from ") {
+                rest.split_whitespace().next().unwrap_or_default()
+            } else if let Some(rest) = trimmed.strip_prefix("import ") {
+                rest.split(',').next().unwrap_or_default().split_whitespace().next().unwrap_or_default()
+            } else { "" };
+            if !target.is_empty() {
+                dependencies.push(ModuleDependency {
+                    source_module: scope.join("::"),
+                    target: target.to_string(),
+                    dependency_kind: "import".to_string(),
+                });
+            }
+        }
     }
     let mut cursor=node.walk(); for child in node.children(&mut cursor){walk_python_ast(child,source,scope,symbols,dependencies);}
     if symbol_kind.is_some()&&name.is_some(){scope.pop();}
