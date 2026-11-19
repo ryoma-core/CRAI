@@ -129,7 +129,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     setBusy(true); setError(''); setNotice('')
     try {
       await request('/projects/' + selectedProject + '/permission-grants', { method: 'POST', body: JSON.stringify({
-        capability: grantCapability, resource_scope: grantScope, expires_in_seconds: ttl, one_time: oneTime,
+        capability: grantCapability, resource_scope: grantScope, expires_in_seconds: ttl, one_time: grantCapability === 'workspace.write' && oneTime,
       }) })
       await loadProjectSecurity(selectedProject)
       setNotice(grantCapability + ' 권한 발급 완료')
@@ -251,8 +251,8 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
               </select></label>
               <label>Resource scope<input value={grantScope} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
               <label>Expiry seconds<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
-              <label className="intelligence-checkbox"><input type="checkbox" checked={oneTime} onChange={(event) => setOneTime(event.target.checked)} /> One-time grant</label>
-              <p className="intelligence-help">Read 화면은 여러 API를 호출하므로 workspace.read는 재사용 Grant를 권장해. One-time은 단일 API 요청 후 즉시 소비돼.</p>
+              <label className="intelligence-checkbox"><input type="checkbox" checked={grantCapability === 'workspace.write' && oneTime} disabled={grantCapability === 'workspace.read'} onChange={(event) => setOneTime(event.target.checked)} /> One-time grant (write only)</label>
+              <p className="intelligence-help">workspace.read는 화면 초기화 중 여러 API에서 사용되므로 재사용 Grant로 발급해. One-time은 workspace.write 작업에서만 사용할 수 있어.</p>
               <p className="intelligence-help">경로 범위 Grant는 단일 파일 읽기·Patch에 적용돼. Scan, Graph, Task, Audit, 다중 파일 Patch Batch와 Snapshot Restore는 project 범위 Grant가 필요해.</p>
               <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy}>Issue Permission Grant</button>
             </div>
