@@ -51,3 +51,74 @@ With the backend running locally:
 - Automated Rust tests: not run from the GitLab connector session.
 - GitLab CI/CD: intentionally not run or modified.
 - Manual checks above remain to be performed against the deployed CRAI instance.
+
+
+## Additional API boundary and failure-path checks
+
+### Project creation across split databases
+
+The Agent DB stores project metadata while the User DB stores its persistent archive conversation. These files cannot share one SQLite transaction.
+
+1. Register a project and confirm both the project row and its project-owned archive exist.
+2. In a disposable test database only, force the User DB archive insert to fail (for example, temporarily make the User DB unavailable after the Agent DB project insert).
+3. Confirm the Backend attempts a compensating delete of the Agent DB project row.
+4. Confirm retrying the same project path does not return a duplicate-project conflict caused by a half-created project.
+5. If compensation itself fails, inspect the explicit error text and reconcile the project row and archive manually before retrying.
+
+### Conversation ownership invariants
+
+1. Save a project conversation with `project_id` set and `is_archived: false`.
+2. Confirm the saved conversation still appears in `GET /api/archives` with `is_archived: true`.
+3. Attempt `POST /api/archives/{project-conversation-id}/restore`.
+4. Confirm the request is rejected as not found and the project conversation remains archived.
+5. Attempt `DELETE /api/archives/{project-conversation-id}`.
+6. Confirm the project-owned archive cannot be independently deleted.
+7. Open a personal archive and a project archive, then compare the returned `conversation.project_id` with the archive list item. The frontend must reject stale/mismatched ownership metadata rather than opening the conversation in the wrong project context.
+8. Confirm system-role messages are not rendered as user-authored messages when an archive is opened.
+
+### Concurrency and active operations
+
+Use two browser tabs or an API test client against a disposable project:
+
+1. Start a Patch Batch apply or rollback and wait until its active patch lock exists.
+2. Attempt to delete the project.
+3. Confirm deletion returns HTTP 409 and leaves the project and archive intact.
+4. Allow the patch operation to finish, then retry deletion.
+5. Start a conversation save while deleting the same project. The project lifecycle lock must serialize the operations: either the save completes before deletion, after which deletion removes the conversation, or deletion completes first and the save receives HTTP 404. An orphan project conversation must not be created.
+6. Rapidly select two projects with different Snapshot counts. A late response for the first project must not overwrite the second project's Snapshot list.
+
+### API response and transport failure handling
+
+Exercise the project/archive screens with a test proxy or disposable backend:
+
+- HTTP 400/404/409 with a JSON `error` field: show the server message.
+- HTTP 502 with an HTML/text body: show a bounded response message, not a JSON parse exception.
+- HTTP 204 or an empty successful body: do not crash while reading JSON; endpoints that require a response object must still validate the required fields.
+- Successful HTTP response with malformed JSON: report an invalid Backend response.
+- Backend stopped or connection refused: show a connection failure and preserve the last known UI state.
+- Project creation succeeds but a secondary list refresh fails: keep the newly created project visible and report the refresh failure separately.
+- Project deletion succeeds but a list refresh fails: remove the deleted card and report that the server-side deletion succeeded.
+- Project folder connection: verify the UI displays the canonical `root_path` returned by the Backend, not merely the unnormalized user input.
+
+### Automated checks
+
+Run locally from a clean checkout of the same `master` revision:
+
+```powershell
+cd backend
+cargo test
+cargo fmt --check
+
+cd ..\frontend
+npm ci
+npm run build
+npm run lint
+```
+
+There is currently no frontend test script in `frontend/package.json`; the frontend verification above therefore relies on TypeScript/Vite build and ESLint unless a dedicated test runner is added.
+
+## Lifecycle synchronization boundary
+
+The Backend uses an in-process project lifecycle mutex to serialize project creation, project deletion, and conversation persistence. This closes the race for the intended single CRAI Backend process. It is not a distributed lock: do not run multiple Backend processes against the same User/Agent SQLite files without replacing it with a cross-process coordination mechanism.
+
+Project deletion also refuses HTTP 409 while Patch Batch apply/rollback locks are active. Snapshot creation/deletion remains serialized by the existing snapshot storage lock.
