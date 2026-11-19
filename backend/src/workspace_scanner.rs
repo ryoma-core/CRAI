@@ -58,6 +58,7 @@ pub struct WorkspaceScanReport {
 
 struct SemanticFileRecord {
     path: String,
+    language: String,
     analysis_json: Option<String>,
     analysis_error: Option<String>,
 }
@@ -266,6 +267,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                     semantic_analyzed_files += 1;
                                     semantic_records.push(SemanticFileRecord {
                                         path: relative_path.clone(),
+                                        language: detect_source_language(extension.as_deref()).unwrap_or("unknown").to_string(),
                                         analysis_json: Some(analysis_json),
                                         analysis_error: None,
                                     });
@@ -274,6 +276,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                     semantic_error_files += 1;
                                     semantic_records.push(SemanticFileRecord {
                                         path: relative_path.clone(),
+                                        language: detect_source_language(extension.as_deref()).unwrap_or("unknown").to_string(),
                                         analysis_json: None,
                                         analysis_error: Some(format!(
                                             "serialization failed: {error}"
@@ -285,6 +288,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                 semantic_error_files += 1;
                                 semantic_records.push(SemanticFileRecord {
                                     path: relative_path.clone(),
+                                    language: detect_source_language(extension.as_deref()).unwrap_or("unknown").to_string(),
                                     analysis_json: None,
                                     analysis_error: Some(error.to_string()),
                                 });
@@ -389,10 +393,11 @@ async fn persist_scan_report(
     for record in &report.semantic_records {
         sqlx::query(
             "INSERT INTO workspace_semantic_files (scan_id, path, language, analysis_json, analysis_error)
-             VALUES (?, ?, 'rust', ?, ?)",
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&report.scan_id)
         .bind(&record.path)
+        .bind(&record.language)
         .bind(record.analysis_json.as_deref())
         .bind(record.analysis_error.as_deref())
         .execute(&mut *tx)
