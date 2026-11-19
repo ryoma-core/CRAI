@@ -671,7 +671,7 @@ pub async fn get_project_symbol_graph(
         });
         if let Some(destinations) = candidates {
             for destination in destinations {
-                edges.push(serde_json::json!({"source":source,"target":destination,"kind":kind}));
+                edges.push(serde_json::json!({"source":source.as_str(),"target":destination.as_str(),"kind":kind.as_str()}));
             }
         } else {
             unresolved += 1;

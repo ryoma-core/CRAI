@@ -183,6 +183,20 @@ fn valid_task_status(status: &str) -> bool {
     )
 }
 
+fn valid_task_transition(current: &str, next: &str) -> bool {
+    if current == next { return true; }
+    match current {
+        "planned" => matches!(next, "in_progress" | "blocked" | "cancelled"),
+        "in_progress" => matches!(next, "blocked" | "implemented" | "cancelled"),
+        "blocked" => matches!(next, "in_progress" | "cancelled"),
+        "implemented" => matches!(next, "awaiting_user_verification" | "in_progress" | "blocked"),
+        "awaiting_user_verification" => matches!(next, "verified" | "implemented" | "blocked"),
+        "verified" => matches!(next, "completed" | "implemented"),
+        "completed" | "cancelled" => false,
+        _ => false,
+    }
+}
+
 fn valid_verification_evidence(evidence: &str) -> bool {
     let length = evidence.trim().chars().count();
     (1..=16_384).contains(&length)
@@ -307,7 +321,7 @@ pub async fn update_project_task(
     }
 
     let row = sqlx::query(
-        "SELECT details_json FROM project_tasks WHERE id = ? AND project_id = ?",
+        "SELECT status, details_json FROM project_tasks WHERE id = ? AND project_id = ?",
     )
     .bind(&task_id)
     .bind(&project_id)
@@ -318,6 +332,14 @@ pub async fn update_project_task(
     let Some(row) = row else {
         return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
     };
+
+    let current_status: String = row.get("status");
+    if !valid_task_transition(&current_status, &payload.status) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            format!("Invalid task transition: {current_status} -> {}", payload.status),
+        ));
+    }
 
     let raw_details: Option<String> = row.get("details_json");
     let mut details = raw_details
@@ -1110,6 +1132,19 @@ mod tests {
         }
         assert!(!valid_task_status("approved"));
         assert!(!valid_task_status("executed"));
+    }
+
+    #[test]
+    fn task_transitions_follow_review_and_verification_lifecycle() {
+        assert!(valid_task_transition("planned", "in_progress"));
+        assert!(valid_task_transition("in_progress", "implemented"));
+        assert!(valid_task_transition("implemented", "awaiting_user_verification"));
+        assert!(valid_task_transition("awaiting_user_verification", "verified"));
+        assert!(valid_task_transition("verified", "completed"));
+        assert!(valid_task_transition("awaiting_user_verification", "implemented"));
+        assert!(!valid_task_transition("planned", "completed"));
+        assert!(!valid_task_transition("completed", "in_progress"));
+        assert!(!valid_task_transition("cancelled", "planned"));
     }
 
     #[test]
