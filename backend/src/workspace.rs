@@ -1126,7 +1126,9 @@ pub async fn delete_project(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    sqlx::query("UPDATE conversations SET project_id = NULL WHERE project_id = ?")
+    // Project-owned conversations are removed only as part of deleting their project.
+    // They must never become orphaned, independently deletable archive entries.
+    sqlx::query("DELETE FROM conversations WHERE project_id = ?")
         .bind(&id)
         .execute(&mut *user_tx)
         .await
@@ -1360,7 +1362,7 @@ pub async fn delete_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query("DELETE FROM conversations WHERE id = ?")
+    let result = sqlx::query("DELETE FROM conversations WHERE id = ? AND project_id IS NULL")
         .bind(&id)
         .execute(&state.user_db)
         .await
@@ -1459,7 +1461,7 @@ pub async fn delete_archive(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let result = sqlx::query(
         "DELETE FROM conversations
-         WHERE id = ? AND is_archived = 1",
+         WHERE id = ? AND is_archived = 1 AND project_id IS NULL",
     )
     .bind(&id)
     .execute(&state.user_db)
