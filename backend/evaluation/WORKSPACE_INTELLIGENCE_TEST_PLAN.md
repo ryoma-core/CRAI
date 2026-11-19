@@ -247,3 +247,18 @@ cargo build --release
 ```
 
 Then run HTTP integration tests for task scheduling, memory-assisted plan creation, workspace evaluation, and patch recovery with filesystem fault injection. Do not treat this implementation batch as compile-verified until those commands pass.
+
+
+## Multi-file patch batch integration coverage
+
+- Create a 1-file and multi-file batch and verify stable ordering and task association.
+- Reject duplicate, traversal, absolute, missing, symlink-escape and oversized paths/content.
+- Verify transaction rollback when any file cannot be read or any proposal cannot be persisted.
+- Batch approval must be all-or-none and reject stale/non-proposed members.
+- Apply must reject unapproved batches and stale file hashes before modifying any file.
+- Inject failure on the second write and verify first-file restoration only when its proposed hash still matches.
+- Inject database status-update failure after writes and verify hash-guarded restoration.
+- Verify concurrent apply attempts cannot acquire the same proposal locks.
+- Verify batch status and every member proposal status remain consistent.
+- Verify no shell/build/test process is executed by proposal, approval or apply endpoints.
+- No formatter, compiler, unit test or filesystem fault-injection test was run for this implementation.

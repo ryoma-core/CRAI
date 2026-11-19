@@ -109,3 +109,16 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Every generated patch has a task ID, exact path list, and reviewable diff.
 - No task is marked verified until user-provided execution evidence is recorded.
 - Domain capability claims are backed by versioned sources and reproducible evaluation cases.
+
+
+## Multi-file patch batch implementation
+
+- Added project-scoped patch batches linked to an optional project task.
+- A batch contains 1-20 unique normalized project-relative file paths and is bounded to 1 MiB per file / 5 MiB total.
+- Proposal creation persists every per-file diff and the batch membership in one SQLite transaction.
+- Approval is batch-wide: all member proposals must still be in the proposed state or none are approved.
+- Apply requires explicit batch approval, acquires the existing per-proposal locks, validates every current file SHA-256 before the first write, and then applies the set.
+- If a later write or database status update fails, already changed files are restored only when their bytes still match the proposed SHA-256. Concurrently changed files are never overwritten by recovery.
+- New API: POST /api/projects/{id}/patch-batches; GET /api/projects/{project_id}/patch-batches/{batch_id}; POST approve; POST apply.
+- This is a supervised multi-file patch transaction, not an autonomous command runner. It does not execute builds or tests.
+- Runtime filesystem fault-injection, crash-window and SQLite failure tests remain required before production use.

@@ -93,6 +93,30 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_patch_proposals_project
             ON project_patch_proposals(project_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS project_patch_batches (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            task_id TEXT,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('proposed', 'approved', 'applied', 'rejected')),
+            file_count INTEGER NOT NULL CHECK(file_count BETWEEN 1 AND 20),
+            total_bytes INTEGER NOT NULL CHECK(total_bytes BETWEEN 0 AND 5242880),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_patch_batches_project
+            ON project_patch_batches(project_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS project_patch_batch_items (
+            batch_id TEXT NOT NULL,
+            proposal_id TEXT NOT NULL UNIQUE,
+            ordinal INTEGER NOT NULL,
+            PRIMARY KEY(batch_id, proposal_id),
+            UNIQUE(batch_id, ordinal),
+            FOREIGN KEY(batch_id) REFERENCES project_patch_batches(id) ON DELETE CASCADE,
+            FOREIGN KEY(proposal_id) REFERENCES project_patch_proposals(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS project_patch_events (
             id TEXT PRIMARY KEY,
             proposal_id TEXT NOT NULL,

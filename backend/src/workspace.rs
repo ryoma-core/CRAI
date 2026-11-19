@@ -1792,3 +1792,305 @@ pub async fn recover_patch_lock(
     Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"recovery":outcome,
         "file_sha256":actual_hash,"status":"recovered"})))
 }
+
+
+#[derive(Deserialize)]
+pub struct CreatePatchBatchItem {
+    pub path: String,
+    pub proposed_content: String,
+}
+
+#[derive(Deserialize)]
+pub struct CreatePatchBatch {
+    pub title: String,
+    pub task_id: Option<String>,
+    pub files: Vec<CreatePatchBatchItem>,
+}
+
+/// Creates one review unit containing multiple file proposals. Proposal creation
+/// is transactional: either every file diff is persisted or none is.
+pub async fn create_patch_batch(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<CreatePatchBatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let title = payload.title.trim();
+    if title.is_empty() || title.chars().count() > 160
+        || payload.files.is_empty() || payload.files.len() > 20
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "A title and 1-20 patch files are required"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total_bytes = 0usize;
+    for item in &payload.files {
+        if !patch_engine::valid_patch_path(&item.path) || !seen.insert(item.path.clone()) {
+            return Err(api_error(StatusCode::BAD_REQUEST, "Patch paths must be normalized, unique project-relative paths"));
+        }
+        total_bytes = total_bytes.saturating_add(item.proposed_content.len());
+        if item.proposed_content.len() > patch_engine::MAX_PATCH_BYTES
+            || total_bytes > 5 * 1024 * 1024
+        {
+            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch exceeds per-file or 5 MiB total limit"));
+        }
+    }
+
+    let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+        .bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let root: Option<String> = project.get("root_path");
+    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+
+    if let Some(task_id) = payload.task_id.as_deref() {
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_tasks WHERE id = ? AND project_id = ?")
+            .bind(task_id).bind(&project_id).fetch_one(&state.agent_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists == 0 {
+            return Err(api_error(StatusCode::BAD_REQUEST, "task_id must reference a task in this project"));
+        }
+    }
+
+    let batch_id = Uuid::new_v4().to_string();
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query("INSERT INTO project_patch_batches (id, project_id, task_id, title, status, file_count, total_bytes) VALUES (?, ?, ?, ?, 'proposed', ?, ?)")
+        .bind(&batch_id).bind(&project_id).bind(&payload.task_id).bind(title)
+        .bind(payload.files.len() as i64).bind(total_bytes as i64)
+        .execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let mut previews = Vec::new();
+    for (ordinal, item) in payload.files.iter().enumerate() {
+        let file = project_patch_file(&root, &item.path).await?;
+        let current = tokio::fs::read(&file).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let proposal = patch_engine::create_proposal(&item.path, &current, item.proposed_content.as_bytes())
+            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        let patch_id = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
+            .bind(&patch_id).bind(&project_id).bind(&proposal.path)
+            .bind(&proposal.expected_sha256).bind(&proposal.proposed_sha256)
+            .bind(&proposal.original_content).bind(&proposal.proposed_content)
+            .bind(&proposal.unified_diff).execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        sqlx::query("INSERT INTO project_patch_batch_items (batch_id, proposal_id, ordinal) VALUES (?, ?, ?)")
+            .bind(&batch_id).bind(&patch_id).bind(ordinal as i64)
+            .execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        previews.push(json!({
+            "patch_id": patch_id, "path": proposal.path,
+            "expected_sha256": proposal.expected_sha256,
+            "proposed_sha256": proposal.proposed_sha256,
+            "unified_diff": proposal.unified_diff
+        }));
+    }
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
+        "title": title, "status": "proposed", "file_count": previews.len(),
+        "total_bytes": total_bytes, "files": previews,
+        "approval_required": true, "applied": false
+    })))
+}
+
+pub async fn get_patch_batch(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, batch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT id, task_id, title, status, file_count, total_bytes, created_at, updated_at FROM project_patch_batches WHERE id = ? AND project_id = ?")
+        .bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let rows = sqlx::query("SELECT p.id, p.path, p.expected_sha256, p.proposed_sha256, p.status, p.unified_diff, i.ordinal FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id = i.proposal_id WHERE i.batch_id = ? ORDER BY i.ordinal")
+        .bind(&batch_id).fetch_all(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let files: Vec<Value> = rows.into_iter().map(|item| json!({
+        "patch_id": item.get::<String, _>("id"),
+        "path": item.get::<String, _>("path"),
+        "expected_sha256": item.get::<String, _>("expected_sha256"),
+        "proposed_sha256": item.get::<String, _>("proposed_sha256"),
+        "status": item.get::<String, _>("status"),
+        "unified_diff": item.get::<String, _>("unified_diff"),
+        "ordinal": item.get::<i64, _>("ordinal")
+    })).collect();
+    Ok(Json(json!({
+        "batch_id": row.get::<String, _>("id"), "project_id": project_id,
+        "task_id": row.get::<Option<String>, _>("task_id"),
+        "title": row.get::<String, _>("title"), "status": row.get::<String, _>("status"),
+        "file_count": row.get::<i64, _>("file_count"), "total_bytes": row.get::<i64, _>("total_bytes"),
+        "created_at": row.get::<String, _>("created_at"), "updated_at": row.get::<String, _>("updated_at"),
+        "files": files
+    })))
+}
+
+pub async fn approve_patch_batch(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, batch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let row = sqlx::query("SELECT status, file_count FROM project_patch_batches WHERE id = ? AND project_id = ?")
+        .bind(&batch_id).bind(&project_id).fetch_optional(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let status: String = row.get("status");
+    let expected_count: i64 = row.get("file_count");
+    if status != "proposed" {
+        return Err(api_error(StatusCode::CONFLICT, "Only proposed batches can be approved"));
+    }
+    let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT proposal_id FROM project_patch_batch_items WHERE batch_id = ?) AND status = 'proposed'")
+        .bind(&batch_id).execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if result.rows_affected() as i64 != expected_count {
+        return Err(api_error(StatusCode::CONFLICT, "Batch contains a missing or non-proposed file patch"));
+    }
+    sqlx::query("UPDATE project_patch_batches SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
+        .bind(&batch_id).bind(&project_id).execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false})))
+}
+
+/// Applies every approved file in a batch as one supervised operation.
+/// All file hashes are checked before the first write. If a later write or DB
+/// state update fails, already-written files are restored only while their
+/// bytes still match this operation's proposed hash.
+pub async fn apply_patch_batch(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, batch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let batch = sqlx::query("SELECT b.status, p.root_path FROM project_patch_batches b JOIN projects p ON p.id = b.project_id WHERE b.id = ? AND b.project_id = ?")
+        .bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let status: String = batch.get("status");
+    if status != "approved" {
+        return Err(api_error(StatusCode::CONFLICT, "Patch batch must be explicitly approved before apply"));
+    }
+    let root: Option<String> = batch.get("root_path");
+    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let rows = sqlx::query("SELECT p.id, p.path, p.expected_sha256, p.proposed_sha256, p.original_content, p.proposed_content, p.status FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id = i.proposal_id WHERE i.batch_id = ? ORDER BY i.ordinal")
+        .bind(&batch_id).fetch_all(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if rows.is_empty() || rows.len() > 20 {
+        return Err(api_error(StatusCode::CONFLICT, "Patch batch has an invalid file count"));
+    }
+
+    struct PreparedPatch {
+        id: String, path: String, file: std::path::PathBuf,
+        expected: String, proposed_hash: String, original: String, proposed: String,
+    }
+    let mut prepared = Vec::new();
+    let mut locked = Vec::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let patch_status: String = row.get("status");
+        if patch_status != "approved" {
+            for held in &locked { release_patch_lock(&state, held).await; }
+            return Err(api_error(StatusCode::CONFLICT, "Every file patch in the batch must be approved"));
+        }
+        if !acquire_patch_lock(&state, &project_id, &id, "apply", "approved").await? {
+            for held in &locked { release_patch_lock(&state, held).await; }
+            return Err(api_error(StatusCode::CONFLICT, "A file patch is already being processed"));
+        }
+        locked.push(id.clone());
+        let path: String = row.get("path");
+        let file = match project_patch_file(&root, &path).await {
+            Ok(file) => file,
+            Err(error) => { for held in &locked { release_patch_lock(&state, held).await; } return Err(error); }
+        };
+        let current = match tokio::fs::read(&file).await {
+            Ok(bytes) => bytes,
+            Err(error) => { for held in &locked { release_patch_lock(&state, held).await; } return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error)); }
+        };
+        let expected: String = row.get("expected_sha256");
+        if patch_engine::sha256_hex(&current) != expected {
+            for held in &locked { release_patch_lock(&state, held).await; }
+            return Err(api_error(StatusCode::CONFLICT, format!("File changed after proposal: {path}")));
+        }
+        prepared.push(PreparedPatch {
+            id, path, file, expected,
+            proposed_hash: row.get("proposed_sha256"),
+            original: row.get("original_content"),
+            proposed: row.get("proposed_content"),
+        });
+    }
+
+    let mut applied: Vec<usize> = Vec::new();
+    for index in 0..prepared.len() {
+        if let Err(error) = atomic_replace(&prepared[index].file, prepared[index].proposed.as_bytes()).await {
+            let mut rollback_errors = Vec::new();
+            for applied_index in applied.iter().rev() {
+                let patch = &prepared[*applied_index];
+                match tokio::fs::read(&patch.file).await {
+                    Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
+                        if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                            rollback_errors.push(format!("{}: {}", patch.path, restore_error));
+                        }
+                    }
+                    _ => rollback_errors.push(format!("{}: changed concurrently; restore refused", patch.path)),
+                }
+            }
+            for held in &locked { release_patch_lock(&state, held).await; }
+            let detail = if rollback_errors.is_empty() { String::new() } else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Batch write failed at {}: {}{}", prepared[index].path, error, detail)));
+        }
+        applied.push(index);
+    }
+
+    let mut tx = match state.agent_db.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            for patch in prepared.iter().rev() {
+                if let Ok(current) = tokio::fs::read(&patch.file).await {
+                    if patch_engine::sha256_hex(&current) == patch.proposed_hash {
+                        let _ = atomic_replace(&patch.file, patch.original.as_bytes()).await;
+                    }
+                }
+            }
+            for held in &locked { release_patch_lock(&state, held).await; }
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
+    let mut db_error = None;
+    for patch in &prepared {
+        let result = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved' AND expected_sha256 = ?")
+            .bind(&patch.proposed_hash).bind(&patch.id).bind(&project_id).bind(&patch.expected)
+            .execute(&mut *tx).await;
+        match result {
+            Ok(result) if result.rows_affected() == 1 => {}
+            Ok(_) => { db_error = Some(format!("Patch state changed during batch apply: {}", patch.path)); break; }
+            Err(error) => { db_error = Some(error.to_string()); break; }
+        }
+    }
+    if db_error.is_none() {
+        if let Err(error) = sqlx::query("UPDATE project_patch_batches SET status = 'applied', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
+            .bind(&batch_id).bind(&project_id).execute(&mut *tx).await {
+            db_error = Some(error.to_string());
+        }
+    }
+    if let Some(error) = db_error {
+        tx.rollback().await.ok();
+        let mut rollback_errors = Vec::new();
+        for patch in prepared.iter().rev() {
+            match tokio::fs::read(&patch.file).await {
+                Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
+                    if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                        rollback_errors.push(format!("{}: {}", patch.path, restore_error));
+                    }
+                }
+                _ => rollback_errors.push(format!("{}: content changed; restore refused", patch.path)),
+            }
+        }
+        for held in &locked { release_patch_lock(&state, held).await; }
+        let suffix = if rollback_errors.is_empty() { String::new() } else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{error}{suffix}")));
+    }
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    for held in &locked { release_patch_lock(&state, held).await; }
+    Ok(Json(json!({
+        "batch_id": batch_id, "status": "applied", "file_count": prepared.len(),
+        "files": prepared.iter().map(|patch| json!({"patch_id":patch.id,"path":patch.path,"sha256":patch.proposed_hash})).collect::<Vec<_>>(),
+        "note": "All file hashes were checked before writes. A failed write triggers hash-guarded restoration of files already changed."
+    })))
+}
