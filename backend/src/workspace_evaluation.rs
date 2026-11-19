@@ -35,13 +35,13 @@ pub struct DependencyScore {
 }
 
 pub fn score_dependencies(
-    expected: &[(&str, &str, &str)],
-    actual: &[(String, String, String)],
+    expected: &[(&str, &str, &str, &str)],
+    actual: &[(String, String, String, String)],
 ) -> DependencyScore {
-    let expected_set: BTreeSet<(&str, &str, &str)> = expected.iter().copied().collect();
-    let actual_set: BTreeSet<(&str, &str, &str)> = actual
+    let expected_set: BTreeSet<(&str, &str, &str, &str)> = expected.iter().copied().collect();
+    let actual_set: BTreeSet<(&str, &str, &str, &str)> = actual
         .iter()
-        .map(|(source, target, kind)| (source.as_str(), target.as_str(), kind.as_str()))
+        .map(|(path, source, target, kind)| (path.as_str(), source.as_str(), target.as_str(), kind.as_str()))
         .collect();
     let true_positive = expected_set.intersection(&actual_set).count();
     let precision = if actual_set.is_empty() { 0.0 } else { true_positive as f64 / actual_set.len() as f64 };
@@ -101,16 +101,17 @@ mod tests {
         for (path, source) in fixtures {
             let analysis = analyze_source(path, source).unwrap();
             actual.extend(analysis.dependencies.into_iter().map(|dependency| (
+                path.to_string(),
                 dependency.source_module,
                 dependency.target,
                 dependency.dependency_kind,
             )));
         }
         let expected = [
-            ("run", "helper", "call"),
-            ("audio::render", "helper", "call"),
-            ("run", "helper", "call"),
-            ("crate", "audio", "mod"),
+            ("src/main.c", "run", "helper", "call"),
+            ("src/audio.cpp", "audio::render", "helper", "call"),
+            ("src/main.py", "run", "helper", "call"),
+            ("src/lib.rs", "crate", "audio", "mod"),
         ];
         let score = score_dependencies(&expected, &actual);
         assert!(score.recall >= 0.75, "dependency recall below threshold: {:?}", score);
