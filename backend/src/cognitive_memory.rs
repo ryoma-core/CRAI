@@ -148,7 +148,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
             "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence
              FROM cognitive_experiences ORDER BY created_at DESC, id LIMIT 500"
         ).fetch_all(pool).await {
-            let mut ranked = Vec::<(usize, String, String)>::new();
+            let mut ranked = Vec::<(f64, String, String)>::new();
             for row in rows {
                 let id: String = row.get("id");
                 let category: String = row.get("category");
