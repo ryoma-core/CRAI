@@ -870,16 +870,17 @@ ${fileContext}`
     return saved.id
   }
 
-  const saveCurrentArchive = async () => {
-    if (messages.length === 0 || loading) return
+  const saveCurrentArchive = async (): Promise<string | null> => {
+    if (messages.length === 0 || loading) return null
 
     await persistConversation(messages, true)
     try {
       await load대화 보관함()
+      return null
     } catch (refreshError) {
-      // Persistence succeeded. A secondary list refresh failure must not block
-      // starting a new chat or make the user believe the save was lost.
-      setError(`대화는 저장됐지만 Archive 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      // Persistence succeeded. Return a warning so newChat can clear the
+      // previous conversation without accidentally erasing this warning.
+      return `대화는 저장됐지만 Archive 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`
     }
   }
 
@@ -1247,14 +1248,14 @@ ${fileContext}`
 
     void (async () => {
       try {
-        await saveCurrentArchive()
+        const archiveWarning = await saveCurrentArchive()
 
         setMessages([])
         setActiveConversationId(null)
         setActiveConversationProjectId(null)
         setInput('')
         setSelectedFiles([])
-        setError('')
+        setError(archiveWarning || '')
         setChat지식 베이스GapNotice('')
       } catch (err) {
         setError(
