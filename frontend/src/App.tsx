@@ -230,6 +230,7 @@ function App() {
   const [knowledgeArtifacts, setKnowledgeArtifacts] = useState<KnowledgeArtifactEntry[]>([])
   const [knowledgeBusy, setKnowledgeBusy] = useState(false)
   const [knowledgeNotice, setKnowledgeNotice] = useState('')
+  const [chatKnowledgeGapNotice, setChatKnowledgeGapNotice] = useState('')
 
 
 
@@ -696,9 +697,11 @@ ${fileContext}`
         if (typeof gap.request_id === 'string') setKnowledgeRequestId(gap.request_id)
         if (Array.isArray(gap.candidates)) setKnowledgeCandidates(gap.candidates)
         const count = Array.isArray(gap.candidates) ? gap.candidates.length : 0
-        setKnowledgeNotice(count > 0
-          ? 'Chat에서 로컬 Knowledge 공백을 감지해 외부 후보 ' + count + '개를 찾았어. Knowledge 화면에서 검토하고 필요한 출처만 획득해.'
-          : 'Chat에서 Knowledge 공백을 감지했지만 외부 후보를 가져오지 못했어. Provider 설정과 Knowledge 화면을 확인해 줘.')
+        const gapNotice = count > 0
+          ? '로컬 Knowledge 근거가 부족해 외부 출처 후보 ' + count + '개를 찾았어. 선택한 출처만 Knowledge에 추가할 수 있어.'
+          : '로컬 Knowledge 근거가 부족했지만 외부 후보를 가져오지 못했어. Search Provider 설정을 확인해 줘.'
+        setKnowledgeNotice(gapNotice)
+        setChatKnowledgeGapNotice(gapNotice)
       }
 
       const answer = data.choices?.[0]?.message?.content?.trim()
@@ -1092,6 +1095,7 @@ ${fileContext}`
         setInput('')
         setSelectedFiles([])
         setError('')
+        setChatKnowledgeGapNotice('')
       } catch (err) {
         setError(
           err instanceof Error
@@ -1743,6 +1747,13 @@ ${fileContext}`
             </div>
           ) : (
             <div className="conversation">
+              {chatKnowledgeGapNotice && (
+                <div className="chat-knowledge-gap-notice">
+                  <span>{chatKnowledgeGapNotice}</span>
+                  <button onClick={() => setActiveView('knowledge')}>Review sources</button>
+                  <button onClick={() => setChatKnowledgeGapNotice('')} aria-label="Dismiss knowledge notice">×</button>
+                </div>
+              )}
               {messages.map((message) => (
                 <article
                   className={`message ${message.role}`}

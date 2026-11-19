@@ -1975,3 +1975,7 @@ select:focus-visible {
     width: 100%;
   }
 }
+
+.chat-knowledge-gap-notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 16px;padding:12px 14px;border:1px solid rgba(139,156,255,.28);border-radius:10px;background:rgba(139,156,255,.07);color:var(--text,#eee);font-size:12px;line-height:1.5}
+.chat-knowledge-gap-notice span{flex:1;min-width:180px}
+.chat-knowledge-gap-notice button{padding:6px 9px;border:1px solid var(--border,#3a3c45);border-radius:7px;background:transparent;color:var(--text,#eee);font-size:11px;cursor:pointer}
