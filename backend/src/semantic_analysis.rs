@@ -452,6 +452,12 @@ fn analyze_graphics_source(path:&str,source:&str,language:SourceLanguage,grammar
 fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|error| AnalysisError::Parse(error.emit_to_string(source)))?;
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    validator.validate(&module)
+        .map_err(|error| AnalysisError::Parse(error.to_string()))?;
     let mut symbols = Vec::new();
     for (_, ty) in module.types.iter() {
         if let Some(name) = ty.name.as_deref() {
@@ -753,6 +759,10 @@ mod tests {
         assert!(result.symbols.iter().any(|symbol| symbol.name == "VertexInput"));
         assert!(result.symbols.iter().any(|symbol| symbol.name == "vertex_main"));
         assert!(analyze_source("shaders/broken.wgsl", b"fn broken( {").is_err());
+        assert!(analyze_source(
+            "shaders/invalid-types.wgsl",
+            b"@compute @workgroup_size(1) fn invalid() { let value: i32 = \"not an integer\"; }"
+        ).is_err());
     }
 
 
