@@ -71,10 +71,10 @@ const PACKS: &[DomainPack] = &[
     DomainPack {
         id: "identity-directory", name: "Identity and Directory Services",
         description: "Active Directory, Microsoft Entra ID, Kerberos, LDAP, DNS, hybrid identity and recovery.",
-        focus: &["AD DS topology, replication and FSMO", "Kerberos, LDAP and DNS", "Entra ID and hybrid identity", "directory backup, recovery and privileged access"],
-        source_policy: &["Prefer Microsoft Learn, MS protocol specifications and vendor recovery documentation.", "Record forest/domain functional levels, OS build and product versions.", "Separate AD DS behavior from Entra ID cloud control-plane behavior."],
-        evaluation: &["protocol and replication correctness", "version and topology applicability", "recovery safety", "least-privilege impact"],
-        instructions: "For identity work, distinguish AD DS, Entra ID and hybrid synchronization. Record domain/forest functional levels, DC operating systems and relevant product versions. Explain DNS, Kerberos, LDAP and replication dependencies. For recovery, require a validated backup and explicit rollback plan before destructive operations."
+        focus: &["AD DS topology, replication and FSMO", "Kerberos, LDAP and DNS", "Entra ID and hybrid identity", "Quest RMAD/FRC, Identity Defense and Change Auditor", "directory backup, recovery and privileged access"],
+        source_policy: &["Prefer Microsoft Learn, MS protocol specifications and vendor recovery documentation.", "Use Quest product manuals and release notes for RMAD, Forest Recovery Console, Identity Defense and Change Auditor.", "Record forest/domain functional levels, OS build and product versions.", "Separate AD DS behavior from Entra ID cloud control-plane behavior and Quest-specific workflows."],
+        evaluation: &["protocol and replication correctness", "version and topology applicability", "Quest product/version correctness", "recovery safety", "least-privilege impact"],
+        instructions: "For identity work, distinguish AD DS, Entra ID and hybrid synchronization. Record domain/forest functional levels, DC operating systems and relevant product versions. Explain DNS, Kerberos, LDAP and replication dependencies. When Quest products are involved, identify RMAD, Forest Recovery Console, Identity Defense or Change Auditor versions and separate Quest workflow from native Microsoft behavior. For recovery, require a validated backup and explicit rollback plan before destructive operations."
     },
     DomainPack {
         id: "networking", name: "Networking and Protocol Engineering",

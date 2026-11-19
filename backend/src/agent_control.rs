@@ -89,7 +89,9 @@ pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): P
 pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<CreateGrant>)->ApiResult{
     if !valid_capability(&p.capability){return Err(err(StatusCode::BAD_REQUEST,"Unsupported capability"));}
     let scope=p.resource_scope.as_deref().unwrap_or("project").trim();
-    if scope!="project" && (scope.is_empty() || scope.starts_with('/') || scope.contains("..") || scope.contains('\\') || scope.len()>512){
+    if scope!="project" && (scope.is_empty() || scope.starts_with('/') || scope.contains('\\')
+        || scope.as_bytes().get(1)==Some(&b':') || scope.len()>512
+        || scope.split('/').any(|part| part.is_empty() || part=="." || part=="..")){
         return Err(err(StatusCode::BAD_REQUEST,"resource_scope must be project or a normalized relative path prefix"));
     }
     let ttl=p.expires_in_seconds.unwrap_or(3600);

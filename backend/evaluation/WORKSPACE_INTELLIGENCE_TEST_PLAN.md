@@ -398,3 +398,10 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify mixed Rust/Vulkan/GPU pipeline questions include C++/Rust, Shader Engineering and Graphics/Rendering packs.
 - Verify no more than three packs are injected to bound prompt overhead.
 - Verify generic non-technical questions receive no domain pack.
+
+
+## Identity and starter profile checks
+
+- Verify identity routing includes Quest RMAD/FRC/Identity Defense/Change Auditor guidance.
+- Verify starter profile values are only persisted after explicit Save and can be fully edited before saving.
+- Verify resource scope validation rejects absolute paths, drive-qualified paths, empty/dot/dot-dot segments and backslash separators.

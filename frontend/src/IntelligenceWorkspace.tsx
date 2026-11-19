@@ -9,7 +9,12 @@ type Grant = { id: string; capability: string; resource_scope: string; expires_a
 type AuditEvent = { id: string; event_type: string; resource_id: string | null; actor: string; event_hash: string; created_at_unix: number }
 
 const API = '/api'
-const emptyProfile: Profile = { personality: {}, philosophy: {}, communication: {}, boundaries: {} }
+const emptyProfile: Profile = {
+  personality: { preferred_explanation_depth: 'deep', verbosity: 'medium', learning_style: 'mechanism-first' },
+  philosophy: { decision_priorities: ['correctness', 'evidence', 'safety', 'maintainability'], risk_tolerance: 'conservative' },
+  communication: { language: 'ko-KR', tone: 'direct', technical_terms: 'preserve-original' },
+  boundaries: { require_approval_for_file_writes: true, allow_shell_execution: false, require_test_evidence_before_verified: true },
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
@@ -177,7 +182,11 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       {tab === 'cognitive' && <div className="intelligence-grid">
         <article className="intelligence-panel">
           <div className="project-management-heading">COGNITIVE PROFILE</div>
-          <p className="intelligence-help">사용자가 직접 정의한 정보만 저장해. 대화 중 성격이나 가치관을 임의로 확정하지 않아.</p>
+          <p className="intelligence-help">사용자가 직접 정의한 정보만 저장해. 대화 중 성격이나 가치관을 임의로 확정하지 않아. 아래 예시는 시작 템플릿이며, 저장하기 전 자유롭게 바꿔도 돼.</p>
+          <button className="secondary-button" onClick={() => setProfileDraft({
+            personality: pretty(emptyProfile.personality), philosophy: pretty(emptyProfile.philosophy),
+            communication: pretty(emptyProfile.communication), boundaries: pretty(emptyProfile.boundaries),
+          })}>Insert Starter Profile</button>
           {(Object.keys(profileDraft) as (keyof Profile)[]).map((key) => <label className="intelligence-field" key={key}>
             <span>{key[0].toUpperCase() + key.slice(1)}</span>
             <textarea spellCheck={false} value={profileDraft[key]} onChange={(event) => setProfileDraft((current) => ({ ...current, [key]: event.target.value }))} rows={5} />

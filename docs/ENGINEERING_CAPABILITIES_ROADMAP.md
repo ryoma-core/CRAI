@@ -235,3 +235,9 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - A single question can now activate up to three relevant domain guidance packs, allowing mixed requests such as Rust + Vulkan + GPU rendering to receive cross-domain context.
 - Generic questions do not receive domain guidance.
 - The deterministic router smoke suite remains single-primary-pack routing; multi-domain behavior has separate unit fixtures.
+
+
+## Identity domain specialization and profile starter
+
+- Identity/Directory guidance now explicitly covers Quest RMAD, Forest Recovery Console, Identity Defense and Change Auditor with product-version separation.
+- Cognitive Profile UI includes an editable starter profile for explanation depth, decision priorities, communication and safety boundaries. The starter is not persisted until the user saves it.
