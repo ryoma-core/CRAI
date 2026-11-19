@@ -294,9 +294,6 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
     symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
     let kind = node.kind();
     let name = cpp_node_name(node, source);
-    if kind == "namespace_definition" || kind == "function_definition" {
-        if let Some(value) = name.as_ref() { scopes.push(value.clone()); }
-    }
     let symbol_kind = match kind {
         "function_definition" => Some(SymbolKind::Function),
         "class_specifier" | "struct_specifier" => Some(SymbolKind::Struct),
@@ -308,6 +305,9 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
     if let (Some(name), Some(kind)) = (name.clone(), symbol_kind) {
         let scope = if scopes.is_empty() { "global".to_string() } else { scopes.join("::") };
         symbols.push(SemanticSymbol { qualified_name: format!("{scope}::{name}"), name, kind, public: true });
+    }
+    if matches!(kind, "namespace_definition" | "function_definition" | "class_specifier" | "struct_specifier") {
+        if let Some(value) = name.as_ref() { scopes.push(value.clone()); }
     }
     if kind == "call_expression" {
         if let Some(function) = node.child_by_field_name("function") {
@@ -332,7 +332,7 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
     for child in node.children(&mut cursor) {
         walk_cpp_ast(child, source, scopes, symbols, dependencies);
     }
-    if (kind == "namespace_definition" || kind == "function_definition") && name.is_some() { scopes.pop(); }
+    if matches!(kind, "namespace_definition" | "function_definition" | "class_specifier" | "struct_specifier") && name.is_some() { scopes.pop(); }
 }
 fn analyze_cpp_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
     let mut parser = tree_sitter::Parser::new();
@@ -355,7 +355,7 @@ fn graphics_find_identifier(node:tree_sitter::Node<'_>,source:&str)->Option<Stri
     if matches!(node.kind(),"identifier"|"type_identifier"){return node.utf8_text(source.as_bytes()).ok().map(str::to_string);}
     let mut cursor=node.walk();for child in node.children(&mut cursor){if let Some(name)=graphics_find_identifier(child,source){return Some(name);}}None
 }
-fn walk_graphics_ast(node:tree_sitter::Node<'_>,source:&str,scope:&mut Vec<String>,symbols:&mut Vec<SemanticSymbol>){
+fn walk_graphics_ast(node:tree_sitter::Node<'_>,source:&str,scope:&mut Vec<String>,symbols:&mut Vec<SemanticSymbol>,dependencies:&mut Vec<ModuleDependency>){
     let kind=node.kind();let sk=match kind{"function_definition"|"function_declaration"=>Some(SymbolKind::Function),"struct_specifier"|"struct_declaration"=>Some(SymbolKind::Struct),"type_definition"|"alias_declaration"=>Some(SymbolKind::TypeAlias),_=>None};
     if let Some(kind)=sk{
         let name=node.child_by_field_name("name").and_then(|n|n.utf8_text(source.as_bytes()).ok()).map(str::to_string)
@@ -363,15 +363,17 @@ fn walk_graphics_ast(node:tree_sitter::Node<'_>,source:&str,scope:&mut Vec<Strin
             .or_else(||graphics_find_identifier(node,source));
         if let Some(name)=name{let q=if scope.is_empty(){name.clone()}else{format!("{}::{name}",scope.join("::"))};symbols.push(SemanticSymbol{name,qualified_name:q,kind,public:true});}
     }
-    let mut cursor=node.walk();for child in node.children(&mut cursor){walk_graphics_ast(child,source,scope,symbols);}
+    if kind=="call_expression" { if let Some(function)=node.child_by_field_name("function") { if let Ok(target)=function.utf8_text(source.as_bytes()) { dependencies.push(ModuleDependency{source_module:scope.join("::"),target:target.trim().to_string(),dependency_kind:"call".to_string()}); } } }
+    if kind=="preproc_include" { if let Some(path)=node.child_by_field_name("path") { if let Ok(target)=path.utf8_text(source.as_bytes()) { dependencies.push(ModuleDependency{source_module:scope.join("::"),target:target.trim_matches(['<','>','"']).to_string(),dependency_kind:"include".to_string()}); } } }
+    let mut cursor=node.walk();for child in node.children(&mut cursor){walk_graphics_ast(child,source,scope,symbols,dependencies);}
 }
 fn analyze_graphics_source(path:&str,source:&str,language:SourceLanguage,grammar:tree_sitter::Language)->Result<SemanticAnalysis,AnalysisError>{
     let mut parser=tree_sitter::Parser::new();parser.set_language(&grammar).map_err(|e|AnalysisError::Parse(e.to_string()))?;
     let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("shader parser returned no syntax tree".to_string()))?;
     if tree.root_node().has_error(){return Err(AnalysisError::Parse("shader syntax tree contains ERROR or missing nodes".to_string()));}
-    let mut symbols=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols);
-    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));
-    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies:Vec::new()})
+    let mut symbols=Vec::new();let mut dependencies=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols,&mut dependencies);
+    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));dependencies.sort_by(|a,b|(&a.source_module,&a.target).cmp(&(&b.source_module,&b.target)));dependencies.dedup();
+    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies})
 }
 
 
@@ -505,8 +507,8 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
         parser.set_language(&tree_sitter_c::LANGUAGE.into()).map_err(|e|AnalysisError::Parse(e.to_string()))?;
         let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("C parser returned no syntax tree".to_string()))?;
         if tree.root_node().has_error(){return Err(AnalysisError::Parse("C syntax tree contains ERROR or missing nodes".to_string()));}
-        let mut symbols=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols);
-        return Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::C,symbols,dependencies:Vec::new()});
+        let mut symbols=Vec::new();let mut dependencies=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols,&mut dependencies);
+        return Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::C,symbols,dependencies});
     }
     if matches!(extension.as_str(), "hlsl" | "fx") { return analyze_graphics_source(path,source,SourceLanguage::Hlsl,tree_sitter_hlsl::LANGUAGE_HLSL.into()); }
     if matches!(extension.as_str(), "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp") {
