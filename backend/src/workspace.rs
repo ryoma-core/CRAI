@@ -322,7 +322,7 @@ pub async fn rollback_patch_proposal(
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let row = sqlx::query("SELECT p.path, p.applied_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
+    let row = sqlx::query("SELECT p.path, p.expected_sha256, p.proposed_sha256, p.applied_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
@@ -349,6 +349,14 @@ pub async fn rollback_patch_proposal(
     }
     let original: String = row.get("original_content");
     let proposed: String = row.get("proposed_content");
+    let expected_hash: String = row.get("expected_sha256");
+    let proposed_hash: String = row.get("proposed_sha256");
+    if patch_engine::sha256_hex(original.as_bytes()) != expected_hash
+        || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash
+        || applied_hash.as_deref() != Some(proposed_hash.as_str()) {
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(StatusCode::CONFLICT, "Stored patch content hash mismatch; rollback refused"));
+    }
     let restored_hash = patch_engine::sha256_hex(original.as_bytes());
     if let Err(error) = atomic_replace(&file, original.as_bytes()).await {
         release_patch_lock(&state, &patch_id).await;
@@ -2000,7 +2008,7 @@ pub async fn rollback_patch_batch(
     let root:Option<String>=batch.get("root_path");
     let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
     let rows=sqlx::query(
-        "SELECT p.id,p.path,p.applied_sha256,p.original_content,p.proposed_content,p.status
+        "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,p.original_content,p.proposed_content,p.status
          FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
          WHERE i.batch_id=? ORDER BY i.ordinal"
     ).bind(&batch_id).fetch_all(&state.agent_db).await
@@ -2048,10 +2056,19 @@ pub async fn rollback_patch_batch(
             for held in &locked{release_patch_lock(&state,held).await;}
             return Err(api_error(StatusCode::CONFLICT,format!("File changed after batch apply; rollback refused: {path}")));
         }
+        let expected_hash:String=row.get("expected_sha256");
+        let proposed_hash:String=row.get("proposed_sha256");
         let original:String=row.get("original_content");
+        let proposed:String=row.get("proposed_content");
+        if patch_engine::sha256_hex(original.as_bytes()) != expected_hash
+            || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash
+            || proposed_hash != applied_hash {
+            for held in &locked{release_patch_lock(&state,held).await;}
+            return Err(api_error(StatusCode::CONFLICT,format!("Stored patch content hash mismatch: {path}")));
+        }
         files.push(RollbackFile {
             id, path, file, applied_hash, original_hash:patch_engine::sha256_hex(original.as_bytes()),
-            original, proposed:row.get("proposed_content"),
+            original, proposed,
         });
     }
 
@@ -2239,12 +2256,15 @@ pub async fn apply_patch_batch(
             for held in &locked { release_patch_lock(&state, held).await; }
             return Err(api_error(StatusCode::CONFLICT, format!("File changed after proposal: {path}")));
         }
-        prepared.push(PreparedPatch {
-            id, path, file, expected,
-            proposed_hash: row.get("proposed_sha256"),
-            original: row.get("original_content"),
-            proposed: row.get("proposed_content"),
-        });
+        let proposed_hash: String = row.get("proposed_sha256");
+        let original: String = row.get("original_content");
+        let proposed: String = row.get("proposed_content");
+        if patch_engine::sha256_hex(original.as_bytes()) != expected
+            || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash {
+            for held in &locked { release_patch_lock(&state, held).await; }
+            return Err(api_error(StatusCode::CONFLICT, format!("Stored patch content hash mismatch: {path}")));
+        }
+        prepared.push(PreparedPatch { id, path, file, expected, proposed_hash, original, proposed });
     }
 
     let mut applied: Vec<usize> = Vec::new();
