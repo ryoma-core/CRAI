@@ -313,6 +313,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/projects/{project_id}/permission-grants/{grant_id}", axum::routing::delete(agent_control::revoke_grant))
         .route("/api/projects/{id}/execution-audit", get(agent_control::list_audit))
         .route("/api/projects/{id}/execution-audit/verify", get(agent_control::verify_audit))
+        .route("/api/domains/evaluation", get(domain_intelligence::evaluate_routing))
         .route("/api/domains", get(domain_intelligence::list_domains))
         .route("/api/domains/{id}", get(domain_intelligence::get_domain))
         .route("/api/cognitive/experiences", get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience))

@@ -110,6 +110,54 @@ fn as_value(pack: &DomainPack) -> Value {
     })
 }
 
+pub async fn evaluate_routing() -> Json<Value> {
+    let cases = [
+        ("windows", "Win32 CreateProcess process internals", "windows-internals"),
+        ("linux", "Linux systemd syscall scheduling", "linux-systems"),
+        ("cpp-rust", "Rust ownership and C++ RAII", "cpp-rust"),
+        ("graphics", "GPU pipeline rendering architecture", "graphics-rendering"),
+        ("blender", "Blender bpy scene collection", "blender"),
+        ("bevy", "Bevy ECS schedule and systems", "bevy-unreal"),
+        ("shader", "WGSL shader resource binding", "shader-engineering"),
+        ("identity", "Active Directory Kerberos replication", "identity-directory"),
+        ("networking", "TCP DNS TLS socket troubleshooting", "networking"),
+        ("security", "OWASP threat model authorization", "security-engineering"),
+        ("ai-knowledge", "RAG embeddings retrieval chunking", "ai-knowledge-systems"),
+    ];
+    let results: Vec<Value> = cases.iter().map(|(id, question, expected)| {
+        let actual = context_for_question(question)
+            .and_then(|context| PACKS.iter().find(|pack| context.contains(pack.name)).map(|pack| pack.id))
+            .unwrap_or("none");
+        json!({"case":id,"question":question,"expected":expected,"actual":actual,"passed":actual==*expected})
+    }).collect();
+    let passed = results.iter().filter(|item| item["passed"] == true).count();
+    Json(json!({
+        "suite":"domain-routing-smoke-v1",
+        "scope":"Deterministic keyword router only; does not evaluate LLM answer quality.",
+        "total":results.len(),"passed":passed,"failed":results.len()-passed,
+        "accuracy":passed as f64 / results.len() as f64,"results":results
+    }))
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::context_for_question;
+
+    #[test]
+    fn routes_identity_and_directory_questions() {
+        assert!(context_for_question("Active Directory Kerberos replication").unwrap().contains("Identity and Directory Services"));
+    }
+    #[test]
+    fn routes_network_and_security_questions() {
+        assert!(context_for_question("TCP DNS TLS sockets").unwrap().contains("Networking"));
+        assert!(context_for_question("OWASP threat model authorization").unwrap().contains("Security Engineering"));
+    }
+    #[test]
+    fn routes_ai_knowledge_questions() {
+        assert!(context_for_question("RAG embeddings retrieval chunking").unwrap().contains("AI and Knowledge Systems"));
+    }
+}
+
 pub async fn list_domains() -> Json<Value> {
     Json(json!({"domains": PACKS.iter().map(as_value).collect::<Vec<_>>(), "count": PACKS.len()}))
 }

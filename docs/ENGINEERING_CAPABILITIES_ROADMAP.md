@@ -187,3 +187,9 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Grant issuance now permits only workspace.read and workspace.write, the capabilities currently enforced by implemented endpoints.
 - process.execute and knowledge.acquire remain reserved in the schema but cannot be granted through the API because their enforcement paths are not implemented.
 - Successful single-file and batch apply/rollback operations append outcome events to the project audit chain. API responses report whether the outcome event was recorded; permission-consumption events are recorded separately.
+
+
+## Domain routing evaluation
+
+- Added a deterministic domain-routing smoke suite with 11 representative cases and an API/UI entry point.
+- The metric evaluates keyword-to-pack routing only. It does not score model answers, source correctness or specialist competence.

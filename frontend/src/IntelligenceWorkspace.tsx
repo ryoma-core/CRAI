@@ -27,6 +27,7 @@ export default function IntelligenceWorkspace({ projects }: { projects: Project[
   const [profileDraft, setProfileDraft] = useState<Record<keyof Profile, string>>({ personality: '{}', philosophy: '{}', communication: '{}', boundaries: '{}' })
   const [experiences, setExperiences] = useState<Experience[]>([])
   const [domains, setDomains] = useState<DomainPack[]>([])
+  const [domainEvaluation, setDomainEvaluation] = useState<{ total: number; passed: number; failed: number; accuracy: number; results: { case: string; expected: string; actual: string; passed: boolean }[] } | null>(null)
   const [selectedDomain, setSelectedDomain] = useState('')
   const [selectedProject, setSelectedProject] = useState('')
   const [grants, setGrants] = useState<Grant[]>([])
@@ -146,6 +147,15 @@ export default function IntelligenceWorkspace({ projects }: { projects: Project[
     finally { setBusy(false) }
   }
 
+  const evaluateDomainRouting = async () => {
+    setBusy(true); setError('')
+    try {
+      const result = await request<{ total: number; passed: number; failed: number; accuracy: number; results: { case: string; expected: string; actual: string; passed: boolean }[] }>('/domains/evaluation')
+      setDomainEvaluation(result)
+    } catch (err) { setError(err instanceof Error ? err.message : 'Domain routing evaluation failed') }
+    finally { setBusy(false) }
+  }
+
   const activeDomain = domains.find((domain) => domain.id === selectedDomain)
 
   return (
@@ -193,6 +203,11 @@ export default function IntelligenceWorkspace({ projects }: { projects: Project[
 
       {tab === 'domains' && <div className="intelligence-grid domain-grid">
         <article className="intelligence-panel"><div className="project-management-heading">AVAILABLE DOMAIN PACKS</div>
+          <button className="secondary-button" onClick={() => void evaluateDomainRouting()} disabled={busy}>Evaluate Domain Router</button>
+          {domainEvaluation && <div className="intelligence-help">Router smoke: {domainEvaluation.passed}/{domainEvaluation.total} passed · {(domainEvaluation.accuracy * 100).toFixed(1)}%</div>}
+          {domainEvaluation && <div className="intelligence-record-list">{domainEvaluation.results.map((item) => <article key={item.case}>
+            <strong>{item.case} · {item.passed ? 'PASS' : 'FAIL'}</strong><span>Expected: {item.expected}</span><span>Actual: {item.actual}</span>
+          </article>)}</div>}
           <div className="domain-list">{domains.map((domain) => <button key={domain.id} className={selectedDomain === domain.id ? 'active' : ''} onClick={() => setSelectedDomain(domain.id)}>
             <strong>{domain.name}</strong><span>{domain.description}</span>
           </button>)}</div>

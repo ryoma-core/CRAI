@@ -345,3 +345,11 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Grant creation accepts workspace.read/workspace.write and rejects process.execute/knowledge.acquire until their enforcement paths exist.
 - Successful single Patch and Patch Batch apply/rollback append corresponding outcome audit events.
 - Confirm audit_recorded=false is surfaced if the separate outcome-audit append fails after the filesystem/database operation succeeded.
+
+
+## Domain routing evaluation checks
+
+- Run GET /api/domains/evaluation and verify all 11 known routing cases.
+- Confirm the UI labels the result as deterministic router smoke evaluation, not LLM quality evaluation.
+- Add regression cases when domain keywords or routing precedence change.
+- No runtime or frontend build was run for this implementation.
