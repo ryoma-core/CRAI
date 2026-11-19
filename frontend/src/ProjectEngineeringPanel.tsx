@@ -33,7 +33,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [batches, setBatches] = useState<BatchSummary[]>([])
   const [tasks, setTasks] = useState<ProjectTask[]>([])
   const [taskTitle, setTaskTitle] = useState('')
-  const [taskDescription, setTaskDescription] = useState('')
+  const [task설명, setTask설명] = useState('')
   const [planGoal, setPlanGoal] = useState('')
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
@@ -82,9 +82,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     setBusy(true); setError('')
     try {
       await api('/api/projects/' + projectId + '/tasks', {
-        method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: taskDescription } }),
+        method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: task설명 } }),
       })
-      setTaskTitle(''); setTaskDescription('')
+      setTaskTitle(''); setTask설명('')
       setTasks(await loadTasks())
     } catch (err) { setError(err instanceof Error ? err.message : 'Task creation failed') }
     finally { setBusy(false) }
@@ -92,7 +92,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   const createPlan = async () => {
     const steps = planSteps.split('\n').map((step) => step.trim()).filter(Boolean)
-    if (!planGoal.trim() || !steps.length) { setError('Plan goal과 1개 이상의 step을 입력해 줘.'); return }
+    if (!planGoal.trim() || !steps.length) { setError('계획 목표과 1개 이상의 step을 입력해 줘.'); return }
     setBusy(true); setError('')
     try {
       const result = await api<unknown>('/api/projects/' + projectId + '/plan', {
@@ -135,9 +135,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   }
 
   const scheduleTask = async (task: ProjectTask, priority: number) => {
-    const rawDependencies = task.details?.depends_on
-    const dependencies = Array.isArray(rawDependencies)
-      ? rawDependencies.filter((value): value is string => typeof value === 'string')
+    const raw의존성 = task.details?.depends_on
+    const dependencies = Array.isArray(raw의존성)
+      ? raw의존성.filter((value): value is string => typeof value === 'string')
       : []
     setBusy(true); setError('')
     try {
@@ -150,7 +150,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   }
 
   const loadPatchFile = async () => {
-    if (!patchPath.trim()) { setError('Project-relative file path를 입력해 줘.'); return }
+    if (!patchPath.trim()) { setError('프로젝트 기준 파일 경로를 입력해 줘.'); return }
     setBusy(true); setError('')
     try {
       const data = await api<{ content: string }>('/api/projects/' + projectId + '/file?path=' + encodeURIComponent(patchPath.trim()))
@@ -205,7 +205,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   }
 
   const approveBatch = async () => {
-    if (!batchId) { setError('Patch Batch ID가 없어.'); return }
+    if (!batchId) { setError('패치 묶음 ID가 없어.'); return }
     setBusy(true); setError('')
     try {
       const data = await api<{ status: string }>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/approve', { method: 'POST' })
@@ -247,73 +247,73 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   return (
     <section className="project-engineering-panel">
-      <div className="project-management-heading">ENGINEERING AGENT · CODE INTELLIGENCE</div>
+      <div className="project-management-heading">엔지니어링 에이전트 · 코드 분석</div>
       <p className="project-engineering-help">Workspace 분석 결과를 확인하고, 다중 파일 Patch를 제안·검토·승인·적용해. 분석과 Patch 제안에는 workspace.read, Patch 승인·적용·롤백과 Task 생성·상태 변경에는 workspace.write가 필요해. Plan은 read/write 모두 필요해.</p>
       <details className="project-engineering-patch" open>
-        <summary>Project Tasks & Planning · {tasks.length}</summary>
+        <summary>프로젝트 작업 및 계획 · {tasks.length}</summary>
         <div className="project-engineering-task-create">
-          <label>New task title<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={200} /></label>
-          <label>Description<textarea value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} rows={2} maxLength={4096} /></label>
-          <button onClick={() => void createTask()} disabled={busy || !taskTitle.trim()}>Create Task</button>
+          <label>새 작업 제목<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={200} /></label>
+          <label>설명<textarea value={task설명} onChange={(event) => setTask설명(event.target.value)} rows={2} maxLength={4096} /></label>
+          <button onClick={() => void createTask()} disabled={busy || !taskTitle.trim()}>작업 만들기</button>
         </div>
         <div className="project-engineering-task-create">
-          <label>Plan goal<input value={planGoal} onChange={(event) => setPlanGoal(event.target.value)} maxLength={4096} /></label>
-          <label>Plan steps · one per line<textarea value={planSteps} onChange={(event) => setPlanSteps(event.target.value)} rows={4} /></label>
-          <button onClick={() => void createPlan()} disabled={busy || !planGoal.trim() || !planSteps.trim()}>Generate Task Plan</button>
+          <label>계획 목표<input value={planGoal} onChange={(event) => setPlanGoal(event.target.value)} maxLength={4096} /></label>
+          <label>계획 단계 · 한 줄에 하나씩<textarea value={planSteps} onChange={(event) => setPlanSteps(event.target.value)} rows={4} /></label>
+          <button onClick={() => void createPlan()} disabled={busy || !planGoal.trim() || !planSteps.trim()}>작업 계획 생성</button>
         </div>
         <div className="project-engineering-task-list">{tasks.map((task) => <article key={task.id}>
           <strong>{task.title}</strong><small>{task.status} · {task.id}</small>
           {typeof task.details?.description === 'string' && <p>{task.details.description}</p>}
           <div className="project-engineering-task-controls">
             <select value="" onChange={(event) => { if (event.target.value) void updateTask(task, event.target.value) }} disabled={busy}>
-              <option value="">Transition status</option>
+              <option value="">상태 변경</option>
               {(allowedTransitions[task.status] || []).map((status) => <option key={status} value={status}>{status}</option>)}
             </select>
             <select value={Number(task.details?.priority || 3)} onChange={(event) => void scheduleTask(task, Number(event.target.value))} disabled={busy}>
-              <option value={1}>Priority 1 · Highest</option><option value={2}>Priority 2</option><option value={3}>Priority 3</option><option value={4}>Priority 4</option><option value={5}>Priority 5 · Lowest</option>
+              <option value={1}>우선순위 1 · 가장 높음</option><option value={2}>우선순위 2</option><option value={3}>우선순위 3</option><option value={4}>우선순위 4</option><option value={5}>우선순위 5 · 가장 낮음</option>
             </select>
-            <button onClick={() => setSelectedTaskId(task.id)} className={selectedTaskId === task.id ? 'selected' : ''}>Link Patch Batch</button>
+            <button onClick={() => setSelectedTaskId(task.id)} className={selectedTaskId === task.id ? 'selected' : ''}>패치 묶음 연결</button>
           </div>
-        </article>)}{!tasks.length && <small>No project tasks yet.</small>}</div>
+        </article>)}{!tasks.length && <small>등록된 작업이 없습니다.</small>}</div>
       </details>
       <div className="project-engineering-actions">
-        <button onClick={() => void inspect('Project manifest', '/manifest')} disabled={busy}>Manifest</button>
-        <button onClick={() => void inspect('Semantic analysis', '/semantic')} disabled={busy}>Semantic Analysis</button>
-        <button onClick={() => void inspect('Symbol graph', '/symbol-graph')} disabled={busy}>Symbol Graph</button>
-        <button onClick={() => void inspect('Call graph', '/call-graph?depth=2&limit=500')} disabled={busy}>Call Graph</button>
-        <button onClick={() => void inspect('Dependencies', '/dependencies')} disabled={busy}>Dependencies</button>
+        <button onClick={() => void inspect('Project manifest', '/manifest')} disabled={busy}>프로젝트 구성 정보</button>
+        <button onClick={() => void inspect('Semantic analysis', '/semantic')} disabled={busy}>의미 분석</button>
+        <button onClick={() => void inspect('Symbol graph', '/symbol-graph')} disabled={busy}>심볼 그래프</button>
+        <button onClick={() => void inspect('Call graph', '/call-graph?depth=2&limit=500')} disabled={busy}>호출 그래프</button>
+        <button onClick={() => void inspect('의존성', '/dependencies')} disabled={busy}>의존성</button>
       </div>
       <div className="project-engineering-impact">
-        <input value={symbol} onChange={(event) => setSymbol(event.target.value)} placeholder="Symbol name for change impact" />
-        <button onClick={() => void inspectImpact()} disabled={busy || !symbol.trim()}>Analyze Impact</button>
+        <input value={symbol} onChange={(event) => setSymbol(event.target.value)} placeholder="영향을 분석할 심볼 이름" />
+        <button onClick={() => void inspectImpact()} disabled={busy || !symbol.trim()}>영향 분석</button>
       </div>
       <div className="project-engineering-batch-list">
-        <strong>Recent Patch Batches · {batches.length}</strong>
+        <strong>최근 패치 묶음 · {batches.length}</strong>
         {batches.map((batch) => <button key={batch.batch_id} onClick={() => { setBatchId(batch.batch_id); setBatchStatus(batch.status); setRollbackStatus(batch.rollback_status); setResult('') }}>
           <span>{batch.title}</span><b>{batch.status}</b><small>{batch.file_count} files · {new Date(batch.created_at).toLocaleString()}</small>
         </button>)}
-        {!batches.length && <small>No Patch Batch has been created.</small>}
+        {!batches.length && <small>생성된 패치 묶음이 없습니다.</small>}
       </div>
       <details className="project-engineering-patch">
-        <summary>Multi-file Patch Batch</summary>
+        <summary>다중 파일 패치 묶음</summary>
         <p>각 항목에는 project-relative path와 변경 후 전체 파일 내용을 넣어 줘. 최대 20개 파일, 전체 5 MiB 제한이 적용돼.</p>
-        <label>Batch title<input value={batchTitle} onChange={(event) => setBatchTitle(event.target.value)} maxLength={160} /></label>
-        <label>Associated task<select value={selectedTaskId} onChange={(event) => setSelectedTaskId(event.target.value)}>
-          <option value="">No task link</option>{tasks.map((task) => <option key={task.id} value={task.id}>{task.title} · {task.status}</option>)}
+        <label>패치 묶음 이름<input value={batchTitle} onChange={(event) => setBatchTitle(event.target.value)} maxLength={160} /></label>
+        <label>연결할 작업<select value={selectedTaskId} onChange={(event) => setSelectedTaskId(event.target.value)}>
+          <option value="">작업 연결 안 함</option>{tasks.map((task) => <option key={task.id} value={task.id}>{task.title} · {task.status}</option>)}
         </select></label>
         <div className="project-engineering-single-file">
-          <label>Project-relative file path<input value={patchPath} onChange={(event) => { setPatchPath(event.target.value); setPatchFileLoaded(false) }} placeholder="src/main.rs" /></label>
-          <button onClick={() => void loadPatchFile()} disabled={busy || !patchPath.trim()}>Load Current File</button>
-          <label>Proposed full file content<textarea value={proposedContent} onChange={(event) => setProposedContent(event.target.value)} rows={12} spellCheck={false} /></label>
-          <button onClick={() => void createSingleFileBatch()} disabled={busy || !patchPath.trim() || !patchFileLoaded}>Create Single-file Proposal</button>
+          <label>프로젝트 기준 파일 경로<input value={patchPath} onChange={(event) => { setPatchPath(event.target.value); setPatchFileLoaded(false) }} placeholder="src/main.rs" /></label>
+          <button onClick={() => void loadPatchFile()} disabled={busy || !patchPath.trim()}>현재 파일 불러오기</button>
+          <label>변경할 전체 파일 내용<textarea value={proposedContent} onChange={(event) => setProposedContent(event.target.value)} rows={12} spellCheck={false} /></label>
+          <button onClick={() => void createSingleFileBatch()} disabled={busy || !patchPath.trim() || !patchFileLoaded}>단일 파일 변경안 만들기</button>
         </div>
-        <label>Advanced multi-file JSON<textarea value={filesJson} onChange={(event) => setFilesJson(event.target.value)} rows={10} spellCheck={false} /></label>
+        <label>고급 설정 · 다중 파일 JSON<textarea value={filesJson} onChange={(event) => setFilesJson(event.target.value)} rows={10} spellCheck={false} /></label>
         <div className="project-engineering-actions">
-          <button onClick={() => void createBatch()} disabled={busy}>Create Proposal</button>
-          <button onClick={() => void loadBatch()} disabled={busy || !batchId}>Refresh Batch</button>
-          <button onClick={() => void approveBatch()} disabled={busy || !batchId || batchStatus !== 'proposed'}>Approve</button>
-          <button className="project-engineering-apply" onClick={() => void applyBatch()} disabled={busy || !batchId || batchStatus !== 'approved'}>Apply Changes</button>
-          <button onClick={() => void rollbackBatch()} disabled={busy || !batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back'}>Rollback Batch</button>
+          <button onClick={() => void createBatch()} disabled={busy}>변경안 만들기</button>
+          <button onClick={() => void loadBatch()} disabled={busy || !batchId}>상태 새로고침</button>
+          <button onClick={() => void approveBatch()} disabled={busy || !batchId || batchStatus !== 'proposed'}>승인</button>
+          <button className="project-engineering-apply" onClick={() => void applyBatch()} disabled={busy || !batchId || batchStatus !== 'approved'}>변경 적용</button>
+          <button onClick={() => void rollbackBatch()} disabled={busy || !batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back'}>변경 되돌리기</button>
         </div>
         {batchId && <div className="project-engineering-batch-state"><span>Batch</span><code>{batchId}</code><strong>{batchStatus || 'unknown'}</strong></div>}
       </details>

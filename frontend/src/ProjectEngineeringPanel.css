@@ -41,3 +41,31 @@
 .project-engineering-task-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .project-engineering-task-controls button.selected{border-color:var(--accent,#8b9cff);background:rgba(139,156,255,.1)}
 @media(max-width:700px){.project-engineering-task-controls{grid-template-columns:1fr}}
+
+/* Keep project controls readable in the warm light workspace theme. */
+.project-engineering-panel input,
+.project-engineering-panel textarea,
+.project-engineering-panel select {
+  background: #fffdf4 !important;
+  color: #171717 !important;
+  border-color: #77736a !important;
+  font-size: 13px !important;
+}
+.project-engineering-panel input::placeholder,
+.project-engineering-panel textarea::placeholder {
+  color: #77736a !important;
+  opacity: 1;
+}
+.project-engineering-panel label,
+.project-engineering-panel summary,
+.project-engineering-panel button,
+.project-engineering-panel p,
+.project-engineering-panel small {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.project-engineering-panel .project-engineering-result {
+  color: #171717;
+  background: #fffdf4;
+  font-size: 12px;
+}
