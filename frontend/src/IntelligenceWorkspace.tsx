@@ -248,7 +248,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
               <label>Expiry seconds<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
               <label className="intelligence-checkbox"><input type="checkbox" checked={oneTime} onChange={(event) => setOneTime(event.target.checked)} /> One-time grant</label>
               <p className="intelligence-help">Read 화면은 여러 API를 호출하므로 workspace.read는 재사용 Grant를 권장해. One-time은 단일 API 요청 후 즉시 소비돼.</p>
-              <p className="intelligence-help">경로 범위 Grant는 단일 파일 읽기·Patch에 적용돼. 다중 파일 Patch Batch와 Snapshot Restore는 project 범위 Grant가 필요해.</p>
+              <p className="intelligence-help">경로 범위 Grant는 단일 파일 읽기·Patch에 적용돼. Scan, Graph, Task, Audit, 다중 파일 Patch Batch와 Snapshot Restore는 project 범위 Grant가 필요해.</p>
               <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy}>Issue Permission Grant</button>
             </div>
             <div className="intelligence-record-list">{grants.map((grant) => <article key={grant.id}>
