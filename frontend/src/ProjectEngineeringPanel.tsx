@@ -3,10 +3,28 @@ import './ProjectEngineeringPanel.css'
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
-  if (init?.body) headers.set('Content-Type', 'application/json')
-  const response = await fetch(url, { ...init, headers })
-  const data = await response.json().catch(() => null)
-  if (!response.ok) throw new Error(data?.error || data?.details || 'HTTP ' + response.status)
+  headers.set('Accept', 'application/json')
+  if (init?.body && !(typeof FormData !== 'undefined' && init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  let response: Response
+  try {
+    response = await fetch(url, { ...init, headers })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    throw new Error(error instanceof Error ? `Backend 연결 실패: ${error.message}` : 'Backend 연결 실패')
+  }
+  const raw = await response.text()
+  let data: unknown = null
+  if (raw.trim()) {
+    try { data = JSON.parse(raw) } catch { data = raw }
+  }
+  if (!response.ok) {
+    const body = data && typeof data === 'object' ? data as { error?: unknown; details?: unknown; message?: unknown } : null
+    const message = [body?.error, body?.details, body?.message].find((value) => typeof value === 'string' && value.trim())
+    throw new Error(typeof message === 'string' ? message : typeof data === 'string' ? data.slice(0, 500) : `HTTP ${response.status} ${response.statusText}`.trim())
+  }
+  if (raw.trim() && typeof data === 'string') throw new Error(`Backend가 유효하지 않은 JSON 응답을 반환했습니다 (HTTP ${response.status}).`)
   return data as T
 }
 
@@ -38,18 +56,30 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
 
+  const projectPath = encodeURIComponent(projectId)
+
   const loadBatches = useCallback(async () => {
-    const data = await api<{ batches: BatchSummary[] }>('/api/projects/' + projectId + '/patch-batches')
-    return data.batches || []
-  }, [projectId])
+    const data = await api<{ batches: BatchSummary[] }>('/api/projects/' + projectPath + '/patch-batches')
+    if (!data || !Array.isArray(data.batches)) throw new Error('Backend Patch Batch 응답 형식이 올바르지 않습니다.')
+    return data.batches
+  }, [projectPath])
 
   const loadTasks = useCallback(async () => {
-    const data = await api<{ items: ProjectTask[] }>('/api/projects/' + projectId + '/tasks')
-    return data.items || []
-  }, [projectId])
+    const data = await api<{ items: ProjectTask[] }>('/api/projects/' + projectPath + '/tasks')
+    if (!data || !Array.isArray(data.items)) throw new Error('Backend Task 응답 형식이 올바르지 않습니다.')
+    return data.items
+  }, [projectPath])
 
   useEffect(() => {
     let cancelled = false
+    setError('')
+    setResult('')
+    setBatchId('')
+    setBatchStatus('')
+    setRollbackStatus(null)
+    setSelectedTaskId('')
+    setBatches([])
+    setTasks([])
     void Promise.all([loadBatches(), loadTasks()])
       .then(([nextBatches, nextTasks]) => {
         if (cancelled) return
@@ -60,12 +90,12 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         if (!cancelled) setError(err instanceof Error ? err.message : 'Project engineering data load failed')
       })
     return () => { cancelled = true }
-  }, [loadBatches, loadTasks])
+  }, [projectId, loadBatches, loadTasks])
 
   const inspect = async (name: string, path: string) => {
     setBusy(true); setError('')
     try {
-      const data = await api<unknown>('/api/projects/' + projectId + path)
+      const data = await api<unknown>('/api/projects/' + projectPath + path)
       setResult(JSON.stringify({ operation: name, data }, null, 2))
     } catch (err) {
       setError(err instanceof Error ? err.message : name + ' failed')
