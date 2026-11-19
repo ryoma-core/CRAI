@@ -1044,7 +1044,19 @@ ${fileContext}`
           ? `${name} 프로젝트를 생성했습니다. Backend DB 확인 경고: ${created.creation_warning}`
           : `${name} 프로젝트를 Workspace에 연결했어.`)
     } catch (err) {
-      setProjectNotice(err instanceof Error ? err.message : '프로젝트 생성에 실패했어.')
+      const originalError = err instanceof Error ? err.message : '프로젝트 생성에 실패했어.'
+      if (isAmbiguousApiCompletion(originalError)) {
+        const [projectRefresh, archiveRefresh] = await Promise.allSettled([fetch프로젝트(), fetch대화 보관함()])
+        if (projectRefresh.status === 'fulfilled') set프로젝트(projectRefresh.value)
+        if (archiveRefresh.status === 'fulfilled') set대화 보관함(archiveRefresh.value)
+        const refreshFailures = [projectRefresh, archiveRefresh]
+          .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+        setProjectNotice(refreshFailures.length > 0
+          ? `생성 요청 응답이 유실됐고 목록 재조회도 일부 실패했습니다. 서버 반영 여부를 확인해 주세요: ${refreshFailures.map((item) => item.reason instanceof Error ? item.reason.message : '알 수 없는 오류').join('; ')}`
+          : '생성 요청 응답이 유실되어 최신 Project와 Archive 목록을 다시 불러왔습니다. 프로젝트 목록에서 생성 여부를 확인해 주세요.')
+      } else {
+        setProjectNotice(originalError)
+      }
     } finally {
       setProjectBusy(false)
     }
