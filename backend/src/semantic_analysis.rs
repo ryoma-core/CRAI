@@ -9,6 +9,8 @@ use syn::UseTree;
 pub enum SourceLanguage {
     Rust,
     Cpp,
+    C,
+    Glsl,
     Python,
     Json,
     Toml,
@@ -308,6 +310,37 @@ fn analyze_cpp_source(path: &str, source: &str) -> Result<SemanticAnalysis, Anal
     Ok(SemanticAnalysis { path: path.replace('\\', "/"), language: SourceLanguage::Cpp, symbols, dependencies })
 }
 
+
+fn walk_graphics_ast(node:tree_sitter::Node<'_>,source:&str,scope:&mut Vec<String>,symbols:&mut Vec<SemanticSymbol>){
+    let kind=node.kind();
+    let symbol_kind=match kind{
+        "function_definition"|"function_declaration"=>Some(SymbolKind::Function),
+        "struct_specifier"|"struct_declaration"=>Some(SymbolKind::Struct),
+        "type_definition"|"alias_declaration"=>Some(SymbolKind::TypeAlias),
+        _=>None
+    };
+    if let Some(sk)=symbol_kind{
+        let mut cursor=node.walk();let mut found=None;
+        for child in node.children(&mut cursor){
+            if matches!(child.kind(),"identifier"|"type_identifier"){
+                if let Ok(v)=child.utf8_text(source.as_bytes()){found=Some(v.to_string());}
+            }
+        }
+        if let Some(name)=found{
+            let q=if scope.is_empty(){name.clone()}else{format!("{}::{name}",scope.join("::"))};
+            symbols.push(SemanticSymbol{name,qualified_name:q,kind:sk,public:true});
+        }
+    }
+    let mut cursor=node.walk();for child in node.children(&mut cursor){walk_graphics_ast(child,source,scope,symbols);}
+}
+fn analyze_graphics_source(path:&str,source:&str,language:SourceLanguage,grammar:tree_sitter::Language)->Result<SemanticAnalysis,AnalysisError>{
+    let mut parser=tree_sitter::Parser::new();parser.set_language(&grammar).map_err(|e|AnalysisError::Parse(e.to_string()))?;
+    let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("shader parser returned no syntax tree".to_string()))?;
+    if tree.root_node().has_error(){return Err(AnalysisError::Parse("shader syntax tree contains ERROR or missing nodes".to_string()));}
+    let mut symbols=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols);
+    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));
+    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies:Vec::new()})
+}
 fn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<String>, symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
     let kind=node.kind();
     let name=node.child_by_field_name("name").and_then(|n|n.utf8_text(source.as_bytes()).ok()).map(str::to_string);
@@ -359,13 +392,20 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
     if matches!(extension.as_str(), "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++") {
         return analyze_cpp_source(path, source);
     }
+    if matches!(extension.as_str(), "c" | "h") {
+        let mut parser=tree_sitter::Parser::new();
+        parser.set_language(&tree_sitter_c::LANGUAGE.into()).map_err(|e|AnalysisError::Parse(e.to_string()))?;
+        let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("C parser returned no syntax tree".to_string()))?;
+        if tree.root_node().has_error(){return Err(AnalysisError::Parse("C syntax tree contains ERROR or missing nodes".to_string()));}
+        let mut symbols=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols);
+        return Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::C,symbols,dependencies:Vec::new()});
+    }
+    if matches!(extension.as_str(), "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp") {
+        return analyze_graphics_source(path,source,SourceLanguage::Glsl,tree_sitter_glsl::LANGUAGE_GLSL.into());
+    }
     if matches!(extension.as_str(), "py" | "pyi") { return analyze_python_source(path, source); }
     if extension == "json" { return analyze_json_source(path, source); }
     if extension == "toml" { return analyze_toml_source(path, source); }
-    if extension != "rs" {
-        return Err(AnalysisError::UnsupportedLanguage);
-    
-    }
     if extension != "rs" {
         return Err(AnalysisError::UnsupportedLanguage);
     }
@@ -466,6 +506,14 @@ mod tests {
         assert!(result.dependencies.iter().any(|dependency| dependency.target == "vector"));
     }
 
+    #[test]
+    fn parses_graphics_shader_and_c_sources() {
+        let shader=analyze_source("shaders/basic.vert",b"void main() { gl_Position = vec4(0.0); }").unwrap();
+        assert_eq!(shader.language,SourceLanguage::Glsl);
+        assert!(shader.symbols.iter().any(|s|s.name=="main"));
+        let c=analyze_source("src/main.c",b"struct Engine { int value; }; int run(void) { return 0; }").unwrap();
+        assert_eq!(c.language,SourceLanguage::C);
+    }
     #[test]
     fn parses_python_json_and_toml() {
         let py = analyze_source("engine.py", b"import pathlib\nclass Engine:\n    def run(self):\n        pass\n").unwrap();

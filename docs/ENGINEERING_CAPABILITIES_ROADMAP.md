@@ -52,7 +52,7 @@ The agent must not silently execute shell commands or claim that local builds, t
 - Add explicit tests for language classification.
 - Preserve unknown extensions as unclassified rather than guessing.
 
-### B. Multi-language code intelligence\n\n- Python AST extraction covers class/function declarations and import statements. JSON/TOML structural parsing extracts nested keys. Web-language parsing is intentionally excluded.\n\n- Initial C++ AST extraction is implemented with tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. It is syntax analysis, not compiler semantic analysis.
+### B. Multi-language code intelligence\n\n- C and GLSL AST extraction is enabled. WGSL/HLSL parser integration remains a follow-up. Python AST extraction covers class/function declarations and import statements. JSON/TOML structural parsing extracts nested keys. Web-language parsing is intentionally excluded.\n\n- Initial C++ AST extraction is implemented with tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. It is syntax analysis, not compiler semantic analysis.
 
 Add parser-backed analysis incrementally:
 - C and C++: translation units, declarations, namespaces, includes, types, and function definitions.

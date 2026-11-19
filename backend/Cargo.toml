@@ -24,4 +24,7 @@ syn = { version = "2", features = ["full", "visit"] }
 
 tree-sitter = "0.25"
 tree-sitter-cpp = "0.23.4"
-\ntree-sitter-python = "0.23.6"\n
+
+tree-sitter-python = "0.23.6"
+tree-sitter-glsl = "0.2.0"
+tree-sitter-c = "0.24.2"
