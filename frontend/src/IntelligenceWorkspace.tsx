@@ -62,7 +62,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     setSelectedDomain((current) => current || data.domains?.[0]?.id || '')
   }, [])
   const loadProjectSecurity = useCallback(async (projectId: string) => {
-    if (!projectId) { setGrants([]); setAudit([]); setAuditCheck(null); return }
+    if (!projectId) { setGrants([]); setAudit([]); setAuditCheck(null); setAuditLoadError(''); return }
     const grantResult = await request<{ grants: Grant[] }>('/projects/' + projectId + '/permission-grants')
     setGrants(grantResult.grants || [])
     try {
