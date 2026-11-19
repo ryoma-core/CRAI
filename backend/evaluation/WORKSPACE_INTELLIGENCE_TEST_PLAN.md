@@ -296,3 +296,13 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify no experience match is injected for unrelated questions.
 - Verify domain routing for AD/Entra/Kerberos, TCP/DNS/TLS, security engineering, RAG, Windows, Linux, C++/Rust, Blender, Bevy/Unreal and shader queries.
 - No compiler, formatter or runtime integration test was run for these changes.
+
+
+## Security enforcement and audit verification checks
+
+- Verify workspace.read is denied without a grant and allowed with a valid project grant for file read, scan, semantic/symbol graph, impact, dependencies and call graph.
+- Verify expired, revoked, consumed one-time and path-scoped grants are rejected.
+- Verify patch proposal/approval/rejection events extend the audit chain.
+- Verify audit-chain validation succeeds for an intact chain and reports the first tampered event.
+- Verify workspace.write is required for apply and rollback operations.
+- No compiler, formatter or runtime integration test was run for these changes.

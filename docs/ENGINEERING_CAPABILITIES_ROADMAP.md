@@ -153,3 +153,12 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Cognitive chat context now retrieves up to three lexical matches from explicit experience records alongside the user-authored profile. The context is bounded and does not infer traits.
 - Domain guidance now includes dedicated Identity/Directory, Networking, Security Engineering, and AI/Knowledge Systems packs in addition to existing platform and engine packs.
 - These are implementation changes only; runtime/build validation remains pending.
+
+
+## Follow-up: security enforcement and audit integrity
+
+- Workspace file reads, scans, semantic/symbol graph views, impact analysis, dependency analysis and call-graph reads now require an explicit `workspace.read` grant.
+- Patch proposal, approval and rejection actions are recorded in the per-project audit chain.
+- Added an audit verification endpoint that recomputes SHA-256 links in chronological order and identifies the first invalid event.
+- Patch application continues to require `workspace.write`; process execution remains unavailable. The reserved `process.execute` capability does not expose a command runner.
+- Runtime/build validation remains pending.

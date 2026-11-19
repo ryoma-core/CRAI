@@ -17,6 +17,7 @@ use std::{
 };
 use uuid::Uuid;
 
+use crate::agent_control;
 use crate::AppState;
 
 const MAX_FILES: usize = 50_000;
@@ -517,6 +518,7 @@ pub async fn scan_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<WorkspaceScanReport>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.agent_db)
@@ -578,6 +580,7 @@ pub async fn get_project_semantic_analysis(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
     let latest_scan = latest_scan_id(&state.agent_db, &id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -765,6 +768,7 @@ pub async fn get_project_symbol_graph(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
     use std::collections::HashMap;
 
     let scan_id = latest_scan_id(&state.agent_db, &id).await

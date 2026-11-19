@@ -5,11 +5,13 @@ use sqlx::Row;
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 use std::sync::Arc;
 use uuid::Uuid;
+use crate::agent_control;
 use crate::AppState;
 type ApiResult=Result<Json<Value>,(StatusCode,Json<Value>)>;
 fn api_error(status:StatusCode,message:impl ToString)->(StatusCode,Json<Value>){(status,Json(json!({"error":message.to_string()})))}
 #[derive(Deserialize)]pub struct GraphQuery{pub symbol:Option<String>,pub depth:Option<usize>,pub limit:Option<usize>}
 pub async fn call_graph(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Query(query):Query<GraphQuery>)->ApiResult{
+ agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
  let scan_id:Option<String>=sqlx::query_scalar("SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1").bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
  let scan_id=scan_id.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project has no workspace scan"))?;
  let rows=sqlx::query("SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000").bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;

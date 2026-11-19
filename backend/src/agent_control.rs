@@ -88,6 +88,48 @@ pub async fn revoke_grant(State(state):State<Arc<AppState>>,Path((project_id,gra
     tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
 }
+pub async fn verify_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult {
+    let rows = sqlx::query(
+        "SELECT id,event_type,resource_id,details_json,previous_hash,event_hash,created_at_unix
+         FROM project_execution_audit WHERE project_id=? ORDER BY created_at_unix ASC,rowid ASC"
+    ).bind(&project_id).fetch_all(&state.agent_db).await
+     .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut expected_previous: Option<String> = None;
+    let mut invalid_event: Option<String> = None;
+    for row in &rows {
+        let id: String = row.get("id");
+        let event_type: String = row.get("event_type");
+        let resource_id: Option<String> = row.get("resource_id");
+        let details_json: String = row.get("details_json");
+        let previous_hash: Option<String> = row.get("previous_hash");
+        let event_hash: String = row.get("event_hash");
+        let created_at: i64 = row.get("created_at_unix");
+        let canonical = format!("{}|{}|{}|{}|{}|{}", project_id, event_type,
+            resource_id.as_deref().unwrap_or(""), expected_previous.as_deref().unwrap_or(""),
+            created_at, details_json);
+        let computed = hex::encode(Sha256::digest(canonical.as_bytes()));
+        if previous_hash != expected_previous || event_hash != computed {
+            invalid_event = Some(id);
+            break;
+        }
+        expected_previous = Some(event_hash);
+    }
+    Ok(Json(json!({"project_id":project_id,"valid":invalid_event.is_none(),
+        "checked_events":rows.len(),"first_invalid_event_id":invalid_event,
+        "algorithm":"SHA-256 chained event digest"})))
+}
+
+pub async fn record_event(
+    state:&AppState, project_id:&str, event_type:&str,
+    resource_id:Option<&str>, details:Value
+)->Result<(),(StatusCode,Json<Value>)>{
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    append_audit(&mut tx,project_id,event_type,resource_id,details).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(())
+}
+
 pub async fn list_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
     let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY created_at_unix DESC,rowid DESC LIMIT 500")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;

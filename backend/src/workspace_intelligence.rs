@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
+use crate::agent_control;
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +76,7 @@ pub async fn analyze_dependencies(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let scan_id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1"
     ).bind(&project_id).fetch_optional(&state.agent_db).await
@@ -144,6 +146,7 @@ pub async fn analyze_impact(
     Path(project_id): Path<String>,
     Query(query): Query<ImpactQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let symbol = query.symbol.trim();
     if symbol.is_empty() || symbol.len() > 256 {
         return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"symbol must contain 1 to 256 bytes"}))));

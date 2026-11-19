@@ -10,6 +10,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 use crate::patch_engine::{self, PatchProposal};
 
+use crate::agent_control;
 use crate::AppState;
 
 const MAX_PROJECT_FILE_READ_BYTES: u64 = 1024 * 1024;
@@ -83,6 +84,7 @@ pub async fn create_patch_proposal(
         .bind(&proposal.proposed_sha256).bind(&proposal.original_content).bind(&proposal.proposed_content)
         .bind(&proposal.unified_diff).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    agent_control::record_event(&state, &project_id, "patch.proposed", Some(&id), json!({"path":proposal.path,"expected_sha256":proposal.expected_sha256,"proposed_sha256":proposal.proposed_sha256})).await?;
     Ok(Json(json!({"id": id, "project_id": project_id, "path": proposal.path,
         "status": "proposed", "expected_sha256": proposal.expected_sha256,
         "proposed_sha256": proposal.proposed_sha256, "unified_diff": proposal.unified_diff,
@@ -140,6 +142,7 @@ pub async fn approve_patch_proposal(
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"));
     }
+    agent_control::record_event(&state, &project_id, "patch.approved", Some(&patch_id), json!({})).await?;
     Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false})))
 }
 
@@ -153,6 +156,7 @@ pub async fn reject_patch_proposal(
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"));
     }
+    agent_control::record_event(&state, &project_id, "patch.rejected", Some(&patch_id), json!({})).await?;
     Ok(Json(json!({"id": patch_id, "status": "rejected"})))
 }
 
@@ -380,6 +384,7 @@ pub async fn read_project_file(
     Path(project_id): Path<String>,
     Query(query): Query<ProjectFileReadQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", &query.path).await?;
     if !valid_relative_file_path(&query.path) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
