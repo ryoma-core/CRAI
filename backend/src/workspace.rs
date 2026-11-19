@@ -514,6 +514,7 @@ fn valid_task_status(status: &str) -> bool {
         "planned"
             | "in_progress"
             | "blocked"
+            | "failed"
             | "implemented"
             | "awaiting_user_verification"
             | "verified"
@@ -526,8 +527,9 @@ fn valid_task_transition(current: &str, next: &str) -> bool {
     if current == next { return true; }
     match current {
         "planned" => matches!(next, "in_progress" | "blocked" | "cancelled"),
-        "in_progress" => matches!(next, "blocked" | "implemented" | "cancelled"),
+        "in_progress" => matches!(next, "blocked" | "failed" | "implemented" | "cancelled"),
         "blocked" => matches!(next, "in_progress" | "cancelled"),
+        "failed" => matches!(next, "in_progress" | "cancelled"),
         "implemented" => matches!(next, "awaiting_user_verification" | "in_progress" | "blocked"),
         "awaiting_user_verification" => matches!(next, "verified" | "implemented" | "blocked"),
         "verified" => matches!(next, "completed" | "implemented"),

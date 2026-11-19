@@ -189,3 +189,17 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - Plan memory ranking with empty memory, irrelevant memory, ties, Unicode, and malformed JSON.
 - Sequential task dependency readiness and failed/blocked predecessor behavior.
 
+
+
+## Task failure and retry lifecycle (2026-11-19)
+
+- Added explicit `failed` task status.
+- An in-progress task may transition to failed; a failed task may be retried by transitioning back to in-progress or cancelled.
+- Failed tasks do not satisfy dependency gates; dependent tasks remain unavailable from the ready-task endpoint until dependencies reach completed or verified.
+- Existing terminal completed/cancelled states remain terminal.
+
+### Required tests
+- planned -> in_progress -> failed -> in_progress -> implemented lifecycle.
+- failed -> cancelled and invalid failed -> completed transition.
+- A task depending on a failed task is not returned as ready.
+- A retry does not silently reset verification evidence or dependencies.
