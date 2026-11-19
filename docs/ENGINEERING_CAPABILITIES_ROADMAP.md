@@ -193,3 +193,9 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 - Added a deterministic domain-routing smoke suite with 11 representative cases and an API/UI entry point.
 - The metric evaluates keyword-to-pack routing only. It does not score model answers, source correctness or specialist competence.
+
+
+## Patch Batch lifecycle UI
+
+- Added a project-scoped recent Patch Batch listing so proposed, approved and applied work can be reopened after navigating away from a project panel.
+- Batch detail retrieval now requires workspace.read.

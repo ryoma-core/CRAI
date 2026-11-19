@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import './ProjectEngineeringPanel.css'
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -10,6 +10,8 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok) throw new Error(data?.error || data?.details || 'HTTP ' + response.status)
   return data as T
 }
+
+type BatchSummary = { batch_id: string; title: string; status: string; file_count: number; total_bytes: number; created_at: string }
 
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
@@ -24,6 +26,18 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [filesJson, setFilesJson] = useState(sampleFiles)
   const [batchId, setBatchId] = useState('')
   const [batchStatus, setBatchStatus] = useState('')
+  const [batches, setBatches] = useState<BatchSummary[]>([])
+
+  const loadBatches = async () => {
+    try {
+      const data = await api<{ batches: BatchSummary[] }>('/api/projects/' + projectId + '/patch-batches')
+      setBatches(data.batches || [])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Patch Batch list failed')
+    }
+  }
+
+  useEffect(() => { void loadBatches() }, [projectId])
 
   const inspect = async (name: string, path: string) => {
     setBusy(true); setError('')
@@ -51,6 +65,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setBatchId(data.batch_id)
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
+      await loadBatches()
     } catch (err) { setError(err instanceof Error ? err.message : 'Patch Batch creation failed') }
     finally { setBusy(false) }
   }
@@ -73,6 +88,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<{ status: string }>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/approve', { method: 'POST' })
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
+      await loadBatches()
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch approval failed') }
     finally { setBusy(false) }
   }
@@ -85,6 +101,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<unknown>('/api/projects/' + projectId + '/patch-batches/' + batchId + '/apply', { method: 'POST' })
       setBatchStatus('applied')
       setResult(JSON.stringify(data, null, 2))
+      await loadBatches()
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch apply failed') }
     finally { setBusy(false) }
   }
@@ -103,6 +120,13 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       <div className="project-engineering-impact">
         <input value={symbol} onChange={(event) => setSymbol(event.target.value)} placeholder="Symbol name for change impact" />
         <button onClick={() => void inspectImpact()} disabled={busy || !symbol.trim()}>Analyze Impact</button>
+      </div>
+      <div className="project-engineering-batch-list">
+        <strong>Recent Patch Batches · {batches.length}</strong>
+        {batches.map((batch) => <button key={batch.batch_id} onClick={() => { setBatchId(batch.batch_id); setBatchStatus(batch.status); setResult('') }}>
+          <span>{batch.title}</span><b>{batch.status}</b><small>{batch.file_count} files · {new Date(batch.created_at).toLocaleString()}</small>
+        </button>)}
+        {!batches.length && <small>No Patch Batch has been created.</small>}
       </div>
       <details className="project-engineering-patch">
         <summary>Multi-file Patch Batch</summary>

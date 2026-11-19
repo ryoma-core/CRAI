@@ -1905,10 +1905,34 @@ pub async fn create_patch_batch(
     })))
 }
 
+pub async fn list_patch_batches(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let rows = sqlx::query(
+        "SELECT id, task_id, title, status, file_count, total_bytes, created_at, updated_at
+         FROM project_patch_batches WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT 100"
+    ).bind(&project_id).fetch_all(&state.agent_db).await
+     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let batches: Vec<Value> = rows.into_iter().map(|row| json!({
+        "batch_id": row.get::<String, _>("id"),
+        "task_id": row.get::<Option<String>, _>("task_id"),
+        "title": row.get::<String, _>("title"),
+        "status": row.get::<String, _>("status"),
+        "file_count": row.get::<i64, _>("file_count"),
+        "total_bytes": row.get::<i64, _>("total_bytes"),
+        "created_at": row.get::<String, _>("created_at"),
+        "updated_at": row.get::<String, _>("updated_at")
+    })).collect();
+    Ok(Json(json!({"project_id":project_id,"batches":batches,"count":batches.len()})))
+}
+
 pub async fn get_patch_batch(
     State(state): State<Arc<AppState>>,
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let row = sqlx::query("SELECT id, task_id, title, status, file_count, total_bytes, created_at, updated_at FROM project_patch_batches WHERE id = ? AND project_id = ?")
         .bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?

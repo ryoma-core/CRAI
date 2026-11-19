@@ -327,7 +327,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::delete(workspace::delete_project).put(workspace::update_project),
         )
         .route("/api/projects/{id}/patches", post(workspace::create_patch_proposal))
-        .route("/api/projects/{id}/patch-batches", post(workspace::create_patch_batch))
+        .route("/api/projects/{id}/patch-batches", get(workspace::list_patch_batches).post(workspace::create_patch_batch))
         .route("/api/projects/{project_id}/patch-batches/{batch_id}", get(workspace::get_patch_batch))
         .route("/api/projects/{project_id}/patch-batches/{batch_id}/approve", post(workspace::approve_patch_batch))
         .route("/api/projects/{project_id}/patch-batches/{batch_id}/apply", post(workspace::apply_patch_batch))

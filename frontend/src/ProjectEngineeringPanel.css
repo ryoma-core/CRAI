@@ -17,3 +17,10 @@
 .project-engineering-batch-state strong{text-transform:uppercase}
 .project-engineering-error{padding:9px;border-radius:7px;color:#ef8b82;background:rgba(220,70,60,.1);font-size:11px}
 .project-engineering-result{max-height:360px;overflow:auto;padding:12px;border:1px solid var(--border,#2b2d35);border-radius:8px;background:var(--background,#15161b);color:var(--muted,#b8bac4);font-size:10px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.project-engineering-batch-list{display:flex;flex-direction:column;gap:7px}
+.project-engineering-batch-list>strong{font-size:11px}
+.project-engineering-batch-list>button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;text-align:left;padding:9px;border:1px solid var(--border,#2b2d35);border-radius:8px;background:transparent;color:var(--text,#eee);cursor:pointer}
+.project-engineering-batch-list>button span{font-size:11px;font-weight:700;overflow-wrap:anywhere}
+.project-engineering-batch-list>button b{font-size:10px;text-transform:uppercase}
+.project-engineering-batch-list>button small{grid-column:1/-1;color:var(--muted,#9295a2);font-size:10px}

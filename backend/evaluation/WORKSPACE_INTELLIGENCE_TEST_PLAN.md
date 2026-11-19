@@ -353,3 +353,10 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Confirm the UI labels the result as deterministic router smoke evaluation, not LLM quality evaluation.
 - Add regression cases when domain keywords or routing precedence change.
 - No runtime or frontend build was run for this implementation.
+
+
+## Patch Batch persistence UI checks
+
+- List recent batches and reopen a selected batch by ID.
+- Confirm proposed/approved/applied status remains visible after leaving and reopening the project workspace.
+- Confirm listing and detail retrieval are denied without workspace.read.
