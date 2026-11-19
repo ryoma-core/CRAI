@@ -140,11 +140,74 @@ pub async fn remember(State(state):State<Arc<AppState>>,Path(project_id):Path<St
  Ok(Json(json!({"project_id":project_id,"memory_type":kind,"memory_key":key,"saved":true})))
 }
 #[derive(Deserialize)]pub struct PlanRequest{pub goal:String,pub steps:Vec<String>}
-pub async fn create_plan(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(payload):Json<PlanRequest>)->ApiResult{
- let goal=payload.goal.trim();if goal.is_empty()||goal.len()>4096||payload.steps.is_empty()||payload.steps.len()>50||payload.steps.iter().any(|s|s.trim().is_empty()||s.chars().count()>200){return Err(api_error(StatusCode::BAD_REQUEST,"Provide a goal and 1-50 bounded non-empty steps"));}
- let mut tx=state.agent_db.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;if exists==0{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
- let plan_id=Uuid::new_v4().to_string();let mut tasks=Vec::new();for(index,step)in payload.steps.iter().enumerate(){let id=Uuid::new_v4().to_string();let details=json!({"plan_id":plan_id,"goal":goal,"sequence":index+1,"file_changes_require_explicit_user_approval":true});sqlx::query("INSERT INTO project_tasks(id,project_id,title,details_json)VALUES(?,?,?,?)").bind(&id).bind(&project_id).bind(step.trim()).bind(details.to_string()).execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;tasks.push(json!({"id":id,"sequence":index+1,"title":step.trim(),"status":"planned"}));}
- tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;Ok(Json(json!({"plan_id":plan_id,"project_id":project_id,"goal":goal,"status":"planned","execution_started":false,"tasks":tasks,"note":"Planning only. No commands are executed and no workspace files are changed."})))
+pub async fn create_plan(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<PlanRequest>,
+) -> ApiResult {
+    let goal = payload.goal.trim();
+    if goal.is_empty() || goal.len() > 4096 || payload.steps.is_empty()
+        || payload.steps.len() > 50
+        || payload.steps.iter().any(|step| step.trim().is_empty() || step.chars().count() > 200)
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Provide a goal and 1-50 bounded non-empty steps"));
+    }
+
+    let mut tx = state.agent_db.begin().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id).fetch_one(&mut *tx).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if exists == 0 { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); }
+
+    // Retrieve a small set of prior project experiences to inform the plan.
+    let terms: Vec<String> = goal.split_whitespace().map(str::to_lowercase).take(12).collect();
+    let memory_rows = sqlx::query(
+        "SELECT id, memory_type, memory_key, content_json FROM project_memory
+         WHERE project_id = ? ORDER BY updated_at DESC, id LIMIT 500"
+    ).bind(&project_id).fetch_all(&mut *tx).await
+      .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut memories = Vec::<(usize, String, Value)>::new();
+    for row in memory_rows {
+        let id: String = row.get("id");
+        let kind: String = row.get("memory_type");
+        let key: String = row.get("memory_key");
+        let raw: String = row.get("content_json");
+        let haystack = format!("{kind} {key} {raw}").to_lowercase();
+        let score = terms.iter().map(|term| haystack.matches(term.as_str()).count()).sum::<usize>();
+        if score > 0 {
+            let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+            memories.push((score, id, json!({"id":id,"memory_type":kind,"memory_key":key,"content":content})));
+        }
+    }
+    memories.sort_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let relevant_experience: Vec<Value> = memories.into_iter().take(5).map(|(score, _, mut item)| {
+        item["relevance_score"] = json!(score);
+        item
+    }).collect();
+
+    let plan_id = Uuid::new_v4().to_string();
+    let task_ids: Vec<String> = (0..payload.steps.len()).map(|_| Uuid::new_v4().to_string()).collect();
+    let mut tasks = Vec::new();
+    for (index, step) in payload.steps.iter().enumerate() {
+        let id = &task_ids[index];
+        let dependencies = if index == 0 { Vec::<String>::new() } else { vec![task_ids[index - 1].clone()] };
+        let details = json!({
+            "plan_id":plan_id,"goal":goal,"sequence":index+1,
+            "priority":3,"depends_on":dependencies,
+            "file_changes_require_explicit_user_approval":true
+        });
+        sqlx::query("INSERT INTO project_tasks(id,project_id,title,details_json) VALUES(?,?,?,?)")
+            .bind(id).bind(&project_id).bind(step.trim()).bind(details.to_string())
+            .execute(&mut *tx).await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tasks.push(json!({"id":id,"sequence":index+1,"title":step.trim(),"status":"planned",
+            "priority":3,"depends_on":if index == 0 { Vec::<String>::new() } else { vec![task_ids[index-1].clone()] }}));
+    }
+    tx.commit().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({
+        "plan_id":plan_id,"project_id":project_id,"goal":goal,"status":"planned",
+        "execution_started":false,"tasks":tasks,"relevant_experience":relevant_experience,
+        "note":"Planning only. No commands are executed and no workspace files are changed."
+    })))
 }
 
 

@@ -732,20 +732,33 @@ fn resolve_source_symbol_id(
         .unwrap_or_else(|| format!("file:{source_path}"))
 }
 
-fn resolve_symbol_targets<'a>(
-    symbol_index: &'a std::collections::HashMap<String, Vec<String>>,
+fn resolve_symbol_targets(
+    symbol_index: &std::collections::HashMap<String, Vec<String>>,
     target: &str,
-) -> Option<&'a Vec<String>> {
-    let target = target.strip_suffix("::*").unwrap_or(target);
-    let target_tail = target
-        .rsplit(['.', ':', '>'])
-        .find(|part| !part.is_empty())
-        .unwrap_or(target);
-    symbol_index.get(target).or_else(|| {
-        symbol_index.iter()
-            .find(|(name, _)| name.ends_with(&format!("::{target}")))
-            .map(|(_, ids)| ids)
-    }).or_else(|| symbol_index.get(target_tail))
+) -> Vec<String> {
+    let normalized = target.trim().trim_start_matches("::").strip_suffix("::*").unwrap_or(target.trim().trim_start_matches("::"));
+    let normalized = normalized.strip_prefix("crate::").unwrap_or(normalized);
+    if let Some(exact) = symbol_index.get(normalized) {
+        return exact.clone();
+    }
+
+    // Preserve ambiguity: collect every namespace-qualified suffix match instead
+    // of selecting an arbitrary HashMap entry.
+    let mut qualified = symbol_index.iter()
+        .filter(|(name, _)| name.ends_with(&format!("::{normalized}")))
+        .flat_map(|(_, ids)| ids.iter().cloned())
+        .collect::<Vec<_>>();
+    qualified.sort();
+    qualified.dedup();
+    if !qualified.is_empty() {
+        return qualified;
+    }
+
+    let tail = normalized.rsplit(['.', ':', '>']).find(|part| !part.is_empty()).unwrap_or(normalized);
+    let mut short = symbol_index.get(tail).cloned().unwrap_or_default();
+    short.sort();
+    short.dedup();
+    short
 }
 
 pub async fn get_project_symbol_graph(
@@ -806,6 +819,7 @@ pub async fn get_project_symbol_graph(
     }
 
     let mut unresolved_symbols = 0usize;
+    let mut ambiguous_symbols = 0usize;
     let mut unresolved_files = 0usize;
     for (source_path, source_module, target, kind) in pending {
         if kind == "system_include" {
@@ -825,17 +839,22 @@ pub async fn get_project_symbol_graph(
             }
         } else {
             let source_id = resolve_source_symbol_id(&symbol_index, &source_path, &source_module);
-            let candidates = resolve_symbol_targets(&symbol_index, &target);
-            if let Some(destinations) = candidates {
+            let destinations = resolve_symbol_targets(&symbol_index, &target);
+            if destinations.is_empty() {
+                unresolved_symbols += 1;
+            } else {
+                let resolution = if destinations.len() > 1 {
+                    ambiguous_symbols += 1;
+                    "ambiguous"
+                } else { "resolved" };
                 for destination in destinations {
                     edges.push(serde_json::json!({
                         "source": source_id,
                         "target": destination,
-                        "kind": kind
+                        "kind": kind,
+                        "resolution": resolution
                     }));
                 }
-            } else {
-                unresolved_symbols += 1;
             }
         }
     }
@@ -851,6 +870,7 @@ pub async fn get_project_symbol_graph(
             "nodes": node_count,
             "resolved_edges": edge_count,
             "unresolved_symbol_references": unresolved_symbols,
+            "ambiguous_symbol_references": ambiguous_symbols,
             "unresolved_file_dependencies": unresolved_files
         }
     })))
@@ -913,6 +933,45 @@ mod tests {
         TestDatabases { _dir: dir, pools }
     }
 
+
+    #[test]
+    fn symbol_resolution_preserves_namespace_ambiguity() {
+        let index = std::collections::HashMap::from([
+            ("crate::audio::Mixer".to_string(), vec!["a.rs::Mixer".to_string()]),
+            ("crate::video::Mixer".to_string(), vec!["b.rs::Mixer".to_string()]),
+        ]);
+        let matches = resolve_symbol_targets(&index, "Mixer");
+        assert_eq!(matches.len(), 2);
+        assert!(matches.contains(&"a.rs::Mixer".to_string()));
+        assert!(matches.contains(&"b.rs::Mixer".to_string()));
+    }
+
+    #[test]
+    fn symbol_resolution_prefers_exact_qualified_name() {
+        let index = std::collections::HashMap::from([
+            ("crate::audio::Mixer".to_string(), vec!["a.rs::Mixer".to_string()]),
+            ("crate::video::Mixer".to_string(), vec!["b.rs::Mixer".to_string()]),
+        ]);
+        assert_eq!(
+            resolve_symbol_targets(&index, "crate::audio::Mixer"),
+            vec!["a.rs::Mixer".to_string()]
+        );
+    }
+
+    #[test]
+    fn symbol_resolution_supports_namespace_suffix_and_crate_prefix() {
+        let index = std::collections::HashMap::from([
+            ("crate::audio::Mixer".to_string(), vec!["a.rs::Mixer".to_string()]),
+        ]);
+        assert_eq!(
+            resolve_symbol_targets(&index, "audio::Mixer"),
+            vec!["a.rs::Mixer".to_string()]
+        );
+        assert_eq!(
+            resolve_symbol_targets(&index, "::crate::audio::Mixer"),
+            vec!["a.rs::Mixer".to_string()]
+        );
+    }
     #[test]
     fn detects_common_engineering_and_graphics_source_languages() {
         let cases = [

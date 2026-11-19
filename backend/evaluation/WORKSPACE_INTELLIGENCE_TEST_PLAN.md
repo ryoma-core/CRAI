@@ -171,3 +171,21 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 ### Verification status
 - Recovery inspection and explicit reconciliation endpoints committed directly to master with `[skip ci]`.
 - Runtime filesystem fault-injection and SQLite concurrency tests remain mandatory; no tests were executed here.
+
+
+## Symbol resolution and experience-guided planning (2026-11-19)
+
+- Symbol graph resolution now prefers exact qualified names, then collects all namespace suffix matches, and only then falls back to short-name matches.
+- Ambiguous short-name references are preserved as multiple candidate edges and counted separately; the resolver no longer selects an arbitrary HashMap entry.
+- Added tests for exact qualified lookup, namespace suffixes, crate prefixes, and ambiguous short names.
+- Plan creation now retrieves up to five matching project memories from the 500 most recently updated records and includes them as `relevant_experience`.
+- Generated plan tasks now have default priority 3 and a sequential `depends_on` chain, enabling the task-ready endpoint to respect plan ordering.
+- Experience matching remains lexical token frequency, not semantic retrieval. Import aliases are not resolved unless the extractor emits a canonical target.
+
+### Required tests
+- Exact and suffix resolution where multiple namespaces share a symbol name.
+- Glob imports, aliases, re-exports, nested modules, Rust `self/super/crate`, C++ namespace aliases, Python import aliases.
+- Confirm ambiguous references never silently collapse to one candidate.
+- Plan memory ranking with empty memory, irrelevant memory, ties, Unicode, and malformed JSON.
+- Sequential task dependency readiness and failed/blocked predecessor behavior.
+
