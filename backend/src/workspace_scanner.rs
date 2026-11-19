@@ -662,6 +662,41 @@ fn resolve_dependency_file(source_path: &str, target: &str, file_paths: &[String
     }).cloned()
 }
 
+fn resolve_source_symbol_id(
+    symbol_index: &std::collections::HashMap<String, Vec<String>>,
+    source_path: &str,
+    source_module: &str,
+) -> String {
+    let source_prefix = format!("{source_path}::");
+    symbol_index
+        .get(source_module)
+        .and_then(|ids| ids.iter().find(|id| id.starts_with(&source_prefix)))
+        .cloned()
+        .or_else(|| {
+            symbol_index.iter()
+                .filter(|(qualified, _)| qualified.ends_with(&format!("::{source_module}")))
+                .flat_map(|(_, ids)| ids.iter())
+                .find(|id| id.starts_with(&source_prefix))
+                .cloned()
+        })
+        .unwrap_or_else(|| format!("file:{source_path}"))
+}
+
+fn resolve_symbol_targets<'a>(
+    symbol_index: &'a std::collections::HashMap<String, Vec<String>>,
+    target: &str,
+) -> Option<&'a Vec<String>> {
+    let target_tail = target
+        .rsplit(['.', ':', '>'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(target);
+    symbol_index.get(target).or_else(|| {
+        symbol_index.iter()
+            .find(|(name, _)| name.ends_with(&format!("::{target}")))
+            .map(|(_, ids)| ids)
+    }).or_else(|| symbol_index.get(target_tail))
+}
+
 pub async fn get_project_symbol_graph(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -735,24 +770,8 @@ pub async fn get_project_symbol_graph(
                 unresolved_files += 1;
             }
         } else {
-            let source_prefix = format!("{source_path}::");
-            let source_id = symbol_index
-                .get(&source_module)
-                .and_then(|ids| ids.iter().find(|id| id.starts_with(&source_prefix)))
-                .cloned()
-                .or_else(|| symbol_index.iter()
-                    .filter(|(qualified, _)| qualified.ends_with(&format!("::{source_module}")))
-                    .flat_map(|(_, ids)| ids.iter())
-                    .find(|id| id.starts_with(&source_prefix))
-                    .cloned())
-                .unwrap_or_else(|| format!("file:{source_path}"));
-            let target_tail = target
-                .rsplit(['.', ':', '>'])
-                .find(|part| !part.is_empty())
-                .unwrap_or(target.as_str());
-            let candidates = symbol_index.get(&target).or_else(|| {
-                symbol_index.iter().find(|(name, _)| name.ends_with(&format!("::{target}"))).map(|(_, ids)| ids)
-            }).or_else(|| symbol_index.get(target_tail));
+            let source_id = resolve_source_symbol_id(&symbol_index, &source_path, &source_module);
+            let candidates = resolve_symbol_targets(&symbol_index, &target);
             if let Some(destinations) = candidates {
                 for destination in destinations {
                     edges.push(serde_json::json!({
@@ -1053,6 +1072,32 @@ mod tests {
         assert_eq!(
             resolve_dependency_file("src/main.c", "../include/shared.hpp", &files).as_deref(),
             Some("include/shared.hpp")
+        );
+    }
+
+
+    #[test]
+    fn resolves_call_sources_and_qualified_member_targets() {
+        let mut index = std::collections::HashMap::<String, Vec<String>>::new();
+        index.insert("global::audio::render".into(), vec!["src/audio.cpp::global::audio::render".into()]);
+        index.insert("helper".into(), vec!["src/audio.cpp::global::audio::helper".into()]);
+        index.insert("run".into(), vec!["src/main.py::run".into()]);
+
+        assert_eq!(
+            resolve_source_symbol_id(&index, "src/audio.cpp", "audio::render"),
+            "src/audio.cpp::global::audio::render"
+        );
+        assert_eq!(
+            resolve_source_symbol_id(&index, "src/main.py", "run"),
+            "src/main.py::run"
+        );
+        assert_eq!(
+            resolve_symbol_targets(&index, "self.helper").unwrap()[0],
+            "src/audio.cpp::global::audio::helper"
+        );
+        assert_eq!(
+            resolve_source_symbol_id(&index, "src/missing.rs", "missing"),
+            "file:src/missing.rs"
         );
     }
 
