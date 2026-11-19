@@ -30,13 +30,27 @@ pub fn valid_patch_path(path: &str) -> bool {
 }
 
 fn unified_diff(path: &str, before: &str, after: &str) -> String {
-    let old: Vec<&str> = before.lines().collect();
-    let new: Vec<&str> = after.lines().collect();
+    let old: Vec<&str> = if before.is_empty() { Vec::new() } else { before.split_inclusive('\n').collect() };
+    let new: Vec<&str> = if after.is_empty() { Vec::new() } else { after.split_inclusive('\n').collect() };
     let mut out = format!("--- a/{path}\n+++ b/{path}\n");
-    if old == new { out.push_str("@@ -0,0 +0,0 @@\n"); return out; }
+    if old == new {
+        return out;
+    }
     out.push_str(&format!("@@ -1,{} +1,{} @@\n", old.len(), new.len()));
-    for line in old { out.push('-'); out.push_str(line); out.push('\n'); }
-    for line in new { out.push('+'); out.push_str(line); out.push('\n'); }
+    for line in old {
+        out.push('-');
+        out.push_str(line);
+        if !line.ends_with('\n') {
+            out.push_str("\n\\ No newline at end of file\n");
+        }
+    }
+    for line in new {
+        out.push('+');
+        out.push_str(line);
+        if !line.ends_with('\n') {
+            out.push_str("\n\\ No newline at end of file\n");
+        }
+    }
     out
 }
 
@@ -74,6 +88,13 @@ mod tests {
         assert!(p.unified_diff.contains("-fn old() {}"));
         assert!(p.unified_diff.contains("+fn new() {}"));
     }
+    #[test]
+    fn unified_diff_preserves_missing_final_newline() {
+        let proposal = create_proposal("src/no-newline.rs", b"old", b"new").unwrap();
+        assert!(proposal.unified_diff.contains("-old\n\\ No newline at end of file"));
+        assert!(proposal.unified_diff.contains("+new\n\\ No newline at end of file"));
+    }
+
     #[test]
     fn approval_and_hash_are_required() {
         let p = create_proposal("src/lib.rs", b"old", b"new").unwrap();
