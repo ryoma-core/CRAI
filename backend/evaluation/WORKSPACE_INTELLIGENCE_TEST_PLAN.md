@@ -66,3 +66,35 @@ The dependency report now includes bounded cycle paths and orphan-file candidate
 - Added unit tests for indirect cycle detection, acyclic graphs, and cycle result limits.
 - GitLab repository update committed directly to master with `[skip ci]`.
 - Rust formatting, compilation, unit tests, integration tests, and runtime API checks were not executed in this environment. They remain required before release.
+
+
+## Experience memory search extension (2026-11-19)
+
+- Added `GET /api/projects/{id}/memory/search?q=...` with a bounded result limit (1-100).
+- Search is project-scoped and checks at most the 2,000 most recently updated memory records.
+- Ranking is a case-insensitive token occurrence-count heuristic over memory type, key, and serialized content. It is explicitly not BM25 or semantic retrieval.
+- Query input is split into at most 16 terms; empty and oversized queries are rejected.
+- Search does not use SQL LIKE, so wildcard characters are treated as ordinary text.
+- Existing `GET /memory` pagination and `POST /memory` upsert behavior remain unchanged.
+
+### Required memory-search tests
+
+- Empty, whitespace-only, oversized, Unicode, punctuation, and multi-token queries.
+- Case-insensitive matching and deterministic tie ordering.
+- Wildcard-like input (`%`, `_`) treated literally.
+- Project isolation and unknown-project response.
+- Result limit clamping and 2,000-record candidate cap.
+- Malformed JSON content fallback and large memory payload behavior.
+- Search ranking does not claim semantic relevance; compare against a future labeled memory-recall dataset.
+
+### Dependency graph robustness follow-up
+
+- Cycle traversal was changed to an explicit DFS frame stack to avoid recursive call-stack growth.
+- Added a 4,000-node acyclic chain unit fixture.
+- Validate self-loops, overlapping cycles, duplicate edges, 100-cycle cap, and very large/deep graphs.
+
+### Verification status
+
+- Memory search endpoint and route were committed directly to master with `[skip ci]`.
+- Dependency traversal robustness fix and deep-chain fixture were committed directly to master with `[skip ci]`.
+- No CI pipeline was requested or run. `cargo fmt --check`, `cargo check`, `cargo test`, and runtime HTTP/SQLite integration tests remain pending.
