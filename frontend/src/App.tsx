@@ -138,6 +138,64 @@ type 지식 베이스ArtifactEntry = {
 
 const API_BASE = '/api'
 
+type ApiErrorBody = {
+  error?: unknown
+  details?: unknown
+  message?: unknown
+}
+
+function describeApiError(body: unknown, fallback: string): string {
+  if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500)
+  if (body && typeof body === 'object') {
+    const value = body as ApiErrorBody
+    for (const candidate of [value.error, value.details, value.message]) {
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
+      if (candidate && typeof candidate === 'object') {
+        try { return JSON.stringify(candidate) } catch { /* use fallback */ }
+      }
+    }
+  }
+  return fallback
+}
+
+/** Read an API response exactly once and handle JSON, empty, and proxy error bodies. */
+async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json')
+  if (init?.body && !(typeof FormData !== 'undefined' && init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  let response: Response
+  try {
+    response = await fetch(url, { ...init, headers })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    throw new Error(error instanceof Error
+      ? `Backend 연결에 실패했습니다: ${error.message}`
+      : 'Backend 연결에 실패했습니다.')
+  }
+
+  const raw = await response.text()
+  let body: unknown = null
+  if (raw.trim()) {
+    try {
+      body = JSON.parse(raw)
+    } catch {
+      if (response.ok) {
+        throw new Error(`Backend가 유효하지 않은 JSON 응답을 반환했습니다 (HTTP ${response.status}).`)
+      }
+      body = raw
+    }
+  }
+
+  if (!response.ok) {
+    throw new Error(describeApiError(body, `HTTP ${response.status} ${response.statusText}`.trim()))
+  }
+
+  return body as T
+}
+
 const SYSTEM_PROMPT = `
 너는 CRAI라는 이름의 로컬 엔지니어링 기술 어시스턴트다.
 
@@ -214,23 +272,26 @@ function App() {
 
 
   const fetch대화 보관함 = useCallback(async (): Promise<ArchivedChat[]> => {
-    const response = await fetch(`${API_BASE}/archives`)
-    if (!response.ok) {
-      throw new Error(`Archive load failed: HTTP ${response.status}`)
-    }
-
-    const data: ArchiveApiResponse[] = await response.json()
-    return data.map((item) => ({
-      id: item.id,
-      projectId: item.project_id,
-      title: item.title,
-      savedAt: item.updated_at || item.created_at,
-      messageCount: item.message_count,
-    }))
+    const data = await apiRequest<ArchiveApiResponse[]>(`${API_BASE}/archives`, { cache: 'no-store' })
+    if (!Array.isArray(data)) throw new Error('Backend Archive 응답 형식이 배열이 아닙니다.')
+    return data.map((item) => {
+      if (!item || typeof item.id !== 'string' || typeof item.title !== 'string') {
+        throw new Error('Backend Archive 항목에 필수 필드가 없습니다.')
+      }
+      return {
+        id: item.id,
+        projectId: typeof item.project_id === 'string' ? item.project_id : null,
+        title: item.title,
+        savedAt: item.updated_at || item.created_at,
+        messageCount: Number.isFinite(item.message_count) ? item.message_count : 0,
+      }
+    })
   }, [])
 
   const load대화 보관함 = useCallback(async () => {
-    set대화 보관함(await fetch대화 보관함())
+    const items = await fetch대화 보관함()
+    set대화 보관함(items)
+    return items
   }, [fetch대화 보관함])
 
   useEffect(() => {
@@ -279,28 +340,26 @@ function App() {
   }, [fetchRuntimeStatus])
 
   const fetch프로젝트 = useCallback(async (): Promise<ProjectEntry[]> => {
-    const response = await fetch(`${API_BASE}/projects`)
-
-    if (!response.ok) {
-      throw new Error(`Failed to load projects: HTTP ${response.status}`)
-    }
-
-    const data: ProjectApiResponse[] = await response.json()
-    return data.map((project) => ({
-      id: project.id,
-      name: project.name,
-      description: project.description,
-      createdAt: project.created_at,
-      rootPath: project.root_path,
-    }))
+    const data = await apiRequest<ProjectApiResponse[]>(`${API_BASE}/projects`, { cache: 'no-store' })
+    if (!Array.isArray(data)) throw new Error('Backend Project 응답 형식이 배열이 아닙니다.')
+    return data.map((project) => {
+      if (!project || typeof project.id !== 'string' || typeof project.name !== 'string') {
+        throw new Error('Backend Project 항목에 필수 필드가 없습니다.')
+      }
+      return {
+        id: project.id,
+        name: project.name,
+        description: typeof project.description === 'string' ? project.description : null,
+        createdAt: project.created_at,
+        rootPath: typeof project.root_path === 'string' ? project.root_path : null,
+      }
+    })
   }, [])
 
   const load프로젝트 = useCallback(async () => {
-    try {
-      set프로젝트(await fetch프로젝트())
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load projects.')
-    }
+    const items = await fetch프로젝트()
+    set프로젝트(items)
+    return items
   }, [fetch프로젝트])
 
   const fetch지식 베이스Sources = useCallback(async (): Promise<지식 베이스Source[]> => {
@@ -771,9 +830,8 @@ ${fileContext}`
       firstUserMessage?.content || 'Untitled conversation'
     ).slice(0, 60)
 
-    const response = await fetch(`${API_BASE}/conversations`, {
+    const saved = await apiRequest<{ id?: string; saved?: boolean }>(`${API_BASE}/conversations`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: activeConversationId,
         project_id: activeConversationProjectId,
@@ -785,12 +843,6 @@ ${fileContext}`
         })),
       }),
     })
-
-    if (!response.ok) {
-      throw new Error(`Conversation save failed: HTTP ${response.status}`)
-    }
-
-    const saved: { id?: string } = await response.json()
     if (!saved.id) {
       throw new Error('Backend did not return conversation ID.')
     }
@@ -820,6 +872,17 @@ ${fileContext}`
 
       const data: ConversationApiResponse = await response.json()
 
+      // The archive list can be stale. Never open a conversation under a
+      // different project context than the server's authoritative owner.
+      if (
+        data.conversation.id !== archive.id ||
+        (data.conversation.project_id ?? null) !== archive.projectId ||
+        !data.conversation.is_archived
+      ) {
+        await load대화 보관함().catch(() => undefined)
+        throw new Error('Archive 정보가 최신 상태와 일치하지 않습니다. 목록을 새로고침한 뒤 다시 열어 주세요.')
+      }
+
       if (!archive.projectId) {
         const restoreResponse = await fetch(
           `${API_BASE}/archives/${archive.id}/restore`,
@@ -834,15 +897,17 @@ ${fileContext}`
       setActiveConversationProjectId(archive.projectId)
       await load대화 보관함()
       setMessages(
-        data.messages.map((message) => ({
-          id: ++messageIdRef.current,
-          role: message.role === 'assistant' ? 'assistant' : 'user',
-          content: message.content,
-          time: new Date(message.created_at).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-        })),
+        data.messages
+          .filter((message) => message.role === 'user' || message.role === 'assistant')
+          .map((message) => ({
+            id: ++messageIdRef.current,
+            role: message.role,
+            content: message.content,
+            time: new Date(message.created_at).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          })),
       )
 
       setInput('')
@@ -862,14 +927,11 @@ ${fileContext}`
     if (!window.confirm('Delete this archived conversation?')) return
 
     try {
-      const response = await fetch(`${API_BASE}/archives/${id}`, {
+      const result = await apiRequest<{ deleted: boolean }>(`${API_BASE}/archives/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       })
-
-      if (!response.ok) {
-        throw new Error(`Archive deletion failed: HTTP ${response.status}`)
-      }
-
+      if (result?.deleted !== true) throw new Error('Backend가 Archive 삭제 완료를 확인하지 않았습니다.')
+      set대화 보관함((previous) => previous.filter((archive) => archive.id !== id))
       await load대화 보관함()
     } catch (err) {
       setError(
@@ -898,26 +960,39 @@ ${fileContext}`
     setProjectBusy(true)
     setProjectNotice('')
     try {
-      const response = await fetch(`${API_BASE}/projects`, {
+      const created = await apiRequest<ProjectApiResponse>(`${API_BASE}/projects`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name,
           description: projectDescription.trim() || null,
           root_path: rootPath,
         }),
       })
-      const data = await response.json().catch(() => null)
-      if (!response.ok) {
-        throw new Error(data?.error || `프로젝트 생성 실패: HTTP ${response.status}`)
+      if (!created || typeof created.id !== 'string' || typeof created.name !== 'string') {
+        throw new Error('프로젝트 생성 응답에 필수 식별자가 없습니다.')
       }
 
-      await Promise.all([load프로젝트(), load대화 보관함()])
+      // Reflect the confirmed creation immediately; list refreshes are secondary.
+      set프로젝트((previous) => [
+        ...previous.filter((project) => project.id !== created.id),
+        {
+          id: created.id,
+          name: created.name,
+          description: created.description ?? null,
+          createdAt: created.created_at,
+          rootPath: created.root_path ?? null,
+        },
+      ])
       setProjectDialogOpen(false)
       setProjectName('')
       setProjectRootPath('')
       setProjectDescription('')
-      setProjectNotice(`${name} 프로젝트를 Workspace에 연결했어.`)
+
+      const refreshes = await Promise.allSettled([load프로젝트(), load대화 보관함()])
+      const failedRefresh = refreshes.find((item): item is PromiseRejectedResult => item.status === 'rejected')
+      setProjectNotice(failedRefresh
+        ? `${name} 프로젝트는 생성됐지만 목록 새로고침에 실패했습니다: ${failedRefresh.reason instanceof Error ? failedRefresh.reason.message : '알 수 없는 오류'}`
+        : `${name} 프로젝트를 Workspace에 연결했어.`)
     } catch (err) {
       setProjectNotice(err instanceof Error ? err.message : '프로젝트 생성에 실패했어.')
     } finally {
@@ -925,14 +1000,7 @@ ${fileContext}`
     }
   }
 
-  const projectRequest = async <T,>(url: string, init?: RequestInit): Promise<T> => {
-    const response = await fetch(url, init)
-    const data = await response.json().catch(() => null)
-    if (!response.ok) {
-      throw new Error(data?.error || data?.details || `Request failed: HTTP ${response.status}`)
-    }
-    return data as T
-  }
+  const projectRequest = async <T,>(url: string, init?: RequestInit): Promise<T> => apiRequest<T>(url, init)
 
   const connectProject = async (project: ProjectEntry) => {
     const rootPath = window.prompt('Enter the absolute project directory path')
@@ -945,8 +1013,13 @@ ${fileContext}`
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ root_path: rootPath.trim() }),
       })
-      await load프로젝트()
-      setProjectNotice(`${project.name} connected successfully.`)
+      set프로젝트((previous) => previous.map((item) => item.id === project.id ? { ...item, rootPath: rootPath.trim() } : item))
+      try {
+        await load프로젝트()
+        setProjectNotice(`${project.name} connected successfully.`)
+      } catch (refreshError) {
+        setProjectNotice(`폴더 연결은 완료됐지만 프로젝트 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Project connection failed.')
     } finally {
@@ -1089,7 +1162,11 @@ ${fileContext}`
 
       // Refresh the authoritative project list. Archive refresh is kept
       // separate so a secondary list failure cannot hide a successful deletion.
-      await load프로젝트()
+      try {
+        await load프로젝트()
+      } catch (refreshError) {
+        setError(`프로젝트 삭제는 완료됐지만 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
       if (selectedProjectId === id) {
         setSelectedProjectId(null)
         setProjectSnapshots([])
