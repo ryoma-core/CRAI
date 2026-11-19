@@ -75,6 +75,42 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_created
             ON cognitive_experiences(created_at DESC, category);
+        CREATE TABLE IF NOT EXISTS project_permission_grants (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            capability TEXT NOT NULL CHECK(capability IN ('workspace.read','workspace.write','process.execute','knowledge.acquire')),
+            resource_scope TEXT NOT NULL DEFAULT 'project',
+            expires_at_unix INTEGER,
+            one_time INTEGER NOT NULL DEFAULT 0 CHECK(one_time IN (0,1)),
+            consumed_at_unix INTEGER,
+            revoked_at_unix INTEGER,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_permission_grants_active
+            ON project_permission_grants(project_id, capability, revoked_at_unix, expires_at_unix);
+        CREATE TABLE IF NOT EXISTS project_execution_audit (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            resource_id TEXT,
+            actor TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            previous_hash TEXT,
+            event_hash TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_execution_audit_project
+            ON project_execution_audit(project_id, created_at_unix DESC);
+        CREATE TRIGGER IF NOT EXISTS trg_project_execution_audit_no_update
+        BEFORE UPDATE ON project_execution_audit BEGIN
+            SELECT RAISE(ABORT, 'execution audit is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_project_execution_audit_no_delete
+        BEFORE DELETE ON project_execution_audit BEGIN
+            SELECT RAISE(ABORT, 'execution audit is append-only');
+        END;
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP

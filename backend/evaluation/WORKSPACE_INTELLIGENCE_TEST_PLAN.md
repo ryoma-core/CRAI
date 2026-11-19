@@ -274,3 +274,17 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Explicit current user instructions take precedence over stored profile preferences.
 - No automatic inference, verification, or profile mutation occurs during chat.
 - No formatter, compiler, unit test or HTTP integration test was run for this implementation.
+
+
+## Permission and append-only audit coverage
+
+- No grant means patch apply and rollback return 403.
+- Wrong project, wrong capability, expired, revoked, consumed one-time and wrong resource-scope grants are rejected.
+- Reusable grants remain usable until expiry/revocation; one-time grants can be consumed once under concurrent requests.
+- Grant create/revoke/consume events are written atomically with grant state.
+- Audit UPDATE and DELETE are rejected by database triggers.
+- Verify per-project previous-hash chain continuity and event hash recomputation.
+- Audit persistence failure must prevent grant mutation or one-time consumption.
+- Confirm process.execute grants do not expose a process execution endpoint.
+- Verify workspace.read and knowledge.acquire are not accidentally treated as workspace.write.
+- No formatter, compiler, concurrency test or runtime security test was run for this implementation.

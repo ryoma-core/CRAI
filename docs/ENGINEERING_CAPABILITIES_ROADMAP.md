@@ -134,3 +134,15 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - No automatic personality inference or confidence promotion occurs. This is a persistence/context foundation, not a learned value system or autonomous behavioral policy.
 - APIs: GET/PUT /api/cognitive/profile; GET/POST /api/cognitive/experiences.
 - Each profile section is limited to 8 KiB; experience fields and tags are bounded.
+
+
+## Permission grants and execution audit foundation
+
+- Added project-scoped capabilities: workspace.read, workspace.write, process.execute, and knowledge.acquire.
+- Grants have a bounded expiry (60 seconds to 30 days), optional one-time consumption, resource scope, and explicit revocation.
+- Default policy is deny. Applying, batch-applying, and rolling back workspace patches now require an active workspace.write grant in addition to patch approval.
+- Added append-only project execution audit records with per-project SHA-256 hash chaining. Audit update/delete is rejected by SQLite triggers.
+- Grant creation, revocation, and consumption are audited in the same database transaction as the grant mutation/consumption.
+- APIs: GET/POST /api/projects/{id}/permission-grants; DELETE /api/projects/{project_id}/permission-grants/{grant_id}; GET /api/projects/{id}/execution-audit.
+- process.execute is only a declared capability; no process executor is implemented or exposed.
+- The current actor identity is local_user because authenticated multi-user identity is not yet implemented. Hash chaining detects accidental/tampered history but is not protection against an administrator who can replace the database and recompute the chain.

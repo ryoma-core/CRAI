@@ -1,0 +1,124 @@
+use axum::{extract::{Path, State}, http::StatusCode, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{Row, SqliteConnection};
+use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use uuid::Uuid;
+use crate::AppState;
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({"error": message.to_string()})))
+}
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+fn valid_capability(value: &str) -> bool {
+    matches!(value, "workspace.read" | "workspace.write" | "process.execute" | "knowledge.acquire")
+}
+async fn append_audit(
+    conn: &mut SqliteConnection, project_id: &str, event_type: &str,
+    resource_id: Option<&str>, details: Value,
+) -> Result<(), sqlx::Error> {
+    let previous: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY created_at_unix DESC, rowid DESC LIMIT 1"
+    ).bind(project_id).fetch_optional(&mut *conn).await?;
+    let created_at = now();
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let canonical = format!("{}|{}|{}|{}|{}|{}", project_id, event_type, resource_id.unwrap_or(""), previous.as_deref().unwrap_or(""), created_at, details_json);
+    let event_hash = hex::encode(Sha256::digest(canonical.as_bytes()));
+    sqlx::query("INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(id).bind(project_id).bind(event_type).bind(resource_id)
+        .bind("local_user").bind(details_json).bind(previous).bind(event_hash)
+        .bind(created_at).execute(&mut *conn).await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct CreateGrant {
+    pub capability: String,
+    pub resource_scope: Option<String>,
+    pub expires_in_seconds: Option<i64>,
+    pub one_time: Option<bool>,
+}
+pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
+    let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
+        .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let grants:Vec<Value>=rows.into_iter().map(|r|json!({
+        "id":r.get::<String,_>("id"),"capability":r.get::<String,_>("capability"),
+        "resource_scope":r.get::<String,_>("resource_scope"),
+        "expires_at_unix":r.get::<Option<i64>,_>("expires_at_unix"),
+        "one_time":r.get::<i64,_>("one_time")!=0,
+        "consumed_at_unix":r.get::<Option<i64>,_>("consumed_at_unix"),
+        "revoked_at_unix":r.get::<Option<i64>,_>("revoked_at_unix"),
+        "created_at_unix":r.get::<i64,_>("created_at_unix")
+    })).collect();
+    Ok(Json(json!({"project_id":project_id,"grants":grants,"default_policy":"deny"})))
+}
+pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<CreateGrant>)->ApiResult{
+    if !valid_capability(&p.capability){return Err(err(StatusCode::BAD_REQUEST,"Unsupported capability"));}
+    let scope=p.resource_scope.as_deref().unwrap_or("project").trim();
+    if scope!="project" && (scope.is_empty() || scope.starts_with('/') || scope.contains("..") || scope.contains('\\') || scope.len()>512){
+        return Err(err(StatusCode::BAD_REQUEST,"resource_scope must be project or a normalized relative path prefix"));
+    }
+    let ttl=p.expires_in_seconds.unwrap_or(3600);
+    if !(60..=2_592_000).contains(&ttl){return Err(err(StatusCode::BAD_REQUEST,"Grant expiry must be between 60 seconds and 30 days"));}
+    let id=Uuid::new_v4().to_string();let created=now();let expires=created+ttl;
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Project not found"));}
+    sqlx::query("INSERT INTO project_permission_grants(id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix) VALUES(?,?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(&p.capability).bind(scope).bind(expires).bind(if p.one_time.unwrap_or(false){1}else{0}).bind(created)
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    append_audit(&mut tx,&project_id,"permission.granted",Some(&id),json!({"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false)}))
+        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false)})))
+}
+pub async fn revoke_grant(State(state):State<Arc<AppState>>,Path((project_id,grant_id)):Path<(String,String)>)->ApiResult{
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let result=sqlx::query("UPDATE project_permission_grants SET revoked_at_unix=? WHERE id=? AND project_id=? AND revoked_at_unix IS NULL")
+        .bind(now()).bind(&grant_id).bind(&project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if result.rows_affected()!=1{return Err(err(StatusCode::NOT_FOUND,"Active permission grant not found"));}
+    append_audit(&mut tx,&project_id,"permission.revoked",Some(&grant_id),json!({})).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
+}
+pub async fn list_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
+    let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY created_at_unix DESC,rowid DESC LIMIT 500")
+        .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let events:Vec<Value>=rows.into_iter().map(|r|{let details:String=r.get("details_json");json!({
+        "id":r.get::<String,_>("id"),"event_type":r.get::<String,_>("event_type"),
+        "resource_id":r.get::<Option<String>,_>("resource_id"),"actor":r.get::<String,_>("actor"),
+        "details":serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+        "previous_hash":r.get::<Option<String>,_>("previous_hash"),"event_hash":r.get::<String,_>("event_hash"),
+        "created_at_unix":r.get::<i64,_>("created_at_unix")
+    })}).collect();
+    Ok(Json(json!({"project_id":project_id,"events":events,"append_only":true,"hash_chain":"per-project SHA-256"})))
+}
+
+/// Enforces default-deny workspace write permission and appends its audit event
+/// in the same transaction as one-time grant consumption.
+pub async fn require_permission(state:&AppState,project_id:&str,capability:&str,resource:&str)->Result<(),(StatusCode,Json<Value>)>{
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) ORDER BY created_at_unix DESC LIMIT 1")
+        .bind(project_id).bind(capability).bind(now()).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let Some(row)=row else{return Err(err(StatusCode::FORBIDDEN,format!("Permission denied: {capability} grant required")));};
+    let grant_id:String=row.get("id");let scope:String=row.get("resource_scope");let one_time:i64=row.get("one_time");
+    if scope!="project" && !(resource==scope || resource.starts_with(&(scope.trim_end_matches('/').to_string()+"/"))){
+        return Err(err(StatusCode::FORBIDDEN,"Permission grant does not cover this resource"));
+    }
+    if one_time!=0 {
+        let updated=sqlx::query("UPDATE project_permission_grants SET consumed_at_unix=? WHERE id=? AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
+            .bind(now()).bind(&grant_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"One-time permission grant was already consumed"));}
+    }
+    append_audit(&mut tx,project_id,"permission.consumed",Some(&grant_id),json!({"capability":capability,"resource":resource,"one_time":one_time!=0}))
+        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(())
+}

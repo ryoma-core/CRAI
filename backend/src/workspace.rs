@@ -236,6 +236,7 @@ pub async fn apply_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let row = sqlx::query("SELECT p.path, p.expected_sha256, p.proposed_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -311,6 +312,7 @@ pub async fn rollback_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let row = sqlx::query("SELECT p.path, p.applied_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -1959,6 +1961,7 @@ pub async fn apply_patch_batch(
     State(state): State<Arc<AppState>>,
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let batch = sqlx::query("SELECT b.status, p.root_path FROM project_patch_batches b JOIN projects p ON p.id = b.project_id WHERE b.id = ? AND b.project_id = ?")
         .bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
