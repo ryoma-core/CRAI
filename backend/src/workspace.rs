@@ -1442,8 +1442,8 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
     use super::{
-        valid_relative_file_path, valid_task_title, valid_task_status,
-        valid_verification_evidence,
+        atomic_replace, restore_file_if_hash_matches, valid_relative_file_path,
+        valid_task_title, valid_task_status, valid_verification_evidence, Uuid,
     };
 
 
