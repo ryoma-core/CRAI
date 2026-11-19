@@ -1989,7 +1989,14 @@ pub async fn apply_patch_batch(
             for held in &locked { release_patch_lock(&state, held).await; }
             return Err(api_error(StatusCode::CONFLICT, "Every file patch in the batch must be approved"));
         }
-        if !acquire_patch_lock(&state, &project_id, &id, "apply", "approved").await? {
+        let lock_acquired = match acquire_patch_lock(&state, &project_id, &id, "apply", "approved").await {
+            Ok(acquired) => acquired,
+            Err(error) => {
+                for held in &locked { release_patch_lock(&state, held).await; }
+                return Err(error);
+            }
+        };
+        if !lock_acquired {
             for held in &locked { release_patch_lock(&state, held).await; }
             return Err(api_error(StatusCode::CONFLICT, "A file patch is already being processed"));
         }
@@ -2086,7 +2093,22 @@ pub async fn apply_patch_batch(
         let suffix = if rollback_errors.is_empty() { String::new() } else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{error}{suffix}")));
     }
-    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Err(error) = tx.commit().await {
+        let mut rollback_errors = Vec::new();
+        for patch in prepared.iter().rev() {
+            match tokio::fs::read(&patch.file).await {
+                Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
+                    if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                        rollback_errors.push(format!("{}: {}", patch.path, restore_error));
+                    }
+                }
+                _ => rollback_errors.push(format!("{}: content changed; restore refused", patch.path)),
+            }
+        }
+        for held in &locked { release_patch_lock(&state, held).await; }
+        let suffix = if rollback_errors.is_empty() { String::new() } else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Batch status commit failed: {error}{suffix}")));
+    }
     for held in &locked { release_patch_lock(&state, held).await; }
     Ok(Json(json!({
         "batch_id": batch_id, "status": "applied", "file_count": prepared.len(),
