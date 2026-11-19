@@ -228,3 +228,10 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Project task, change-history and project-memory reads require workspace.read.
 - Project task create/update/schedule, plan creation, project connection changes and project metadata deletion/update require workspace.write.
 - Project creation remains an operator-level action because no project-scoped grant exists before creation.
+
+
+## Multi-domain context routing
+
+- A single question can now activate up to three relevant domain guidance packs, allowing mixed requests such as Rust + Vulkan + GPU rendering to receive cross-domain context.
+- Generic questions do not receive domain guidance.
+- The deterministic router smoke suite remains single-primary-pack routing; multi-domain behavior has separate unit fixtures.

@@ -3104,11 +3104,12 @@ async fn chat(
     }
 
     if let Some(query) = user_query.as_deref() {
-        if let Some(domain_context) = domain_intelligence::context_for_question(query) {
+        let domain_contexts = domain_intelligence::contexts_for_question(query);
+        if !domain_contexts.is_empty() {
             if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
                 .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
                 let existing = system_message["content"].as_str().unwrap_or_default().to_string();
-                system_message["content"] = json!(format!("{existing}{domain_context}"));
+                system_message["content"] = json!(format!("{existing}{}", domain_contexts.join("\n")));
             }
         }
     }

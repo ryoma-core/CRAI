@@ -391,3 +391,10 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify task/change/memory reads are denied without workspace.read.
 - Verify task creation, task updates, scheduling, planning, project connect/update/delete require workspace.write.
 - Verify project creation remains available to the local operator before a project-scoped grant exists.
+
+
+## Multi-domain routing checks
+
+- Verify mixed Rust/Vulkan/GPU pipeline questions include C++/Rust, Shader Engineering and Graphics/Rendering packs.
+- Verify no more than three packs are injected to bound prompt overhead.
+- Verify generic non-technical questions receive no domain pack.

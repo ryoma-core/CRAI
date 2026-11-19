@@ -170,33 +170,49 @@ pub async fn get_domain(Path(id): Path<String>) -> Result<Json<Value>, (axum::ht
 
 /// Selects a single relevant pack using explicit domain terms. This is guidance
 /// injection only; it does not claim the model has acquired specialist skills.
-pub fn context_for_question(question: &str) -> Option<String> {
+pub fn contexts_for_question(question: &str) -> Vec<String> {
     let q = question.to_lowercase();
-    let selected = if ["active directory", "entra id", "kerberos", "ldap", "domain controller", "repadmin", "rmad", "identity defense", "hybrid identity"].iter().any(|term| q.contains(term)) {
-        Some("identity-directory")
-    } else if ["tcp", "udp", "dns", "tls", "socket", "routing", "wireshark", "ipv4", "ipv6"].iter().any(|term| q.contains(term)) {
-        Some("networking")
-    } else if ["threat model", "owasp", "nist", "authorization", "authentication", "cryptography", "security audit", "least privilege"].iter().any(|term| q.contains(term)) {
-        Some("security-engineering")
-    } else if ["rag", "retrieval", "embedding", "llama.cpp", "qwen", "chunking", "reranking", "golden dataset"].iter().any(|term| q.contains(term)) {
-        Some("ai-knowledge-systems")
-    } else if ["windows", "win32", "nt kernel", "powershell"].iter().any(|term| q.contains(term)) {
-        Some("windows-internals")
-    } else if ["linux", "systemd", "syscall", "kernel", "epoll", "posix"].iter().any(|term| q.contains(term)) {
-        Some("linux-systems")
-    } else if ["c++", "rust", "cargo", "ownership", "borrow checker", "cmake"].iter().any(|term| q.contains(term)) {
-        Some("cpp-rust")
-    } else if ["blender", "bpy", "mesh", "collection"].iter().any(|term| q.contains(term)) {
-        Some("blender")
-    } else if ["bevy", "unreal", "ue5", "ecs", "actor component"].iter().any(|term| q.contains(term)) {
-        Some("bevy-unreal")
-    } else if ["wgsl", "hlsl", "glsl", "shader", "vulkan", "direct3d", "opengl"].iter().any(|term| q.contains(term)) {
-        Some("shader-engineering")
-    } else if ["rendering", "render graph", "gpu pipeline", "graphics api"].iter().any(|term| q.contains(term)) {
-        Some("graphics-rendering")
-    } else {
-        None
-    }?;
-    let pack = PACKS.iter().find(|pack| pack.id == selected)?;
-    Some(format!("\n\n[CRAI Domain Guidance: {}]\n{}\n", pack.name, pack.instructions))
+    let rules: [(&str, &[&str]); 11] = [
+        ("identity-directory", &["active directory", "entra id", "kerberos", "ldap", "domain controller", "repadmin", "rmad", "identity defense", "hybrid identity"]),
+        ("networking", &["tcp", "udp", "dns", "tls", "socket", "routing", "wireshark", "ipv4", "ipv6"]),
+        ("security-engineering", &["threat model", "owasp", "nist", "authorization", "authentication", "cryptography", "security audit", "least privilege"]),
+        ("ai-knowledge-systems", &["rag", "retrieval", "embedding", "llama.cpp", "qwen", "chunking", "reranking", "golden dataset"]),
+        ("windows-internals", &["windows", "win32", "nt kernel", "powershell", "lsass", "ntdll", "ntoskrnl"]),
+        ("linux-systems", &["linux", "systemd", "syscall", "epoll", "posix"]),
+        ("cpp-rust", &["c++", "rust", "cargo", "ownership", "borrow checker", "cmake"]),
+        ("blender", &["blender", "bpy", "mesh", "collection"]),
+        ("bevy-unreal", &["bevy", "unreal", "ue5", "ecs", "actor component"]),
+        ("shader-engineering", &["wgsl", "hlsl", "glsl", "shader", "vulkan", "direct3d", "opengl"]),
+        ("graphics-rendering", &["rendering", "render graph", "gpu pipeline", "graphics api"]),
+    ];
+    rules.iter()
+        .filter(|(_, terms)| terms.iter().any(|term| q.contains(term)))
+        .take(3)
+        .filter_map(|(id, _)| PACKS.iter().find(|pack| pack.id == *id))
+        .map(|pack| format!("\n\n[CRAI Domain Guidance: {}]\n{}\n", pack.name, pack.instructions))
+        .collect()
+}
+
+pub fn context_for_question(question: &str) -> Option<String> {
+    contexts_for_question(question).into_iter().next()
+}
+
+#[cfg(test)]
+mod multi_domain_tests {
+    use super::contexts_for_question;
+
+    #[test]
+    fn combines_relevant_domains_without_exceeding_budget() {
+        let contexts = contexts_for_question("Rust Vulkan GPU pipeline");
+        assert!(contexts.len() >= 2);
+        assert!(contexts.len() <= 3);
+        assert!(contexts.iter().any(|context| context.contains("C++ and Rust Engineering")));
+        assert!(contexts.iter().any(|context| context.contains("Shader Engineering")));
+        assert!(contexts.iter().any(|context| context.contains("Graphics and Rendering")));
+    }
+
+    #[test]
+    fn does_not_route_generic_questions() {
+        assert!(contexts_for_question("오늘 점심 뭐 먹을까?").is_empty());
+    }
 }
