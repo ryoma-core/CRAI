@@ -1,0 +1,87 @@
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PatchProposal {
+    pub path: String,
+    pub expected_sha256: String,
+    pub proposed_sha256: String,
+    pub original_content: String,
+    pub proposed_content: String,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchError { InvalidPath, TooLarge, InvalidUtf8, StaleContent, ApprovalRequired }
+
+impl std::fmt::Display for PatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
+}
+impl std::error::Error for PatchError {}
+
+pub fn sha256_hex(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
+
+pub fn valid_patch_path(path: &str) -> bool {
+    use std::path::Component;
+    !path.trim().is_empty() && !path.contains('\\') && path.as_bytes().get(1) != Some(&b':')
+        && std::path::Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn unified_diff(path: &str, before: &str, after: &str) -> String {
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = after.lines().collect();
+    let mut out = format!("--- a/{path}\n+++ b/{path}\n");
+    if old == new { out.push_str("@@ -0,0 +0,0 @@\n"); return out; }
+    out.push_str(&format!("@@ -1,{} +1,{} @@\n", old.len(), new.len()));
+    for line in old { out.push('-'); out.push_str(line); out.push('\n'); }
+    for line in new { out.push('+'); out.push_str(line); out.push('\n'); }
+    out
+}
+
+pub fn create_proposal(path: &str, current: &[u8], proposed: &[u8]) -> Result<PatchProposal, PatchError> {
+    if !valid_patch_path(path) { return Err(PatchError::InvalidPath); }
+    if current.len() > MAX_PATCH_BYTES || proposed.len() > MAX_PATCH_BYTES { return Err(PatchError::TooLarge); }
+    let original_content = std::str::from_utf8(current).map_err(|_| PatchError::InvalidUtf8)?;
+    let proposed_content = std::str::from_utf8(proposed).map_err(|_| PatchError::InvalidUtf8)?;
+    Ok(PatchProposal {
+        path: path.to_string(), expected_sha256: sha256_hex(current), proposed_sha256: sha256_hex(proposed),
+        original_content: original_content.to_string(), proposed_content: proposed_content.to_string(),
+        unified_diff: unified_diff(path, original_content, proposed_content),
+    })
+}
+
+/// Produces bytes only after explicit approval and an optimistic hash check.
+pub fn approved_patch_bytes(proposal: &PatchProposal, current: &[u8], explicitly_approved: bool) -> Result<Vec<u8>, PatchError> {
+    if !explicitly_approved { return Err(PatchError::ApprovalRequired); }
+    if sha256_hex(current) != proposal.expected_sha256 { return Err(PatchError::StaleContent); }
+    Ok(proposal.proposed_content.as_bytes().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn proposal_contains_hashes_and_diff() {
+        let p = create_proposal("src/lib.rs", b"fn old() {}\n", b"fn new() {}\n").unwrap();
+        assert_eq!(p.expected_sha256, sha256_hex(b"fn old() {}\n"));
+        assert!(p.unified_diff.contains("--- a/src/lib.rs"));
+        assert!(p.unified_diff.contains("-fn old() {}"));
+        assert!(p.unified_diff.contains("+fn new() {}"));
+    }
+    #[test]
+    fn approval_and_hash_are_required() {
+        let p = create_proposal("src/lib.rs", b"old", b"new").unwrap();
+        assert_eq!(approved_patch_bytes(&p, b"old", false), Err(PatchError::ApprovalRequired));
+        assert_eq!(approved_patch_bytes(&p, b"changed", true), Err(PatchError::StaleContent));
+        assert_eq!(approved_patch_bytes(&p, b"old", true).unwrap(), b"new");
+    }
+    #[test]
+    fn rejects_unsafe_paths_and_large_payloads() {
+        assert!(!valid_patch_path("../outside"));
+        assert!(!valid_patch_path("C:/outside"));
+        assert!(!valid_patch_path("src\\file.rs"));
+        assert_eq!(create_proposal("src/file.rs", &vec![0; MAX_PATCH_BYTES + 1], b"x").unwrap_err(), PatchError::TooLarge);
+    }
+}

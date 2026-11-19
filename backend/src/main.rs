@@ -14,6 +14,7 @@ mod knowledge_extraction;
 mod knowledge_search;
 mod extractor;
 mod pipeline;
+mod patch_engine;
 mod query_planner;
 mod response_planner;
 mod response_prompt;
