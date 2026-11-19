@@ -317,3 +317,14 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Issue, list and revoke workspace.read/workspace.write grants for a selected project.
 - Verify audit chain from the UI and display valid/invalid state.
 - No frontend build or browser test was run for this implementation.
+
+
+## Patch Batch UI and security checks
+
+- Patch Batch proposal creation requires workspace.read; applying and rollback require workspace.write.
+- Verify creation is atomic for 1 and 20 files, rejects 0/21 files, duplicate paths, traversal paths, oversized files and oversized aggregate payloads.
+- Verify every original SHA-256 is checked before the first write.
+- Verify batch approval is explicit and cannot be repeated after state transition.
+- Verify batch proposal and approval events appear in audit history and the audit verifier validates the chain.
+- Verify failed DB state commit triggers guarded file restoration and refuses to overwrite externally changed files.
+- No compiler, formatter or runtime integration test was run for this change.

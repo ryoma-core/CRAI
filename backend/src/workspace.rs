@@ -67,6 +67,7 @@ pub async fn create_patch_proposal(
     Path(project_id): Path<String>,
     Json(payload): Json<CreatePatchProposal>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", &payload.path).await?;
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -1821,6 +1822,7 @@ pub async fn create_patch_batch(
     Path(project_id): Path<String>,
     Json(payload): Json<CreatePatchBatch>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let title = payload.title.trim();
     if title.is_empty() || title.chars().count() > 160
         || payload.files.is_empty() || payload.files.len() > 20
@@ -1892,6 +1894,7 @@ pub async fn create_patch_batch(
         }));
     }
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    agent_control::record_event(&state, &project_id, "patch_batch.proposed", Some(&batch_id), json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes})).await?;
     Ok(Json(json!({
         "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
         "title": title, "status": "proposed", "file_count": previews.len(),
@@ -1955,6 +1958,7 @@ pub async fn approve_patch_batch(
         .bind(&batch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    agent_control::record_event(&state, &project_id, "patch_batch.approved", Some(&batch_id), json!({"file_count":expected_count})).await?;
     Ok(Json(json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false})))
 }
 

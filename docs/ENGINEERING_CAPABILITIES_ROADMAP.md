@@ -19,13 +19,14 @@ These are implementation observations, not claims that the complete end-to-end w
 
 ## Current limitations
 
-1. Rust uses syn and C++ now has a tree-sitter AST extraction path. C++ compiler-semantic resolution (templates, overloads, macros, types, and cross-translation-unit symbols) remains unimplemented. The read-only file endpoint is not a parser and does not provide symbol or call-graph analysis. The workspace inventory labels common C, C++, Python, JavaScript, TypeScript, GLSL, HLSL, and WGSL files, but language labeling is not parsing or semantic understanding.
-2. Cross-file symbol resolution, call graphs, and change-impact analysis are not established by the current Rust syn visitor.
-3. Project tasks now support an explicit implemented -> awaiting_user_verification -> verified lifecycle. The verified state requires user-supplied verification evidence, but a full multi-file patch planner and write engine are not yet implemented.
-4. The current acquisition workflow supports an explicitly supplied source URL. Autonomous gap detection, search, source selection, and acquisition orchestration remain separate work.
-5. PDF and Office extraction support must be verified against the actual extractor implementation and representative documents before being advertised as supported.
-6. Graphics, rendering, Blender Python, Bevy, and Unreal knowledge need domain-specific evaluation tasks and source coverage.
-7. Permission and audit enforcement remains a design document. No write or process-execution capability should be exposed on the strength of the design document alone.
+1. Rust source analysis uses syn and C/C++/shader language analysis includes tree-sitter/Naga paths. The current symbol and dependency graph is parser-derived; it is not compiler-grade semantic resolution. C++ templates, overload resolution, macro expansion, type checking and complete cross-translation-unit resolution remain limitations.
+2. Call graph, impact and dependency endpoints are implemented over persisted scan analysis. Their accuracy is bounded by the parser's extracted references and must not be described as complete compiler-semantic understanding.
+3. Multi-file Patch Batch supports 1-20 project-relative files, explicit approval, expected/proposed SHA-256 checks, write locks, guarded rollback and task association. Full OS-level crash recovery and cross-platform filesystem behavior still require E2E verification.
+4. Knowledge supports source discovery, explicit candidate selection, source acquisition, versioning, extraction/claim review and bounded chat-time gap search. It does not autonomously select and ingest sources without user approval.
+5. PDF and Office extraction support must be verified against representative documents and the actual deployment dependencies.
+6. Domain guidance packs cover Windows Internals, Linux, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, Shader Engineering, Identity/Directory, Networking, Security Engineering and AI/Knowledge Systems. Packs are prompt guidance, not separately trained models.
+7. Workspace read and write operations require project grants and append permission/patch events to a SHA-256 audit chain. The grant-management API currently assumes a trusted local operator; there is no user authentication/identity binding yet. The audit chain is tamper-evident, not immutable against an administrator who can modify the SQLite database and recompute hashes.
+8. Process execution is not implemented. The process.execute capability is reserved and no shell/command endpoint is exposed. The knowledge.acquire capability is not yet enforced by the project grant layer.
 
 ## Engineering workflow target
 
