@@ -2236,7 +2236,7 @@ pub async fn apply_patch_batch(
         expected: String, proposed_hash: String, original: String, proposed: String,
     }
     let mut prepared = Vec::new();
-    let mut locked = Vec::new();
+    let mut locked: Vec<String> = Vec::new();
     for row in rows {
         let id: String = row.get("id");
         let patch_status: String = row.get("status");
