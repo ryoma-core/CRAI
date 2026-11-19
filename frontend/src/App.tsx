@@ -954,11 +954,23 @@ ${fileContext}`
         setError(`Archive 삭제는 완료됐지만 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Archive를 삭제하지 못했습니다.',
-      )
+      const originalError = err instanceof Error ? err.message : 'Archive를 삭제하지 못했습니다.'
+      if (originalError.startsWith('Backend 연결에 실패했습니다:') || originalError === 'Backend 연결에 실패했습니다.') {
+        try {
+          const freshArchives = await fetch대화 보관함()
+          set대화 보관함(freshArchives)
+          if (!freshArchives.some((archive) => archive.id === id)) {
+            setError('')
+            setProjectNotice('삭제 응답이 유실됐지만 서버 재조회 결과 Archive가 삭제된 것을 확인했습니다.')
+            return
+          }
+          setError(originalError)
+        } catch (verificationError) {
+          setError(`${originalError} Archive 삭제 결과도 재조회로 확인하지 못했습니다: ${verificationError instanceof Error ? verificationError.message : '알 수 없는 오류'}`)
+        }
+      } else {
+        setError(originalError)
+      }
     }
   }
   const createProject = () => {
