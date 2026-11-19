@@ -746,9 +746,13 @@ pub async fn get_project_symbol_graph(
                     .find(|id| id.starts_with(&source_prefix))
                     .cloned())
                 .unwrap_or_else(|| format!("file:{source_path}"));
+            let target_tail = target
+                .rsplit(['.', ':', '>'])
+                .find(|part| !part.is_empty())
+                .unwrap_or(target.as_str());
             let candidates = symbol_index.get(&target).or_else(|| {
                 symbol_index.iter().find(|(name, _)| name.ends_with(&format!("::{target}"))).map(|(_, ids)| ids)
-            });
+            }).or_else(|| symbol_index.get(target_tail));
             if let Some(destinations) = candidates {
                 for destination in destinations {
                     edges.push(serde_json::json!({
