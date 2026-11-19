@@ -1528,6 +1528,9 @@ ${fileContext}`
                         <button onClick={() => void connectProject(project)} disabled={projectBusy}>
                           {project.rootPath ? 'Change directory' : 'Connect directory'}
                         </button>
+                        <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>
+                          Permissions
+                        </button>
                         {project.rootPath && (
                           <button onClick={() => void selectProject(project)} disabled={projectBusy}>
                             {selected ? 'Refresh details' : 'Manage'}
