@@ -54,27 +54,6 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
         CREATE INDEX IF NOT EXISTS idx_conversations_archived ON conversations(is_archived);
         CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
-        CREATE TABLE IF NOT EXISTS cognitive_profiles (
-            id TEXT PRIMARY KEY CHECK(id = 'default'),
-            personality_json TEXT NOT NULL DEFAULT '{}',
-            philosophy_json TEXT NOT NULL DEFAULT '{}',
-            communication_json TEXT NOT NULL DEFAULT '{}',
-            boundaries_json TEXT NOT NULL DEFAULT '{}',
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS cognitive_experiences (
-            id TEXT PRIMARY KEY,
-            category TEXT NOT NULL,
-            situation TEXT NOT NULL,
-            decision TEXT NOT NULL,
-            rationale TEXT NOT NULL DEFAULT '',
-            outcome TEXT NOT NULL DEFAULT '',
-            tags_json TEXT NOT NULL DEFAULT '[]',
-            confidence REAL NOT NULL DEFAULT 0.5 CHECK(confidence >= 0 AND confidence <= 1),
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_created
-            ON cognitive_experiences(created_at DESC, category);
         CREATE TABLE IF NOT EXISTS project_permission_grants (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -503,6 +482,28 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_knowledge_refresh_schedules_due
             ON knowledge_refresh_schedules(enabled, next_refresh_at_unix);
 
+        CREATE TABLE IF NOT EXISTS cognitive_profiles (
+            id TEXT PRIMARY KEY CHECK(id = 'default'),
+            personality_json TEXT NOT NULL DEFAULT '{}',
+            philosophy_json TEXT NOT NULL DEFAULT '{}',
+            communication_json TEXT NOT NULL DEFAULT '{}',
+            boundaries_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS cognitive_experiences (
+            id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            situation TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            rationale TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            confidence REAL NOT NULL DEFAULT 0.5 CHECK(confidence >= 0 AND confidence <= 1),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_created
+            ON cognitive_experiences(created_at DESC, category);
+
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -725,6 +726,43 @@ mod tests {
                 user_count, 0,
                 "acquisition table {table} leaked into User DB"
             );
+        }
+
+        databases.user.close().await;
+        databases.agent.close().await;
+    }
+
+    #[tokio::test]
+    async fn cognitive_schema_is_created_only_in_agent_database() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let databases = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("initialize split databases");
+
+        for table in ["cognitive_profiles", "cognitive_experiences"] {
+            let agent_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&databases.agent)
+            .await
+            .expect("query Agent schema");
+            assert_eq!(agent_count, 1, "missing Agent table {table}");
+
+            let user_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&databases.user)
+            .await
+            .expect("query User schema");
+            assert_eq!(user_count, 0, "Cognitive table {table} leaked into User DB");
         }
 
         databases.user.close().await;
