@@ -1,8 +1,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
-import EvaluationWorkspace from './EvaluationWorkspace'
-import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
+import 평가Workspace from './평가Workspace'
+import 지식 베이스RefreshSchedules from './지식 베이스RefreshSchedules'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
 import ProjectEngineeringPanel from './ProjectEngineeringPanel'
 
@@ -102,7 +102,7 @@ type RuntimeStatus = {
   runtime_url?: string
 }
 
-type KnowledgeCandidate = {
+type 지식 베이스Candidate = {
   candidate_id: string
   title: string
   url: string
@@ -112,7 +112,7 @@ type KnowledgeCandidate = {
   status: string
 }
 
-type KnowledgeSource = {
+type 지식 베이스Source = {
   source_id: string
   canonical_url: string
   title: string | null
@@ -121,7 +121,7 @@ type KnowledgeSource = {
   latest_acquired_at_unix: number | null
 }
 
-type KnowledgeSearchHit = {
+type 지식 베이스SearchHit = {
   artifact_id: string
   title: string | null
   canonical_url: string
@@ -129,7 +129,7 @@ type KnowledgeSearchHit = {
   matching_sections: { heading: string | null; anchor: string | null; snippet: string }[]
 }
 
-type KnowledgeArtifactEntry = {
+type 지식 베이스ArtifactEntry = {
   artifactId: string
   title: string
   sourceVersionId: string
@@ -169,13 +169,13 @@ function App() {
   const [messages, setMessages] = useState<Message[]>([])
   const [activeView, setActiveView] = useState<WorkspaceView>('general')
 
-  const [archives, setArchives] = useState<ArchivedChat[]>([])
+  const [archives, set대화 보관함] = useState<ArchivedChat[]>([])
   const [archiveQuery, setArchiveQuery] = useState('')
   const [archiveSort, setArchiveSort] = useState<'recent' | 'oldest' | 'title'>('recent')
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [activeConversationProjectId, setActiveConversationProjectId] = useState<string | null>(null)
 
-  const [projects, setProjects] = useState<ProjectEntry[]>([])
+  const [projects, set프로젝트] = useState<ProjectEntry[]>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   const [projectSnapshots, setProjectSnapshots] = useState<ProjectSnapshot[]>([])
   const [projectScans, setProjectScans] = useState<Record<string, ProjectScan[]>>({})
@@ -201,19 +201,19 @@ function App() {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [isDragging, setIsDragging] = useState(false)
 
-  const [knowledgeQuery, setKnowledgeQuery] = useState('')
-  const [knowledgeRequestId, setKnowledgeRequestId] = useState<string | null>(null)
-  const [knowledgeCandidates, setKnowledgeCandidates] = useState<KnowledgeCandidate[]>([])
-  const [knowledgeSources, setKnowledgeSources] = useState<KnowledgeSource[]>([])
-  const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeSearchHit[]>([])
-  const [knowledgeArtifacts, setKnowledgeArtifacts] = useState<KnowledgeArtifactEntry[]>([])
-  const [knowledgeBusy, setKnowledgeBusy] = useState(false)
-  const [knowledgeNotice, setKnowledgeNotice] = useState('')
-  const [chatKnowledgeGapNotice, setChatKnowledgeGapNotice] = useState('')
+  const [knowledgeQuery, set지식 베이스Query] = useState('')
+  const [knowledgeRequestId, set지식 베이스RequestId] = useState<string | null>(null)
+  const [knowledgeCandidates, set지식 베이스Candidates] = useState<지식 베이스Candidate[]>([])
+  const [knowledgeSources, set지식 베이스Sources] = useState<지식 베이스Source[]>([])
+  const [knowledgeHits, set지식 베이스Hits] = useState<지식 베이스SearchHit[]>([])
+  const [knowledgeArtifacts, set지식 베이스Artifacts] = useState<지식 베이스ArtifactEntry[]>([])
+  const [knowledgeBusy, set지식 베이스Busy] = useState(false)
+  const [knowledgeNotice, set지식 베이스Notice] = useState('')
+  const [chat지식 베이스GapNotice, setChat지식 베이스GapNotice] = useState('')
 
 
 
-  const fetchArchives = useCallback(async (): Promise<ArchivedChat[]> => {
+  const fetch대화 보관함 = useCallback(async (): Promise<ArchivedChat[]> => {
     const response = await fetch(`${API_BASE}/archives`)
     if (!response.ok) {
       throw new Error(`Archive load failed: HTTP ${response.status}`)
@@ -229,25 +229,25 @@ function App() {
     }))
   }, [])
 
-  const loadArchives = useCallback(async () => {
-    setArchives(await fetchArchives())
-  }, [fetchArchives])
+  const load대화 보관함 = useCallback(async () => {
+    set대화 보관함(await fetch대화 보관함())
+  }, [fetch대화 보관함])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
     let cancelled = false
 
-    void fetchArchives()
+    void fetch대화 보관함()
       .then((items) => {
-        if (!cancelled) setArchives(items)
+        if (!cancelled) set대화 보관함(items)
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
       })
 
     return () => { cancelled = true }
-  }, [backendStatus, fetchArchives])
-  const filteredArchives = archives
+  }, [backendStatus, fetch대화 보관함])
+  const filtered대화 보관함 = archives
     .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
     .sort((a, b) => {
       if (archiveSort === 'title') return a.title.localeCompare(b.title)
@@ -255,7 +255,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : activeView === 'evaluation' ? 'Evaluation' : activeView === 'intelligence' ? '프로젝트 권한 관리' : '새 대화'
+  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? '프로젝트 권한 관리' : '새 대화'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -278,7 +278,7 @@ function App() {
     setRuntime(await fetchRuntimeStatus())
   }, [fetchRuntimeStatus])
 
-  const fetchProjects = useCallback(async (): Promise<ProjectEntry[]> => {
+  const fetch프로젝트 = useCallback(async (): Promise<ProjectEntry[]> => {
     const response = await fetch(`${API_BASE}/projects`)
 
     if (!response.ok) {
@@ -295,25 +295,25 @@ function App() {
     }))
   }, [])
 
-  const loadProjects = useCallback(async () => {
+  const load프로젝트 = useCallback(async () => {
     try {
-      setProjects(await fetchProjects())
+      set프로젝트(await fetch프로젝트())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load projects.')
     }
-  }, [fetchProjects])
+  }, [fetch프로젝트])
 
-  const fetchKnowledgeSources = useCallback(async (): Promise<KnowledgeSource[]> => {
+  const fetch지식 베이스Sources = useCallback(async (): Promise<지식 베이스Source[]> => {
     const response = await fetch(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
     const data = await response.json()
-    if (!response.ok) throw new Error(data.details || data.error || `Knowledge source load failed: HTTP ${response.status}`)
+    if (!response.ok) throw new Error(data.details || data.error || `지식 베이스 source load failed: HTTP ${response.status}`)
     return Array.isArray(data.sources) ? data.sources : []
   }, [])
 
-  const fetchKnowledgeArtifacts = useCallback(async (): Promise<KnowledgeArtifactEntry[]> => {
+  const fetch지식 베이스Artifacts = useCallback(async (): Promise<지식 베이스ArtifactEntry[]> => {
     const response = await fetch(`${API_BASE}/knowledge/acquisition/artifacts`, { cache: 'no-store' })
     const data = await response.json()
-    if (!response.ok) throw new Error(data.details || data.error || `Knowledge artifact load failed: HTTP ${response.status}`)
+    if (!response.ok) throw new Error(data.details || data.error || `지식 베이스 artifact load failed: HTTP ${response.status}`)
     return Array.isArray(data.artifacts) ? data.artifacts.map((artifact: {
       artifact_id: string
       title: string | null
@@ -328,58 +328,58 @@ function App() {
     })) : []
   }, [])
 
-  const loadKnowledgeSources = useCallback(async () => {
-    setKnowledgeSources(await fetchKnowledgeSources())
-  }, [fetchKnowledgeSources])
+  const load지식 베이스Sources = useCallback(async () => {
+    set지식 베이스Sources(await fetch지식 베이스Sources())
+  }, [fetch지식 베이스Sources])
 
-  const loadKnowledgeArtifacts = useCallback(async () => {
-    setKnowledgeArtifacts(await fetchKnowledgeArtifacts())
-  }, [fetchKnowledgeArtifacts])
+  const load지식 베이스Artifacts = useCallback(async () => {
+    set지식 베이스Artifacts(await fetch지식 베이스Artifacts())
+  }, [fetch지식 베이스Artifacts])
 
   useEffect(() => {
     if (backendStatus !== 'connected' || activeView !== 'knowledge') return
     let cancelled = false
 
-    void Promise.all([fetchKnowledgeSources(), fetchKnowledgeArtifacts()])
+    void Promise.all([fetch지식 베이스Sources(), fetch지식 베이스Artifacts()])
       .then(([sources, artifacts]) => {
         if (cancelled) return
-        setKnowledgeSources(sources)
-        setKnowledgeArtifacts(artifacts)
-        setKnowledgeNotice('')
+        set지식 베이스Sources(sources)
+        set지식 베이스Artifacts(artifacts)
+        set지식 베이스Notice('')
       })
       .catch((err) => {
-        if (!cancelled) setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 불러오지 못했습니다.')
+        if (!cancelled) set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.')
       })
 
     return () => { cancelled = true }
-  }, [backendStatus, activeView, fetchKnowledgeSources, fetchKnowledgeArtifacts])
+  }, [backendStatus, activeView, fetch지식 베이스Sources, fetch지식 베이스Artifacts])
 
-  const compareKnowledgeSourceVersions = async (source: KnowledgeSource) => {
+  const compare지식 베이스SourceVersions = async (source: 지식 베이스Source) => {
     if (knowledgeBusy) return
-    setKnowledgeBusy(true)
+    set지식 베이스Busy(true)
     try {
       const response = await fetch(`${API_BASE}/knowledge/acquisition/sources/${source.source_id}/diff`)
       const data = await response.json()
       if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
       const summary = data.summary
-      setKnowledgeNotice(`버전 비교 완료: 추가 ${summary.added}, 삭제 ${summary.removed}, 수정 ${summary.modified}, 동일 ${summary.unchanged}. 현재 비교는 Section 위치 기준의 정확한 텍스트 비교야.`)
+      set지식 베이스Notice(`버전 비교 완료: 추가 ${summary.added}, 삭제 ${summary.removed}, 수정 ${summary.modified}, 동일 ${summary.unchanged}. 현재 비교는 Section 위치 기준의 정확한 텍스트 비교야.`)
     } catch (err) {
-      setKnowledgeNotice(err instanceof Error ? err.message : '문서 버전 비교에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? err.message : '문서 버전 비교에 실패했어.')
     } finally {
-      setKnowledgeBusy(false)
+      set지식 베이스Busy(false)
     }
   }
 
-  const refreshKnowledgeSource = async (source: KnowledgeSource) => {
+  const refresh지식 베이스Source = async (source: 지식 베이스Source) => {
     if (knowledgeBusy) return
-    setKnowledgeBusy(true)
-    setKnowledgeNotice(`공식 문서의 새 버전을 확인하는 중: ${source.title || source.canonical_url}`)
+    set지식 베이스Busy(true)
+    set지식 베이스Notice(`공식 문서의 새 버전을 확인하는 중: ${source.title || source.canonical_url}`)
     try {
       const response = await fetch(`${API_BASE}/knowledge/acquisition/sources/${source.source_id}/refresh`, { method: 'POST' })
       const refreshed = await response.json()
       if (!response.ok) throw new Error(refreshed.details || refreshed.error || `HTTP ${response.status}`)
       if (refreshed.duplicate_content) {
-        setKnowledgeNotice('변경 없음: 원본 SHA-256이 기존 버전과 동일해. 새 버전을 만들지 않았어.')
+        set지식 베이스Notice('변경 없음: 원본 SHA-256이 기존 버전과 동일해. 새 버전을 만들지 않았어.')
       } else {
         const extractResponse = await fetch(`${API_BASE}/knowledge/acquisition/versions/${refreshed.source_version_id}/extract`, { method: 'POST' })
         const extracted = await extractResponse.json()
@@ -387,27 +387,27 @@ function App() {
         const structureResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${extracted.artifact_id}/structure`, { method: 'POST' })
         const structured = await structureResponse.json()
         if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
-        setKnowledgeNotice(`새 문서 버전 보존 완료. ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개.`)
-        setKnowledgeArtifacts((previous) => [
+        set지식 베이스Notice(`새 문서 버전 보존 완료. ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개.`)
+        set지식 베이스Artifacts((previous) => [
           { artifactId: extracted.artifact_id, title: source.title || source.canonical_url, sourceVersionId: refreshed.source_version_id, claimCount: structured.saved_unverified_claims },
           ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
         ])
       }
-      await loadKnowledgeSources()
+      await load지식 베이스Sources()
     } catch (err) {
-      setKnowledgeNotice(err instanceof Error ? err.message : '문서 버전 확인에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? err.message : '문서 버전 확인에 실패했어.')
     } finally {
-      setKnowledgeBusy(false)
+      set지식 베이스Busy(false)
     }
   }
 
-  const searchKnowledgeSources = async () => {
+  const search지식 베이스Sources = async () => {
     const query = knowledgeQuery.trim()
     if (!query || knowledgeBusy) return
-    setKnowledgeBusy(true)
-    setKnowledgeNotice('')
-    setKnowledgeCandidates([])
-    setKnowledgeHits([])
+    set지식 베이스Busy(true)
+    set지식 베이스Notice('')
+    set지식 베이스Candidates([])
+    set지식 베이스Hits([])
     try {
       const requestResponse = await fetch(`${API_BASE}/knowledge/acquisition/requests`, {
         method: 'POST',
@@ -416,7 +416,7 @@ function App() {
       })
       const requestData = await requestResponse.json()
       if (!requestResponse.ok) throw new Error(requestData.error || `HTTP ${requestResponse.status}`)
-      setKnowledgeRequestId(requestData.request_id)
+      set지식 베이스RequestId(requestData.request_id)
 
       const searchResponse = await fetch(`${API_BASE}/knowledge/acquisition/search-sources`, {
         method: 'POST',
@@ -425,19 +425,19 @@ function App() {
       })
       const searchData = await searchResponse.json()
       if (!searchResponse.ok) throw new Error(searchData.details || searchData.error || `HTTP ${searchResponse.status}`)
-      setKnowledgeCandidates(searchData.candidates ?? [])
-      setKnowledgeNotice(`검색 후보 ${(searchData.candidates ?? []).length}개를 찾았어.`)
+      set지식 베이스Candidates(searchData.candidates ?? [])
+      set지식 베이스Notice(`검색 후보 ${(searchData.candidates ?? []).length}개를 찾았어.`)
     } catch (err) {
-      setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 검색에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 검색에 실패했어.')
     } finally {
-      setKnowledgeBusy(false)
+      set지식 베이스Busy(false)
     }
   }
 
-  const acquireKnowledgeCandidate = async (candidate: KnowledgeCandidate) => {
+  const acquire지식 베이스Candidate = async (candidate: 지식 베이스Candidate) => {
     if (!knowledgeRequestId || knowledgeBusy) return
-    setKnowledgeBusy(true)
-    setKnowledgeNotice(`원본 보관 및 추출 중: ${candidate.title}`)
+    set지식 베이스Busy(true)
+    set지식 베이스Notice(`원본 보관 및 추출 중: ${candidate.title}`)
     try {
       const acquireResponse = await fetch(`${API_BASE}/knowledge/acquisition/sources`, {
         method: 'POST',
@@ -462,31 +462,31 @@ function App() {
       const structured = await structureResponse.json()
       if (!structureResponse.ok) throw new Error(structured.details || structured.error || `HTTP ${structureResponse.status}`)
 
-      setKnowledgeNotice(`완료: 원본 보관, ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개, 미검증 Claim ${structured.saved_unverified_claims}개 저장.`)
-      setKnowledgeArtifacts((previous) => [
+      set지식 베이스Notice(`완료: 원본 보관, ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개, 미검증 Claim ${structured.saved_unverified_claims}개 저장.`)
+      set지식 베이스Artifacts((previous) => [
         { artifactId: extracted.artifact_id, title: candidate.title, sourceVersionId: acquired.source_version_id, claimCount: structured.saved_unverified_claims },
         ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
       ])
-      await loadKnowledgeSources()
-      setKnowledgeCandidates((previous) => previous.map((item) => item.candidate_id === candidate.candidate_id ? { ...item, status: 'acquired' } : item))
+      await load지식 베이스Sources()
+      set지식 베이스Candidates((previous) => previous.map((item) => item.candidate_id === candidate.candidate_id ? { ...item, status: 'acquired' } : item))
     } catch (err) {
-      setKnowledgeNotice(err instanceof Error ? err.message : '문서 획득에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? err.message : '문서 획득에 실패했어.')
     } finally {
-      setKnowledgeBusy(false)
+      set지식 베이스Busy(false)
     }
   }
 
-  const reviewKnowledgeClaims = async (artifact: KnowledgeArtifactEntry) => {
+  const review지식 베이스Claims = async (artifact: 지식 베이스ArtifactEntry) => {
     if (knowledgeBusy) return
-    setKnowledgeBusy(true)
-    setKnowledgeNotice(`근거 검토 중: ${artifact.title}`)
+    set지식 베이스Busy(true)
+    set지식 베이스Notice(`근거 검토 중: ${artifact.title}`)
     try {
       const listResponse = await fetch(`${API_BASE}/knowledge/acquisition/artifacts/${artifact.artifactId}/claims`)
       const listData = await listResponse.json()
       if (!listResponse.ok) throw new Error(listData.details || listData.error || `HTTP ${listResponse.status}`)
       const claims = listData.claims ?? []
       if (claims.length === 0) {
-        setKnowledgeNotice('검토할 Claim이 없어.')
+        set지식 베이스Notice('검토할 Claim이 없어.')
         return
       }
       const assessments: string[] = []
@@ -496,18 +496,18 @@ function App() {
         if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
         assessments.push(`${data.assessment}: ${claim.claim_text}`)
       }
-      setKnowledgeNotice(`LLM 자문 검토 완료. Claim은 모두 unverified 상태로 유지돼.\n${assessments.join('\n')}`)
+      set지식 베이스Notice(`LLM 자문 검토 완료. Claim은 모두 unverified 상태로 유지돼.\n${assessments.join('\n')}`)
     } catch (err) {
-      setKnowledgeNotice(err instanceof Error ? err.message : 'Claim 검토에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? err.message : 'Claim 검토에 실패했어.')
     } finally {
-      setKnowledgeBusy(false)
+      set지식 베이스Busy(false)
     }
   }
 
-  const searchAcquiredKnowledge = async () => {
+  const searchAcquired지식 베이스 = async () => {
     const query = knowledgeQuery.trim()
     if (!query || knowledgeBusy) return
-    setKnowledgeBusy(true)
+    set지식 베이스Busy(true)
     try {
       const response = await fetch(`${API_BASE}/knowledge/acquisition/search`, {
         method: 'POST',
@@ -516,12 +516,12 @@ function App() {
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.details || data.error || `HTTP ${response.status}`)
-      setKnowledgeHits(data.results ?? [])
-      setKnowledgeNotice(`획득한 지식에서 ${(data.results ?? []).length}개 결과를 찾았어.`)
+      set지식 베이스Hits(data.results ?? [])
+      set지식 베이스Notice(`획득한 지식에서 ${(data.results ?? []).length}개 결과를 찾았어.`)
     } catch (err) {
-      setKnowledgeNotice(err instanceof Error ? err.message : 'Acquired Knowledge 검색에 실패했어.')
+      set지식 베이스Notice(err instanceof Error ? err.message : 'Acquired 지식 베이스 검색에 실패했어.')
     } finally {
-      setKnowledgeBusy(false)
+      set지식 베이스Busy(false)
     }
   }
 
@@ -531,14 +531,14 @@ function App() {
       const connected = response.ok
       setBackendStatus(connected ? 'connected' : 'disconnected')
       if (!connected) {
-        setProjects([])
-        setArchives([])
+        set프로젝트([])
+        set대화 보관함([])
         setRuntime('disconnected')
       }
     } catch {
       setBackendStatus('disconnected')
-      setProjects([])
-      setArchives([])
+      set프로젝트([])
+      set대화 보관함([])
       setRuntime('disconnected')
     }
   }, [])
@@ -560,9 +560,9 @@ function App() {
     if (backendStatus !== 'connected') return
     let cancelled = false
 
-    void fetchProjects()
+    void fetch프로젝트()
       .then((items) => {
-        if (!cancelled) setProjects(items)
+        if (!cancelled) set프로젝트(items)
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load projects.')
@@ -573,7 +573,7 @@ function App() {
     })
 
     return () => { cancelled = true }
-  }, [backendStatus, fetchProjects, fetchRuntimeStatus])
+  }, [backendStatus, fetch프로젝트, fetchRuntimeStatus])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
@@ -704,14 +704,14 @@ ${fileContext}`
 
       const gap = data.crai_knowledge_gap
       if (gap?.detected) {
-        if (typeof gap.request_id === 'string') setKnowledgeRequestId(gap.request_id)
-        if (Array.isArray(gap.candidates)) setKnowledgeCandidates(gap.candidates)
+        if (typeof gap.request_id === 'string') set지식 베이스RequestId(gap.request_id)
+        if (Array.isArray(gap.candidates)) set지식 베이스Candidates(gap.candidates)
         const count = Array.isArray(gap.candidates) ? gap.candidates.length : 0
         const gapNotice = count > 0
-          ? '로컬 Knowledge 근거가 부족해 외부 출처 후보 ' + count + '개를 찾았어. 선택한 출처만 Knowledge에 추가할 수 있어.'
-          : '로컬 Knowledge 근거가 부족했지만 외부 후보를 가져오지 못했어. Search Provider 설정을 확인해 줘.'
-        setKnowledgeNotice(gapNotice)
-        setChatKnowledgeGapNotice(gapNotice)
+          ? '로컬 지식 베이스 근거가 부족해 외부 출처 후보 ' + count + '개를 찾았어. 선택한 출처만 지식 베이스에 추가할 수 있어.'
+          : '로컬 지식 베이스 근거가 부족했지만 외부 후보를 가져오지 못했어. Search Provider 설정을 확인해 줘.'
+        set지식 베이스Notice(gapNotice)
+        setChat지식 베이스GapNotice(gapNotice)
       }
 
       const answer = data.choices?.[0]?.message?.content?.trim()
@@ -803,7 +803,7 @@ ${fileContext}`
     if (messages.length === 0 || loading) return
 
     await persistConversation(messages, true)
-    await loadArchives()
+    await load대화 보관함()
   }
 
   const openArchive = async (archive: ArchivedChat) => {
@@ -832,7 +832,7 @@ ${fileContext}`
 
       setActiveConversationId(archive.id)
       setActiveConversationProjectId(archive.projectId)
-      await loadArchives()
+      await load대화 보관함()
       setMessages(
         data.messages.map((message) => ({
           id: ++messageIdRef.current,
@@ -870,7 +870,7 @@ ${fileContext}`
         throw new Error(`Archive deletion failed: HTTP ${response.status}`)
       }
 
-      await loadArchives()
+      await load대화 보관함()
     } catch (err) {
       setError(
         err instanceof Error
@@ -891,7 +891,7 @@ ${fileContext}`
     const name = projectName.trim()
     const rootPath = projectRootPath.trim()
     if (!name || !rootPath) {
-      setProjectNotice('프로젝트 이름과 Workspace Directory를 모두 입력해 줘.')
+      setProjectNotice('프로젝트 이름과 프로젝트 폴더 경로를 모두 입력해 줘.')
       return
     }
 
@@ -912,7 +912,7 @@ ${fileContext}`
         throw new Error(data?.error || `프로젝트 생성 실패: HTTP ${response.status}`)
       }
 
-      await Promise.all([loadProjects(), loadArchives()])
+      await Promise.all([load프로젝트(), load대화 보관함()])
       setProjectDialogOpen(false)
       setProjectName('')
       setProjectRootPath('')
@@ -945,7 +945,7 @@ ${fileContext}`
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ root_path: rootPath.trim() }),
       })
-      await loadProjects()
+      await load프로젝트()
       setProjectNotice(`${project.name} connected successfully.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Project connection failed.')
@@ -981,7 +981,7 @@ ${fileContext}`
         ...previous,
         [project.id]: [report, ...(previous[project.id] || [])].slice(0, 2),
       }))
-      setProjectNotice(`Scan complete: ${report.total_files.toLocaleString()} files indexed.${report.scan_errors ? ` ${report.scan_errors} scan errors.` : ''}`)
+      setProjectNotice(`검색 완료: ${report.total_files.toLocaleString()} files indexed.${report.scan_errors ? ` ${report.scan_errors} scan errors.` : ''}`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Workspace scan failed.')
     } finally {
@@ -1019,7 +1019,7 @@ ${fileContext}`
         body: JSON.stringify({ name: name.trim() }),
       })
       await loadProjectSnapshots(project.id)
-      setProjectNotice('Snapshot created and stored.')
+      setProjectNotice('스냅샷을 생성하고 저장했습니다.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Snapshot creation failed.')
     } finally {
@@ -1086,7 +1086,7 @@ ${fileContext}`
         )
       }
 
-      await Promise.all([loadProjects(), loadArchives()])
+      await Promise.all([load프로젝트(), load대화 보관함()])
       if (selectedProjectId === id) {
         setSelectedProjectId(null)
         setProjectSnapshots([])
@@ -1115,7 +1115,7 @@ ${fileContext}`
         setInput('')
         setSelectedFiles([])
         setError('')
-        setChatKnowledgeGapNotice('')
+        setChat지식 베이스GapNotice('')
       } catch (err) {
         setError(
           err instanceof Error
@@ -1239,7 +1239,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'archives' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('archives')
-              void loadArchives().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
+              void load대화 보관함().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
             }}
           >
             <span>▣</span> 대화 보관함
@@ -1265,7 +1265,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('knowledge')
-              void loadKnowledgeSources().catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 불러오지 못했습니다.'))
+              void load지식 베이스Sources().catch((err) => set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.'))
             }}
           >
             <span>⌕</span> 지식 베이스
@@ -1294,13 +1294,13 @@ ${fileContext}`
           <div className="breadcrumb">
             <span>Workspace</span>
             <span className="breadcrumb-separator">/</span>
-            <strong>{viewTitle}</strong>
+            <strong>{view제목순}</strong>
           </div>
 
           <div className="topbar-right">
             <div className="privacy-label">
               <span className="privacy-dot" />
-              LOCAL · PRIVATE
+              로컬 · 비공개
             </div>
 
             <button
@@ -1314,7 +1314,7 @@ ${fileContext}`
         </header>
 
         {activeView === 'evaluation' && (
-          <EvaluationWorkspace />
+          <평가Workspace />
         )}
 
         {activeView === 'intelligence' && (
@@ -1326,29 +1326,29 @@ ${fileContext}`
             <div className="workspace-page-heading">
               <div>
                 <span className="welcome-eyebrow">ON-DEMAND ACQUISITION</span>
-                <h1>Knowledge</h1>
+                <h1>지식 베이스</h1>
                 <p>공식 문서를 검색하고, 원본을 보존한 뒤 근거가 연결된 지식으로 구조화해.</p>
               </div>
-              <button className="secondary-button" onClick={() => void Promise.all([loadKnowledgeSources(), loadKnowledgeArtifacts()]).catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge 목록을 새로고침하지 못했습니다.'))} disabled={knowledgeBusy}>Refresh workspace</button>
+              <button className="secondary-button" onClick={() => void Promise.all([load지식 베이스Sources(), load지식 베이스Artifacts()]).catch((err) => set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 목록을 새로고침하지 못했습니다.'))} disabled={knowledgeBusy}>Refresh workspace</button>
             </div>
 
             <div className="knowledge-search-panel">
               <input
                 value={knowledgeQuery}
-                onChange={(event) => setKnowledgeQuery(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter') void searchKnowledgeSources() }}
+                onChange={(event) => set지식 베이스Query(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') void search지식 베이스Sources() }}
                 placeholder="예: Windows Kerberos authentication"
                 disabled={knowledgeBusy}
               />
-              <button className="new-chat-button" onClick={() => void searchKnowledgeSources()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
+              <button className="new-chat-button" onClick={() => void search지식 베이스Sources()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
                 {knowledgeBusy ? 'Working…' : 'Search web'}
               </button>
-              <button className="secondary-button" onClick={() => void searchAcquiredKnowledge()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
+              <button className="secondary-button" onClick={() => void searchAcquired지식 베이스()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
                 Search acquired
               </button>
             </div>
             {knowledgeNotice && <div className="project-notice">{knowledgeNotice}</div>}
-            <KnowledgeRefreshSchedules sources={knowledgeSources} />
+            <지식 베이스RefreshSchedules sources={knowledgeSources} />
 
             {knowledgeCandidates.length > 0 && (
               <div className="knowledge-section">
@@ -1363,7 +1363,7 @@ ${fileContext}`
                     </div>
                     <button
                       className="archive-open-button"
-                      onClick={() => void acquireKnowledgeCandidate(candidate)}
+                      onClick={() => void acquire지식 베이스Candidate(candidate)}
                       disabled={knowledgeBusy || candidate.status === 'acquired'}
                     >
                       {candidate.status === 'acquired' ? 'Acquired' : 'Acquire'}
@@ -1382,7 +1382,7 @@ ${fileContext}`
                       <strong>{artifact.title}</strong>
                       <span>{artifact.claimCount} unverified claim(s) · version {artifact.sourceVersionId.slice(0, 8)}</span>
                     </div>
-                    <button className="archive-open-button" onClick={() => void reviewKnowledgeClaims(artifact)} disabled={knowledgeBusy || artifact.claimCount === 0}>
+                    <button className="archive-open-button" onClick={() => void review지식 베이스Claims(artifact)} disabled={knowledgeBusy || artifact.claimCount === 0}>
                       Review claims
                     </button>
                   </article>
@@ -1421,8 +1421,8 @@ ${fileContext}`
                     <a href={source.canonical_url} target="_blank" rel="noreferrer">{source.canonical_url}</a>
                   </div>
                   <div className="workspace-item-actions">
-                    <button className="archive-open-button" onClick={() => void compareKnowledgeSourceVersions(source)} disabled={knowledgeBusy || source.version_count < 2}>Compare versions</button>
-                    <button className="archive-open-button" onClick={() => void refreshKnowledgeSource(source)} disabled={knowledgeBusy}>Check updates</button>
+                    <button className="archive-open-button" onClick={() => void compare지식 베이스SourceVersions(source)} disabled={knowledgeBusy || source.version_count < 2}>Compare versions</button>
+                    <button className="archive-open-button" onClick={() => void refresh지식 베이스Source(source)} disabled={knowledgeBusy}>Check updates</button>
                   </div>
                 </article>
               ))}
@@ -1435,7 +1435,7 @@ ${fileContext}`
             <div className="workspace-page-heading">
               <div>
                 <span className="welcome-eyebrow">YOUR CONVERSATION LIBRARY</span>
-                <h1>Archives</h1>
+                <h1>대화 보관함</h1>
                 <p>Browse, reopen, and manage conversations saved in this workspace.</p>
               </div>
               <span className="workspace-count">{archives.length} SAVED</span>
@@ -1448,7 +1448,7 @@ ${fileContext}`
                   <input
                     value={archiveQuery}
                     onChange={(event) => setArchiveQuery(event.target.value)}
-                    placeholder="Search conversations"
+                    placeholder="대화 검색"
                     aria-label="Search archived conversations"
                   />
                   {archiveQuery && (
@@ -1456,11 +1456,11 @@ ${fileContext}`
                   )}
                 </label>
                 <label className="archive-sort">
-                  <span>Sort by</span>
+                  <span>정렬</span>
                   <select value={archiveSort} onChange={(event) => setArchiveSort(event.target.value as typeof archiveSort)}>
-                    <option value="recent">Most recent</option>
-                    <option value="oldest">Oldest</option>
-                    <option value="title">Title</option>
+                    <option value="recent">최신순</option>
+                    <option value="oldest">오래된순</option>
+                    <option value="title">제목순</option>
                   </select>
                 </label>
               </div>
@@ -1469,11 +1469,11 @@ ${fileContext}`
             {archives.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">▣</span>
-                <h2>Your archive is empty</h2>
+                <h2>보관된 대화가 없습니다</h2>
                 <p>Saved conversations will appear here. You can reopen them whenever you need to pick up where you left off.</p>
-                <button className="new-chat-button" onClick={() => setActiveView('general')}>Start a conversation</button>
+                <button className="new-chat-button" onClick={() => setActiveView('general')}>새 대화 시작</button>
               </div>
-            ) : filteredArchives.length === 0 ? (
+            ) : filtered대화 보관함.length === 0 ? (
               <div className="workspace-empty compact-empty">
                 <h2>No matching conversations</h2>
                 <p>Try another search term or clear the current filter.</p>
@@ -1481,7 +1481,7 @@ ${fileContext}`
               </div>
             ) : (
               <div className="workspace-list">
-                {filteredArchives.map((archive) => (
+                {filtered대화 보관함.map((archive) => (
                   <article className="workspace-item" key={archive.id}>
                     <div className="archive-item-icon">▤</div>
                     <div className="workspace-item-main">
@@ -1509,8 +1509,8 @@ ${fileContext}`
           <section className="workspace-page">
             <div className="workspace-page-heading">
               <div>
-                <span className="welcome-eyebrow">PROJECT WORKSPACES</span>
-                <h1>Projects</h1>
+                <span className="welcome-eyebrow">프로젝트 작업 공간</span>
+                <h1>프로젝트</h1>
                 <p>Organize your engineering work into separate projects.</p>
               </div>
               <button className="new-chat-button project-create-button" onClick={createProject}>
@@ -1523,10 +1523,10 @@ ${fileContext}`
             {projects.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">⬡</span>
-                <h2>No projects yet</h2>
-                <p>Create a project to start organizing your engineering work.</p>
+                <h2>등록된 프로젝트가 없습니다</h2>
+                <p>프로젝트를 등록해 소스 코드와 작업 기록을 관리하세요.</p>
                 <button className="new-chat-button" onClick={createProject}>
-                  + Create project
+                  + 프로젝트 만들기
                 </button>
               </div>
             ) : (
@@ -1553,14 +1553,14 @@ ${fileContext}`
                           </button>
                         )}
                         <button onClick={() => void connectProject(project)} disabled={projectBusy}>
-                          {project.rootPath ? 'Change directory' : 'Connect directory'}
+                          {project.rootPath ? '작업 폴더 변경' : '작업 폴더 연결'}
                         </button>
                         <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>
                           권한 관리
                         </button>
                         {project.rootPath && (
                           <button onClick={() => void selectProject(project)} disabled={projectBusy}>
-                            {selected ? 'Refresh details' : 'Manage'}
+                            {selected ? '정보 새로고침' : '관리'}
                           </button>
                         )}
                         <button className="danger-action" onClick={() => deleteProject(project.id)} disabled={projectBusy}>
@@ -1571,14 +1571,14 @@ ${fileContext}`
                         <div className="project-management">
                           <div className="project-management-heading">WORKSPACE OPERATIONS</div>
                           <div className="project-card-actions">
-                            <button onClick={() => void scanProject(project)} disabled={projectBusy}>Scan workspace</button>
-                            <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>Manage permissions</button>
-                            <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>Create snapshot</button>
-                            <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>Compare scans</button>
+                            <button onClick={() => void scanProject(project)} disabled={projectBusy}>프로젝트 검색</button>
+                            <button onClick={() => { setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>관리 permissions</button>
+                            <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>스냅샷 생성</button>
+                            <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>검색 결과 비교</button>
                           </div>
                           {scans.length > 0 && (
                             <div className="project-scan-summary">
-                              <strong>Latest scan</strong>
+                              <strong>최근 검색</strong>
                               <span>{scans[0].total_files.toLocaleString()} files · {(scans[0].total_bytes / (1024 * 1024)).toFixed(1)} MB</span>
                               <small>{new Date(scans[0].scanned_at_unix * 1000).toLocaleString()} · {scans[0].hashed_files} hashed · {scans[0].skipped_hash_files} skipped</small>
                               {(scans[0].scan_errors > 0 || scans[0].truncated) && (
@@ -1599,9 +1599,9 @@ ${fileContext}`
                               {(!projectDiff.from_complete || !projectDiff.to_complete) && <small className="project-warning">At least one scan was incomplete. Added/deleted classifications may be unverified.</small>}
                             </div>
                           )}
-                          <div className="project-management-heading">SNAPSHOTS · {projectSnapshots.length}</div>
+                          <div className="project-management-heading">스냅샷 · {projectSnapshots.length}</div>
                           {projectSnapshots.length === 0 ? (
-                            <small>No snapshots yet. Create one after connecting the workspace.</small>
+                            <small>스냅샷이 없습니다. 프로젝트 폴더를 연결한 뒤 생성하세요.</small>
                           ) : projectSnapshots.map((snapshot) => (
                             <div className="project-snapshot-row" key={snapshot.id}>
                               <div>
@@ -1632,8 +1632,8 @@ ${fileContext}`
                 >
                   <div className="project-dialog-heading">
                     <div>
-                      <span className="welcome-eyebrow">NEW WORKSPACE</span>
-                      <h2 id="project-dialog-title">Create project</h2>
+                      <span className="welcome-eyebrow">새 작업 공간</span>
+                      <h2 id="project-dialog-title">프로젝트 만들기</h2>
                     </div>
                     <button
                       type="button"
@@ -1654,7 +1654,7 @@ ${fileContext}`
                     }}
                   >
                     <label>
-                      <span>Project name</span>
+                      <span>프로젝트 이름</span>
                       <input
                         autoFocus
                         required
@@ -1666,7 +1666,7 @@ ${fileContext}`
                     </label>
 
                     <label>
-                      <span>Workspace Directory <b>Required</b></span>
+                      <span>프로젝트 폴더 경로 <b>Required</b></span>
                       <input
                         required
                         value={projectRootPath}
@@ -1692,7 +1692,7 @@ ${fileContext}`
                     </label>
 
                     <p className="project-dialog-help">
-                      Knowledge Base는 아직 연결하지 않아도 돼. 프로젝트 Workspace와 별도로 나중에 설정할 수 있어.
+                      지식 베이스 Base는 아직 연결하지 않아도 돼. 프로젝트 Workspace와 별도로 나중에 설정할 수 있어.
                     </p>
 
                     {projectNotice && <div className="project-dialog-error" role="alert">{projectNotice}</div>}
@@ -1711,7 +1711,7 @@ ${fileContext}`
                         className="new-chat-button"
                         disabled={projectBusy || !projectName.trim() || !projectRootPath.trim()}
                       >
-                        {projectBusy ? 'Creating…' : 'Create project'}
+                        {projectBusy ? 'Creating…' : '프로젝트 만들기'}
                       </button>
                     </div>
                   </form>
@@ -1750,11 +1750,11 @@ ${fileContext}`
             </div>
           ) : (
             <div className="conversation">
-              {chatKnowledgeGapNotice && (
+              {chat지식 베이스GapNotice && (
                 <div className="chat-knowledge-gap-notice">
-                  <span>{chatKnowledgeGapNotice}</span>
+                  <span>{chat지식 베이스GapNotice}</span>
                   <button onClick={() => setActiveView('knowledge')}>Review sources</button>
-                  <button onClick={() => setChatKnowledgeGapNotice('')} aria-label="Dismiss knowledge notice">×</button>
+                  <button onClick={() => setChat지식 베이스GapNotice('')} aria-label="Dismiss knowledge notice">×</button>
                 </div>
               )}
               {messages.map((message) => (
@@ -1935,7 +1935,7 @@ ${fileContext}`
                 <i />
 
                 {runtime === 'connected'
-                  ? 'CONNECTED'
+                  ? '연결됨'
                   : runtime === 'checking'
                     ? 'CHECKING'
                     : 'OFFLINE'}
