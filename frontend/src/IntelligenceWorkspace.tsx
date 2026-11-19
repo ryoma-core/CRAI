@@ -253,7 +253,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
               <label>Expiry seconds<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
               <label className="intelligence-checkbox"><input type="checkbox" checked={grantCapability === 'workspace.write' && oneTime} disabled={grantCapability === 'workspace.read'} onChange={(event) => setOneTime(event.target.checked)} /> One-time grant (write only)</label>
               <p className="intelligence-help">workspace.read는 화면 초기화 중 여러 API에서 사용되므로 재사용 Grant로 발급해. One-time은 workspace.write 작업에서만 사용할 수 있어.</p>
-              <p className="intelligence-help">경로 범위 Grant는 단일 파일 읽기·Patch에 적용돼. Scan, Graph, Task, Audit, 다중 파일 Patch Batch와 Snapshot Restore는 project 범위 Grant가 필요해.</p>
+              <p className="intelligence-help">경로 범위 Grant는 직접 단일 파일 Read/Patch API에 적용돼. ProjectEngineeringPanel의 Patch Batch(파일 1개여도 Batch)는 project 범위 Read/Write가 필요해. Scan, Graph, Task, Audit와 Snapshot Restore도 project 범위 Grant가 필요해.</p>
               <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy}>Issue Permission Grant</button>
             </div>
             <div className="intelligence-record-list">{grants.map((grant) => <article key={grant.id}>
