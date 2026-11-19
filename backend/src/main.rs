@@ -3075,6 +3075,62 @@ async fn chat(
         .filter(|query| !query.is_empty())
         .map(str::to_string);
 
+    // Project conversations pass their project_id explicitly. Resolve the
+    // registered root from the Agent DB and attach bounded project metadata.
+    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+        let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Project context lookup failed", "details": error.to_string() })),
+            ))?
+            .ok_or_else(|| (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Project not found" })),
+            ))?;
+        let project_name: String = sqlx::Row::get(&project, "name");
+        let root_path: Option<String> = sqlx::Row::get(&project, "root_path");
+        let mut project_context = format!(
+            "\\n\\n[활성 프로젝트]\\n프로젝트: {project_name}\\n"
+        );
+        if let Some(root) = root_path {
+            let root = tokio::fs::canonicalize(&root).await.map_err(|error| (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "Project directory is unavailable", "details": error.to_string() })),
+            ))?;
+            project_context.push_str(&format!("프로젝트 경로: {}\\n", root.display()));
+            let manifest_names = [
+                "README.md", "Cargo.toml", "package.json", "CMakeLists.txt",
+                "pyproject.toml", "go.mod", "Makefile", "*.sln",
+            ];
+            let mut remaining = 256 * 1024usize;
+            for name in manifest_names.iter().filter(|name| !name.starts_with('*')) {
+                if remaining == 0 { break; }
+                let candidate = root.join(name);
+                let Ok(path) = tokio::fs::canonicalize(&candidate).await else { continue; };
+                if !path.starts_with(&root) { continue; }
+                let Ok(metadata) = tokio::fs::metadata(&path).await else { continue; };
+                if !metadata.is_file() || metadata.len() > 64 * 1024 { continue; }
+                let Ok(bytes) = tokio::fs::read(&path).await else { continue; };
+                let take = bytes.len().min(remaining);
+                let content = String::from_utf8_lossy(&bytes[..take]);
+                project_context.push_str(&format!(
+                    "\\n<project_file path=\"{name}\">\\n{content}\\n</project_file>\\n"
+                ));
+                remaining -= take;
+            }
+        } else {
+            project_context.push_str("프로젝트 디렉터리가 아직 연결되지 않았습니다.\\n");
+        }
+        if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
+            .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
+            let existing = system_message["content"].as_str().unwrap_or_default().to_string();
+            system_message["content"] = json!(format!("{existing}{project_context}"));
+        }
+    }
+
     // Build the first-stage Cognitive Core plan without changing the
     // established retrieval budget or response-planning behavior.
     let cognitive_plan = user_query
