@@ -1087,7 +1087,20 @@ ${fileContext}`
         setProjectNotice(`폴더 연결은 완료됐지만 프로젝트 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Project connection failed.')
+      const originalError = err instanceof Error ? err.message : 'Project connection failed.'
+      if (isAmbiguousApiCompletion(originalError)) {
+        try {
+          const refreshedProjects = await load프로젝트()
+          const currentProject = refreshedProjects.find((item) => item.id === project.id)
+          setError(currentProject?.rootPath
+            ? `연결 요청 응답이 유실되어 최신 상태를 다시 불러왔습니다. Backend root_path: ${currentProject.rootPath}`
+            : `${originalError} 프로젝트 연결 상태를 재조회했지만 연결된 root_path를 확인하지 못했습니다.`)
+        } catch (refreshError) {
+          setError(`${originalError} 연결 상태 재조회도 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+        }
+      } else {
+        setError(originalError)
+      }
     } finally {
       setProjectBusy(false)
     }
