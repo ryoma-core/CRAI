@@ -747,11 +747,15 @@ ${file.content}
 ${fileContext}`
         : SYSTEM_PROMPT
 
-      const response = await fetch(`${API_BASE}/chat`, {
+      const data = await apiRequest<{
+        crai_knowledge_gap?: {
+          detected?: boolean
+          request_id?: string
+          candidates?: 지식 베이스Candidate[]
+        }
+        choices?: { message?: { content?: string }; finish_reason?: string }[]
+      }>(`${API_BASE}/chat`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
         body: JSON.stringify({
           project_id: activeConversationProjectId,
           messages: [
@@ -769,16 +773,6 @@ ${fileContext}`
           },
         }),
       })
-
-      const data = await response.json()
-
-      if (!response.ok) {
-        throw new Error(
-          data.details
-            ? JSON.stringify(data.details)
-            : data.error || `HTTP ${response.status}`,
-        )
-      }
 
       const gap = data.crai_knowledge_gap
       if (gap?.detected) {
