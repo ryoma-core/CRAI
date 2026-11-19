@@ -70,6 +70,24 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     return data.items
   }, [projectPath])
 
+  // A mutation may already be committed when its follow-up list request fails.
+  // Keep that distinction visible instead of reporting the whole action failed.
+  const refreshTasksSafely = async () => {
+    try {
+      await refreshTasksSafely()
+    } catch (refreshError) {
+      setError(`작업은 서버에 반영됐지만 Task 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+    }
+  }
+
+  const refreshBatchesSafely = async () => {
+    try {
+      await refreshBatchesSafely()
+    } catch (refreshError) {
+      setError(`작업은 서버에 반영됐지만 Patch Batch 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+    }
+  }
+
   useEffect(() => {
     let cancelled = false
     setError('')
@@ -115,7 +133,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: task설명 } }),
       })
       setTaskTitle(''); setTask설명('')
-      setTasks(await loadTasks())
+      await refreshTasksSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Task creation failed') }
     finally { setBusy(false) }
   }
@@ -130,7 +148,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       })
       setResult(JSON.stringify(result, null, 2))
       setPlanGoal(''); setPlanSteps('')
-      setTasks(await loadTasks())
+      await refreshTasksSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Plan creation failed') }
     finally { setBusy(false) }
   }
@@ -159,7 +177,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       await api('/api/projects/' + projectPath + '/tasks/' + encodeURIComponent(task.id), {
         method: 'PUT', body: JSON.stringify({ status, verification_evidence }),
       })
-      setTasks(await loadTasks())
+      await refreshTasksSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Task update failed') }
     finally { setBusy(false) }
   }
@@ -174,7 +192,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       await api('/api/projects/' + projectPath + '/tasks/' + encodeURIComponent(task.id) + '/schedule', {
         method: 'PUT', body: JSON.stringify({ priority, depends_on: dependencies }),
       })
-      setTasks(await loadTasks())
+      await refreshTasksSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Task scheduling failed') }
     finally { setBusy(false) }
   }
@@ -201,7 +219,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       })
       setBatchId(data.batch_id); setBatchStatus(data.status); setRollbackStatus(null)
       setResult(JSON.stringify(data, null, 2))
-      setBatches(await loadBatches())
+      await refreshBatchesSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Single-file proposal failed') }
     finally { setBusy(false) }
   }
@@ -217,7 +235,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setBatchId(data.batch_id)
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
-      setBatches(await loadBatches())
+      await refreshBatchesSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Patch Batch creation failed') }
     finally { setBusy(false) }
   }
@@ -241,7 +259,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<{ status: string }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/approve', { method: 'POST' })
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
-      setBatches(await loadBatches())
+      await refreshBatchesSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch approval failed') }
     finally { setBusy(false) }
   }
@@ -257,7 +275,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<{ status: string; audit_recorded: boolean }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/rollback', { method: 'POST' })
       setRollbackStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
-      setBatches(await loadBatches())
+      await refreshBatchesSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch rollback failed') }
     finally { setBusy(false) }
   }
@@ -270,7 +288,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const data = await api<unknown>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/apply', { method: 'POST' })
       setBatchStatus('applied')
       setResult(JSON.stringify(data, null, 2))
-      setBatches(await loadBatches())
+      await refreshBatchesSafely()
     } catch (err) { setError(err instanceof Error ? err.message : 'Batch apply failed') }
     finally { setBusy(false) }
   }
