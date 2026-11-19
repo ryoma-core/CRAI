@@ -125,6 +125,47 @@ mod tests {
     }
 
     #[test]
+    fn dependency_scoring_reports_false_positives_and_false_negatives() {
+        let expected = [
+            ("src/lib.rs", "run", "boot", "call"),
+            ("src/lib.rs", "run", "shutdown", "call"),
+        ];
+        let actual = vec![
+            ("src/lib.rs".to_string(), "run".to_string(), "boot".to_string(), "call".to_string()),
+            ("src/lib.rs".to_string(), "run".to_string(), "extra".to_string(), "call".to_string()),
+        ];
+        let score = score_dependencies(&expected, &actual);
+        assert_eq!(score.expected, 2);
+        assert_eq!(score.actual, 2);
+        assert_eq!(score.true_positive, 1);
+        assert_eq!(score.precision, 0.5);
+        assert_eq!(score.recall, 0.5);
+        assert_eq!(score.f1, 0.5);
+    }
+
+    #[test]
+    fn scoring_deduplicates_expected_and_actual_symbols() {
+        let score = score_symbols(&["boot", "boot"], &["boot".into(), "boot".into()]);
+        assert_eq!(score.expected, 1);
+        assert_eq!(score.actual, 1);
+        assert_eq!(score.true_positive, 1);
+        assert_eq!(score.precision, 1.0);
+        assert_eq!(score.recall, 1.0);
+        assert_eq!(score.f1, 1.0);
+    }
+
+    #[test]
+    fn empty_expected_dependencies_do_not_hide_unexpected_edges() {
+        let actual = vec![("src/lib.rs".to_string(), "run".to_string(), "unexpected".to_string(), "call".to_string())];
+        let score = score_dependencies(&[], &actual);
+        assert_eq!(score.expected, 0);
+        assert_eq!(score.actual, 1);
+        assert_eq!(score.precision, 0.0);
+        assert_eq!(score.recall, 1.0);
+        assert_eq!(score.f1, 0.0);
+    }
+
+    #[test]
     fn scoring_handles_perfect_partial_and_empty_sets() {
         let perfect = score_symbols(&["a", "b"], &["a".into(), "b".into()]);
         assert_eq!(perfect.f1, 1.0);

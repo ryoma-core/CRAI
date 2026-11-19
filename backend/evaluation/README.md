@@ -155,3 +155,8 @@ include search paths remain outside the current static resolver's guarantees.
 Patch lifecycle tests verify database audit triggers and exclusive operation
 locks. End-to-end filesystem tests on both Windows and Linux are still required
 before treating the Patch API as production-ready.
+
+
+## Independent CRAI_Tester integration
+
+The external CRAI_Tester repository provides independent backend/frontend build checks, read-only API smoke tests, workspace-evaluation fixtures, Domain/Cognitive checks, SQLite integrity checks, and optional Retrieval benchmarks. Its suite boundaries and the mutation-test isolation requirements are documented in [CRAI_TESTER_INTEGRATION.md](./CRAI_TESTER_INTEGRATION.md).

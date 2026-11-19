@@ -212,6 +212,30 @@ mod multi_domain_tests {
     }
 
     #[test]
+    fn all_eleven_domain_routing_golden_cases_match_expected_packs() {
+        let cases = [
+            ("Win32 CreateProcess process internals", "Windows Internals"),
+            ("Linux systemd syscall scheduling", "Linux Systems"),
+            ("Rust ownership and C++ RAII", "C++ and Rust Engineering"),
+            ("GPU pipeline rendering architecture", "Graphics and Rendering"),
+            ("Blender bpy scene collection", "Blender Engineering"),
+            ("Bevy ECS schedule and systems", "Bevy and Unreal Engine"),
+            ("WGSL shader resource binding", "Shader Engineering"),
+            ("Active Directory Kerberos replication", "Identity and Directory Services"),
+            ("TCP DNS TLS socket troubleshooting", "Networking and Protocol Engineering"),
+            ("OWASP threat model authorization", "Security Engineering"),
+            ("RAG embeddings retrieval chunking", "AI and Knowledge Systems"),
+        ];
+        for (question, expected_name) in cases {
+            let contexts = contexts_for_question(question);
+            assert!(
+                contexts.iter().any(|context| context.contains(expected_name)),
+                "question={question:?} expected domain={expected_name:?} actual={contexts:?}"
+            );
+        }
+    }
+
+    #[test]
     fn does_not_route_generic_questions() {
         assert!(contexts_for_question("오늘 점심 뭐 먹을까?").is_empty());
     }
