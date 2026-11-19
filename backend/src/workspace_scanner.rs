@@ -1102,3 +1102,60 @@ mod tests {
     }
 
 
+    #[tokio::test]
+    async fn patch_lifecycle_audit_and_operation_lock_are_consistent() {
+        let databases = test_databases().await;
+        sqlx::query(
+            "INSERT INTO project_patch_proposals
+             (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status)
+             VALUES ('patch-1', 'project-1', 'src/lib.rs', 'old-hash', 'new-hash', 'old', 'new', 'diff', 'proposed')",
+        )
+        .execute(&databases.pools.agent)
+        .await
+        .expect("insert patch proposal");
+
+        let created_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_patch_events WHERE proposal_id = 'patch-1' AND event_type = 'created'",
+        )
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("read created audit event");
+        assert_eq!(created_events, 1);
+
+        let first_lock = sqlx::query(
+            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
+             SELECT id, project_id, 'apply' FROM project_patch_proposals
+             WHERE id = 'patch-1' AND project_id = 'project-1' AND status = 'proposed'",
+        )
+        .execute(&databases.pools.agent)
+        .await
+        .expect("acquire first operation lock");
+        assert_eq!(first_lock.rows_affected(), 1);
+
+        let second_lock = sqlx::query(
+            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
+             SELECT id, project_id, 'apply' FROM project_patch_proposals
+             WHERE id = 'patch-1' AND project_id = 'project-1' AND status = 'proposed'",
+        )
+        .execute(&databases.pools.agent)
+        .await
+        .expect("attempt duplicate operation lock");
+        assert_eq!(second_lock.rows_affected(), 0);
+
+        sqlx::query("UPDATE project_patch_proposals SET status = 'approved' WHERE id = 'patch-1'")
+            .execute(&databases.pools.agent)
+            .await
+            .expect("approve patch proposal");
+        let approval_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_patch_events WHERE proposal_id = 'patch-1' AND event_type = 'approved'",
+        )
+        .fetch_one(&databases.pools.agent)
+        .await
+        .expect("read approval audit event");
+        assert_eq!(approval_events, 1);
+
+        databases.pools.user.close().await;
+        databases.pools.agent.close().await;
+    }
+
+
