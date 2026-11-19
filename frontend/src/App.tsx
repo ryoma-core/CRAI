@@ -64,6 +64,7 @@ type ProjectApiResponse = {
   root_path: string | null
   created_at: string
   updated_at: string
+  creation_warning?: string | null
 }
 
 type ProjectScan = {
@@ -1039,7 +1040,9 @@ ${fileContext}`
       const failedRefresh = refreshes.find((item): item is PromiseRejectedResult => item.status === 'rejected')
       setProjectNotice(failedRefresh
         ? `${name} 프로젝트는 생성됐지만 목록 새로고침에 실패했습니다: ${failedRefresh.reason instanceof Error ? failedRefresh.reason.message : '알 수 없는 오류'}`
-        : `${name} 프로젝트를 Workspace에 연결했어.`)
+        : created.creation_warning
+          ? `${name} 프로젝트를 생성했습니다. Backend DB 확인 경고: ${created.creation_warning}`
+          : `${name} 프로젝트를 Workspace에 연결했어.`)
     } catch (err) {
       setProjectNotice(err instanceof Error ? err.message : '프로젝트 생성에 실패했어.')
     } finally {
