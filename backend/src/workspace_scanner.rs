@@ -637,7 +637,13 @@ fn normalize_workspace_candidate(path: &std::path::Path) -> String {
     parts.join("/")
 }
 
-fn resolve_dependency_file(source_path: &str, target: &str, file_paths: &[String]) -> Option<String> {
+fn resolve_dependency_file(
+    source_path: &str,
+    source_module: &str,
+    target: &str,
+    dependency_kind: &str,
+    file_paths: &[String],
+) -> Option<String> {
     let target = target.trim().trim_matches(['<', '>', '"', '\'']);
     if target.is_empty() { return None; }
     let source_parent = std::path::Path::new(source_path).parent().unwrap_or_else(|| std::path::Path::new(""));
@@ -656,6 +662,29 @@ fn resolve_dependency_file(source_path: &str, target: &str, file_paths: &[String
         normalize_workspace_candidate(&import_parent.join(format!("{module_path}/mod.rs"))),
         normalize_workspace_candidate(&import_parent.join(format!("{module_path}/__init__.py"))),
     ];
+    if dependency_kind == "mod" {
+        let file_name = std::path::Path::new(source_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let file_stem = std::path::Path::new(source_path)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let last_module = source_module.rsplit("::").next().unwrap_or_default();
+        let mut module_dir = source_parent.to_path_buf();
+        if file_name != "mod.rs" {
+            if file_stem == last_module {
+                module_dir.push(last_module);
+            } else if let Some(nested) = source_module.strip_prefix("crate::") {
+                for component in nested.split("::") {
+                    if !component.is_empty() { module_dir.push(component); }
+                }
+            }
+        }
+        candidates.push(normalize_workspace_candidate(&module_dir.join(format!("{target}.rs"))));
+        candidates.push(normalize_workspace_candidate(&module_dir.join(format!("{target}/mod.rs"))));
+    }
     if !target.contains('/') && !target.contains('.') && !target.contains("::") {
         candidates.push(normalize_workspace_candidate(&source_parent.join(format!("{target}.h"))));
         candidates.push(normalize_workspace_candidate(&source_parent.join(format!("{target}.hpp"))));
@@ -764,7 +793,7 @@ pub async fn get_project_symbol_graph(
     let mut unresolved_files = 0usize;
     for (source_path, source_module, target, kind) in pending {
         if matches!(kind.as_str(), "include" | "import" | "use" | "glob_use") {
-            let destination = resolve_dependency_file(&source_path, &target, &file_paths);
+            let destination = resolve_dependency_file(&source_path, &source_module, &target, &kind, &file_paths);
             if let Some(destination) = destination {
                 edges.push(serde_json::json!({
                     "source": format!("file:{source_path}"),
@@ -1060,27 +1089,31 @@ mod tests {
             "include/shared.hpp".to_string(),
         ];
         assert_eq!(
-            resolve_dependency_file("src/main.c", "helper.h", &files).as_deref(),
+            resolve_dependency_file("src/main.c", "", "helper.h", "include", &files).as_deref(),
             Some("src/helper.h")
         );
         assert_eq!(
-            resolve_dependency_file("src/main.py", "pkg.module", &files).as_deref(),
+            resolve_dependency_file("src/main.py", "", "pkg.module", "import", &files).as_deref(),
             Some("src/pkg/module.py")
         );
         assert_eq!(
-            resolve_dependency_file("src/pkg/__init__.py", ".module", &files).as_deref(),
+            resolve_dependency_file("src/pkg/__init__.py", "", ".module", "import", &files).as_deref(),
             Some("src/pkg/module.py")
         );
         assert_eq!(
-            resolve_dependency_file("src/lib.rs", "audio", &files).as_deref(),
+            resolve_dependency_file("src/lib.rs", "crate", "audio", "mod", &files).as_deref(),
             Some("src/audio.rs")
         );
         assert_eq!(
-            resolve_dependency_file("src/nested/lib.rs", "mod", &files).as_deref(),
+            resolve_dependency_file("src/lib.rs", "crate::audio", "effects", "mod", &files).as_deref(),
+            Some("src/audio.rs")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/nested/lib.rs", "crate::nested", "mod", "mod", &files).as_deref(),
             Some("src/nested/mod.rs")
         );
         assert_eq!(
-            resolve_dependency_file("src/main.c", "../include/shared.hpp", &files).as_deref(),
+            resolve_dependency_file("src/main.c", "", "../include/shared.hpp", "include", &files).as_deref(),
             Some("include/shared.hpp")
         );
     }
