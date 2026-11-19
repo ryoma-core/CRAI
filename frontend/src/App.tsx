@@ -862,15 +862,10 @@ ${fileContext}`
     if (loading) return
 
     try {
-      const response = await fetch(
-        `${API_BASE}/conversations/${archive.id}`,
+      const data = await apiRequest<ConversationApiResponse>(
+        `${API_BASE}/conversations/${encodeURIComponent(archive.id)}`,
+        { cache: 'no-store' },
       )
-
-      if (!response.ok) {
-        throw new Error(`Conversation load failed: HTTP ${response.status}`)
-      }
-
-      const data: ConversationApiResponse = await response.json()
 
       // The archive list can be stale. Never open a conversation under a
       // different project context than the server's authoritative owner.
@@ -884,12 +879,12 @@ ${fileContext}`
       }
 
       if (!archive.projectId) {
-        const restoreResponse = await fetch(
-          `${API_BASE}/archives/${archive.id}/restore`,
+        const restored = await apiRequest<{ restored: boolean }>(
+          `${API_BASE}/archives/${encodeURIComponent(archive.id)}/restore`,
           { method: 'POST' },
         )
-        if (!restoreResponse.ok) {
-          throw new Error(`Archive restore failed: HTTP ${restoreResponse.status}`)
+        if (restored?.restored !== true) {
+          throw new Error('Backend가 Archive 복원을 확인하지 않았습니다.')
         }
       }
 
@@ -932,7 +927,11 @@ ${fileContext}`
       })
       if (result?.deleted !== true) throw new Error('Backend가 Archive 삭제 완료를 확인하지 않았습니다.')
       set대화 보관함((previous) => previous.filter((archive) => archive.id !== id))
-      await load대화 보관함()
+      try {
+        await load대화 보관함()
+      } catch (refreshError) {
+        setError(`Archive 삭제는 완료됐지만 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -1027,20 +1026,28 @@ ${fileContext}`
     }
   }
 
-  const loadProjectSnapshots = async (projectId: string) => {
-    const snapshots = await projectRequest<ProjectSnapshot[]>(`${API_BASE}/projects/${projectId}/snapshots`)
-    setProjectSnapshots(snapshots)
+  const snapshotRequestSequenceRef = useRef(0)
+
+  const loadProjectSnapshots = async (projectId: string, requestSequence = ++snapshotRequestSequenceRef.current) => {
+    const snapshots = await projectRequest<ProjectSnapshot[]>(`${API_BASE}/projects/${encodeURIComponent(projectId)}/snapshots`)
+    if (!Array.isArray(snapshots)) throw new Error('Backend Snapshot 응답 형식이 배열이 아닙니다.')
+    if (requestSequence === snapshotRequestSequenceRef.current) setProjectSnapshots(snapshots)
+    return snapshots
   }
 
   const selectProject = async (project: ProjectEntry) => {
+    const requestSequence = ++snapshotRequestSequenceRef.current
     setSelectedProjectId(project.id)
+    setProjectSnapshots([])
     setProjectDiff(null)
     setProjectNotice('')
     try {
-      await loadProjectSnapshots(project.id)
+      await loadProjectSnapshots(project.id, requestSequence)
     } catch (err) {
-      setProjectSnapshots([])
-      setError(err instanceof Error ? err.message : 'Snapshot 목록을 불러오지 못했습니다.')
+      if (requestSequence === snapshotRequestSequenceRef.current) {
+        setProjectSnapshots([])
+        setError(err instanceof Error ? err.message : 'Snapshot 목록을 불러오지 못했습니다.')
+      }
     }
   }
 
@@ -1168,6 +1175,7 @@ ${fileContext}`
         setError(`프로젝트 삭제는 완료됐지만 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
       if (selectedProjectId === id) {
+        snapshotRequestSequenceRef.current += 1
         setSelectedProjectId(null)
         setProjectSnapshots([])
         setProjectDiff(null)
