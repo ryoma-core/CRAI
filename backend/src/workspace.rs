@@ -560,6 +560,7 @@ pub async fn list_project_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&project_id)
         .fetch_one(&state.agent_db)
@@ -601,6 +602,7 @@ pub async fn create_project_task(
     Path(project_id): Path<String>,
     Json(payload): Json<CreateProjectTask>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let title = payload.title.trim();
     if !valid_task_title(title) {
         return Err(api_error(
@@ -655,6 +657,7 @@ pub async fn update_project_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(payload): Json<UpdateProjectTask>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !valid_task_status(&payload.status) {
         return Err(api_error(StatusCode::BAD_REQUEST, "Invalid task status"));
     }
@@ -739,6 +742,7 @@ pub async fn list_project_memory(
     Path(project_id): Path<String>,
     Query(query): Query<ProjectListQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&project_id)
         .fetch_one(&state.agent_db)
@@ -796,6 +800,7 @@ pub async fn list_project_changes(
     Path(project_id): Path<String>,
     Query(query): Query<ProjectListQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&project_id)
         .fetch_one(&state.agent_db)
@@ -953,6 +958,7 @@ pub async fn connect_project(
     Path(id): Path<String>,
     Json(payload): Json<ConnectProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let input = payload.root_path.trim();
 
     if input.is_empty() {
@@ -1078,6 +1084,7 @@ pub async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     // Serialize project deletion and blob reclamation with Snapshot creation.
     let _storage_guard = state.snapshot_storage_lock.lock().await;
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
@@ -1569,6 +1576,7 @@ pub async fn schedule_project_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(payload): Json<TaskScheduleRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let priority = payload.priority.unwrap_or(3);
     if !(1..=5).contains(&priority) {
         return Err(api_error(StatusCode::BAD_REQUEST, "priority must be between 1 (highest) and 5 (lowest)"));
@@ -1655,6 +1663,7 @@ pub async fn list_ready_project_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query("SELECT id, title, status, details_json FROM project_tasks WHERE project_id = ?")
         .bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;

@@ -384,3 +384,10 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify confidence 0.0 and 1.0 are accepted, values outside the range and non-finite values are rejected.
 - Verify confidence affects ranking among otherwise matching experience records and is preserved in prompt context.
 - Verify low-confidence examples remain explicitly labeled as contextual examples.
+
+
+## Project metadata permission checks
+
+- Verify task/change/memory reads are denied without workspace.read.
+- Verify task creation, task updates, scheduling, planning, project connect/update/delete require workspace.write.
+- Verify project creation remains available to the local operator before a project-scoped grant exists.

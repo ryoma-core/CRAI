@@ -137,6 +137,7 @@ pub async fn project_manifest(
 
 #[derive(Deserialize)]pub struct RememberRequest{pub memory_type:String,pub memory_key:String,pub content:Value}
 pub async fn remember(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(payload):Json<RememberRequest>)->ApiResult{
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
  let kind=payload.memory_type.trim();let key=payload.memory_key.trim();let content=payload.content.to_string();if kind.is_empty()||kind.len()>64||key.is_empty()||key.len()>256||content.len()>65536{return Err(api_error(StatusCode::BAD_REQUEST,"Invalid memory type, key or content size"));}
  let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;if exists==0{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
  let id=Uuid::new_v4().to_string();sqlx::query("INSERT INTO project_memory(id,project_id,memory_type,memory_key,content_json) VALUES(?,?,?,?,?) ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET content_json=excluded.content_json,updated_at=CURRENT_TIMESTAMP").bind(id).bind(&project_id).bind(kind).bind(key).bind(content).execute(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -148,6 +149,7 @@ pub async fn create_plan(
     Path(project_id): Path<String>,
     Json(payload): Json<PlanRequest>,
 ) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let goal = payload.goal.trim();
     if goal.is_empty() || goal.len() > 4096 || payload.steps.is_empty()
         || payload.steps.len() > 50

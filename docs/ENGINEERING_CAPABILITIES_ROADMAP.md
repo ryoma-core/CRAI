@@ -221,3 +221,10 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Experience retrieval now incorporates the user-supplied confidence value into lexical ranking and includes confidence in the injected example.
 - Higher confidence increases relevance weight but does not turn an experience into a universal rule.
 - The UI exposes the confidence value instead of assigning a fixed default for every record.
+
+
+## Project metadata and planning permissions
+
+- Project task, change-history and project-memory reads require workspace.read.
+- Project task create/update/schedule, plan creation, project connection changes and project metadata deletion/update require workspace.write.
+- Project creation remains an operator-level action because no project-scoped grant exists before creation.
