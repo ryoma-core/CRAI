@@ -623,6 +623,45 @@ pub async fn get_project_semantic_analysis(
     })))
 }
 
+fn normalize_workspace_candidate(path: &std::path::Path) -> String {
+    use std::path::Component;
+    let mut parts = Vec::<String>::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(value) => parts.push(value.to_string_lossy().into_owned()),
+            Component::ParentDir => { parts.pop(); }
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => return String::new(),
+        }
+    }
+    parts.join("/")
+}
+
+fn resolve_dependency_file(source_path: &str, target: &str, file_paths: &[String]) -> Option<String> {
+    let target = target.trim().trim_matches(['<', '>', '"', '\'']);
+    if target.is_empty() { return None; }
+    let source_parent = std::path::Path::new(source_path).parent().unwrap_or_else(|| std::path::Path::new(""));
+    let module_path = target.replace('.', "/").replace("::", "/");
+    let mut candidates = vec![
+        normalize_workspace_candidate(&source_parent.join(target)),
+        normalize_workspace_candidate(std::path::Path::new(target)),
+        normalize_workspace_candidate(&source_parent.join(format!("{module_path}.py"))),
+        normalize_workspace_candidate(&source_parent.join(format!("{module_path}.rs"))),
+        normalize_workspace_candidate(&source_parent.join(format!("{module_path}/mod.rs"))),
+        normalize_workspace_candidate(&source_parent.join(format!("{module_path}/__init__.py"))),
+    ];
+    if !target.contains('/') && !target.contains('.') && !target.contains("::") {
+        candidates.push(normalize_workspace_candidate(&source_parent.join(format!("{target}.h"))));
+        candidates.push(normalize_workspace_candidate(&source_parent.join(format!("{target}.hpp"))));
+    }
+    candidates.retain(|candidate| !candidate.is_empty());
+    file_paths.iter().find(|path| {
+        candidates.iter().any(|candidate| {
+            path.as_str() == candidate || path.ends_with(&format!("/{candidate}"))
+        })
+    }).cloned()
+}
+
 pub async fn get_project_symbol_graph(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -684,21 +723,7 @@ pub async fn get_project_symbol_graph(
     let mut unresolved_files = 0usize;
     for (source_path, source_module, target, kind) in pending {
         if matches!(kind.as_str(), "include" | "import" | "use" | "glob_use") {
-            let normalized = target.trim_matches(['<', '>', '"', '\'']).replace('.', "/");
-            let module_path = normalized.replace("::", "/");
-            let candidates = [
-                normalized.clone(),
-                format!("{normalized}.py"),
-                format!("{module_path}.rs"),
-                format!("{module_path}/mod.rs"),
-            ];
-            let destination = file_paths.iter().find(|candidate| {
-                candidates.iter().any(|wanted| {
-                    candidate.as_str() == wanted
-                        || candidate.ends_with(&format!("/{wanted}"))
-                        || candidate.ends_with(&format!("/{target}"))
-                })
-            });
+            let destination = resolve_dependency_file(&source_path, &target, &file_paths);
             if let Some(destination) = destination {
                 edges.push(serde_json::json!({
                     "source": format!("file:{source_path}"),
@@ -710,7 +735,17 @@ pub async fn get_project_symbol_graph(
                 unresolved_files += 1;
             }
         } else {
-            let source_id = format!("{source_path}::{source_module}");
+            let source_prefix = format!("{source_path}::");
+            let source_id = symbol_index
+                .get(&source_module)
+                .and_then(|ids| ids.iter().find(|id| id.starts_with(&source_prefix)))
+                .cloned()
+                .or_else(|| symbol_index.iter()
+                    .filter(|(qualified, _)| qualified.ends_with(&format!("::{source_module}")))
+                    .flat_map(|(_, ids)| ids.iter())
+                    .find(|id| id.starts_with(&source_prefix))
+                    .cloned())
+                .unwrap_or_else(|| format!("file:{source_path}"));
             let candidates = symbol_index.get(&target).or_else(|| {
                 symbol_index.iter().find(|(name, _)| name.ends_with(&format!("::{target}"))).map(|(_, ids)| ids)
             });
