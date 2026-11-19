@@ -20,7 +20,7 @@ These are implementation observations, not claims that the complete end-to-end w
 
 1. Semantic source analysis is Rust-only. The workspace inventory labels common C, C++, Python, JavaScript, TypeScript, GLSL, HLSL, and WGSL files, but language labeling is not parsing or semantic understanding.
 2. Cross-file symbol resolution, call graphs, and change-impact analysis are not established by the current Rust syn visitor.
-3. A complete task lifecycle that plans a multi-file change, produces a reviewable patch, and tracks user verification is not yet established.
+3. Project tasks now support an explicit implemented -> awaiting_user_verification -> verified lifecycle. The verified state requires user-supplied verification evidence, but a full multi-file patch planner and write engine are not yet implemented.
 4. The current acquisition workflow supports an explicitly supplied source URL. Autonomous gap detection, search, source selection, and acquisition orchestration remain separate work.
 5. PDF and Office extraction support must be verified against the actual extractor implementation and representative documents before being advertised as supported.
 6. Graphics, rendering, Blender Python, Bevy, and Unreal knowledge need domain-specific evaluation tasks and source coverage.
@@ -71,10 +71,13 @@ Prefer established parsers and versioned grammar support over regex-only claims.
 
 ### D. Task planning and patch workflow
 
+- Project task status now supports planned, in_progress, blocked, implemented, awaiting_user_verification, verified, completed, and cancelled.
+- The verified status requires non-empty user-provided verification_evidence (maximum 16,384 characters), stored in task details_json.
+- Existing task details are preserved when verification evidence is recorded; non-object details are retained under user_details.
 - Store task goal, constraints, acceptance criteria, plan steps, and status.
 - Associate every proposed edit with a task and project.
 - Generate reviewable diffs and preserve pre-change content before writes.
-- Keep user-run build/test verification as an explicit task state.
+- Keep user-run build/test verification as an explicit task state; never infer verification from code generation or a completed implementation.
 - Store exact commands as suggestions only until a separately secured executor is designed.
 
 ### E. Knowledge and domain expansion
