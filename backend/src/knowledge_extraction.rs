@@ -334,7 +334,7 @@ mod tests {
         assert!(pdf.contains("PDF extraction is not enabled"));
 
         let docx = extract_document(
-            b"PK\\x03\\x04",
+            b"PK\x03\x04",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
         .unwrap_err();
