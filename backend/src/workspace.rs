@@ -310,7 +310,8 @@ pub async fn apply_patch_proposal(
         }
     }
     release_patch_lock(&state, &patch_id).await;
-    Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash})))
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.applied", Some(&patch_id), json!({"sha256":actual_hash})).await.is_ok();
+    Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash, "audit_recorded":audit_recorded})))
 }
 
 pub async fn rollback_patch_proposal(
@@ -377,7 +378,8 @@ pub async fn rollback_patch_proposal(
         }
     }
     release_patch_lock(&state, &patch_id).await;
-    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash})))
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.rolled_back", Some(&patch_id), json!({"restored_sha256":restored_hash})).await.is_ok();
+    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash, "audit_recorded":audit_recorded})))
 }
 
 pub async fn read_project_file(
@@ -2122,8 +2124,9 @@ pub async fn apply_patch_batch(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Batch status commit failed: {error}{suffix}")));
     }
     for held in &locked { release_patch_lock(&state, held).await; }
+    let audit_recorded = agent_control::record_event(&state, &project_id, "patch_batch.applied", Some(&batch_id), json!({"file_count":prepared.len(),"paths":prepared.iter().map(|patch|patch.path.clone()).collect::<Vec<_>>()})).await.is_ok();
     Ok(Json(json!({
-        "batch_id": batch_id, "status": "applied", "file_count": prepared.len(),
+        "batch_id": batch_id, "status": "applied", "file_count": prepared.len(), "audit_recorded": audit_recorded,
         "files": prepared.iter().map(|patch| json!({"patch_id":patch.id,"path":patch.path,"sha256":patch.proposed_hash})).collect::<Vec<_>>(),
         "note": "All file hashes were checked before writes. A failed write triggers hash-guarded restoration of files already changed."
     })))

@@ -16,7 +16,21 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 fn valid_capability(value: &str) -> bool {
-    matches!(value, "workspace.read" | "workspace.write" | "process.execute" | "knowledge.acquire")
+    matches!(value, "workspace.read" | "workspace.write")
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::valid_capability;
+
+    #[test]
+    fn only_enforced_workspace_capabilities_can_be_granted() {
+        assert!(valid_capability("workspace.read"));
+        assert!(valid_capability("workspace.write"));
+        assert!(!valid_capability("process.execute"));
+        assert!(!valid_capability("knowledge.acquire"));
+        assert!(!valid_capability("unknown"));
+    }
 }
 async fn append_audit(
     conn: &mut SqliteConnection, project_id: &str, event_type: &str,

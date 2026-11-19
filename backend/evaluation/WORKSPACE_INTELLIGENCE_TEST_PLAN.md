@@ -338,3 +338,10 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Ask a chat question with insufficient local retrieval and verify returned gap candidates appear in the Knowledge workspace with the original research request ID, enabling explicit candidate acquisition.
 - Verify no source is automatically downloaded or admitted from a chat-time gap search.
 - No compiler, formatter, frontend build or runtime test was run for this change.
+
+
+## Capability allowlist and outcome audit checks
+
+- Grant creation accepts workspace.read/workspace.write and rejects process.execute/knowledge.acquire until their enforcement paths exist.
+- Successful single Patch and Patch Batch apply/rollback append corresponding outcome audit events.
+- Confirm audit_recorded=false is surfaced if the separate outcome-audit append fails after the filesystem/database operation succeeded.

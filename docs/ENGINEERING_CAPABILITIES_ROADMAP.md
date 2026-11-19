@@ -180,3 +180,10 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Snapshot listing, creation and verification require workspace.read; snapshot restore requires workspace.write.
 - Workspace scan diff requires workspace.read.
 - Chat responses now pass detected Knowledge-gap candidate sets into the Knowledge workspace, where the user can inspect and explicitly acquire them.
+
+
+## Capability allowlist and patch outcome audit
+
+- Grant issuance now permits only workspace.read and workspace.write, the capabilities currently enforced by implemented endpoints.
+- process.execute and knowledge.acquire remain reserved in the schema but cannot be granted through the API because their enforcement paths are not implemented.
+- Successful single-file and batch apply/rollback operations append outcome events to the project audit chain. API responses report whether the outcome event was recorded; permission-consumption events are recorded separately.
