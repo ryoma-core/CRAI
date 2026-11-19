@@ -1020,3 +1020,36 @@ mod tests {
         databases.pools.agent.close().await;
     }
 }
+    #[test]
+    fn resolves_source_relative_import_include_and_module_files() {
+        let files = vec![
+            "src/main.c".to_string(),
+            "src/helper.h".to_string(),
+            "src/pkg/module.py".to_string(),
+            "src/audio.rs".to_string(),
+            "src/nested/mod.rs".to_string(),
+            "include/shared.hpp".to_string(),
+        ];
+        assert_eq!(
+            resolve_dependency_file("src/main.c", "helper.h", &files).as_deref(),
+            Some("src/helper.h")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/main.py", "pkg.module", &files).as_deref(),
+            Some("src/pkg/module.py")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/lib.rs", "audio", &files).as_deref(),
+            Some("src/audio.rs")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/nested/lib.rs", "mod", &files).as_deref(),
+            Some("src/nested/mod.rs")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/main.c", "../include/shared.hpp", &files).as_deref(),
+            Some("include/shared.hpp")
+        );
+    }
+
+

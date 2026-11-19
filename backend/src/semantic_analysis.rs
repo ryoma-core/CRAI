@@ -755,6 +755,44 @@ mod tests {
         assert!(analyze_source("shaders/broken.wgsl", b"fn broken( {").is_err());
     }
 
+
+    #[test]
+    fn records_callers_and_import_targets_for_graph_resolution() {
+        let cpp = analyze_source(
+            "src/audio.cpp",
+            b"namespace audio { void helper() {} void render() { helper(); } }",
+        ).unwrap();
+        assert!(cpp.dependencies.iter().any(|dependency| {
+            dependency.source_module == "audio::render"
+                && dependency.target == "helper"
+                && dependency.dependency_kind == "call"
+        }));
+
+        let c = analyze_source(
+            "src/main.c",
+            b"int helper(void) { return 1; } int run(void) { return helper(); }",
+        ).unwrap();
+        assert!(c.dependencies.iter().any(|dependency| {
+            dependency.source_module == "run"
+                && dependency.target == "helper"
+                && dependency.dependency_kind == "call"
+        }));
+
+        let python = analyze_source(
+            "src/main.py",
+            b"from package.module import Thing\n",
+        ).unwrap();
+        assert!(python.dependencies.iter().any(|dependency| {
+            dependency.target == "package.module"
+                && dependency.dependency_kind == "import"
+        }));
+
+        let rust = analyze_source("src/lib.rs", b"mod audio;").unwrap();
+        assert!(rust.dependencies.iter().any(|dependency| {
+            dependency.target == "audio" && dependency.dependency_kind == "mod"
+        }));
+    }
+
     #[test]
     fn rejects_invalid_cpp_syntax() {
         assert!(matches!(
