@@ -313,6 +313,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/projects/{id}/patches", post(workspace::create_patch_proposal))
         .route("/api/projects/{project_id}/patches/{patch_id}", get(workspace::get_patch_proposal))
+        .route("/api/projects/{project_id}/patches/{patch_id}/events", get(workspace::get_patch_events))
         .route("/api/projects/{project_id}/patches/{patch_id}/approve", post(workspace::approve_patch_proposal))
         .route("/api/projects/{project_id}/patches/{patch_id}/reject", post(workspace::reject_patch_proposal))
         .route("/api/projects/{project_id}/patches/{patch_id}/apply", post(workspace::apply_patch_proposal))

@@ -93,6 +93,20 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_patch_proposals_project
             ON project_patch_proposals(project_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS project_patch_events (
+            id TEXT PRIMARY KEY,
+            proposal_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            from_status TEXT,
+            to_status TEXT NOT NULL,
+            actor TEXT NOT NULL DEFAULT 'user',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(proposal_id) REFERENCES project_patch_proposals(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_patch_events_proposal
+            ON project_patch_events(proposal_id, created_at ASC);
         CREATE TABLE IF NOT EXISTS workspace_scan_runs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
