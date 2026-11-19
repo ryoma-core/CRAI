@@ -1928,7 +1928,8 @@ pub async fn list_patch_batches(
         "file_count": row.get::<i64, _>("file_count"),
         "total_bytes": row.get::<i64, _>("total_bytes"),
         "created_at": row.get::<String, _>("created_at"),
-        "updated_at": row.get::<String, _>("updated_at")
+        "updated_at": row.get::<String, _>("updated_at"),
+        "rollback_status": row.get::<Option<String>, _>("rollback_status")
     })).collect();
     Ok(Json(json!({"project_id":project_id,"batches":batches,"count":batches.len()})))
 }
