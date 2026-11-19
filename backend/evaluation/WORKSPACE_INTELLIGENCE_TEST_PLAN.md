@@ -306,3 +306,14 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify audit-chain validation succeeds for an intact chain and reports the first tampered event.
 - Verify workspace.write is required for apply and rollback operations.
 - No compiler, formatter or runtime integration test was run for these changes.
+
+
+## Frontend Intelligence Core checks
+
+- Load and save all four Cognitive Profile JSON sections.
+- Reject invalid JSON and non-object profile sections with a visible error.
+- Create and list experience records, including Korean text and tags.
+- Browse all domain packs and display focus, source policy and evaluation criteria.
+- Issue, list and revoke workspace.read/workspace.write grants for a selected project.
+- Verify audit chain from the UI and display valid/invalid state.
+- No frontend build or browser test was run for this implementation.

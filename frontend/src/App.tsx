@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 import EvaluationWorkspace from './EvaluationWorkspace'
 import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
+import IntelligenceWorkspace from './IntelligenceWorkspace'
 
 type Message = {
   id: number
@@ -11,7 +12,7 @@ type Message = {
   time: string
 }
 
-type WorkspaceView = 'general' | 'archives' | 'projects' | 'knowledge' | 'evaluation'
+type WorkspaceView = 'general' | 'archives' | 'projects' | 'knowledge' | 'evaluation' | 'intelligence'
 
 type ArchivedChat = {
   id: string
@@ -269,7 +270,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : activeView === 'evaluation' ? 'Evaluation' : 'Unified Assistant'
+  const viewTitle = activeView === 'archives' ? 'Archives' : activeView === 'projects' ? 'Projects' : activeView === 'knowledge' ? 'Knowledge' : activeView === 'evaluation' ? 'Evaluation' : activeView === 'intelligence' ? 'Intelligence Core' : 'Unified Assistant'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -1226,6 +1227,13 @@ ${fileContext}`
           </button>
 
           <button
+            className={`nav-item ${activeView === 'intelligence' ? 'active' : ''}`}
+            onClick={() => setActiveView('intelligence')}
+          >
+            <span>◇</span> Intelligence Core
+          </button>
+
+          <button
             className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('knowledge')
@@ -1279,6 +1287,10 @@ ${fileContext}`
 
         {activeView === 'evaluation' && (
           <EvaluationWorkspace />
+        )}
+
+        {activeView === 'intelligence' && (
+          <IntelligenceWorkspace projects={projects.map(({ id, name }) => ({ id, name }))} />
         )}
 
                 {activeView === 'knowledge' && (

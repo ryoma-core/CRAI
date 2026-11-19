@@ -162,3 +162,12 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Added an audit verification endpoint that recomputes SHA-256 links in chronological order and identifies the first invalid event.
 - Patch application continues to require `workspace.write`; process execution remains unavailable. The reserved `process.execute` capability does not expose a command runner.
 - Runtime/build validation remains pending.
+
+
+## Frontend Intelligence Core workspace
+
+- Added a unified UI for Cognitive Profile editing and Experience Memory recording/listing.
+- Added a Domain Intelligence browser for domain focus areas, source policies and evaluation criteria.
+- Added project-scoped Security & Agent Control UI to issue/revoke workspace.read and workspace.write grants, inspect audit events and verify the audit hash chain.
+- Shell/process execution is intentionally not exposed.
+- Frontend build and API integration validation remain pending.
