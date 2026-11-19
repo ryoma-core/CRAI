@@ -22,13 +22,116 @@ pub async fn call_graph(State(state):State<Arc<AppState>>,Path(project_id):Path<
  let mut reachable=Vec::new();if let Some(start)=symbol{let max_depth=query.depth.unwrap_or(2).clamp(1,8);let mut queue=VecDeque::from([(start.to_string(),0usize)]);let mut seen=BTreeSet::new();while let Some((node,depth))=queue.pop_front(){if !seen.insert(node.clone()){continue;}reachable.push(node.clone());if depth<max_depth{if let Some(next)=adjacency.get(&node){for item in next{queue.push_back((item.clone(),depth+1));}}}}}
  Ok(Json(json!({"project_id":project_id,"scan_id":scan_id,"edges":filtered,"reachable":reachable,"summary":{"malformed_records":malformed},"limitations":["Call references are syntax-derived and are not compiler-resolved.","Overloads, receiver dispatch, macros, function pointers and dynamic calls may be missing."]})))
 }
-pub async fn project_manifest(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
- let root:Option<String>=sqlx::query_scalar("SELECT root_path FROM projects WHERE id=?").bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?.flatten();
- let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;let root=tokio::fs::canonicalize(root).await.map_err(|e|api_error(StatusCode::NOT_FOUND,e))?;
- let names=["Cargo.toml","CMakeLists.txt","Makefile","package.json","pyproject.toml","requirements.txt","go.mod"];let mut manifests=Vec::new();
- for name in names{let path=root.join(name);if let Ok(meta)=tokio::fs::metadata(&path).await{if meta.is_file()&&meta.len()<=1048576{let content=tokio::fs::read_to_string(&path).await.unwrap_or_default();let summary=if name.ends_with(".toml"){toml::from_str::<toml::Value>(&content).ok().map(|v|json!({"package":v.get("package"),"workspace":v.get("workspace"),"dependency_count":v.get("dependencies").and_then(toml::Value::as_table).map_or(0,|t|t.len())}))}else if name=="package.json"{serde_json::from_str::<Value>(&content).ok().map(|v|json!({"name":v.get("name"),"version":v.get("version"),"scripts":v.get("scripts"),"dependency_count":v.get("dependencies").and_then(Value::as_object).map_or(0,|o|o.len())}))}else{Some(json!({"line_count":content.lines().count()}))};manifests.push(json!({"path":name,"size_bytes":meta.len(),"parsed":summary.is_some(),"summary":summary}));}}}
- Ok(Json(json!({"project_id":project_id,"root_path":root,"manifests":manifests,"limitations":["Only root-level manifests are inspected.","CMake and Make are inventoried lexically, not evaluated as full build graphs."]})))
+pub async fn project_manifest(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    let root: Option<String> = sqlx::query_scalar(
+        "SELECT root_path FROM projects WHERE id = ?"
+    ).bind(&project_id).fetch_optional(&state.agent_db).await
+      .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?.flatten();
+    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root = tokio::fs::canonicalize(root).await
+        .map_err(|e| api_error(StatusCode::NOT_FOUND, e))?;
+
+    let names = [
+        "Cargo.toml", "Cargo.lock", "CMakeLists.txt", "CMakePresets.json",
+        "Makefile", "package.json", "pnpm-workspace.yaml", "pyproject.toml",
+        "requirements.txt", "go.mod", "Directory.Build.props",
+        "Directory.Build.targets", "global.json",
+    ];
+    let mut manifests = Vec::new();
+    for name in names {
+        let path = root.join(name);
+        let Ok(metadata) = tokio::fs::metadata(&path).await else { continue };
+        if !metadata.is_file() || metadata.len() > 1_048_576 { continue; }
+        let content = match tokio::fs::read_to_string(&path).await {
+            Ok(content) => content,
+            Err(_) => {
+                manifests.push(json!({"path":name,"size_bytes":metadata.len(),"parsed":false,"error":"not valid UTF-8 or unreadable"}));
+                continue;
+            }
+        };
+        let summary = if name == "Cargo.toml" {
+            toml::from_str::<toml::Value>(&content).ok().map(|value| {
+                let package = value.get("package");
+                let workspace = value.get("workspace");
+                let members = workspace.and_then(|item| item.get("members"))
+                    .and_then(toml::Value::as_array)
+                    .map(|items| items.iter().filter_map(toml::Value::as_str).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let default_members = workspace.and_then(|item| item.get("default-members"))
+                    .and_then(toml::Value::as_array)
+                    .map(|items| items.iter().filter_map(toml::Value::as_str).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let dependency_count = ["dependencies", "dev-dependencies", "build-dependencies"]
+                    .iter().map(|key| value.get(key).and_then(toml::Value::as_table).map_or(0, |table| table.len())).sum::<usize>();
+                json!({
+                    "package": {
+                        "name": package.and_then(|item| item.get("name")),
+                        "version": package.and_then(|item| item.get("version")),
+                        "edition": package.and_then(|item| item.get("edition")),
+                        "build": package.and_then(|item| item.get("build")),
+                    },
+                    "workspace": {
+                        "members": members,
+                        "default_members": default_members,
+                        "resolver": workspace.and_then(|item| item.get("resolver")),
+                        "workspace_dependency_count": workspace.and_then(|item| item.get("dependencies"))
+                            .and_then(toml::Value::as_table).map_or(0, |table| table.len()),
+                        "member_patterns_require_expansion": members.iter().any(|member| member.contains('*') || member.contains('?')),
+                    },
+                    "dependency_count": dependency_count,
+                    "feature_count": value.get("features").and_then(toml::Value::as_table).map_or(0, |table| table.len())
+                })
+            })
+        } else if name == "package.json" {
+            serde_json::from_str::<Value>(&content).ok().map(|value| {
+                let workspaces = value.get("workspaces")
+                    .and_then(|items| items.as_array().or_else(|| items.get("packages").and_then(Value::as_array)))
+                    .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                json!({
+                    "name": value.get("name"),
+                    "version": value.get("version"),
+                    "package_manager": value.get("packageManager"),
+                    "scripts": value.get("scripts"),
+                    "dependency_count": value.get("dependencies").and_then(Value::as_object).map_or(0, |items| items.len()),
+                    "dev_dependency_count": value.get("devDependencies").and_then(Value::as_object).map_or(0, |items| items.len()),
+                    "workspaces": workspaces
+                })
+            })
+        } else if name.ends_with(".toml") {
+            toml::from_str::<toml::Value>(&content).ok().map(|value| json!({
+                "top_level_keys": value.as_table().map(|table| table.keys().cloned().collect::<Vec<_>>())
+            }))
+        } else if name.ends_with(".json") {
+            serde_json::from_str::<Value>(&content).ok().map(|value| json!({
+                "top_level_keys": value.as_object().map(|object| object.keys().cloned().collect::<Vec<_>>())
+            }))
+        } else {
+            Some(json!({"line_count":content.lines().count()}))
+        };
+        manifests.push(json!({
+            "path":name,
+            "size_bytes":metadata.len(),
+            "parsed":summary.is_some(),
+            "summary":summary
+        }));
+    }
+
+    Ok(Json(json!({
+        "project_id":project_id,
+        "root_path":root,
+        "manifests":manifests,
+        "limitations":[
+            "Only known root-level manifest names are inspected; nested project manifests are not recursively discovered.",
+            "Cargo workspace member patterns are reported but not expanded; Cargo metadata is not executed.",
+            "CMake, Make, MSBuild, and pnpm files are inventoried structurally, not evaluated as complete build graphs."
+        ]
+    })))
 }
+
 #[derive(Deserialize)]pub struct RememberRequest{pub memory_type:String,pub memory_key:String,pub content:Value}
 pub async fn remember(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(payload):Json<RememberRequest>)->ApiResult{
  let kind=payload.memory_type.trim();let key=payload.memory_key.trim();let content=payload.content.to_string();if kind.is_empty()||kind.len()>64||key.is_empty()||key.len()>256||content.len()>65536{return Err(api_error(StatusCode::BAD_REQUEST,"Invalid memory type, key or content size"));}
