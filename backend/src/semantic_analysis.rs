@@ -9,6 +9,9 @@ use syn::UseTree;
 pub enum SourceLanguage {
     Rust,
     Cpp,
+    Python,
+    Json,
+    Toml,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -304,6 +307,48 @@ fn analyze_cpp_source(path: &str, source: &str) -> Result<SemanticAnalysis, Anal
     dependencies.dedup();
     Ok(SemanticAnalysis { path: path.replace('\\', "/"), language: SourceLanguage::Cpp, symbols, dependencies })
 }
+
+fn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<String>, symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
+    let kind=node.kind();
+    let name=node.child_by_field_name("name").and_then(|n|n.utf8_text(source.as_bytes()).ok()).map(str::to_string);
+    let symbol_kind=match kind {"function_definition"=>Some(SymbolKind::Function),"class_definition"=>Some(SymbolKind::Struct),_=>None};
+    if let (Some(name),Some(sk))=(name.clone(),symbol_kind) {
+        let q=if scope.is_empty(){name.clone()}else{format!("{}::{name}",scope.join("::"))};
+        symbols.push(SemanticSymbol{name:name.clone(),qualified_name:q,kind:sk,public:!name.starts_with('_')});
+        scope.push(name);
+    }
+    if kind=="import_statement"||kind=="import_from_statement" {
+        if let Ok(text)=node.utf8_text(source.as_bytes()){dependencies.push(ModuleDependency{source_module:scope.join("::"),target:text.trim().to_string(),dependency_kind:"import".to_string()});}
+    }
+    let mut cursor=node.walk(); for child in node.children(&mut cursor){walk_python_ast(child,source,scope,symbols,dependencies);}
+    if symbol_kind.is_some()&&name.is_some(){scope.pop();}
+}
+fn analyze_python_source(path:&str,source:&str)->Result<SemanticAnalysis,AnalysisError>{
+    let mut parser=tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_python::LANGUAGE.into()).map_err(|e|AnalysisError::Parse(e.to_string()))?;
+    let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("Python parser returned no syntax tree".to_string()))?;
+    if tree.root_node().has_error(){return Err(AnalysisError::Parse("Python syntax tree contains ERROR or missing nodes".to_string()));}
+    let mut symbols=Vec::new();let mut dependencies=Vec::new();
+    walk_python_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols,&mut dependencies);
+    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));dependencies.sort_by(|a,b|a.target.cmp(&b.target));dependencies.dedup();
+    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::Python,symbols,dependencies})
+}
+fn analyze_json_source(path:&str,source:&str)->Result<SemanticAnalysis,AnalysisError>{
+    let value:serde_json::Value=serde_json::from_str(source).map_err(|e|AnalysisError::Parse(e.to_string()))?;
+    fn visit(v:&serde_json::Value,prefix:&str,out:&mut Vec<SemanticSymbol>){match v{
+        serde_json::Value::Object(map)=>for(k,child)in map{let q=if prefix.is_empty(){k.clone()}else{format!("{prefix}.{k}")};out.push(SemanticSymbol{name:k.clone(),qualified_name:q.clone(),kind:SymbolKind::Constant,public:true});visit(child,&q,out);},
+        serde_json::Value::Array(items)=>for(i,child)in items.iter().enumerate(){visit(child,&format!("{prefix}[{i}]"),out);},_=>{}}}
+    let mut symbols=Vec::new();visit(&value,"",&mut symbols);
+    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::Json,symbols,dependencies:Vec::new()})
+}
+fn analyze_toml_source(path:&str,source:&str)->Result<SemanticAnalysis,AnalysisError>{
+    let value:toml::Value=toml::from_str(source).map_err(|e|AnalysisError::Parse(e.to_string()))?;
+    fn visit(v:&toml::Value,prefix:&str,out:&mut Vec<SemanticSymbol>){match v{
+        toml::Value::Table(map)=>for(k,child)in map{let q=if prefix.is_empty(){k.clone()}else{format!("{prefix}.{k}")};out.push(SemanticSymbol{name:k.clone(),qualified_name:q.clone(),kind:SymbolKind::Constant,public:true});visit(child,&q,out);},
+        toml::Value::Array(items)=>for(i,child)in items.iter().enumerate(){visit(child,&format!("{prefix}[{i}]"),out);},_=>{}}}
+    let mut symbols=Vec::new();visit(&value,"",&mut symbols);
+    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::Toml,symbols,dependencies:Vec::new()})
+}
 pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, AnalysisError> {
     let extension = Path::new(path)
         .extension()
@@ -313,6 +358,13 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
     let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
     if matches!(extension.as_str(), "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++") {
         return analyze_cpp_source(path, source);
+    }
+    if matches!(extension.as_str(), "py" | "pyi") { return analyze_python_source(path, source); }
+    if extension == "json" { return analyze_json_source(path, source); }
+    if extension == "toml" { return analyze_toml_source(path, source); }
+    if extension != "rs" {
+        return Err(AnalysisError::UnsupportedLanguage);
+    
     }
     if extension != "rs" {
         return Err(AnalysisError::UnsupportedLanguage);
@@ -412,6 +464,19 @@ mod tests {
             assert!(result.symbols.iter().any(|symbol| symbol.qualified_name == name), "missing {name}");
         }
         assert!(result.dependencies.iter().any(|dependency| dependency.target == "vector"));
+    }
+
+    #[test]
+    fn parses_python_json_and_toml() {
+        let py = analyze_source("engine.py", b"import pathlib\nclass Engine:\n    def run(self):\n        pass\n").unwrap();
+        assert_eq!(py.language, SourceLanguage::Python);
+        assert!(py.symbols.iter().any(|s| s.qualified_name == "Engine::run"));
+        let json = analyze_source("config.json", br#"{"runtime":{"model":"local"}}"#).unwrap();
+        assert!(json.symbols.iter().any(|s| s.qualified_name == "runtime.model"));
+        let toml = analyze_source("Cargo.toml", b"[package]\nname = \"crai\"\n").unwrap();
+        assert!(toml.symbols.iter().any(|s| s.qualified_name == "package.name"));
+        assert!(analyze_source("broken.json", b"{").is_err());
+        assert!(analyze_source("broken.py", b"def (").is_err());
     }
 
     #[test]
