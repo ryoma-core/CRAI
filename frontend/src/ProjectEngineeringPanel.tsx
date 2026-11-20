@@ -35,6 +35,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
 type ProjectTask = { id: string; title: string; status: string; allowed_transitions: string[]; details?: Record<string, unknown> | null; updated_at: string }
+type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null }
 
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
@@ -54,6 +55,8 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [batchStatus, setBatchStatus] = useState('')
   const [rollbackStatus, setRollbackStatus] = useState<string | null>(null)
   const [batches, setBatches] = useState<BatchSummary[]>([])
+  const [agentRuns, setAgentRuns] = useState<AgentRunSummary[]>([])
+  const [selectedAgentRun, setSelectedAgentRun] = useState<Record<string, unknown> | null>(null)
   const [tasks, setTasks] = useState<ProjectTask[]>([])
   const [taskTitle, setTaskTitle] = useState('')
   const [taskDescription, setTaskDescription] = useState('')
@@ -125,6 +128,22 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     return data.items
   }, [projectPath])
 
+  const loadAgentRuns = useCallback(async () => {
+    const data = await api<{ items: AgentRunSummary[] }>('/api/projects/' + projectPath + '/agent-runs')
+    if (!data || !Array.isArray(data.items)) throw new Error('Backend Agent Run 응답 형식이 올바르지 않습니다.')
+    return data.items
+  }, [projectPath])
+
+  const inspectAgentRun = async (runId: string) => {
+    const requestProjectId = projectId
+    try {
+      const detail = await api<Record<string, unknown>>('/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-runs/' + encodeURIComponent(runId))
+      if (isCurrentProject(requestProjectId)) setSelectedAgentRun(detail)
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'Agent Run 조회에 실패했습니다.')
+    }
+  }
+
   // A mutation may already be committed when its follow-up list request fails.
   // Keep that distinction visible instead of reporting the whole action failed.
   const refreshTasksSafely = async (requestProjectId: string = projectId) => {
@@ -171,17 +190,18 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   useEffect(() => {
     let cancelled = false
-    void Promise.all([loadBatches(), loadTasks()])
-      .then(([nextBatches, nextTasks]) => {
+    void Promise.all([loadBatches(), loadTasks(), loadAgentRuns()])
+      .then(([nextBatches, nextTasks, nextAgentRuns]) => {
         if (cancelled) return
         setBatches(nextBatches)
         setTasks(nextTasks)
+        setAgentRuns(nextAgentRuns)
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : '프로젝트 엔지니어링 데이터를 불러오지 못했습니다.')
       })
     return () => { cancelled = true }
-  }, [projectId, loadBatches, loadTasks])
+  }, [projectId, loadBatches, loadTasks, loadAgentRuns])
 
   const inspect = async (name: string, path: string) => {
     const requestProjectId = projectId
@@ -513,6 +533,17 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <small className="studio-workflow-disclaimer">추천 전용 · 명령 실행이나 파일 변경은 하지 않습니다. CRAI Phase 0-18은 유지됩니다.</small>
       </section>
       <p className="project-engineering-help">Workspace 분석 결과를 확인하고, 다중 파일 Patch를 제안·검토·승인·적용해. 분석과 Patch 제안에는 workspace.read, Patch 승인·적용·롤백과 Task 생성·상태 변경에는 workspace.write가 필요해. Plan은 read/write 모두 필요해.</p>
+      <details className="project-engineering-patch">
+        <summary>Agent 실행 기록 · {agentRuns.length}</summary>
+        <div className="project-engineering-batch-list">
+          {agentRuns.map((run) => <button key={run.run_id} onClick={() => void inspectAgentRun(run.run_id)}>
+            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · {run.run_id}</small>
+          </button>)}
+          {!agentRuns.length && <small>아직 저장된 Agent 실행 기록이 없습니다.</small>}
+        </div>
+        {selectedAgentRun && <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>}
+        <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
+      </details>
       <details className="project-engineering-patch" open>
         <summary>프로젝트 작업 및 계획 · {tasks.length}</summary>
         <div className="project-engineering-task-create">
