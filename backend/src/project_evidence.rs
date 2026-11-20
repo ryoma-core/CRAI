@@ -340,7 +340,7 @@ fn extract_claim_segments(content: &str) -> Vec<String> {
                 in_inline_code = !in_inline_code;
                 continue;
             }
-            if in_inline_code || !matches!(character, '.' | '?' | '!') {
+            if in_inline_code || !matches!(*character, '.' | '?' | '!') {
                 continue;
             }
             let next_index = byte_index + character.len_utf8();
@@ -393,7 +393,7 @@ fn extract_project_citations(text: &str) -> Vec<String> {
         let Some(close) = tail.find(']') else { break };
         let citation = &tail[..close];
         if !tail[close + 1..].trim_start().starts_with('(') {
-            let normalized = citation.replace('\\\\', "/");
+            let normalized = citation.replace('\\', "/");
             let has_line = citation.rsplit_once(':').map(|(path, line)| {
                 Path::new(path).extension().is_some() && line.parse::<usize>().is_ok()
             }).unwrap_or(false);
@@ -407,6 +407,123 @@ fn extract_project_citations(text: &str) -> Vec<String> {
         remaining = &tail[close + 1..];
     }
     citations
+}
+
+fn validate_project_citations_in_text(
+    content: &str,
+    valid_lines: &HashSet<(String, usize)>,
+    valid_paths: &HashSet<String>,
+    checked: &mut Vec<String>,
+    invalid: &mut Vec<String>,
+) -> String {
+    let mut output = String::with_capacity(content.len());
+    let mut in_fence = false;
+
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            output.push_str(line);
+            continue;
+        }
+        if in_fence {
+            output.push_str(line);
+            continue;
+        }
+
+        let mut in_inline_code = false;
+        let mut segment_start = 0;
+        for (index, character) in line.char_indices() {
+            if character != '`' {
+                continue;
+            }
+            let segment = &line[segment_start..index];
+            if in_inline_code {
+                output.push_str(segment);
+            } else {
+                output.push_str(&validate_project_citation_segment(
+                    segment, valid_lines, valid_paths, checked, invalid,
+                ));
+            }
+            output.push('`');
+            in_inline_code = !in_inline_code;
+            segment_start = index + character.len_utf8();
+        }
+        let remainder = &line[segment_start..];
+        if in_inline_code {
+            output.push_str(remainder);
+        } else {
+            output.push_str(&validate_project_citation_segment(
+                remainder, valid_lines, valid_paths, checked, invalid,
+            ));
+        }
+    }
+    output
+}
+
+fn validate_project_citation_segment(
+    segment: &str,
+    valid_lines: &HashSet<(String, usize)>,
+    valid_paths: &HashSet<String>,
+    checked: &mut Vec<String>,
+    invalid: &mut Vec<String>,
+) -> String {
+    let mut output = String::with_capacity(segment.len());
+    let mut rest = segment;
+    while let Some(open) = rest.find('[') {
+        output.push_str(&rest[..open]);
+        let tail = &rest[open + 1..];
+        let Some(close) = tail.find(']') else {
+            output.push('[');
+            rest = tail;
+            continue;
+        };
+        let citation = &tail[..close];
+        let after = &tail[close + 1..];
+        if after.trim_start().starts_with('(') {
+            output.push('[');
+            output.push_str(citation);
+            output.push(']');
+            rest = after;
+            continue;
+        }
+
+        let normalized = citation.replace('\\', "/");
+        let has_line = citation.rsplit_once(':').map(|(path, line)| {
+            !path.is_empty() && line.parse::<usize>().is_ok() && Path::new(path).extension().is_some()
+        }).unwrap_or(false);
+        let looks_like_path = (normalized.contains('/') && !normalized.contains("://")
+            && !normalized.starts_with('/'))
+            || has_line
+            || Path::new(&normalized).extension().is_some();
+        if !looks_like_path {
+            output.push('[');
+            output.push_str(citation);
+            output.push(']');
+            rest = after;
+            continue;
+        }
+
+        let valid = if let Some((path, line)) = citation.rsplit_once(':') {
+            line.parse::<usize>().ok()
+                .map(|line| valid_lines.contains(&(path.replace('\\', "/"), line)))
+                .unwrap_or(false)
+        } else {
+            valid_paths.contains(&normalized)
+        };
+        checked.push(citation.to_string());
+        if valid {
+            output.push('[');
+            output.push_str(citation);
+            output.push(']');
+        } else {
+            output.push_str(&format!("[UNVERIFIED PROJECT CITATION: {citation}]"));
+            invalid.push(citation.to_string());
+        }
+        rest = after;
+    }
+    output.push_str(rest);
+    output
 }
 
 pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
@@ -449,71 +566,9 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
                 continue;
             };
 
-            let mut output = String::with_capacity(content.len());
-            let mut rest = content.as_str();
-            while let Some(open) = rest.find('[') {
-                output.push_str(&rest[..open]);
-                let tail = &rest[open + 1..];
-                let Some(close) = tail.find(']') else {
-                    output.push('[');
-                    rest = tail;
-                    continue;
-                };
-                let citation = &tail[..close];
-                let after_citation = &tail[close + 1..];
-
-                // Markdown link labels are prose, not source citations. Preserve
-                // them even when the label happens to look like a file path.
-                if after_citation.trim_start().starts_with('(') {
-                    output.push('[');
-                    output.push_str(citation);
-                    output.push(']');
-                    rest = after_citation;
-                    continue;
-                }
-
-                let has_line_citation = citation
-                    .rsplit_once(':')
-                    .map(|(path, line)| {
-                        !path.is_empty()
-                            && line.parse::<usize>().is_ok()
-                            && Path::new(path).extension().is_some()
-                    })
-                    .unwrap_or(false);
-                let normalized_path = citation.replace('\\\\', "/");
-                let has_path_shape = (normalized_path.contains('/')
-                    && !normalized_path.contains("://")
-                    && !normalized_path.starts_with('/'))
-                    || has_line_citation
-                    || Path::new(&normalized_path).extension().is_some();
-                if !has_path_shape {
-                    output.push('[');
-                    output.push_str(citation);
-                    output.push(']');
-                    rest = after_citation;
-                    continue;
-                }
-
-                let valid = if let Some((path, line)) = citation.rsplit_once(':') {
-                    line.parse::<usize>()
-                        .ok()
-                        .map(|line| valid_lines.contains(&(path.replace('\\\\', "/"), line)))
-                        .unwrap_or(false)
-                } else {
-                    valid_paths.contains(&normalized_path)
-                };
-                checked.push(citation.to_string());
-                if valid {
-                    output.push('[');
-                    output.push_str(citation);
-                    output.push(']');
-                } else {
-                    output.push_str(&format!("[UNVERIFIED PROJECT CITATION: {citation}]"));
-                    invalid.push(citation.to_string());
-                }
-                rest = &tail[close + 1..];
-            }
-            output.push_str(rest);
+            let output = validate_project_citations_in_text(
+                &content, &valid_lines, &valid_paths, &mut checked, &mut invalid,
+            );
             // Audit prose only after citation validation has populated checked/invalid.
             // Code fences and inline code are excluded from claim coverage.
             for sentence in extract_claim_segments(&content) {
@@ -896,6 +951,17 @@ mod tests {
 
         assert_eq!(response["crai_project_grounding"]["status"], "partial_evidence_validation");
         assert_eq!(response["crai_project_grounding"]["evidence_scan_complete"], false);
+    }
+
+    #[test]
+    fn citation_validation_preserves_fenced_and_inline_code() {
+        let content = "Real [missing.rs:9].\n\n```rust\nlet x = \"[missing.rs:9]\";\n```\nInline `[missing.rs:9]` stays literal.";
+        let output = validate_project_citations_in_text(
+            content, &HashSet::new(), &HashSet::new(), &mut Vec::new(), &mut Vec::new(),
+        );
+        assert_eq!(output.matches("UNVERIFIED PROJECT CITATION").count(), 1);
+        assert!(output.contains("```rust\nlet x = \"[missing.rs:9]\";\n```"));
+        assert!(output.contains("`[missing.rs:9]`"));
     }
 
     #[test]
