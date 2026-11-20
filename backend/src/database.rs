@@ -1338,8 +1338,14 @@ mod tests {
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE agent_runs (
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,conversation_id TEXT,status TEXT NOT NULL,
+                request_text TEXT NOT NULL,actions_json TEXT NOT NULL DEFAULT '[]',
+                result_json TEXT NOT NULL DEFAULT '[]',error_text TEXT,
+                started_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL,finished_at_unix INTEGER
+            );
             "#
-        ).execute(&agent).await.expect("create prior Patch Batch schema");
+        ).execute(&agent).await.expect("create prior Agent schema");
         initialize_agent_schema(&agent).await.expect("upgrade Agent schema");
 
         for column in ["agent_action_key","agent_action_hash"] {
@@ -1352,6 +1358,16 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_project_patch_batches_agent_action_key'"
         ).fetch_one(&agent).await.unwrap();
         assert_eq!(index_exists,1);
+        for column in ["request_payload_json","initial_answer","tool_feedback_text"] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('agent_runs') WHERE name=?"
+            ).bind(column).fetch_one(&agent).await.unwrap();
+            assert_eq!(exists,1,"missing migrated Agent Run column {column}");
+        }
+        let round_table: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_rounds'"
+        ).fetch_one(&agent).await.unwrap();
+        assert_eq!(round_table,1);
         agent.close().await;
     }
 
