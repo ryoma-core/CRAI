@@ -3268,9 +3268,14 @@ async fn chat(
                 let candidate = root.join(name);
                 let Ok(path) = tokio::fs::canonicalize(&candidate).await else { continue; };
                 if !path.starts_with(&root) { continue; }
+                let Ok(resolved_relative) = path.strip_prefix(&root) else { continue; };
+                if agent_execution::sensitive_project_path(&resolved_relative.to_string_lossy()) { continue; }
                 let Ok(metadata) = tokio::fs::metadata(&path).await else { continue; };
                 if !metadata.is_file() || metadata.len() > 64 * 1024 { continue; }
-                let Ok(bytes) = tokio::fs::read(&path).await else { continue; };
+                let Ok(file) = tokio::fs::File::open(&path).await else { continue; };
+                let mut reader = file.take(64 * 1024 + 1);
+                let mut bytes = Vec::new();
+                if reader.read_to_end(&mut bytes).await.is_err() || bytes.len() > 64 * 1024 { continue; }
                 let take = bytes.len().min(remaining);
                 let content = String::from_utf8_lossy(&bytes[..take]);
                 project_context.push_str(&format!(

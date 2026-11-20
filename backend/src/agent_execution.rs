@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}, path::{Component, PathBuf}, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}, io::Read, path::{Component, PathBuf}, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
+use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
 use crate::{agent_control, workspace, AppState};
@@ -156,6 +157,7 @@ async fn search_project_symbols(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(analysis_json) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    let scanned_files = rows.len();
     let terms = query_terms(query);
     let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
     let mut total_matches = 0usize;
@@ -197,7 +199,7 @@ async fn search_project_symbols(
     let returned = items.len();
     Ok(json!({
         "scan_id":scan_id,"query":query,"items":items,
-        "summary":{"matches":total_matches,"returned":returned,"truncated":total_matches > returned,"scanned_files":rows.len(),"malformed_files":malformed},
+        "summary":{"matches":total_matches,"returned":returned,"truncated":total_matches > returned,"scanned_files":scanned_files,"malformed_files":malformed},
         "source":"workspace_semantic_files",
         "freshness":"snapshot_based",
         "note":"Inspect current source and capture its SHA-256 before proposing a patch."
@@ -433,7 +435,15 @@ async fn inspect_project_file(state: &AppState, project_id: &str, relative: &str
     if !metadata.is_file() || metadata.len() > MAX_READ_BYTES {
         return Err("Only regular files up to 64 KiB can be inspected by this action".into());
     }
-    let bytes = tokio::fs::read(&path).await.map_err(|error| error.to_string())?;
+    // Re-check the size while reading so a concurrently growing file cannot
+    // bypass the metadata limit and allocate an unbounded buffer.
+    let mut reader = tokio::fs::File::open(&path).await
+        .map_err(|error| error.to_string())?.take(MAX_READ_BYTES + 1);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        return Err("Project file grew beyond the 64 KiB inspection limit".into());
+    }
     let sha256 = hex::encode(Sha256::digest(&bytes));
     let content = String::from_utf8(bytes).map_err(|_| "Binary or non-UTF-8 files are not supported".to_string())?;
     Ok(json!({ "path": relative, "bytes": content.len(), "sha256": sha256, "content": content }))
@@ -442,6 +452,8 @@ async fn inspect_project_file(state: &AppState, project_id: &str, relative: &str
 fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result<Value, String> {
     let needle = query.to_lowercase();
     let mut scanned = 0usize;
+    let mut scanned_bytes = 0u64;
+    let mut truncated = false;
     let mut matches = Vec::new();
     let walker = walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|entry| {
         let name = entry.file_name().to_string_lossy();
@@ -450,24 +462,37 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
     for entry in walker {
         let entry = entry.map_err(|error| error.to_string())?;
         if !entry.file_type().is_file() { continue; }
-        let relative_path = entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
-        if sensitive_project_path(&relative_path) { continue; }
+        // Re-resolve every candidate to defend against a symlink swap after
+        // WalkDir enumerated it. Never read a target outside the canonical root.
+        let Ok(canonical) = std::fs::canonicalize(entry.path()) else { continue; };
+        if !canonical.starts_with(&root) { continue; }
+        let Ok(resolved_relative) = canonical.strip_prefix(&root) else { continue; };
+        let relative = resolved_relative.to_string_lossy().replace('\\', "/");
+        if sensitive_project_path(&relative) { continue; }
         scanned += 1;
-        if scanned > MAX_SEARCH_FILES { break; }
-        let metadata = entry.metadata().map_err(|error| error.to_string())?;
+        if scanned > MAX_SEARCH_FILES { truncated = true; break; }
+        let metadata = std::fs::metadata(&canonical).map_err(|error| error.to_string())?;
         if metadata.len() > MAX_SEARCH_FILE_BYTES { continue; }
-        let Ok(bytes) = std::fs::read(entry.path()) else { continue; };
+        if scanned_bytes.saturating_add(metadata.len()) > MAX_SEARCH_TOTAL_BYTES {
+            truncated = true;
+            break;
+        }
+        let Ok(file) = std::fs::File::open(&canonical) else { continue; };
+        let mut bytes = Vec::new();
+        if file.take(MAX_SEARCH_FILE_BYTES + 1).read_to_end(&mut bytes).is_err()
+            || bytes.len() as u64 > MAX_SEARCH_FILE_BYTES { continue; }
+        scanned_bytes = scanned_bytes.saturating_add(bytes.len() as u64);
         let Ok(content) = String::from_utf8(bytes) else { continue; };
-        for (line_index, line) in content.lines().enumerate() {
-            if line.to_lowercase().contains(&needle) {
-                let relative = entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
+        let lowercase_content = content.to_lowercase();
+        for (line_index, (line, lowercase_line)) in content.lines().zip(lowercase_content.lines()).enumerate() {
+            if lowercase_line.contains(&needle) {
                 matches.push(json!({ "path": relative, "line": line_index + 1, "text": line.chars().take(500).collect::<String>() }));
-                if matches.len() >= limit { break; }
+                if matches.len() >= limit { truncated = true; break; }
             }
         }
         if matches.len() >= limit { break; }
     }
-    Ok(json!({ "query": query, "scanned_files": scanned.min(MAX_SEARCH_FILES), "truncated": scanned > MAX_SEARCH_FILES || matches.len() >= limit, "matches": matches }))
+    Ok(json!({ "query": query, "scanned_files": scanned.min(MAX_SEARCH_FILES), "scanned_bytes": scanned_bytes, "truncated": truncated, "matches": matches }))
 }
 
 async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &AgentAction) -> Result<Value, String> {
@@ -1284,7 +1309,8 @@ mod tests {
     #[test]
     fn rejects_multiple_action_envelopes_in_one_response() {
         let input = r#"<crai_actions>{"version":1,"actions":[]}</crai_actions> text <crai_actions>{"version":1,"actions":[]}</crai_actions>"#;
-        assert!(parse_action_envelope(input).is_err());
+        let error = parse_action_envelope(input).unwrap_err();
+        assert!(error.contains("Only one Agent Action Protocol envelope"));
     }
 
     #[test]
@@ -1338,6 +1364,10 @@ mod tests {
         assert!(sensitive_project_path("keys/client.token"));
         assert!(sensitive_project_path(".env"));
         assert!(sensitive_project_path("config/production.pem"));
+        assert!(sensitive_project_path("certs/ca.crt"));
+        assert!(sensitive_project_path("certs/client.p12"));
+        assert!(sensitive_project_path("keys/signing.p8"));
+        assert!(sensitive_project_path("keys/release.ppk"));
         assert!(sensitive_project_path(".ssh/id_ed25519"));
         assert!(!sensitive_project_path(".env.example"));
         assert!(!sensitive_project_path("src/main.rs"));
