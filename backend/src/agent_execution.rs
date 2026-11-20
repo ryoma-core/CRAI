@@ -1965,7 +1965,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,actions_json,result_json,error_text,final_answer,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
@@ -2017,6 +2017,8 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "error": row.get::<Option<String>,_>("error_text"),
+        "initial_answer": row.get::<String,_>("initial_answer"),
+        "tool_feedback": row.get::<String,_>("tool_feedback_text"),
         "assistant_message": row.get::<String,_>("final_answer"),
         "started_at_unix": row.get::<i64,_>("started_at_unix"),
         "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
