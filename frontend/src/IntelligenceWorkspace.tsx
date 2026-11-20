@@ -40,7 +40,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
   const [auditLoadError, setAuditLoadError] = useState('')
-  const [grant권한 종류, setGrant권한 종류] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
+  const [grantPermission, setGrant권한 종류] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
   const [oneTime, setOneTime] = useState(false)
@@ -160,7 +160,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     setBusy(true); setError(''); setNotice('')
     try {
       await request('/projects/' + selectedProject + '/permission-grants', { method: 'POST', body: JSON.stringify({
-        capability: grant권한 종류, resource_scope: grantScope, expires_in_seconds: ttl, one_time: grant권한 종류 === 'workspace.write' && oneTime,
+        capability: grantPermission, resource_scope: grantScope, expires_in_seconds: ttl, one_time: grantPermission === 'workspace.write' && oneTime,
       }) })
       const refreshed = await loadProjectSecurity(selectedProject)
       setGrants(refreshed.grants)
@@ -168,7 +168,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       setAuditLoadError(refreshed.auditLoadError)
       setAuditCheck(null)
       setNow(Date.now())
-      setNotice(grant권한 종류 + ' 권한 발급 완료')
+      setNotice(grantPermission + ' 권한 발급 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Grant creation failed') }
     finally { setBusy(false) }
   }
@@ -287,12 +287,12 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           </select></label>
           {selectedProject ? <>
             <div className="intelligence-form">
-              <label>권한 종류<select value={grant권한 종류} onChange={(event) => setGrant권한 종류(event.target.value as 'workspace.read' | 'workspace.write')}>
+              <label>권한 종류<select value={grantPermission} onChange={(event) => setGrant권한 종류(event.target.value as 'workspace.read' | 'workspace.write')}>
                 <option value="workspace.read">workspace.read</option><option value="workspace.write">workspace.write</option>
               </select></label>
               <label>리소스 범위<input value={grantScope} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
               <label>만료 시간(초)<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
-              <label className="intelligence-checkbox"><input type="checkbox" checked={grant권한 종류 === 'workspace.write' && oneTime} disabled={grant권한 종류 === 'workspace.read'} onChange={(event) => setOneTime(event.target.checked)} /> 일회성 권한 (쓰기 전용)</label>
+              <label className="intelligence-checkbox"><input type="checkbox" checked={grantPermission === 'workspace.write' && oneTime} disabled={grantPermission === 'workspace.read'} onChange={(event) => setOneTime(event.target.checked)} /> 일회성 권한 (쓰기 전용)</label>
               <p className="intelligence-help">workspace.read는 화면 초기화 중 여러 API에서 사용되므로 재사용 Grant로 발급해. One-time은 workspace.write 작업에서만 사용할 수 있어.</p>
               <p className="intelligence-help">경로 범위 Grant는 직접 단일 파일 Read/Patch API에 적용돼. ProjectEngineeringPanel의 Patch Batch(파일 1개여도 Batch)는 project 범위 Read/Write가 필요해. Scan, Graph, Task, Audit와 Snapshot Restore도 project 범위 Grant가 필요해.</p>
               <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy}>권한 발급</button>
