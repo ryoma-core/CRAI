@@ -36,6 +36,7 @@ mod workspace_diff;
 mod workspace_scanner;
 mod workspace_intelligence;
 mod workspace_planning;
+mod studio_workflow;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use axum::{
@@ -291,6 +292,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Router
     let app = Router::new()
+        .route("/api/studio/catalog", get(studio_workflow::catalog))
         .route("/health", get(health))
         .route("/api/embedding/status", get(embedding_status))
         .route("/api/embedding/test", post(test_embedding_provider))
@@ -402,6 +404,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(workspace_intelligence::analyze_dependencies),
         )
         .route("/api/projects/{id}/call-graph", get(workspace_planning::call_graph))
+        .route("/api/projects/{id}/studio/next-step", get(studio_workflow::next_step))
         .route("/api/projects/{id}/manifest", get(workspace_planning::project_manifest))
         .route("/api/projects/{id}/memory", get(workspace::list_project_memory).post(workspace_planning::remember))
         .route("/api/projects/{id}/memory/search", get(workspace_planning::search_memory))
