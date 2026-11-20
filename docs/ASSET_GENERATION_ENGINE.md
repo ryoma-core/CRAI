@@ -13,11 +13,12 @@ The first executable control-plane and local-worker slice is now present in the 
 - Backend SQLite schema and API: Asset Project creation/listing, one-time pairing codes, agent enrollment/heartbeat/revocation, local-directory selection commands, approval-gated jobs, and job result reporting.
 - Frontend: Asset Studio view for Asset Project creation, Agent pairing, directory registration requests, static-prop/MPFB-humanoid job creation, approval, and status display.
 - Windows agent: Rust console process, outbound HTTPS polling, native folder picker, local-only canonical directory storage, Blender discovery, fixed embedded scripts, per-job output folders, 15-minute process timeout, and bounded log-tail reporting.
-- Static prop worker: fixed Blender script for crate/pillar/orb generation and .blend/.glb export.
-- MPFB humanoid worker: requires Blender 4.2+ with MPFB2 enabled; creates an MPFB base human, applies a bounded phenotype selection, adds MPFB's game_engine standard rig, and exports .blend/.glb.
+- Static prop worker: fixed Blender script for crate/pillar/orb generation, preview PNG rendering, and .blend/.glb export.
+- MPFB humanoid worker: requires Blender 4.2+ with MPFB2 enabled; creates an MPFB base human, applies a bounded phenotype selection, adds MPFB's game_engine standard rig, renders a preview PNG, and exports .blend/.glb.
+- Artifact path: the Agent uploads the GLB and preview PNG to backend storage; Asset Studio displays the preview and provides a GLB download link. Storage defaults to ./data/assets and should be moved to a persistent volume with CRAI_ASSET_STORAGE.
 - Knowledge sources and a PowerShell downloader are listed in docs/ASSET_KNOWLEDGE_SOURCES.md and scripts/Download-AssetKnowledge.ps1.
 
-**Not implemented yet:** conversational Asset Project archive/chat, preview upload/render gallery, cloud artifact transfer/download, revision branching and promotion, full low-privilege Windows sandboxing, OS-level CPU/memory/process quotas, Blender crash recovery, detailed mesh/UV/weight/animation QA, hair/clothing/facial rig generation, authored Idle/Walk/Run/Interact clips, and automated Bevy re-import validation.
+**Not implemented yet:** conversational Asset Project archive/chat, preview gallery (basic PNG preview is implemented; interactive 3D review is not), revision branching and promotion, full low-privilege Windows sandboxing, OS-level CPU/memory/process quotas, Blender crash recovery, detailed mesh/UV/weight/animation QA, hair/clothing/facial rig generation, authored Idle/Walk/Run/Interact clips, and automated Bevy re-import validation.
 
 **Test status:** GitLab CI jobs for the current implementation were blocked before execution by ci_quota_exceeded. This is not a compile/test pass and not a code failure. The Windows Agent, Blender, and MPFB runtime have not been executed in this environment. Home-PC validation is still required.
 

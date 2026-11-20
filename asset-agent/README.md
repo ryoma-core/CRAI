@@ -58,9 +58,9 @@ Supported initial jobs:\n- `static_prop`: `crate`, `pillar`, `sphere` pipeline s
 - Outputs are isolated under `.crai\jobs\`. No existing project files are overwritten.
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
 - The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
-- Cancellation, process-tree termination, resource quotas, preview upload, artifact download, and revision promotion are subsequent slices.
+- Cancellation, OS-level resource quotas, full sandboxing, revision branching/promotion, and automated Bevy re-import are subsequent slices.
 
-## MPFB humanoid job
+## Artifact storage\n\nThe agent uploads `asset.glb` and `preview.png` after a successful Blender run. The backend stores them under `CRAI_ASSET_STORAGE` (default `./data/assets/<asset-project-id>/<job-id>/`). Set this to a persistent volume path in the backend environment before production use. The upload API accepts up to 128 MiB per artifact; configure any reverse proxy's request-body limit accordingly.\n\n## MPFB humanoid job
 
 1. Install Blender 4.2+.
 2. In Blender, open Edit > Preferences > Get Extensions, search for **MPFB**, and install/enable it.

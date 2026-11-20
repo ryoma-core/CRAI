@@ -45,7 +45,11 @@ export default function AssetWorkspace() {
     setJobs(Object.fromEntries(jobResults))
   }, [])
 
-  useEffect(() => { void load().catch((error) => setNotice(error instanceof Error ? error.message : 'Asset Project load failed')) }, [load])
+  useEffect(() => {
+    void load().catch((error) => setNotice(error instanceof Error ? error.message : 'Asset Project load failed'))
+    const refresh = window.setInterval(() => { void load().catch(() => undefined) }, 10000)
+    return () => window.clearInterval(refresh)
+  }, [load])
 
   const createProject = async (event: FormEvent) => {
     event.preventDefault()
