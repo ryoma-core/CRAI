@@ -942,10 +942,43 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+fn compact_diagnostics(value: &Value) -> Value {
+    if let Some(items) = value.as_array() {
+        return Value::Array(items.iter().take(20).map(|item| {
+            let mut diagnostic = serde_json::Map::new();
+            for key in ["file","path","line","column","code","severity","level","source"] {
+                if let Some(value) = item.get(key) {
+                    diagnostic.insert(key.to_string(),value.clone());
+                }
+            }
+            for key in ["message","rendered","description"] {
+                if let Some(text) = item.get(key).and_then(Value::as_str) {
+                    diagnostic.insert(key.to_string(),json!(truncate_text(text,600)));
+                }
+            }
+            Value::Object(diagnostic)
+        }).collect());
+    }
+    if let Some(text) = value.as_str() {
+        return json!(truncate_text(text,6000));
+    }
+    let encoded = value.to_string();
+    json!(truncate_text(&encoded,6000))
+}
+
 fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
     let mut compact = serde_json::Map::new();
-    for key in ["index","status","type"] {
+    for key in [
+        "index","status","type","check_id","command","exit_code","timed_out",
+        "output_limited","duration_ms","task_verified","verification_status"
+    ] {
         if let Some(value) = item.get(key) { compact.insert(key.to_string(), value.clone()); }
+    }
+    if let Some(summary) = item.get("summary").and_then(Value::as_str) {
+        compact.insert("summary".to_string(),json!(truncate_text(summary,1000)));
+    }
+    if let Some(diagnostics) = item.get("diagnostics") {
+        compact.insert("diagnostics".to_string(),compact_diagnostics(diagnostics));
     }
     if let Some(error) = item.get("error").and_then(Value::as_str) {
         compact.insert("error".to_string(), json!(truncate_text(error, 1000)));
@@ -1012,11 +1045,11 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
                 })
             }).collect::<Vec<_>>()));
         }
-        for key in ["items","definitions","references","files"] {
+        for key in ["items","definitions","references","files","batches"] {
             if let Some(items) = result.get(key).and_then(Value::as_array) {
                 let values: Vec<Value> = items.iter().take(8).map(|item| {
                     let mut summary = serde_json::Map::new();
-                    for field in ["path","language","name","qualified_name","kind","public","target",
+                    for field in ["path","language","name","qualified_name","kind","public","target","batch_id","title","status","file_count","total_bytes",
                         "source_module","relevance_score","patch_id","expected_sha256","proposed_sha256",
                         "ordinal","status"] {
                         if let Some(value) = item.get(field) { summary.insert(field.to_string(), value.clone()); }
