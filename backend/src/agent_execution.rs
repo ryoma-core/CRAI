@@ -2238,15 +2238,27 @@ pub async fn resume_run(
         all_actions = plan_actions;
     }
 
+    let mut resume_tx = state.agent_db.begin().await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='failed' AND cancel_requested_at_unix IS NULL"
     ).bind(now_unix()).bind(&run_id).bind(&project_id)
-        .execute(&state.agent_db).await
+        .execute(&mut *resume_tx).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if updated.rows_affected() != 1 {
-        return Err(api_error(StatusCode::CONFLICT,"Agent Run was resumed by another request"));
+        resume_tx.rollback().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        return Err(api_error(StatusCode::CONFLICT,"Agent Run was resumed by another request or cancelled"));
     }
+    if let Err(error) = agent_control::record_event_in_transaction(
+        &mut *resume_tx,&project_id,"agent_run.resumed",Some(&run_id),
+        json!({"run_id":run_id,"repair_attempt_already_used":repair_attempted != 0})
+    ).await {
+        let _ = resume_tx.rollback().await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not audit Agent Run resume: {error}")));
+    }
+    resume_tx.commit().await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let mut execution_error: Option<String> = None;
     if should_infer_first_round(round1.is_some(),round2.is_some(),all_actions.len()) {
