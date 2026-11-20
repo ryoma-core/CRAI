@@ -7,8 +7,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$Project = "D:\SaveProject\AI\frontend"
-$Runtime = "C:\RYOMA-AI\runtime"
+$Project = $PSScriptRoot
+$HomeDir = if ($env:CRAI_HOME) { $env:CRAI_HOME } else { "C:\RYOMA-AI" }
+$Runtime = Join-Path $HomeDir "runtime"
 
 $PidFile = Join-Path $Runtime "crai-web.pid"
 $LogFile = Join-Path $Runtime "crai-web.log"
