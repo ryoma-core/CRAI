@@ -2,7 +2,7 @@ use axum::{extract::{Path, State}, http::StatusCode, Json};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{agent_control, AppState};
 
@@ -59,7 +59,7 @@ const ROLE_GROUPS: &[(&str, &[&str])] = &[
     ("department_leads", &["game-designer", "lead-programmer", "art-director", "audio-director", "narrative-director", "qa-lead", "release-manager", "localization-lead"]),
     ("engineering_specialists", &["gameplay-programmer", "engine-programmer", "ai-programmer", "network-programmer", "tools-programmer", "ui-programmer", "systems-designer", "performance-analyst", "devops-engineer", "security-engineer", "accessibility-specialist", "technical-artist", "sound-designer", "level-designer", "world-builder", "prototyper"]),
     ("engine_families", &["unreal-specialist", "ue-blueprint-specialist", "ue-gas-specialist", "ue-replication-specialist", "ue-umg-specialist", "unity-specialist", "unity-dots-specialist", "unity-shader-specialist", "unity-addressables-specialist", "unity-ui-specialist", "godot-specialist", "godot-gdscript-specialist", "godot-csharp-specialist", "godot-gdextension-specialist", "godot-shader-specialist"]),
-    ("production_specialists", &["ux-designer", "accessibility-specialist", "economy-designer", "live-ops-designer", "analytics-engineer", "community-manager", "writer", "localization-lead", "qa-tester"]),
+    ("production_specialists", &["ux-designer", "economy-designer", "live-ops-designer", "analytics-engineer", "community-manager", "writer", "qa-tester"]),
 ];
 
 pub async fn catalog() -> Json<Value> {
@@ -80,6 +80,141 @@ pub async fn catalog() -> Json<Value> {
     }))
 }
 
+#[derive(Debug)]
+struct TaskRecord {
+    id: String,
+    title: String,
+    status: String,
+    details: Value,
+}
+
+fn task_dependencies(details: &Value) -> Vec<String> {
+    details.get("depends_on")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn task_priority(details: &Value) -> i64 {
+    details.get("priority").and_then(Value::as_i64)
+        .filter(|priority| (1..=5).contains(priority))
+        .unwrap_or(3)
+}
+
+fn is_terminal_status(status: &str) -> bool {
+    matches!(status, "completed" | "cancelled")
+}
+
+fn is_ready_status(status: &str) -> bool {
+    matches!(status, "planned" | "in_progress")
+}
+
+fn is_dependency_satisfied(status: Option<&String>) -> bool {
+    matches!(status.map(String::as_str), Some("verified" | "completed"))
+}
+
+fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
+    let states: BTreeMap<&str, &String> = tasks.iter()
+        .map(|task| (task.id.as_str(), &task.status))
+        .collect();
+
+    let mut ready = Vec::new();
+    let mut blocked = Vec::new();
+    let mut attention = Vec::new();
+    let mut counts = BTreeMap::<&str, usize>::new();
+
+    for task in tasks {
+        *counts.entry(task.status.as_str()).or_default() += 1;
+        let dependencies = task_dependencies(&task.details);
+        let blocked_by: Vec<String> = dependencies.iter()
+            .filter(|dependency| !is_dependency_satisfied(states.get(dependency.as_str()).copied()))
+            .cloned()
+            .collect();
+
+        let item = json!({
+            "id": task.id,
+            "title": task.title,
+            "status": task.status,
+            "priority": task_priority(&task.details),
+            "depends_on": dependencies
+        });
+
+        if is_ready_status(&task.status) {
+            if blocked_by.is_empty() {
+                ready.push(item);
+            } else {
+                blocked.push(json!({"task": item, "blocked_by": blocked_by}));
+            }
+        } else if matches!(task.status.as_str(), "blocked" | "failed" | "implemented" | "awaiting_user_verification") {
+            attention.push(item);
+        }
+    }
+
+    ready.sort_by(|a, b| task_priority_from_json(a).cmp(&task_priority_from_json(b))
+        .then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
+
+    json!({
+        "summary": {
+            "task_count": tasks.len(),
+            "ready_count": ready.len(),
+            "blocked_count": blocked.len(),
+            "attention_count": attention.len(),
+            "completed_count": counts.get("completed").copied().unwrap_or(0),
+            "verified_count": counts.get("verified").copied().unwrap_or(0),
+            "implemented_count": counts.get("implemented").copied().unwrap_or(0),
+            "awaiting_user_verification_count": counts.get("awaiting_user_verification").copied().unwrap_or(0),
+            "failed_count": counts.get("failed").copied().unwrap_or(0),
+            "cancelled_count": counts.get("cancelled").copied().unwrap_or(0),
+            "status_counts": counts
+        },
+        "ready_tasks": ready,
+        "blocked_tasks": blocked,
+        "attention_tasks": attention
+    })
+}
+
+fn task_priority_from_json(task: &Value) -> i64 {
+    task["priority"].as_i64().unwrap_or(3)
+}
+
+fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: &Value) -> Value {
+    if root_path.is_none_or(|path| path.trim().is_empty()) {
+        return json!({"stage":"discover","action":"connect_project_directory","reason":"Project directory is not connected"});
+    }
+    let Some(scan) = scan else {
+        return json!({"stage":"discover","action":"scan_project","reason":"No workspace scan is recorded"});
+    };
+    let scan_errors = scan["scan_errors"].as_i64().unwrap_or(0);
+    let truncated = scan["truncated"].as_i64().unwrap_or(0) != 0;
+    if truncated || scan_errors > 0 {
+        return json!({
+            "stage":"discover",
+            "action":"review_incomplete_scan",
+            "reason":"The latest workspace scan reports truncation or scan errors; inspect coverage before relying on project evidence"
+        });
+    }
+
+    let summary = &task_analysis["summary"];
+    if summary["awaiting_user_verification_count"].as_u64().unwrap_or(0) > 0
+        || summary["implemented_count"].as_u64().unwrap_or(0) > 0
+    {
+        return json!({"stage":"verify","action":"verify_implemented_tasks","reason":"Implemented tasks require verification evidence before completion"});
+    }
+    if summary["failed_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"implement","action":"investigate_failed_tasks","reason":"One or more tasks are marked failed and need investigation"});
+    }
+    if summary["attention_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"prepare","action":"resolve_task_attention","reason":"Blocked or otherwise unresolved tasks need attention"});
+    }
+    if summary["blocked_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"Unfinished tasks are waiting on dependencies"});
+    }
+    if summary["ready_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"implement","action":"work_on_ready_task","reason":"Dependency-ready project tasks are available"});
+    }
+    json!({"stage":"verify","action":"review_completion_evidence","reason":"No active tasks remain; review verification evidence before release"})
+}
+
 pub async fn next_step(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -96,16 +231,20 @@ pub async fn next_step(
     let name: String = project.get("name");
     let root_path: Option<String> = project.get("root_path");
 
+    // Keep this query aligned with the actual workspace_scan_runs schema.
+    // The table has no status column; completeness is derived from scan_errors/truncated.
     let scan = sqlx::query(
-        "SELECT id, status, scanned_at_unix FROM workspace_scan_runs
-         WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1"
+        "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
+         FROM workspace_scan_runs
+         WHERE project_id = ?
+         ORDER BY scanned_at_unix DESC, id DESC LIMIT 1"
     )
     .bind(&project_id)
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let task_rows = sqlx::query(
+    let rows = sqlx::query(
         "SELECT id, title, status, details_json FROM project_tasks
          WHERE project_id = ? ORDER BY updated_at DESC, id"
     )
@@ -114,78 +253,50 @@ pub async fn next_step(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let mut task_states = std::collections::BTreeMap::<String, String>::new();
-    let mut tasks = Vec::new();
-    for row in task_rows {
-        let id: String = row.get("id");
-        let title: String = row.get("title");
-        let status: String = row.get("status");
+    let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
         let raw: Option<String> = row.get("details_json");
-        let details = raw.and_then(|value| serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(|| json!({}));
-        task_states.insert(id.clone(), status.clone());
-        tasks.push((id, title, status, details));
-    }
-
-    let mut ready_tasks = Vec::new();
-    let mut blocked_tasks = Vec::new();
-    let mut completed_count = 0usize;
-    for (id, title, status, details) in tasks {
-        if status == "completed" || status == "verified" {
-            completed_count += 1;
-            continue;
+        TaskRecord {
+            id: row.get("id"),
+            title: row.get("title"),
+            status: row.get("status"),
+            details: raw.and_then(|value| serde_json::from_str::<Value>(&value).ok())
+                .unwrap_or_else(|| json!({})),
         }
-        if status != "planned" && status != "in_progress" { continue; }
-        let dependencies: Vec<String> = details.get("depends_on").and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_default();
-        let blocked_by: Vec<String> = dependencies.iter().filter(|dependency| {
-            task_states.get(*dependency).is_none_or(|value| value != "completed" && value != "verified")
-        }).cloned().collect();
-        let item = json!({"id":id,"title":title,"status":status,"priority":details.get("priority").and_then(Value::as_i64).unwrap_or(3),"depends_on":dependencies});
-        if blocked_by.is_empty() {
-            ready_tasks.push(item);
-        } else {
-            blocked_tasks.push(json!({"task":item,"blocked_by":blocked_by}));
-        }
-    }
-    ready_tasks.sort_by(|a,b| a["priority"].as_i64().unwrap_or(3).cmp(&b["priority"].as_i64().unwrap_or(3)).then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
+    }).collect();
 
-    let scan_present = scan.is_some();
-    let next = if root_path.is_none() {
-        json!({"stage":"discover","action":"connect_project_directory","reason":"Project directory is not connected"})
-    } else if !scan_present {
-        json!({"stage":"discover","action":"scan_project","reason":"No workspace scan is recorded"})
-    } else if ready_tasks.is_empty() && !blocked_tasks.is_empty() {
-        json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"All unfinished tasks are blocked by dependencies"})
-    } else if !ready_tasks.is_empty() {
-        json!({"stage":"implement","action":"work_on_ready_task","reason":"Dependency-ready project tasks are available"})
-    } else {
-        json!({"stage":"verify","action":"review_completion_evidence","reason":"No unfinished dependency-ready tasks remain; inspect test and runtime evidence before release"})
-    };
+    let task_analysis = analyze_tasks(&tasks);
+    let scan_summary = scan.map(|row| {
+        let errors: i64 = row.get("scan_errors");
+        let truncated: i64 = row.get("truncated");
+        json!({
+            "scan_id": row.get::<String,_>("id"),
+            "scanned_at_unix": row.get::<i64,_>("scanned_at_unix"),
+            "total_files": row.get::<i64,_>("total_files"),
+            "total_bytes": row.get::<i64,_>("total_bytes"),
+            "scan_errors": errors,
+            "truncated": truncated != 0,
+            "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
+        })
+    });
 
-    let scan_summary = scan.map(|row| json!({
-        "scan_id":row.get::<String,_>("id"),
-        "status":row.get::<String,_>("status"),
-        "scanned_at_unix":row.get::<i64,_>("scanned_at_unix")
-    }));
+    let next = recommend_next(root_path.as_deref(), scan_summary.as_ref(), &task_analysis);
 
-    Ok(Json(json!({
-        "project_id":project_id,
-        "project_name":name,
-        "profile":"standard",
-        "roadmap_phase_policy":"Existing CRAI Phase 0-18 numbering is unchanged.",
-        "next":next,
-        "summary":{"task_count":ready_tasks.len()+blocked_tasks.len()+completed_count,"ready_count":ready_tasks.len(),"blocked_count":blocked_tasks.len(),"completed_count":completed_count},
-        "ready_tasks":ready_tasks,
-        "blocked_tasks":blocked_tasks,
-        "latest_scan":scan_summary,
-        "workflow_stages":STAGES,
-        "limitations":[
-            "This is a bounded heuristic based on project connection, latest scan and task dependencies; it does not evaluate game design quality.",
-            "Task completion does not prove runtime correctness; verification evidence must still be reviewed.",
-            "The endpoint recommends a next action only. It does not execute commands or modify files."
-        ]
-    })))
+    let mut response = task_analysis;
+    let object = response.as_object_mut().expect("task analysis returns an object");
+    object.insert("project_id".to_string(), json!(project_id));
+    object.insert("project_name".to_string(), json!(name));
+    object.insert("profile".to_string(), json!("standard"));
+    object.insert("roadmap_phase_policy".to_string(), json!("Existing CRAI Phase 0-18 numbering is unchanged."));
+    object.insert("next".to_string(), next);
+    object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
+    object.insert("workflow_stages".to_string(), json!(STAGES));
+    object.insert("limitations".to_string(), json!([
+        "This recommendation uses project connection, scan coverage and task status/dependencies; it does not evaluate game design quality.",
+        "Task completion does not prove runtime correctness; verification evidence must still be reviewed.",
+        "The endpoint recommends a next action only. It does not execute commands or modify files."
+    ]));
+
+    Ok(Json(response))
 }
 
 fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
@@ -195,6 +306,15 @@ fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn task(id: &str, status: &str, depends_on: &[&str], priority: i64) -> TaskRecord {
+        TaskRecord {
+            id: id.to_string(),
+            title: format!("Task {id}"),
+            status: status.to_string(),
+            details: json!({"depends_on":depends_on,"priority":priority}),
+        }
+    }
 
     #[tokio::test]
     async fn catalog_preserves_roadmap_and_conservative_gate_states() {
@@ -215,5 +335,65 @@ mod tests {
         assert_eq!(STAGES.first().unwrap().id, "discover");
         assert_eq!(STAGES.last().unwrap().id, "release");
         assert_eq!(STAGES.len(), 7);
+    }
+
+    #[test]
+    fn task_analysis_respects_dependencies_priority_and_terminal_states() {
+        let tasks = vec![
+            task("a", "planned", &[], 4),
+            task("b", "planned", &["a"], 1),
+            task("c", "completed", &[], 1),
+            task("d", "cancelled", &[], 1),
+        ];
+        let analysis = analyze_tasks(&tasks);
+        assert_eq!(analysis["summary"]["ready_count"], 1);
+        assert_eq!(analysis["summary"]["blocked_count"], 1);
+        assert_eq!(analysis["summary"]["completed_count"], 1);
+        assert_eq!(analysis["summary"]["cancelled_count"], 1);
+        assert_eq!(analysis["ready_tasks"][0]["id"], "a");
+        assert_eq!(analysis["blocked_tasks"][0]["blocked_by"][0], "a");
+    }
+
+    #[test]
+    fn task_analysis_exposes_verification_and_failure_work() {
+        let tasks = vec![
+            task("implemented", "implemented", &[], 2),
+            task("awaiting", "awaiting_user_verification", &[], 2),
+            task("failed", "failed", &[], 2),
+            task("blocked", "blocked", &[], 2),
+            task("verified", "verified", &[], 2),
+        ];
+        let analysis = analyze_tasks(&tasks);
+        assert_eq!(analysis["summary"]["implemented_count"], 1);
+        assert_eq!(analysis["summary"]["awaiting_user_verification_count"], 1);
+        assert_eq!(analysis["summary"]["failed_count"], 1);
+        assert_eq!(analysis["attention_tasks"].as_array().unwrap().len(), 4);
+        assert_eq!(analysis["summary"]["verified_count"], 1);
+    }
+
+    #[test]
+    fn next_step_requires_project_scan_and_respects_scan_quality() {
+        let tasks = analyze_tasks(&[]);
+        assert_eq!(recommend_next(None, None, &tasks)["action"], "connect_project_directory");
+        assert_eq!(recommend_next(Some("/project"), None, &tasks)["action"], "scan_project");
+        let partial = json!({"scan_errors":1,"truncated":false});
+        assert_eq!(recommend_next(Some("/project"), Some(&partial), &tasks)["action"], "review_incomplete_scan");
+    }
+
+    #[test]
+    fn verification_precedes_new_implementation_work() {
+        let tasks = analyze_tasks(&[
+            task("new", "planned", &[], 1),
+            task("done-code", "implemented", &[], 3),
+        ]);
+        let scan = json!({"scan_errors":0,"truncated":false});
+        assert_eq!(recommend_next(Some("/project"), Some(&scan), &tasks)["action"], "verify_implemented_tasks");
+    }
+
+    #[test]
+    fn unknown_dependencies_are_never_treated_as_satisfied() {
+        let analysis = analyze_tasks(&[task("a", "planned", &["missing"], 3)]);
+        assert_eq!(analysis["summary"]["ready_count"], 0);
+        assert_eq!(analysis["summary"]["blocked_count"], 1);
     }
 }
