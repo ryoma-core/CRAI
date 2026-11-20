@@ -1023,6 +1023,18 @@ mod tests {
                 filename TEXT NOT NULL, file_path TEXT NOT NULL, mime_type TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE agent_runs (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, conversation_id TEXT,
+                status TEXT NOT NULL, request_text TEXT NOT NULL,
+                actions_json TEXT NOT NULL DEFAULT '[]', result_json TEXT NOT NULL DEFAULT '[]',
+                error_text TEXT, started_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL, finished_at_unix INTEGER
+            );
+            CREATE TABLE agent_experiences (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
+                action_type TEXT NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL,
+                confidence REAL NOT NULL DEFAULT 0.5, created_at_unix INTEGER NOT NULL
+            );
             CREATE TABLE workspace_scan_runs (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, root_path TEXT NOT NULL,
                 scanned_at_unix INTEGER NOT NULL, total_files INTEGER NOT NULL,
@@ -1053,6 +1065,13 @@ mod tests {
             INSERT INTO projects(id, name, description) VALUES ('p1', 'Legacy Project', NULL);
             INSERT INTO conversations(id, project_id, title) VALUES ('c1', 'p1', 'Legacy Conversation');
             INSERT INTO messages(id, conversation_id, role, content) VALUES ('m1', 'c1', 'user', 'hello');
+            INSERT INTO agent_runs(
+                id,project_id,conversation_id,status,request_text,actions_json,result_json,
+                started_at_unix,updated_at_unix,finished_at_unix
+            ) VALUES ('run-1','p1','c1','completed','inspect project','[]','[]',10,11,11);
+            INSERT INTO agent_experiences(
+                id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix
+            ) VALUES ('experience-1','p1','run-1','inspect_project_file','completed','Read src/main.rs',0.7,11);
             INSERT INTO snapshots(
                 id, project_id, name, root_path, created_at_unix, file_count,
                 total_bytes, manifest_sha256, status
@@ -1095,6 +1114,16 @@ mod tests {
         assert_eq!(root_path, None);
         assert_eq!(manifest, None);
         assert_eq!(message_count, 1);
+        let imported_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='run-1'")
+            .fetch_one(&imported.agent).await.unwrap();
+        let imported_experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='experience-1'")
+            .fetch_one(&imported.agent).await.unwrap();
+        let user_agent_run_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('agent_runs','agent_experiences')"
+        ).fetch_one(&imported.user).await.unwrap();
+        assert_eq!(imported_runs, 1, "legacy Agent Run must migrate into Agent DB");
+        assert_eq!(imported_experiences, 1, "legacy experiences must migrate with their run");
+        assert_eq!(user_agent_run_tables, 0, "Agent execution tables must not be created in User DB");
 
         imported.user.close().await;
         imported.agent.close().await;
@@ -1116,6 +1145,12 @@ mod tests {
             .unwrap();
         assert_eq!(repeated_projects, 1);
         assert_eq!(repeated_messages, 1);
+        let repeated_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='run-1'")
+            .fetch_one(&second.agent).await.unwrap();
+        let repeated_experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='experience-1'")
+            .fetch_one(&second.agent).await.unwrap();
+        assert_eq!(repeated_runs, 1, "Agent Run migration must be idempotent");
+        assert_eq!(repeated_experiences, 1, "Experience migration must be idempotent");
 
         let legacy_projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
             .fetch_one(&legacy)
