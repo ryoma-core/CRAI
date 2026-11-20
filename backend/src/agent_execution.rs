@@ -1326,7 +1326,7 @@ pub async fn process_chat_response(
     let mut results = Vec::new();
     let mut checkpoint_failed = false;
     if let Some(error) = parse_error.as_ref() {
-        results.push(json!({ "status": "rejected", "error": error }));
+        results.push(json!({ "type":"action_envelope_parse", "status": "rejected", "error": error }));
     } else {
         if !actions.is_empty() {
             persist_round_plan(state,project_id,&run_id,1,&actions,&actions,None).await
@@ -1798,7 +1798,7 @@ pub async fn resume_run(
     if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some()) {
         match run_tool_followup(&state,&request_payload,&initial_answer,&results,true).await {
             Ok((analysis,next_actions,deferred)) => {
-                mark_recovered_failures(&mut results,&["llm_tool_followup","tool_feedback_persistence","action_round_persistence","checkpoint_persistence","resume_execution"]);
+                mark_recovered_failures(&mut results,&["action_envelope_parse","llm_tool_followup","tool_feedback_persistence","action_round_persistence","checkpoint_persistence","resume_execution"]);
                 deferred_actions |= deferred;
                 tool_feedback = analysis.clone();
                 if !next_actions.is_empty() && action_budget_allows(all_actions.len(),next_actions.len()) {
