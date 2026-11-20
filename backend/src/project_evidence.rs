@@ -375,7 +375,7 @@ mod tests {
     #[test]
     fn extracts_api_path_search_term() {
         let terms = query_terms("/api/users 라우트가 존재하나?");
-        assert_eq!(terms, vec!["api/users"]);
+        assert_eq!(terms, vec!["api/users".to_string()]);
     }
 
     fn test_root() -> PathBuf {
