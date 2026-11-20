@@ -1059,9 +1059,10 @@ fn bound_followup_history(messages: &mut Vec<Value>) -> Result<usize,String> {
             return Ok(removed);
         }
         let latest_user = messages.iter().rposition(|message| message.get("role").and_then(Value::as_str)==Some("user"));
-        let removable = messages.iter().position(|message| {
-            !matches!(message.get("role").and_then(Value::as_str),Some("system"|"developer"))
-        }).filter(|index| Some(*index) != latest_user);
+        let removable = messages.iter().enumerate().find_map(|(index,message)| {
+            let is_instruction = matches!(message.get("role").and_then(Value::as_str),Some("system"|"developer"));
+            if !is_instruction && Some(index) != latest_user { Some(index) } else { None }
+        });
         let Some(index) = removable else {
             return Err("Follow-up context exceeds the 80 KiB history budget after preserving system instructions and the latest user message".into());
         };
