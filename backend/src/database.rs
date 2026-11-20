@@ -172,6 +172,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             request_payload_json TEXT NOT NULL DEFAULT '{}',
             initial_answer TEXT NOT NULL DEFAULT '',
             tool_feedback_text TEXT NOT NULL DEFAULT '',
+            final_answer TEXT NOT NULL DEFAULT '',
             actions_json TEXT NOT NULL DEFAULT '[]',
             result_json TEXT NOT NULL DEFAULT '[]',
             error_text TEXT,
@@ -697,6 +698,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("request_payload_json","TEXT NOT NULL DEFAULT '{}'"),
         ("initial_answer","TEXT NOT NULL DEFAULT ''"),
         ("tool_feedback_text","TEXT NOT NULL DEFAULT ''"),
+        ("final_answer","TEXT NOT NULL DEFAULT ''"),
     ] {
         let exists = agent_run_columns.iter()
             .any(|row| row.get::<String,_>("name") == column);
