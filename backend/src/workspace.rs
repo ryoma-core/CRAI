@@ -1750,10 +1750,10 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_replace, batch_apply_preflight_all_match, batch_apply_preflight_matches, batch_rollback_preflight_matches, BatchApplyPreflight,
-        insert_patch_lock, project_conversation_is_archived, project_patch_file,
-        restore_file_if_hash_matches, valid_relative_file_path, valid_task_status,
-        valid_task_title, valid_task_transition, allowed_task_transitions,
+        atomic_replace, batch_apply_preflight_all_match, batch_apply_preflight_matches,
+        batch_rollback_preflight_matches, insert_patch_lock, project_conversation_is_archived,
+        project_patch_file, restore_file_if_hash_matches, valid_relative_file_path,
+        valid_task_status, valid_task_title, valid_task_transition, allowed_task_transitions,
         valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
     };
 
@@ -1836,7 +1836,11 @@ mod tests {
         assert!(batch_apply_preflight_matches(&preflight[0]));
         assert!(!batch_apply_preflight_matches(&preflight[1]));
         assert!(!batch_apply_preflight_all_match(&preflight));
-        assert_eq!(tokio::fs::read(&first).await.unwrap(), b"first-original", "no file may be written before every preflight succeeds");
+        assert_eq!(
+            tokio::fs::read(&first).await.unwrap(),
+            b"first-original",
+            "no file may be written before every preflight succeeds",
+        );
         assert_eq!(tokio::fs::read(&second).await.unwrap(), b"second-modified-externally");
         tokio::fs::remove_dir_all(&directory).await.unwrap();
     }
@@ -1847,17 +1851,49 @@ mod tests {
         let proposed = "proposed";
         let expected = crate::patch_engine::sha256_hex(original.as_bytes());
         let proposed_hash = crate::patch_engine::sha256_hex(proposed.as_bytes());
-        assert!(batch_rollback_preflight_matches(proposed.as_bytes(), &proposed_hash, original, &expected, proposed, &proposed_hash));
-        assert!(!batch_rollback_preflight_matches(b"external", &proposed_hash, original, &expected, proposed, &proposed_hash));
-        assert!(!batch_rollback_preflight_matches(proposed.as_bytes(), "wrong-hash", original, &expected, proposed, &proposed_hash));
-        assert!(!batch_rollback_preflight_matches(proposed.as_bytes(), &proposed_hash, "tampered", &expected, proposed, &proposed_hash));
+        assert!(batch_rollback_preflight_matches(
+            proposed.as_bytes(),
+            &proposed_hash,
+            original,
+            &expected,
+            proposed,
+            &proposed_hash,
+        ));
+        assert!(!batch_rollback_preflight_matches(
+            b"external",
+            &proposed_hash,
+            original,
+            &expected,
+            proposed,
+            &proposed_hash,
+        ));
+        assert!(!batch_rollback_preflight_matches(
+            proposed.as_bytes(),
+            "wrong-hash",
+            original,
+            &expected,
+            proposed,
+            &proposed_hash,
+        ));
+        assert!(!batch_rollback_preflight_matches(
+            proposed.as_bytes(),
+            &proposed_hash,
+            "tampered",
+            &expected,
+            proposed,
+            &proposed_hash,
+        ));
     }
 
     #[tokio::test]
     async fn patch_lock_contention_allows_exactly_one_owner() {
         let path = std::env::temp_dir().join(format!("crai-lock-test-{}.db", Uuid::new_v4()));
         let url = format!("sqlite://{}", path.to_string_lossy());
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(5).connect(&url).await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(&url)
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE project_patch_proposals (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL)")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TABLE project_patch_locks (proposal_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, operation TEXT NOT NULL)")

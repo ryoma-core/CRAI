@@ -3892,7 +3892,11 @@ mod workspace_patch_batch_http_tests {
             )
             .with_state(state.clone());
 
-        let (status, created) = send_json(&app, "POST", "/api/projects/contract-project/patch-batches", Some(json!({
+        let (status, created) = send_json(
+            &app,
+            "POST",
+            "/api/projects/contract-project/patch-batches",
+            Some(json!({
             "title": "HTTP contract fixture",
             "task_id": null,
             "files": [{"path": "src/lib.rs", "proposed_content": "updated\n"}]
@@ -3905,7 +3909,13 @@ mod workspace_patch_batch_http_tests {
         assert!(created["files"].is_array());
         assert!(created["files"][0]["patch_id"].is_string());
 
-        let (status, task_list) = send_json(&app, "GET", "/api/projects/contract-project/tasks", None).await;
+        let (status, task_list) = send_json(
+            &app,
+            "GET",
+            "/api/projects/contract-project/tasks",
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(task_list["items"].is_array());
         assert_eq!(task_list["items"][0]["status"], "failed");
@@ -3920,7 +3930,13 @@ mod workspace_patch_batch_http_tests {
         assert!(allowed.iter().any(|value| value == "cancelled"));
         assert!(!allowed.iter().any(|value| value == "completed"));
 
-        let (status, list) = send_json(&app, "GET", "/api/projects/contract-project/patch-batches", None).await;
+        let (status, list) = send_json(
+            &app,
+            "GET",
+            "/api/projects/contract-project/patch-batches",
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(list["batches"].is_array());
         assert_eq!(list["batches"][0]["batch_id"], batch_id);
@@ -4001,7 +4017,8 @@ mod workspace_patch_batch_http_tests {
         ).await;
         assert_eq!(status, StatusCode::OK);
         let second_batch_id = second_batch["batch_id"].as_str().unwrap();
-        let second_detail_uri = format!("/api/projects/contract-project/patch-batches/{second_batch_id}");
+        let second_detail_uri =
+            format!("/api/projects/contract-project/patch-batches/{second_batch_id}");
         let (status, _) = send_json(
             &app,
             "POST",
