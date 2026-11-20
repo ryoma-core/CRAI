@@ -1648,7 +1648,11 @@ pub async fn process_chat_response(
                             deferred_actions = true;
                             results.push(json!({
                                 "type":"llm_final_synthesis","status":"skipped",
-                                "reason":"Action checkpoint persistence failed; no final completion was requested"
+                                "reason":if cancellation_requested {
+                                    "Cancellation requested by user; no further actions were dispatched"
+                                } else {
+                                    "Action checkpoint persistence failed; no final completion was requested"
+                                }
                             }));
                             if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
                                 message.insert("content".to_string(), json!(analysis));
@@ -2186,7 +2190,9 @@ pub async fn resume_run(
     if round2.is_some() && tool_feedback.is_empty() {
         execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
     }
-    if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some()) {
+    if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some())
+        && !agent_run_cancel_requested(&state.agent_db,&project_id,&run_id).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
         match run_tool_followup(&state,&request_payload,&initial_answer,&results,all_actions.len(),true).await {
             Ok((analysis,next_actions,deferred)) => {
                 mark_recovered_failures(&mut results,&[
@@ -2236,7 +2242,9 @@ pub async fn resume_run(
         }
     }
 
-    if execution_error.is_none() && !repair_turn_used {
+    if execution_error.is_none() && !repair_turn_used
+        && !agent_run_cancel_requested(&state.agent_db,&project_id,&run_id).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
         let (_,_,_,rejected_patch) = match agent_run_patch_state(&state.agent_db,&project_id,&run_id).await {
             Ok(state) => state,
             Err(error) => {
