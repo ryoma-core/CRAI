@@ -3538,6 +3538,7 @@ async fn chat(
     validate_acquisition_citations(&mut body, &acquisition_citations);
 
     if let Some(evidence) = project_evidence_metadata {
+        project_evidence::validate_response_citations(&mut body, &evidence);
         body["crai_project_evidence"] = evidence;
     }
 
