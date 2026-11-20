@@ -1172,6 +1172,11 @@ async fn run_tool_followup(
             let result = item.get("result").unwrap_or(&null_result);
             json!({
                 "index":item.get("index"),"status":item.get("status"),"type":item.get("type"),
+                "check_id":item.get("check_id"),"command":item.get("command"),
+                "exit_code":item.get("exit_code"),"timed_out":item.get("timed_out"),
+                "output_limited":item.get("output_limited"),"duration_ms":item.get("duration_ms"),
+                "summary":item.get("summary").and_then(Value::as_str).map(|value|truncate_text(value,500)),
+                "diagnostics":item.get("diagnostics").map(compact_diagnostics),
                 "error":item.get("error").and_then(Value::as_str).map(|value|truncate_text(value,500)),
                 "result":{
                     "path":result.get("path").and_then(Value::as_str).map(|value|truncate_text(value,512)),
