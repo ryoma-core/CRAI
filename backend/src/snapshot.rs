@@ -407,10 +407,13 @@ pub async fn create_snapshot(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
+    agent_control::record_event_in_transaction(
+        &mut tx, &project_id, "snapshot.created", Some(&snapshot_id),
+        json!({"name":name,"file_count":manifest.files.len(),"total_bytes":total_bytes,"manifest_sha256":manifest_hash}),
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Snapshot audit recording failed: {error}")))?;
     tx.commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "snapshot.created", Some(&snapshot_id), json!({"name":name,"file_count":manifest.files.len(),"total_bytes":total_bytes,"manifest_sha256":manifest_hash})).await.is_ok();
 
     Ok(Json(json!({
         "id": snapshot_id,
@@ -420,7 +423,7 @@ pub async fn create_snapshot(
         "total_bytes": total_bytes,
         "manifest_sha256": manifest_hash,
         "status": "complete",
-        "audit_recorded": audit_recorded
+        "audit_recorded": true
     })))
 }
 

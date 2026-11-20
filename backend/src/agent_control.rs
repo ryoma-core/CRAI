@@ -46,6 +46,16 @@ mod capability_tests {
         assert!(!super::scope_matches("src/main.rs", "src/lib.rs"));
     }
 }
+pub async fn record_event_in_transaction(
+    conn: &mut SqliteConnection,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    details: Value,
+) -> Result<(), sqlx::Error> {
+    append_audit(conn, project_id, event_type, resource_id, details).await
+}
+
 async fn append_audit(
     conn: &mut SqliteConnection, project_id: &str, event_type: &str,
     resource_id: Option<&str>, details: Value,

@@ -2802,9 +2802,19 @@ pub async fn apply_patch_batch(
         }
     }
     if db_error.is_none() {
-        if let Err(error) = sqlx::query("UPDATE project_patch_batches SET status = 'applied', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
+        match sqlx::query("UPDATE project_patch_batches SET status = 'applied', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
             .bind(&batch_id).bind(&project_id).execute(&mut *tx).await {
-            db_error = Some(error.to_string());
+            Ok(result) if result.rows_affected() == 1 => {}
+            Ok(_) => db_error = Some("Patch batch state changed during apply".to_string()),
+            Err(error) => db_error = Some(error.to_string()),
+        }
+    }
+    if db_error.is_none() {
+        if let Err(error) = agent_control::record_event_in_transaction(
+            &mut tx, &project_id, "patch_batch.applied", Some(&batch_id),
+            json!({"file_count":prepared.len(),"paths":prepared.iter().map(|patch|patch.path.clone()).collect::<Vec<_>>()})
+        ).await {
+            db_error = Some(format!("Patch batch audit recording failed: {error}"));
         }
     }
     if let Some(error) = db_error {
@@ -2841,9 +2851,8 @@ pub async fn apply_patch_batch(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Batch status commit failed: {error}{suffix}")));
     }
     for held in &locked { release_patch_lock(&state, held).await; }
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch_batch.applied", Some(&batch_id), json!({"file_count":prepared.len(),"paths":prepared.iter().map(|patch|patch.path.clone()).collect::<Vec<_>>()})).await.is_ok();
     Ok(Json(json!({
-        "batch_id": batch_id, "status": "applied", "file_count": prepared.len(), "audit_recorded": audit_recorded,
+        "batch_id": batch_id, "status": "applied", "file_count": prepared.len(), "audit_recorded": true,
         "files": prepared.iter().map(|patch| json!({"patch_id":patch.id,"path":patch.path,"sha256":patch.proposed_hash})).collect::<Vec<_>>(),
         "note": "All file hashes were checked before writes. A failed write triggers hash-guarded restoration of files already changed."
     })))
