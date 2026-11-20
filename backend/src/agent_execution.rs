@@ -1,5 +1,6 @@
 use axum::{extract::{Path, State}, http::StatusCode, Json};
 use crate::bm25::{Bm25Document, Bm25Index};
+use crate::embedding::EmbeddingProvider;
 use crate::vector_search::{reciprocal_rank_fusion, VectorDocument, VectorIndex};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -571,7 +572,7 @@ pub async fn build_project_code_context(
     project_id: &str,
     canonical_root: &std::path::Path,
     question: &str,
-    embedding_provider: Option<&dyn crate::embedding::EmbeddingProvider>,
+    embedding_provider: Option<&dyn EmbeddingProvider>,
 ) -> String {
     let terms = query_terms(question);
     if terms.is_empty() { return String::new(); }
