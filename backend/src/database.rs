@@ -275,6 +275,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             status TEXT NOT NULL CHECK(status IN ('proposed', 'approved', 'applied', 'rejected')),
             file_count INTEGER NOT NULL CHECK(file_count BETWEEN 1 AND 20),
             total_bytes INTEGER NOT NULL CHECK(total_bytes BETWEEN 0 AND 5242880),
+            agent_action_key TEXT,
+            agent_action_hash TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
@@ -650,6 +652,25 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    let patch_batch_columns = sqlx::query("PRAGMA table_info(project_patch_batches)")
+        .fetch_all(pool).await?;
+    let has_action_key = patch_batch_columns.iter()
+        .any(|row| row.get::<String,_>("name") == "agent_action_key");
+    let has_action_hash = patch_batch_columns.iter()
+        .any(|row| row.get::<String,_>("name") == "agent_action_hash");
+    if !has_action_key {
+        sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN agent_action_key TEXT")
+            .execute(pool).await?;
+    }
+    if !has_action_hash {
+        sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN agent_action_hash TEXT")
+            .execute(pool).await?;
+    }
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_patch_batches_agent_action_key
+         ON project_patch_batches(agent_action_key) WHERE agent_action_key IS NOT NULL"
+    ).execute(pool).await?;
     Ok(())
 }
 
@@ -975,6 +996,11 @@ mod tests {
         )
         .await
         .expect("initialize split databases");
+
+        let action_key_index: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_project_patch_batches_agent_action_key'"
+        ).fetch_one(&databases.agent).await.expect("query patch idempotency index");
+        assert_eq!(action_key_index,1,"Agent DB must enforce unique action idempotency keys");
 
         let checkpoint_agent_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_checkpoints'"
