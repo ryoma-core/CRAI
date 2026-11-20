@@ -646,6 +646,7 @@ mod tests {
                 title: "Task A".to_string(),
                 status: "planned".to_string(),
                 details: json!({"depends_on":["missing","missing"]}),
+                details_parse_error: false,
             }
         ]);
         assert_eq!(analysis["summary"]["dependency_error_count"], 1);
