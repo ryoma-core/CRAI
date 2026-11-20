@@ -160,7 +160,7 @@ async fn search_project_symbols(
     let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(analysis_json) <= 32768 ORDER BY path LIMIT 2048"
+         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
     let scanned_files = rows.len();
     let terms = query_terms(query);
@@ -220,7 +220,7 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
         .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND (analysis_json IS NULL OR length(analysis_json) <= 32768) ORDER BY path LIMIT 2048"
+         WHERE scan_id=? AND (analysis_json IS NULL OR length(CAST(analysis_json AS BLOB)) <= 32768) ORDER BY path LIMIT 2048"
     ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
     let mut languages = std::collections::BTreeMap::<String,usize>::new();
     let mut top_directories = std::collections::BTreeMap::<String,usize>::new();
@@ -290,7 +290,7 @@ async fn analyze_symbol_impact(
     let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(analysis_json) <= 32768 ORDER BY path LIMIT 2048"
+         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
     let needle = symbol.trim();
     let matches_symbol = |candidate: &str| {
@@ -652,7 +652,7 @@ pub async fn build_project_code_context(
         "SELECT s.path,s.language,s.analysis_json,w.sha256,w.size_bytes
          FROM workspace_semantic_files s
          LEFT JOIN workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
-         WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(s.analysis_json) <= 32768
+         WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(CAST(s.analysis_json AS BLOB)) <= 32768
          ORDER BY s.path LIMIT 2048"
     ).bind(&scan_id).fetch_all(pool).await {
         Ok(rows) => rows,

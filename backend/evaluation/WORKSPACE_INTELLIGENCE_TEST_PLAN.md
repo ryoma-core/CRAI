@@ -469,7 +469,7 @@ The following cases are required for the supervised project-coding path. They ar
 - Semantic context ranks indexed paths, qualified symbols and dependency targets with BM25, optionally adds vector similarity through the configured embedding provider, fuses ranks with RRF, falls back to BM25 after a 3-second embedding timeout, and caps injected source evidence at 48 KiB.
 - When a file hash differs from the latest workspace scan, the current file is re-analyzed in memory; stale indexed symbols must not be presented as current source facts.
 - A semantic scan from a previous project root must not be reused after the registered root changes.
-- Symbol search returns bounded top-K definitions with language, path, qualified name and kind; symbol impact bounds returned definitions/references, and both report scan/result truncation and explicit static-analysis limitations. Each scan reads at most 2,048 records of at most 32 KiB each.
+- Symbol search returns bounded top-K definitions with language, path, qualified name and kind; symbol impact bounds returned definitions/references, and both report scan/result truncation and explicit static-analysis limitations. Each scan reads at most 2,048 records of at most 32 KiB of UTF-8 payload each.
 - Architecture inspection reports scan quality, language distribution, symbol/dependency counts and top-level directories without reading credential files.
 - First-round inspect/search results are sent to a bounded follow-up completion; the model may request one additional action round, after which a final synthesis is required.
 - The total action budget is 12, and an additional action envelope emitted during final synthesis is stripped and reported as deferred.
