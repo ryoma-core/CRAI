@@ -40,7 +40,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
   const [auditLoadError, setAuditLoadError] = useState('')
-  const [grantPermission, setGrant권한 종류] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
+  const [grantPermission, setGrantPermission] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
   const [oneTime, setOneTime] = useState(false)
@@ -287,7 +287,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           </select></label>
           {selectedProject ? <>
             <div className="intelligence-form">
-              <label>권한 종류<select value={grantPermission} onChange={(event) => setGrant권한 종류(event.target.value as 'workspace.read' | 'workspace.write')}>
+              <label>권한 종류<select value={grantPermission} onChange={(event) => setGrantPermission(event.target.value as 'workspace.read' | 'workspace.write')}>
                 <option value="workspace.read">workspace.read</option><option value="workspace.write">workspace.write</option>
               </select></label>
               <label>리소스 범위<input value={grantScope} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
