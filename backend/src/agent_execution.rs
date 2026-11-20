@@ -675,9 +675,9 @@ async fn persist_action_experiences(
                 _ => format!("{detail}; action status={outcome}"),
             }
         };
-        let id = Uuid::new_v4().to_string();
+        let id = format!("{run_id}:action:{index}");
         let confidence = if outcome == "completed" { 0.65_f64 } else if outcome == "failed" { 0.85_f64 } else { 0.5_f64 };
-        let _ = sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,?,?,?,?,?)")
+        let _ = sqlx::query("INSERT OR IGNORE INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,?,?,?,?,?)")
             .bind(id).bind(project_id).bind(run_id).bind(action_name(action)).bind(outcome)
             .bind(summary).bind(confidence).bind(now_unix()).execute(&state.agent_db).await;
     }
