@@ -345,7 +345,7 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
             "dependency_error_count": dependency_errors.len(),
             "status_counts": counts
         },
-        "ready_tasks": ready,
+        "ready_tasks": ready.clone(),
         "blocked_tasks": dependency_blocked,
         "blocked_status_tasks": blocked_status,
         "failed_tasks": failed,
