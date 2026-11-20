@@ -3247,6 +3247,10 @@ async fn chat(
             &serde_json::to_string(&agent_work_context).unwrap_or_else(|_| "{}".to_string())
         );
         project_context.push('\n');
+        let experience_context = agent_execution::build_project_experience_context(
+            &state.agent_db, project_id, user_query.as_deref().unwrap_or_default()
+        ).await;
+        project_context.push_str(&experience_context);
         if let Some(root) = root_path {
             let root = tokio::fs::canonicalize(&root).await.map_err(|error| (
                 StatusCode::CONFLICT,
