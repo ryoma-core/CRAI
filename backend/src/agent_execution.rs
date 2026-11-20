@@ -1282,13 +1282,23 @@ async fn append_round_two_actions(
         return Err("Additional Agent actions exceed the remaining run budget".into());
     }
     let mut tx = state.agent_db.begin().await.map_err(|error|error.to_string())?;
-    let existing_raw = sqlx::query_scalar::<_,String>(
-        "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=2"
+    let existing = sqlx::query(
+        "SELECT actions_json,action_count,status FROM agent_run_rounds
+         WHERE run_id=? AND project_id=? AND action_round=2"
     ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await
         .map_err(|error|error.to_string())?
         .ok_or_else(||"Agent Run has no second-round plan to extend".to_string())?;
+    let existing_raw: String = existing.get("actions_json");
+    let existing_count: i64 = existing.get("action_count");
+    let existing_status: String = existing.get("status");
+    if existing_status != "completed" {
+        return Err("Second-round actions must be fully checkpointed before adding repair actions".into());
+    }
     let mut combined_round = serde_json::from_str::<Vec<AgentAction>>(&existing_raw)
         .map_err(|error|error.to_string())?;
+    if combined_round.len() as i64 != existing_count {
+        return Err("Persisted second-round action count does not match its plan".into());
+    }
     let mut combined_all = all_actions.to_vec();
     combined_round.extend(new_actions.iter().cloned());
     combined_all.extend(new_actions.iter().cloned());
