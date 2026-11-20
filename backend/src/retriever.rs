@@ -57,10 +57,17 @@ impl Retriever {
     }
 
     pub fn load_latest(chunks_root: &Path) -> Result<Self, String> {
-        let mut retriever = Self::new();
+        Self::load_latest_with_provider(chunks_root, None)
+    }
 
+    /// Loads the latest legacy Chunk file and, when available, its optional
+    /// sidecar embedding store. The original Chunk JSONL is never modified.
+    pub fn load_latest_with_provider(
+        chunks_root: &Path,
+        provider: Option<Arc<dyn EmbeddingProvider>>,
+    ) -> Result<Self, String> {
         if !chunks_root.is_dir() {
-            return Ok(retriever);
+            return Ok(Self::new());
         }
 
         let mut files: Vec<PathBuf> = std::fs::read_dir(chunks_root)
@@ -83,11 +90,13 @@ impl Retriever {
                 .unwrap_or(std::time::UNIX_EPOCH)
         });
 
-        if let Some(path) = files.pop() {
-            retriever.load(&path)?;
+        match files.pop() {
+            Some(chunks_path) => {
+                let embeddings_path = chunks_path.with_extension("embeddings.jsonl");
+                Self::load_generation(&chunks_path, &embeddings_path, provider)
+            }
+            None => Ok(Self::new()),
         }
-
-        Ok(retriever)
     }
 
     /// Loads one immutable generation. Vector retrieval is enabled only when
@@ -375,6 +384,26 @@ impl Retriever {
                     .contains("\\sources\\windows\\")
             })
             .unwrap_or(false)
+    }
+
+    pub fn has_vector_index(&self) -> bool {
+        self.vector_index
+            .as_ref()
+            .map(|index| index.document_count() > 0)
+            .unwrap_or(false)
+    }
+
+    pub fn vector_document_count(&self) -> usize {
+        self.vector_index
+            .as_ref()
+            .map(VectorIndex::document_count)
+            .unwrap_or(0)
+    }
+
+    pub fn embedding_model_id(&self) -> Option<&str> {
+        self.embedding_provider
+            .as_ref()
+            .map(|provider| provider.model_id())
     }
 
     pub fn document_count(&self) -> usize {

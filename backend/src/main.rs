@@ -57,6 +57,7 @@ pub struct AppState {
     runtime_url: String,
     system_prompt: String,
     retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
+    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
     pipeline_lock: tokio::sync::Mutex<()>,
@@ -193,6 +194,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
 
     let embedding_provider = configured_embedding_provider();
+    let startup_embedding_provider = embedding_provider.clone();
+    if let Some(provider) = embedding_provider.as_ref() {
+        println!("Embedding provider configured: model={}", provider.model_id());
+    } else {
+        println!("Embedding provider unavailable; semantic retrieval is disabled.");
+    }
     let initial_retriever = tokio::task::spawn_blocking(move || {
         let pointer = knowledge_root.join("State").join("active-generation.txt");
 
@@ -223,7 +230,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let retriever = retriever::Retriever::load_generation(
                 &chunk_path,
                 &embeddings_path,
-                embedding_provider,
+                startup_embedding_provider.clone(),
             )?;
 
             println!("Active Knowledge Generation: {}", generation_id);
@@ -232,7 +239,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             println!("No active generation found. Loading legacy index.");
 
-            retriever::Retriever::load_latest(&knowledge_root.join("Chunks"))
+            retriever::Retriever::load_latest_with_provider(
+                &knowledge_root.join("Chunks"),
+                startup_embedding_provider,
+            )
         }
     })
     .await
@@ -257,6 +267,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime_url,
         system_prompt,
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
+        embedding_provider,
         user_db: databases.user,
         agent_db: databases.agent,
         pipeline_lock: tokio::sync::Mutex::new(()),
@@ -278,6 +289,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Router
     let app = Router::new()
         .route("/health", get(health))
+        .route("/api/embedding/status", get(embedding_status))
+        .route("/api/embedding/test", post(test_embedding_provider))
         .route("/api/knowledge/scan", post(scan_knowledge))
         .route("/api/knowledge/extract", post(extract_knowledge))
         .route("/api/knowledge/search", post(search_knowledge))
@@ -449,6 +462,85 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct EmbeddingTestRequest {
+    text: Option<String>,
+}
+
+async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let retriever = state.retriever.read().await.clone();
+    let provider = state.embedding_provider.as_ref();
+
+    Json(json!({
+        "provider_configured": provider.is_some(),
+        "provider_model": provider.map(|value| value.model_id()),
+        "vector_index_ready": retriever.has_vector_index(),
+        "vector_documents": retriever.vector_document_count(),
+        "retriever_model": retriever.embedding_model_id(),
+        "retrieval_mode": if retriever.has_vector_index() { "hybrid" } else { "bm25" },
+        "indexed_chunks": retriever.document_count(),
+        "chunks_file": retriever.source_path().map(|path| path.to_string_lossy().to_string())
+    }))
+}
+
+async fn test_embedding_provider(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<EmbeddingTestRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let provider = state.embedding_provider.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "success": false,
+                "error": "Embedding provider is not configured"
+            })),
+        )
+    })?;
+
+    let text = request
+        .text
+        .unwrap_or_else(|| "CRAI embedding connectivity test".to_string());
+
+    if text.trim().is_empty() || text.chars().count() > 8192 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "text must contain 1 to 8192 characters"
+            })),
+        ));
+    }
+
+    let started = std::time::Instant::now();
+    let vectors = provider.embed(&[text]).await.map_err(|error| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "success": false,
+                "error": "Embedding runtime request failed",
+                "details": error
+            })),
+        )
+    })?;
+
+    if vectors.len() != 1 || vectors[0].is_empty() {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "success": false,
+                "error": "Embedding runtime returned an invalid vector count or dimension"
+            })),
+        ));
+    }
+
+    Ok(Json(json!({
+        "success": true,
+        "model": provider.model_id(),
+        "dimensions": vectors[0].len(),
+        "elapsed_ms": started.elapsed().as_millis()
+    })))
 }
 
 // Health Check
