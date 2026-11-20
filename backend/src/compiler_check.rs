@@ -885,7 +885,7 @@ pub async fn create_check(
 
 pub async fn list_checks(
     State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
+    AxumPath(project_id): AxumPath<String>,
 ) -> ApiResult {
     ensure_schema(&state.agent_db)
         .await
