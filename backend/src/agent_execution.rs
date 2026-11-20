@@ -1751,6 +1751,10 @@ fn verification_run_status(existing_status: &str, check_succeeded: bool) -> &'st
     }
 }
 
+fn verification_can_attach(run_status: &str) -> bool {
+    !matches!(run_status,"running"|"awaiting_approval")
+}
+
 fn verification_check_is_fresh(check_started_at_unix: i64, run_updated_at_unix: i64) -> bool {
     check_started_at_unix >= run_updated_at_unix
 }
@@ -1789,8 +1793,11 @@ pub async fn attach_verification(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     let existing_status: String = run.get("status");
-    if existing_status == "running" {
-        return Err(api_error(StatusCode::CONFLICT, "Cannot attach verification while the Agent Run is still running"));
+    if !verification_can_attach(&existing_status) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
+        ));
     }
 
     let raw_results: String = run.get("result_json");
@@ -2759,6 +2766,15 @@ mod tests {
         assert_eq!(verification_run_status("awaiting_approval", true), "awaiting_approval");
         assert_eq!(verification_run_status("completed", false), "failed");
         assert_eq!(verification_run_status("completed", true), "awaiting_user_verification");
+    }
+
+    #[test]
+    fn verification_cannot_be_attached_before_patch_approval_is_resolved() {
+        assert!(!verification_can_attach("running"));
+        assert!(!verification_can_attach("awaiting_approval"));
+        assert!(verification_can_attach("completed"));
+        assert!(verification_can_attach("awaiting_user_verification"));
+        assert!(verification_can_attach("failed"));
     }
 
     #[test]
