@@ -170,7 +170,7 @@ async fn latest_semantic_scan_id(pool: &sqlx::SqlitePool, project_id: &str) -> R
     let row = sqlx::query(
         "SELECT s.id,s.root_path,p.root_path AS project_root
          FROM workspace_scan_runs s JOIN projects p ON p.id=s.project_id
-         WHERE s.project_id=? AND s.status='completed' ORDER BY s.scanned_at_unix DESC,s.rowid DESC LIMIT 1"
+         WHERE s.project_id=? ORDER BY s.scanned_at_unix DESC,s.rowid DESC LIMIT 1"
     ).bind(project_id).fetch_optional(pool).await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_string())?;
@@ -720,7 +720,7 @@ pub async fn build_project_code_context(
     if terms.is_empty() { return String::new(); }
 
     let scan = match sqlx::query(
-        "SELECT id,root_path FROM workspace_scan_runs WHERE project_id=? AND status='completed'
+        "SELECT id,root_path FROM workspace_scan_runs WHERE project_id=?
          ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
     ).bind(project_id).fetch_optional(pool).await {
         Ok(value) => value,
