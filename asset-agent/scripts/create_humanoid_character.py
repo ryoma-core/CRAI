@@ -1,0 +1,118 @@
+import argparse
+import json
+import os
+import sys
+import bpy
+
+ALLOWED = {
+    "gender": {"neutral", "male", "female"},
+    "age": {"baby", "child", "young", "old"},
+    "muscle": {"minmuscle", "averagemuscle", "maxmuscle"},
+    "weight": {"minweight", "averageweight", "maxweight"},
+    "height": {"minheight", "average", "maxheight"},
+    "proportions": {"min", "average", "max"},
+    "race": {"universal", "african", "asian", "caucasian"},
+}
+
+def arguments():
+    argv = sys.argv
+    argv = argv[argv.index("--") + 1:] if "--" in argv else []
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--manifest", required=True)
+    return parser.parse_args(argv)
+
+def main():
+    if bpy.app.version < (4, 2, 0):
+        raise RuntimeError("MPFB2 requires Blender 4.2 or newer")
+    if not hasattr(bpy.ops, "mpfb") or not hasattr(bpy.ops.mpfb, "create_human"):
+        raise RuntimeError("MPFB Extension is not installed/enabled. Install it in Blender Preferences > Get Extensions.")
+    if not hasattr(bpy.ops.mpfb, "add_standard_rig"):
+        raise RuntimeError("MPFB rigging operators are unavailable. Check the MPFB installation.")
+
+    with open(arguments().manifest, "r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    params = manifest.get("parameters") or {}
+    for key, allowed in ALLOWED.items():
+        value = params.get(key, {
+            "gender":"neutral","age":"young","muscle":"averagemuscle",
+            "weight":"averageweight","height":"average","proportions":"average","race":"universal"
+        }[key])
+        if value not in allowed:
+            raise ValueError("Unsupported MPFB phenotype value for " + key + ": " + str(value))
+
+    scene = bpy.context.scene
+    settings = {
+        "MPFB_NH_add_phenotype": True,
+        "MPFB_NH_phenotype_gender": params.get("gender", "neutral"),
+        "MPFB_NH_phenotype_age": params.get("age", "young"),
+        "MPFB_NH_phenotype_muscle": params.get("muscle", "averagemuscle"),
+        "MPFB_NH_phenotype_weight": params.get("weight", "averageweight"),
+        "MPFB_NH_phenotype_height": params.get("height", "average"),
+        "MPFB_NH_phenotype_proportions": params.get("proportions", "average"),
+        "MPFB_NH_phenotype_race": params.get("race", "universal"),
+        "MPFB_NH_phenotype_influence": 1.0,
+        "MPFB_NH_add_breast": False,
+        "MPFB_NH_scale_factor": "METER",
+        "MPFB_NH_detailed_helpers": True,
+        "MPFB_NH_extra_vertex_groups": True,
+        "MPFB_NH_mask_helpers": True,
+        "MPFB_NH_preselect_group": "body",
+        "MPFB_ADR_standard_rig": "game_engine",
+        "MPFB_ADR_import_weights": True,
+    }
+    missing = [name for name in settings if not hasattr(scene, name)]
+    if missing:
+        raise RuntimeError("MPFB property schema mismatch; missing: " + ", ".join(missing))
+    for name, value in settings.items():
+        setattr(scene, name, value)
+
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete(use_global=False)
+    result = bpy.ops.mpfb.create_human()
+    if "FINISHED" not in result:
+        raise RuntimeError("MPFB create_human operator did not finish")
+    basemesh = bpy.context.view_layer.objects.active
+    if basemesh is None or basemesh.type != "MESH":
+        raise RuntimeError("MPFB did not return an active base mesh")
+
+    # Apply a single game-friendly Principled material to the generated base mesh.
+    mat = bpy.data.materials.new("CRAI_Character_Base")
+    mat.diffuse_color = (0.72, 0.48, 0.36, 1.0)
+    mat.use_nodes = True
+    shader = mat.node_tree.nodes.get("Principled BSDF")
+    if shader:
+        shader.inputs["Base Color"].default_value = (0.72, 0.48, 0.36, 1.0)
+        shader.inputs["Roughness"].default_value = 0.78
+    for obj in bpy.context.scene.objects:
+        if obj.type == "MESH":
+            obj.data.materials.clear()
+            obj.data.materials.append(mat)
+
+    scene.MPFB_ADR_standard_rig = "game_engine"
+    result = bpy.ops.mpfb.add_standard_rig()
+    if "FINISHED" not in result:
+        raise RuntimeError("MPFB add_standard_rig operator did not finish")
+
+    output_blend = os.path.abspath(manifest["output_blend"])
+    output_glb = os.path.abspath(manifest["output_glb"])
+    bpy.ops.wm.save_as_mainfile(filepath=output_blend)
+    if not hasattr(bpy.ops.export_scene, "gltf"):
+        raise RuntimeError("Blender glTF exporter is unavailable")
+    bpy.ops.export_scene.gltf(
+        filepath=output_glb,
+        export_format="GLB",
+        export_skins=True,
+        export_animations=True,
+        export_yup=True,
+        export_apply=False,
+    )
+    print("CRAI_CHARACTER_RESULT " + json.dumps({
+        "blend": output_blend,
+        "glb": output_glb,
+        "generator": "MPFB2",
+        "rig": "game_engine",
+        "phenotype": {key: params.get(key) for key in ALLOWED},
+    }))
+
+if __name__ == "__main__":
+    main()

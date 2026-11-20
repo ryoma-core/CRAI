@@ -152,13 +152,18 @@ fn safe_job_dir(root:&Path,job_id:&str)->Result<PathBuf,String>{
     Ok(canonical_work)
 }
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
-    if job.job_type!="static_prop"{return Err(format!("Unsupported job type: {}",job.job_type));}
+    if job.job_type!="static_prop" && job.job_type!="humanoid_character" {return Err(format!("Unsupported job type: {}",job.job_type));}
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
     let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
-    let script=work.join("create_static_prop.py");
-    fs::write(&script, include_str!("../scripts/create_static_prop.py")).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
+    let (script_name,script_source)=match job.job_type.as_str() {
+        "static_prop"=>("create_static_prop.py",include_str!("../scripts/create_static_prop.py")),
+        "humanoid_character"=>("create_humanoid_character.py",include_str!("../scripts/create_humanoid_character.py")),
+        _=>return Err("Unsupported asset job type".into()),
+    };
+    let script=work.join(script_name);
+    fs::write(&script, script_source).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
     let manifest=work.join("manifest.json");
     let output_blend=work.join("asset.blend");
     let output_glb=work.join("asset.glb");

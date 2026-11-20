@@ -137,16 +137,18 @@ pub async fn complete_command(State(state):State<Arc<AppState>>,Path(command_id)
     Ok(Json(json!({"accepted":true})))
 }
 #[derive(Deserialize)]
-pub struct CreateJob { title:String, brief:String, #[serde(default)] parameters:Value }
+pub struct CreateJob { title:String, brief:String, job_type:Option<String>, #[serde(default)] parameters:Value }
 pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,Json(p):Json<CreateJob>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len()>16000{return Err(err(StatusCode::BAD_REQUEST,"A title and brief up to 16 KiB are required"));}
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
+    let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
+    if job_type!="static_prop" && job_type!="humanoid_character" { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
     let id_job=Uuid::new_v4().to_string(); let timestamp=now();
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
-    sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix) VALUES(?,?,'static_prop',?,?,?,'awaiting_approval',?,?)")
-        .bind(&id_job).bind(&id).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string()).bind(timestamp).bind(timestamp).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":"static_prop"})))
+    sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?)")
+        .bind(&id_job).bind(&id).bind(&job_type).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string()).bind(timestamp).bind(timestamp).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":job_type})))
 }
 pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let rows=sqlx::query("SELECT id,title,brief,status,job_type,created_at_unix,updated_at_unix,result_json FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC LIMIT 100")
@@ -162,14 +164,14 @@ pub async fn approve_job(State(state):State<Arc<AppState>>,Path((project_id,job_
 }
 pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
-    let row=sqlx::query("SELECT id,title,brief,parameters_json FROM asset_jobs WHERE asset_project_id=? AND status='queued' ORDER BY created_at_unix LIMIT 1")
+    let row=sqlx::query("SELECT id,title,brief,job_type,parameters_json FROM asset_jobs WHERE asset_project_id=? AND status='queued' ORDER BY created_at_unix LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if let Some(r)=row {
-        let id:String=r.get("id"); let title:String=r.get("title"); let brief:String=r.get("brief"); let params:String=r.get("parameters_json");
+        let id:String=r.get("id"); let title:String=r.get("title"); let brief:String=r.get("brief"); let job_type:String=r.get("job_type"); let params:String=r.get("parameters_json");
         let changed=sqlx::query("UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=? WHERE id=? AND status='queued'")
             .bind(&device_id).bind(now()).bind(&id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         if changed.rows_affected()==0{return Ok(Json(json!({"job":null})));}
-        Ok(Json(json!({"job":{"id":id,"title":title,"brief":brief,"job_type":"static_prop","parameters":serde_json::from_str::<Value>(&params).unwrap_or(json!({}))}})))
+        Ok(Json(json!({"job":{"id":id,"title":title,"brief":brief,"job_type":job_type,"parameters":serde_json::from_str::<Value>(&params).unwrap_or(json!({}))}})))
     } else {Ok(Json(json!({"job":null})))}
 }
 #[derive(Deserialize)]

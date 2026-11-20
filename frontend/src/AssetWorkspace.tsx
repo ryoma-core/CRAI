@@ -28,6 +28,8 @@ export default function AssetWorkspace() {
   const [description, setDescription] = useState('')
   const [briefs, setBriefs] = useState<Record<string, string>>({})
   const [shape, setShape] = useState('crate')
+  const [jobType, setJobType] = useState('static_prop')
+  const [gender, setGender] = useState('neutral')
   const [pairingCodes, setPairingCodes] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -83,7 +85,12 @@ export default function AssetWorkspace() {
     try {
       await request(`/asset-projects/${encodeURIComponent(project.id)}/jobs`, {
         method: 'POST',
-        body: JSON.stringify({ title: brief.slice(0, 80), brief, parameters: { shape, scale: 1.0 } }),
+        body: JSON.stringify({
+          title: brief.slice(0, 80), brief, job_type: jobType,
+          parameters: jobType === 'static_prop'
+            ? { shape, scale: 1.0 }
+            : { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal' },
+        }),
       })
       setBriefs((current) => ({ ...current, [project.id]: '' }))
       await load()
@@ -126,10 +133,16 @@ export default function AssetWorkspace() {
               </div>
               {pairingCodes[project.id] && <div className="asset-pairing-code"><strong>Pairing code</strong><code>{pairingCodes[project.id]}</code><small>10분 후 만료 · Windows Agent의 pair 명령에서 입력</small></div>}
               <div className="asset-job-create">
-                <h3>Static Prop Job</h3>
+                <h3>Asset Generation Job</h3>
                 <textarea rows={3} value={briefs[project.id] ?? ''} onChange={(event) => setBriefs((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="예: TEA TIME의 오래된 찻집 나무 상자. 게임용 low-poly prop." />
-                <div className="asset-job-controls"><label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label><button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent}>작업 계획 생성</button></div>
-                <p>현재 실행 가능한 첫 vertical slice는 고정 Blender 스크립트 기반의 crate / pillar / orb 생성입니다. 캐릭터 자동 생성은 아직 연결되지 않았습니다.</p>
+                <div className="asset-job-controls">
+                  <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option></select></label>
+                  {jobType === 'static_prop'
+                    ? <label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label>
+                    : <label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label>}
+                  <button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent}>작업 계획 생성</button>
+                </div>
+                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 집 PC Blender에 MPFB Extension과 system asset pack이 설치되어 있어야 하며, 기본 Human Mesh와 Game Engine Rig를 생성합니다.</p>
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
