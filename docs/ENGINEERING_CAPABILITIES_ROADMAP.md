@@ -76,7 +76,7 @@ Prefer established parsers and versioned grammar support over regex-only claims.
 
 ### D. Task planning and patch workflow
 
-- Project task status now supports planned, in_progress, blocked, implemented, awaiting_user_verification, verified, completed, and cancelled.
+- Project task status now supports planned, in_progress, blocked, failed, implemented, awaiting_user_verification, verified, completed, and cancelled.
 - GET /api/projects/{id}/file?path=relative/path reads one UTF-8 text file, rejects absolute/traversal paths and paths resolving outside the canonical project root, and enforces a 1 MiB limit. This endpoint is read-only.
 - The verified status requires non-empty user-provided verification_evidence (maximum 16,384 characters), stored in task details_json.
 - Existing task details are preserved when verification evidence is recorded; non-object details are retained under user_details.

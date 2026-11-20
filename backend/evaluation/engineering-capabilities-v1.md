@@ -51,7 +51,7 @@ Metrics:
 
 ## Suite D: Engineering task workflow
 
-The project task API supports these lifecycle statuses: planned, in_progress, blocked, implemented, awaiting_user_verification, verified, completed, and cancelled. Setting status to verified requires a non-empty user-provided verification_evidence string (up to 16,384 characters); code generation alone is not verification.
+The project task API supports these lifecycle statuses: planned, in_progress, blocked, failed, implemented, awaiting_user_verification, verified, completed, and cancelled. Setting status to verified requires a non-empty user-provided verification_evidence string (up to 16,384 characters); code generation alone is not verification.
 
 Create tasks from actual, reviewable repository changes. For each task record:
 - User request and acceptance criteria.
