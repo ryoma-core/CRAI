@@ -340,6 +340,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/domains/{id}", get(domain_intelligence::get_domain))
         .route("/api/cognitive/experiences", get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience))
         .route("/api/chat", post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_BODY_BYTES)))
+        .route("/api/asset-projects", get(asset::list_projects).post(asset::create_project))
+        .route("/api/asset-projects/{id}/pairing-code", post(asset::create_pairing_code))
+        .route("/api/asset-projects/{id}/directory-registration", post(asset::request_directory_registration))
+        .route("/api/asset-projects/{id}/jobs", get(asset::list_jobs).post(asset::create_job))
+        .route("/api/asset-projects/{project_id}/jobs/{job_id}/approve", post(asset::approve_job))
+        .route("/api/asset-agent/enroll", post(asset::enroll_agent))
+        .route("/api/asset-agent/heartbeat", post(asset::heartbeat_agent))
+        .route("/api/asset-agent/commands/next", get(asset::next_command))
+        .route("/api/asset-agent/commands/{command_id}/complete", post(asset::complete_command))
+        .route("/api/asset-agent/jobs/next", get(asset::next_job))
+        .route("/api/asset-agent/jobs/{job_id}/result", post(asset::report_job_result))
         .route(
             "/api/projects",
             get(workspace::list_projects).post(workspace::create_project),
