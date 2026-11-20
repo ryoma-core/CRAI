@@ -183,6 +183,8 @@ pub async fn approve_job(State(state):State<Arc<AppState>>,Path((project_id,job_
 }
 pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
+    sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
+        .bind(now()).bind(&project_id).bind(now()-1800).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let row=sqlx::query("SELECT id,title,brief,job_type,parameters_json FROM asset_jobs WHERE asset_project_id=? AND status='queued' ORDER BY created_at_unix LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if let Some(r)=row {

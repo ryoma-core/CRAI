@@ -26,11 +26,9 @@ struct Config {
     directories: HashMap<String, String>,
 }
 #[derive(Deserialize)]
-struct Envelope<T> { #[serde(default)] data: Option<T>, #[serde(flatten)] extra: HashMap<String, Value> }
-#[derive(Deserialize)]
 struct CommandEnvelope { command: Option<AgentCommand> }
 #[derive(Deserialize)]
-struct AgentCommand { id: String, #[serde(rename="type")] kind: String, payload: Value }
+struct AgentCommand { id: String, #[serde(rename="type")] kind: String }
 #[derive(Deserialize)]
 struct JobEnvelope { job: Option<AgentJob> }
 #[derive(Deserialize)]
