@@ -474,6 +474,18 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   return <li key={String(item.id)}><strong>{String(item.label)}</strong><small>{String(item.id)}</small></li>
                 })}
               </ol>
+              {studioNext.work_package && (
+                <div className="studio-workflow-task-list">
+                  <div>
+                    <strong>WORK PACKAGE</strong>
+                    <small>{String((studioNext.work_package as Record<string, unknown>).intent ?? '')}</small>
+                  </div>
+                  {Array.isArray((studioNext.work_package as Record<string, unknown>).acceptance_criteria) &&
+                    ((studioNext.work_package as Record<string, unknown>).acceptance_criteria as unknown[]).slice(0, 5).map((criterion, index) => (
+                      <div key={index}><strong>ACCEPTANCE {index + 1}</strong><small>{String(criterion)}</small></div>
+                    ))}
+                </div>
+              )}
               {Array.isArray(studioNext.execution_queue) && studioNext.execution_queue.length > 0 && (
                 <div className="studio-workflow-task-list">
                   {(studioNext.execution_queue as Record<string, unknown>[]).slice(0, 8).map((task, index) => (
