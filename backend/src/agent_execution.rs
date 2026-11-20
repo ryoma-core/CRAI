@@ -1517,7 +1517,7 @@ pub async fn process_chat_response(
         "run_id": run_id,
         "status": status,
         "resume_available": resume_available,
-        "actions": results,
+        "actions": compact_action_results(&results),
         "approval_required": awaiting_approval,
         "verification_required": awaiting_verification,
         "followup_status": followup_status,
