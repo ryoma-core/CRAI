@@ -119,10 +119,12 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
         return Value::Null;
     };
     let details = task.get("details").cloned().unwrap_or(Value::Null);
-    let intent = details.get("goal")
-        .or_else(|| details.get("description"))
-        .cloned()
-        .unwrap_or_else(|| task.get("title").cloned().unwrap_or(Value::Null));
+    let intent_key = if details.get("goal").is_some() { "goal" } else { "description" };
+    let intent = if details.get(intent_key).is_some() {
+        bounded_detail_value(&details, intent_key, 4096)
+    } else {
+        task.get("title").cloned().unwrap_or(Value::Null)
+    };
     json!({
         "schema_version": 1,
         "project": {"id": project_id, "name": project_name},
