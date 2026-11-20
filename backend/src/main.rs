@@ -3908,6 +3908,10 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(status, StatusCode::OK);
         assert!(task_list["items"].is_array());
         assert_eq!(task_list["items"][0]["status"], "failed");
+        assert!(task_list["items"][0]["id"].is_string());
+        assert!(task_list["items"][0]["title"].is_string());
+        assert!(task_list["items"][0]["created_at"].is_string());
+        assert!(task_list["items"][0]["updated_at"].is_string());
         let allowed = task_list["items"][0]["allowed_transitions"]
             .as_array()
             .expect("allowed_transitions array");
@@ -3919,9 +3923,12 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(status, StatusCode::OK);
         assert!(list["batches"].is_array());
         assert_eq!(list["batches"][0]["batch_id"], batch_id);
+        assert!(list["batches"][0]["title"].is_string());
         assert!(list["batches"][0]["status"].is_string());
         assert!(list["batches"][0]["rollback_status"].is_null());
         assert_eq!(list["batches"][0]["file_count"], 1);
+        assert!(list["batches"][0]["total_bytes"].is_number());
+        assert!(list["batches"][0]["created_at"].is_string());
 
         let detail_uri = format!("/api/projects/contract-project/patch-batches/{batch_id}");
         let (status, detail) = send_json(&app, "GET", &detail_uri, None).await;
@@ -3930,6 +3937,13 @@ mod workspace_patch_batch_http_tests {
             assert!(!detail.get(field).is_none(), "missing detail field: {field}");
         }
         assert_eq!(detail["files"][0]["status"], "proposed");
+        assert!(detail["title"].is_string());
+        assert!(detail["task_id"].is_null());
+        assert!(detail["files"][0]["patch_id"].is_string());
+        assert!(detail["files"][0]["path"].is_string());
+        assert!(detail["files"][0]["expected_sha256"].is_string());
+        assert!(detail["files"][0]["proposed_sha256"].is_string());
+        assert!(detail["files"][0]["unified_diff"].is_string());
 
         let approve_uri = format!("{detail_uri}/approve");
         let (status, approved) = send_json(&app, "POST", &approve_uri, None).await;
