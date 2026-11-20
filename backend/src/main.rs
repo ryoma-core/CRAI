@@ -3804,7 +3804,12 @@ mod workspace_patch_batch_http_tests {
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
-    async fn send_json(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    async fn send_json(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut builder = Request::builder().method(method).uri(uri);
         let request_body = if let Some(value) = body {
             builder = builder.header("content-type", "application/json");
@@ -3815,7 +3820,11 @@ mod workspace_patch_batch_http_tests {
         let response = app.clone().oneshot(builder.body(request_body).unwrap()).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024).await.unwrap();
-        let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
         (status, value)
     }
 
@@ -3856,12 +3865,30 @@ mod workspace_patch_batch_http_tests {
             project_lifecycle_lock: tokio::sync::Mutex::new(()),
         });
         let app = Router::new()
-            .route("/api/projects/{id}/patch-batches", get(workspace::list_patch_batches).post(workspace::create_patch_batch))
-            .route("/api/projects/{project_id}/patch-batches/{batch_id}", get(workspace::get_patch_batch))
-            .route("/api/projects/{project_id}/patch-batches/{batch_id}/approve", axum::routing::post(workspace::approve_patch_batch))
-            .route("/api/projects/{project_id}/patch-batches/{batch_id}/apply", axum::routing::post(workspace::apply_patch_batch))
-            .route("/api/projects/{project_id}/patch-batches/{batch_id}/rollback", axum::routing::post(workspace::rollback_patch_batch))
-            .route("/api/projects/{id}/tasks", get(workspace::list_project_tasks))
+            .route(
+                "/api/projects/{id}/patch-batches",
+                get(workspace::list_patch_batches).post(workspace::create_patch_batch),
+            )
+            .route(
+                "/api/projects/{project_id}/patch-batches/{batch_id}",
+                get(workspace::get_patch_batch),
+            )
+            .route(
+                "/api/projects/{project_id}/patch-batches/{batch_id}/approve",
+                axum::routing::post(workspace::approve_patch_batch),
+            )
+            .route(
+                "/api/projects/{project_id}/patch-batches/{batch_id}/apply",
+                axum::routing::post(workspace::apply_patch_batch),
+            )
+            .route(
+                "/api/projects/{project_id}/patch-batches/{batch_id}/rollback",
+                axum::routing::post(workspace::rollback_patch_batch),
+            )
+            .route(
+                "/api/projects/{id}/tasks",
+                get(workspace::list_project_tasks),
+            )
             .with_state(state.clone());
 
         let (status, created) = send_json(&app, "POST", "/api/projects/contract-project/patch-batches", Some(json!({
@@ -3881,9 +3908,12 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(status, StatusCode::OK);
         assert!(task_list["items"].is_array());
         assert_eq!(task_list["items"][0]["status"], "failed");
-        assert!(task_list["items"][0]["allowed_transitions"].as_array().unwrap().iter().any(|value| value == "in_progress"));
-        assert!(task_list["items"][0]["allowed_transitions"].as_array().unwrap().iter().any(|value| value == "cancelled"));
-        assert!(!task_list["items"][0]["allowed_transitions"].as_array().unwrap().iter().any(|value| value == "completed"));
+        let allowed = task_list["items"][0]["allowed_transitions"]
+            .as_array()
+            .expect("allowed_transitions array");
+        assert!(allowed.iter().any(|value| value == "in_progress"));
+        assert!(allowed.iter().any(|value| value == "cancelled"));
+        assert!(!allowed.iter().any(|value| value == "completed"));
 
         let (status, list) = send_json(&app, "GET", "/api/projects/contract-project/patch-batches", None).await;
         assert_eq!(status, StatusCode::OK);

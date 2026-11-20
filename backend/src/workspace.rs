@@ -537,13 +537,26 @@ pub struct UpdateProjectTask {
     verification_evidence: Option<String>,
 }
 
-fn batch_apply_preflight_matches(current: &[u8], expected_hash: &str, original: &str, proposed: &str, proposed_hash: &str) -> bool {
+fn batch_apply_preflight_matches(
+    current: &[u8],
+    expected_hash: &str,
+    original: &str,
+    proposed: &str,
+    proposed_hash: &str,
+) -> bool {
     patch_engine::sha256_hex(current) == expected_hash
         && patch_engine::sha256_hex(original.as_bytes()) == expected_hash
         && patch_engine::sha256_hex(proposed.as_bytes()) == proposed_hash
 }
 
-fn batch_rollback_preflight_matches(current: &[u8], applied_hash: &str, original: &str, expected_hash: &str, proposed: &str, proposed_hash: &str) -> bool {
+fn batch_rollback_preflight_matches(
+    current: &[u8],
+    applied_hash: &str,
+    original: &str,
+    expected_hash: &str,
+    proposed: &str,
+    proposed_hash: &str,
+) -> bool {
     patch_engine::sha256_hex(current) == applied_hash
         && patch_engine::sha256_hex(original.as_bytes()) == expected_hash
         && patch_engine::sha256_hex(proposed.as_bytes()) == proposed_hash
@@ -1731,8 +1744,10 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_replace, project_conversation_is_archived, restore_file_if_hash_matches, project_patch_file, batch_apply_preflight_matches, batch_rollback_preflight_matches, insert_patch_lock,
-        valid_relative_file_path, valid_task_title, valid_task_status, valid_task_transition, allowed_task_transitions,
+        atomic_replace, batch_apply_preflight_matches, batch_rollback_preflight_matches,
+        insert_patch_lock, project_conversation_is_archived, project_patch_file,
+        restore_file_if_hash_matches, valid_relative_file_path, valid_task_status,
+        valid_task_title, valid_task_transition, allowed_task_transitions,
         valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
     };
 
@@ -1836,7 +1851,10 @@ mod tests {
             insert_patch_lock(&pool, "project-1", "patch-1", "apply", "approved"),
             insert_patch_lock(&pool, "project-1", "patch-1", "apply", "approved"),
         );
-        let acquired = [left.unwrap(), right.unwrap()].into_iter().filter(|value| *value).count();
+        let acquired = [left.unwrap(), right.unwrap()]
+            .into_iter()
+            .filter(|value| *value)
+            .count();
         assert_eq!(acquired, 1, "the unique proposal lock must have exactly one winner");
         pool.close().await;
         let _ = tokio::fs::remove_file(path).await;

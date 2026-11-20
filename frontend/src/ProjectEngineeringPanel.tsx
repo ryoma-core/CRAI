@@ -68,7 +68,8 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const isCurrentProject = (requestProjectId: string) => activeProjectId.current === requestProjectId
   const isAmbiguousMutationFailure = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
-    return message.startsWith('Backend 연결 실패:')
+    return (error instanceof DOMException && error.name === 'AbortError')
+      || message.startsWith('Backend 연결 실패:')
       || message.startsWith('Backend 응답 수신 중 연결이 끊겼습니다:')
       || message.startsWith('Backend가 유효하지 않은 JSON 응답을 반환했습니다')
   }

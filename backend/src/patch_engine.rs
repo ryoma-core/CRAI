@@ -113,6 +113,13 @@ mod tests {
     }
 
     #[test]
+    fn stale_hash_is_rejected_before_patch_bytes_are_produced() {
+        let proposal = create_proposal("src/lib.rs", b"original", b"proposed").unwrap();
+        let stale_result = approved_patch_bytes(&proposal, b"changed externally", true);
+        assert_eq!(stale_result, Err(PatchError::StaleContent));
+    }
+
+    #[test]
     fn approval_and_hash_are_required() {
         let p = create_proposal("src/lib.rs", b"old", b"new").unwrap();
         assert_eq!(approved_patch_bytes(&p, b"old", false), Err(PatchError::ApprovalRequired));
