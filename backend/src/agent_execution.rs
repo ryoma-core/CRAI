@@ -1130,12 +1130,58 @@ pub async fn build_project_experience_context(
     }
 }
 
+async fn persist_round_plan(
+    state: &AppState,
+    project_id: &str,
+    run_id: &str,
+    action_round: usize,
+    round_actions: &[AgentAction],
+    all_actions: &[AgentAction],
+    tool_feedback: Option<&str>,
+) -> Result<(),String> {
+    if round_actions.is_empty() { return Err("Cannot persist an empty Agent action round".into()); }
+    let round_json = serde_json::to_string(round_actions).map_err(|error| error.to_string())?;
+    let all_json = serde_json::to_string(all_actions).map_err(|error| error.to_string())?;
+    let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'"
+    ).bind(all_json).bind(tool_feedback).bind(now_unix()).bind(run_id).bind(project_id)
+        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting a new action round".into());
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_rounds
+         (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,'planned',?,?)"
+    ).bind(run_id).bind(project_id).bind(action_round as i64).bind(round_json)
+        .bind(round_actions.len() as i64).bind(now_unix()).bind(now_unix())
+        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
+async fn persist_run_feedback(
+    state: &AppState,
+    project_id: &str,
+    run_id: &str,
+    tool_feedback: &str,
+) -> Result<(),String> {
+    sqlx::query(
+        "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'"
+    ).bind(tool_feedback).bind(now_unix()).bind(run_id).bind(project_id)
+        .execute(&state.agent_db).await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 async fn persist_action_checkpoint(
     state: &AppState,
     project_id: &str,
     run_id: &str,
     action_round: usize,
     action_index: usize,
+    action_count: usize,
     action: &AgentAction,
     actions: &[AgentAction],
     results: &[Value],
@@ -1163,6 +1209,17 @@ async fn persist_action_checkpoint(
     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting checkpoints before the action result was persisted".into());
+    }
+    let round_update = sqlx::query(
+        "UPDATE agent_run_rounds SET status=CASE WHEN ?+1>=action_count THEN 'completed' ELSE 'running' END,updated_at_unix=?
+         WHERE run_id=? AND project_id=? AND action_round=?"
+    ).bind(action_index as i64).bind(now_unix()).bind(run_id).bind(project_id)
+        .bind(action_round as i64).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    if round_update.rows_affected() != 1 {
+        return Err("Agent action checkpoint has no persisted round plan".into());
+    }
+    if action_index + 1 > action_count {
+        return Err("Agent action index exceeds the persisted round plan".into());
     }
     tx.commit().await.map_err(|error| error.to_string())
 }
@@ -1229,6 +1286,10 @@ pub async fn process_chat_response(
     if let Some(error) = parse_error.as_ref() {
         results.push(json!({ "status": "rejected", "error": error }));
     } else {
+        if !actions.is_empty() {
+            persist_round_plan(state,project_id,&run_id,1,&actions,&actions,None).await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent action plan: {error}")))?;
+        }
         for (index, action) in actions.iter().enumerate() {
             let action_key = format!("{run_id}:1:{index}");
             let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
@@ -1237,7 +1298,7 @@ pub async fn process_chat_response(
             };
             results.push(result);
             if let Err(error) = persist_action_checkpoint(
-                state, project_id, &run_id, 1, index, action, &actions, &results
+                state, project_id, &run_id, 1, index, actions.len(), action, &actions, &results
             ).await {
                 checkpoint_failed = true;
                 results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
@@ -1261,6 +1322,10 @@ pub async fn process_chat_response(
                 followup_status = "completed";
                 if !next_actions.is_empty() {
                     if !action_budget_allows(actions.len(), next_actions.len()) {
+                        if let Err(error) = persist_run_feedback(state,project_id,&run_id,&analysis).await {
+                            followup_status = "failed";
+                            results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
+                        }
                         deferred_actions = true;
                         results.push(json!({
                             "type":"additional_actions", "status":"deferred",
@@ -1273,7 +1338,14 @@ pub async fn process_chat_response(
                         action_rounds = 2;
                         let offset = actions.len();
                         actions.extend(next_actions.iter().cloned());
-                        let mut second_round_checkpoint_failed = false;
+                        if let Err(error) = persist_round_plan(
+                            state,project_id,&run_id,2,&next_actions,&actions,Some(&analysis)
+                        ).await {
+                            checkpoint_failed = true;
+                            followup_status = "failed";
+                            results.push(json!({"type":"action_round_persistence","status":"failed","error":error}));
+                        }
+                        let mut second_round_checkpoint_failed = checkpoint_failed;
                         for (index, action) in next_actions.iter().enumerate() {
                             let action_key = format!("{run_id}:2:{index}");
                             let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
@@ -1282,7 +1354,7 @@ pub async fn process_chat_response(
                             };
                             results.push(result);
                             if let Err(error) = persist_action_checkpoint(
-                                state, project_id, &run_id, 2, index, action, &actions, &results
+                                state, project_id, &run_id, 2, index, next_actions.len(), action, &actions, &results
                             ).await {
                                 second_round_checkpoint_failed = true;
                                 results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
@@ -1317,8 +1389,14 @@ pub async fn process_chat_response(
                             }
                         }
                     }
-                } else if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
-                    message.insert("content".to_string(), json!(analysis));
+                } else {
+                    if let Err(error) = persist_run_feedback(state,project_id,&run_id,&analysis).await {
+                        followup_status = "failed";
+                        results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
+                    }
+                    if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+                        message.insert("content".to_string(), json!(analysis));
+                    }
                 }
             }
             Err(error) => {
