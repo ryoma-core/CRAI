@@ -1504,9 +1504,11 @@ pub async fn process_chat_response(
             item.get("error").and_then(Value::as_str).map(str::to_string)
         } else { None }
     }));
-    sqlx::query("UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
-        .bind(status).bind(actions_json).bind(results_json).bind(error_text).bind(now_unix()).bind(now_unix())
-        .bind(&run_id).bind(project_id).execute(&state.agent_db).await
+    let final_answer = response.pointer("/choices/0/message/content").and_then(Value::as_str)
+        .unwrap_or(&clean_content).to_string();
+    sqlx::query("UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
+        .bind(status).bind(actions_json).bind(results_json).bind(error_text).bind(&final_answer)
+        .bind(now_unix()).bind(now_unix()).bind(&run_id).bind(project_id).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not finalize Agent Run: {error}")))?;
 
     persist_action_experiences(state, project_id, &run_id, &actions, &results).await;
@@ -1920,10 +1922,10 @@ pub async fn resume_run(
     persist_action_experiences(&state,&project_id,&run_id,&all_actions,&results).await;
     let now = now_unix();
     sqlx::query(
-        "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,
+        "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,
          updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?"
     ).bind(status).bind(serde_json::to_string(&all_actions).unwrap_or_else(|_|"[]".into()))
-        .bind(Value::Array(results.clone()).to_string()).bind(error_text)
+        .bind(Value::Array(results.clone()).to_string()).bind(error_text).bind(&final_answer)
         .bind(now).bind(now).bind(&run_id).bind(&project_id)
         .execute(&state.agent_db).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
@@ -1963,7 +1965,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,actions_json,result_json,error_text,final_answer,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
@@ -2015,6 +2017,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "error": row.get::<Option<String>,_>("error_text"),
+        "assistant_message": row.get::<String,_>("final_answer"),
         "started_at_unix": row.get::<i64,_>("started_at_unix"),
         "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
         "finished_at_unix": row.get::<Option<i64>,_>("finished_at_unix")
