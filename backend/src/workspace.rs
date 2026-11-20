@@ -3065,6 +3065,31 @@ pub async fn apply_patch_batch(
         }
     }
     if db_error.is_none() {
+        let update_linked_runs = sqlx::query(
+            "UPDATE agent_runs
+             SET status=CASE
+                 WHEN EXISTS(
+                     SELECT 1 FROM agent_run_patch_batches l
+                     JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status='rejected'
+                 ) THEN 'failed'
+                 WHEN EXISTS(
+                     SELECT 1 FROM agent_run_patch_batches l
+                     JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status IN ('proposed','approved')
+                 ) THEN 'awaiting_approval'
+                 ELSE 'awaiting_user_verification'
+             END,
+             updated_at_unix=CAST(strftime('%s','now') AS INTEGER),
+             finished_at_unix=CAST(strftime('%s','now') AS INTEGER)
+             WHERE project_id=? AND id IN (
+                 SELECT run_id FROM agent_run_patch_batches WHERE project_id=? AND batch_id=?
+             ) AND status IN ('awaiting_approval','failed','completed')"
+        ).bind(&project_id).bind(&project_id).bind(&batch_id)
+            .execute(&mut *tx).await;
+        if let Err(error) = update_linked_runs { db_error = Some(error.to_string()); }
+    }
+    if db_error.is_none() {
         if let Err(error) = agent_control::record_event_in_transaction(
             &mut tx, &project_id, "patch_batch.applied", Some(&batch_id),
             json!({"file_count":prepared.len(),"paths":prepared.iter().map(|patch|patch.path.clone()).collect::<Vec<_>>()})
