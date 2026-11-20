@@ -1512,6 +1512,13 @@ ${fileContext}`
           </button>
 
           <button
+            className={`nav-item ${activeView === 'assets' ? 'active' : ''}`}
+            onClick={() => setActiveView('assets')}
+          >
+            <span>◇</span> Asset Studio
+          </button>
+
+          <button
             className={`nav-item ${activeView === 'evaluation' ? 'active' : ''}`}
             onClick={() => setActiveView('evaluation')}
           >
