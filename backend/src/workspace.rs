@@ -581,22 +581,23 @@ async fn insert_patch_lock(
     Ok(result.rows_affected() == 1)
 }
 
-fn valid_task_status(status: &str) -> bool {
-    matches!(
-        status,
-        "planned"
-            | "in_progress"
-            | "blocked"
-            | "failed"
-            | "implemented"
-            | "awaiting_user_verification"
-            | "verified"
-            | "completed"
-            | "cancelled"
-    )
+pub(crate) const TASK_STATUSES: &[&str] = &[
+    "planned",
+    "in_progress",
+    "blocked",
+    "failed",
+    "implemented",
+    "awaiting_user_verification",
+    "verified",
+    "completed",
+    "cancelled",
+];
+
+pub(crate) fn valid_task_status(status: &str) -> bool {
+    TASK_STATUSES.contains(&status)
 }
 
-fn allowed_task_transitions(current: &str) -> &'static [&'static str] {
+pub(crate) fn allowed_task_transitions(current: &str) -> &'static [&'static str] {
     match current {
         "planned" => &["in_progress", "blocked", "cancelled"],
         "in_progress" => &["blocked", "failed", "implemented", "cancelled"],

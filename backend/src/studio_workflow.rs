@@ -4,24 +4,9 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{agent_control, AppState};
+use crate::{agent_control, workspace::{allowed_task_transitions, TASK_STATUSES}, AppState};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
-
-// Keep this list synchronized with workspace::valid_task_status and
-// workspace::allowed_task_transitions. Unknown values are surfaced, never
-// silently treated as completed work.
-const TASK_STATUSES: &[&str] = &[
-    "planned",
-    "in_progress",
-    "blocked",
-    "failed",
-    "implemented",
-    "awaiting_user_verification",
-    "verified",
-    "completed",
-    "cancelled",
-];
 
 #[derive(Debug, Serialize)]
 struct WorkflowProfile {
@@ -85,6 +70,20 @@ pub async fn catalog() -> Json<Value> {
         "profiles": PROFILES,
         "stages": STAGES,
         "role_groups": ROLE_GROUPS,
+        "task_lifecycle": {
+            "statuses": TASK_STATUSES,
+            "transitions": {
+                "planned": allowed_task_transitions("planned"),
+                "in_progress": allowed_task_transitions("in_progress"),
+                "blocked": allowed_task_transitions("blocked"),
+                "failed": allowed_task_transitions("failed"),
+                "implemented": allowed_task_transitions("implemented"),
+                "awaiting_user_verification": allowed_task_transitions("awaiting_user_verification"),
+                "verified": allowed_task_transitions("verified"),
+                "completed": allowed_task_transitions("completed"),
+                "cancelled": allowed_task_transitions("cancelled")
+            }
+        },
         "gate_verdicts": ["approved", "concerns", "rejected", "not_assessed"],
         "principles": [
             "A plan is not execution.",
@@ -450,6 +449,9 @@ mod tests {
     async fn catalog_preserves_roadmap_and_conservative_gate_states() {
         let Json(value) = catalog().await;
         assert_eq!(value["roadmap"], "CRAI Phase 0-18 remains unchanged");
+        assert_eq!(value["task_lifecycle"]["statuses"].as_array().unwrap().len(), 9);
+        assert_eq!(value["task_lifecycle"]["transitions"]["planned"][0], "in_progress");
+        assert_eq!(value["task_lifecycle"]["transitions"]["completed"].as_array().unwrap().len(), 0);
         assert_eq!(value["gate_verdicts"].as_array().unwrap().len(), 4);
         assert!(value["gate_verdicts"].as_array().unwrap().iter().any(|v| v == "not_assessed"));
     }
