@@ -208,6 +208,39 @@ pub async fn reject_patch_proposal(
         ).bind(&project_id).bind(&project_id).bind(&batch_id)
             .execute(&mut *tx).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let linked_runs = sqlx::query(
+            "SELECT l.run_id,b.title
+             FROM agent_run_patch_batches l
+             JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+             WHERE l.project_id=? AND l.batch_id=?"
+        ).bind(&project_id).bind(&batch_id).fetch_all(&mut *tx).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let paths = sqlx::query(
+            "SELECT p.path FROM project_patch_batch_items i
+             JOIN project_patch_proposals p ON p.id=i.proposal_id
+             WHERE i.batch_id=? ORDER BY i.ordinal"
+        ).bind(&batch_id).fetch_all(&mut *tx).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+            .into_iter().map(|row|row.get::<String,_>("path")).collect::<Vec<_>>();
+        for linked in linked_runs {
+            let linked_run_id: String = linked.get("run_id");
+            let batch_title: String = linked.get("title");
+            let experience_id = format!("{linked_run_id}:patch-rejected:{batch_id}");
+            let summary = format!(
+                "Patch Batch '{batch_title}' was rejected by the user for files [{}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content.",
+                paths.join(", ")
+            );
+            sqlx::query(
+                "INSERT INTO agent_experiences
+                 (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+                 VALUES(?,?,?,'patch_batch_rejected','rejected',?,0.9,?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    outcome=excluded.outcome,summary=excluded.summary,
+                    confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
+            ).bind(experience_id).bind(&project_id).bind(&linked_run_id)
+                .bind(summary).bind(now_unix()).execute(&mut *tx).await
+                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        }
     }
     tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let audit_recorded = agent_control::record_event(&state, &project_id, "patch.rejected", Some(&patch_id), json!({})).await.is_ok();
