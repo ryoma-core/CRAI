@@ -2056,12 +2056,22 @@ async fn request_agent_run_cancel(
     run_id: &str,
     requested_at_unix: i64,
 ) -> Result<bool,String> {
+    let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL"
     ).bind(requested_at_unix).bind(requested_at_unix).bind(run_id).bind(project_id)
-        .execute(pool).await.map_err(|error|error.to_string())?;
-    Ok(updated.rows_affected() == 1)
+        .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if updated.rows_affected() == 1 {
+        agent_control::record_event_in_transaction(
+            &mut tx,project_id,"agent_run.cancel_requested",Some(run_id),
+            json!({"run_id":run_id,"requested_at_unix":requested_at_unix})
+        ).await.map_err(|error|format!("Could not audit Agent Run cancellation: {error}"))?;
+        tx.commit().await.map_err(|error|error.to_string())?;
+        return Ok(true);
+    }
+    tx.rollback().await.map_err(|error|error.to_string())?;
+    Ok(false)
 }
 
 async fn agent_run_cancel_requested(
@@ -2714,6 +2724,10 @@ mod tests {
         assert!(!claim_repair_attempt(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         assert!(!request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+2).await.unwrap());
         assert!(agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit WHERE project_id='cancel-project' AND event_type='agent_run.cancel_requested'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(audit_count,1);
         let status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='cancel-run'")
             .fetch_one(&databases.agent).await.unwrap();
         assert_eq!(status,"running");
