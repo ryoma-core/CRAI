@@ -1760,7 +1760,7 @@ pub async fn resume_run(
     }
 
     let mut execution_error: Option<String> = None;
-    if round1.is_none() && !all_actions.is_empty() {
+    if round1.is_none() && round2.is_none() && !all_actions.is_empty() {
         let planned = all_actions.clone();
         if let Err(error) = persist_round_plan(
             &state,&project_id,&run_id,1,&planned,&all_actions,None
