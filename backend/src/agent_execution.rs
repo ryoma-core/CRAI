@@ -1489,6 +1489,10 @@ pub async fn process_chat_response(
 
 
 
+fn should_infer_first_round(has_round_one: bool, has_round_two: bool, aggregate_action_count: usize) -> bool {
+    !has_round_one && !has_round_two && aggregate_action_count > 0
+}
+
 fn mark_recovered_failures(results: &mut [Value], action_types: &[&str]) {
     for item in results {
         let action_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
@@ -1760,7 +1764,7 @@ pub async fn resume_run(
     }
 
     let mut execution_error: Option<String> = None;
-    if round1.is_none() && round2.is_none() && !all_actions.is_empty() {
+    if should_infer_first_round(round1.is_some(),round2.is_some(),all_actions.len()) {
         let planned = all_actions.clone();
         if let Err(error) = persist_round_plan(
             &state,&project_id,&run_id,1,&planned,&all_actions,None
@@ -2195,6 +2199,14 @@ mod tests {
         assert!(terms.contains(&"mixer".to_string()));
         assert!(lexical_score("pub struct Mixer { }", &terms) > 0);
         assert_eq!(lexical_score("unrelated network socket", &terms), 0);
+    }
+
+    #[test]
+    fn resume_never_reinterprets_a_round_two_only_plan_as_round_one() {
+        assert!(should_infer_first_round(false,false,3));
+        assert!(!should_infer_first_round(false,true,3));
+        assert!(!should_infer_first_round(true,false,3));
+        assert!(!should_infer_first_round(false,false,0));
     }
 
     #[test]
