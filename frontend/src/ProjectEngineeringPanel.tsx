@@ -168,6 +168,30 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     }
   }
 
+  const resumeAgentRun = async () => {
+    const runId = typeof selectedAgentRun?.run_id === 'string' ? selectedAgentRun.run_id : ''
+    if (!runId || selectedAgentRun?.status !== 'failed' || selectedAgentRun?.resume_available !== true) {
+      setError('이어 실행할 수 있는 실패 상태의 Agent Run을 선택해 줘.')
+      return
+    }
+    const requestProjectId = projectId
+    setBusy(true); setError('')
+    try {
+      const result = await api<Record<string, unknown>>(
+        '/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-runs/' + encodeURIComponent(runId) + '/resume',
+        { method: 'POST' },
+      )
+      if (!isCurrentProject(requestProjectId)) return
+      setResult(JSON.stringify(result, null, 2))
+      await inspectAgentRun(runId)
+      setAgentRuns(await loadAgentRuns())
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'Agent Run 재개에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
+  }
+
   const inspectAgentRun = async (runId: string) => {
     const requestProjectId = projectId
     try {
@@ -575,7 +599,11 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
           </button>)}
           {!agentRuns.length && <small>아직 저장된 Agent 실행 기록이 없습니다.</small>}
         </div>
-        {selectedAgentRun && <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>}
+        {selectedAgentRun && <>
+          {selectedAgentRun.status === 'failed' && selectedAgentRun.resume_available === true &&
+            <button onClick={() => void resumeAgentRun()} disabled={busy}>중단된 Agent Run 이어서 실행</button>}
+          <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>
+        </>}
         <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
         <div className="project-engineering-actions">
           <button onClick={() => void runCargoCheck()} disabled={busy}>허용된 cargo check 실행</button>
