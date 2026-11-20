@@ -1920,17 +1920,19 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
          ORDER BY action_round,action_index"
     ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let checkpoints: Vec<Value> = checkpoint_rows.into_iter().map(|checkpoint| json!({
-        "action_round":checkpoint.get::<i64,_>("action_round"),
-        "action_index":checkpoint.get::<i64,_>("action_index"),
-        "action_type":checkpoint.get::<String,_>("action_type"),
-        "action":summarize_action_value(&serde_json::from_str::<Value>(&checkpoint.get::<String,_>("action_json")).unwrap_or(Value::Null)),
-        "result":compact_action_result(
-            &serde_json::from_str::<Value>(&checkpoint.get::<String,_>("result_json")).unwrap_or(Value::Null),
-            &mut MAX_TOOL_CONTENT_BUDGET_BYTES.clone()
-        ),
-        "created_at_unix":checkpoint.get::<i64,_>("created_at_unix")
-    })).collect();
+    let checkpoints: Vec<Value> = checkpoint_rows.into_iter().map(|checkpoint| {
+        let action = serde_json::from_str::<Value>(&checkpoint.get::<String,_>("action_json")).unwrap_or(Value::Null);
+        let result = serde_json::from_str::<Value>(&checkpoint.get::<String,_>("result_json")).unwrap_or(Value::Null);
+        let mut content_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+        json!({
+            "action_round":checkpoint.get::<i64,_>("action_round"),
+            "action_index":checkpoint.get::<i64,_>("action_index"),
+            "action_type":checkpoint.get::<String,_>("action_type"),
+            "action":summarize_action_value(&action),
+            "result":compact_action_result(&result,&mut content_budget),
+            "created_at_unix":checkpoint.get::<i64,_>("created_at_unix")
+        })
+    }).collect();
     Ok(Json(json!({
         "run_id": row.get::<String,_>("id"),
         "project_id": project_id,
