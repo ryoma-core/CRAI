@@ -3950,6 +3950,7 @@ mod workspace_patch_batch_http_tests {
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
             retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(retriever::Retriever::new()))),
+            embedding_provider: None,
             user_db: pools.user,
             agent_db: pools.agent,
             pipeline_lock: tokio::sync::Mutex::new(()),

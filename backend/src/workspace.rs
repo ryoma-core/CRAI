@@ -1076,17 +1076,15 @@ pub async fn create_project(
             }
         }
 
-        match sqlx::query("DELETE FROM projects WHERE id = ?")
+        return match sqlx::query("DELETE FROM projects WHERE id = ?")
             .bind(&id)
             .execute(&state.agent_db)
             .await
         {
-            Ok(result) if result.rows_affected() == 1 => {
-                Err(api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Project archive initialization failed; project creation was compensated: {archive_error}"),
-                ))
-            }
+            Ok(result) if result.rows_affected() == 1 => Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Project archive initialization failed; project creation was compensated: {archive_error}"),
+            )),
             Ok(_) => Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Project archive initialization failed and project rollback found no row: {archive_error}"),
@@ -1095,7 +1093,7 @@ pub async fn create_project(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Project archive initialization failed: {archive_error}; project rollback also failed: {rollback_error}"),
             )),
-        }
+        };
     }
 
     Ok(Json(json!({
@@ -1773,6 +1771,7 @@ mod tests {
     use super::{
         atomic_replace, batch_apply_preflight_all_match, batch_apply_preflight_matches,
         batch_rollback_preflight_matches, insert_patch_lock, project_conversation_is_archived,
+        BatchApplyPreflight,
         project_patch_file, restore_file_if_hash_matches, valid_relative_file_path,
         valid_task_status, valid_task_title, valid_task_transition, allowed_task_transitions,
         valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
