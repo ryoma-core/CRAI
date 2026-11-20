@@ -2080,6 +2080,33 @@ async fn agent_run_patch_summaries(
     })).collect())
 }
 
+async fn claim_agent_run_resume(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    repair_attempt_already_used: bool,
+) -> Result<bool,String> {
+    let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='failed' AND cancel_requested_at_unix IS NULL"
+    ).bind(now_unix()).bind(run_id).bind(project_id)
+        .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if updated.rows_affected() != 1 {
+        tx.rollback().await.map_err(|error|error.to_string())?;
+        return Ok(false);
+    }
+    if let Err(error) = agent_control::record_event_in_transaction(
+        &mut *tx,project_id,"agent_run.resumed",Some(run_id),
+        json!({"run_id":run_id,"repair_attempt_already_used":repair_attempt_already_used})
+    ).await {
+        let _ = tx.rollback().await;
+        return Err(format!("Could not audit Agent Run resume: {error}"));
+    }
+    tx.commit().await.map_err(|error|error.to_string())?;
+    Ok(true)
+}
+
 async fn request_agent_run_cancel(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -2268,27 +2295,12 @@ pub async fn resume_run(
         all_actions = plan_actions;
     }
 
-    let mut resume_tx = state.agent_db.begin().await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let updated = sqlx::query(
-        "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
-         WHERE id=? AND project_id=? AND status='failed' AND cancel_requested_at_unix IS NULL"
-    ).bind(now_unix()).bind(&run_id).bind(&project_id)
-        .execute(&mut *resume_tx).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if updated.rows_affected() != 1 {
-        resume_tx.rollback().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let claimed = claim_agent_run_resume(
+        &state.agent_db,&project_id,&run_id,repair_attempted != 0
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if !claimed {
         return Err(api_error(StatusCode::CONFLICT,"Agent Run was resumed by another request or cancelled"));
     }
-    if let Err(error) = agent_control::record_event_in_transaction(
-        &mut *resume_tx,&project_id,"agent_run.resumed",Some(&run_id),
-        json!({"run_id":run_id,"repair_attempt_already_used":repair_attempted != 0})
-    ).await {
-        let _ = resume_tx.rollback().await;
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not audit Agent Run resume: {error}")));
-    }
-    resume_tx.commit().await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let mut execution_error: Option<String> = None;
     if should_infer_first_round(round1.is_some(),round2.is_some(),all_actions.len()) {
@@ -2742,6 +2754,47 @@ mod tests {
         ).fetch_one(&databases.agent).await.unwrap();
         assert_eq!(audit_count,1);
         assert!(!request_agent_run_cancel(&databases.agent,"finalize-project","finalize-run",now+2).await.unwrap());
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resume_claim_rolls_back_when_audit_persistence_fails() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-resume-audit-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('resume-audit-project','Resume audit')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('resume-audit-run','resume-audit-project','failed','resume',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_resume_audit BEFORE INSERT ON project_execution_audit
+             BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
+        ).execute(&databases.agent).await.unwrap();
+        assert!(claim_agent_run_resume(&databases.agent,"resume-audit-project","resume-audit-run",false).await.is_err());
+        let after_failure: String = sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE id='resume-audit-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(after_failure,"failed");
+        sqlx::query("DROP TRIGGER fail_resume_audit").execute(&databases.agent).await.unwrap();
+        assert!(claim_agent_run_resume(&databases.agent,"resume-audit-project","resume-audit-run",false).await.unwrap());
+        let after_success: String = sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE id='resume-audit-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(after_success,"running");
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit WHERE project_id='resume-audit-project' AND event_type='agent_run.resumed'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(audit_count,1);
 
         databases.user.close().await;
         databases.agent.close().await;
