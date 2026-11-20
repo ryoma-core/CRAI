@@ -343,7 +343,6 @@ fn extract_claim_segments(content: &str) -> Vec<String> {
             if in_inline_code || !matches!(*character, '.' | '?' | '!') {
                 continue;
             }
-            let next_index = byte_index + character.len_utf8();
             let Some((_, next_character)) = chars.get(index + 1) else {
                 continue;
             };
@@ -489,10 +488,16 @@ fn validate_project_citation_segment(
         }
 
         let normalized = citation.replace('\\', "/");
-        let has_line = citation.rsplit_once(':').map(|(path, line)| {
-            !path.is_empty() && line.parse::<usize>().is_ok() && Path::new(path).extension().is_some()
-        }).unwrap_or(false);
-        let looks_like_path = (normalized.contains('/') && !normalized.contains("://")
+        let has_line = citation
+            .rsplit_once(':')
+            .map(|(path, line)| {
+                !path.is_empty()
+                    && line.parse::<usize>().is_ok()
+                    && Path::new(path).extension().is_some()
+            })
+            .unwrap_or(false);
+        let looks_like_path = (normalized.contains('/')
+            && !normalized.contains("://")
             && !normalized.starts_with('/'))
             || has_line
             || Path::new(&normalized).extension().is_some();
@@ -505,7 +510,8 @@ fn validate_project_citation_segment(
         }
 
         let valid = if let Some((path, line)) = citation.rsplit_once(':') {
-            line.parse::<usize>().ok()
+            line.parse::<usize>()
+                .ok()
                 .map(|line| valid_lines.contains(&(path.replace('\\', "/"), line)))
                 .unwrap_or(false)
         } else {
@@ -602,11 +608,21 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     } else {
         "references_validated"
     };
-    let claims_with_citations = claim_grounding.iter()
-        .filter(|claim| claim["citations"].as_array().map(|items| !items.is_empty()).unwrap_or(false))
+    let claims_with_citations = claim_grounding
+        .iter()
+        .filter(|claim| {
+            claim["citations"]
+                .as_array()
+                .map(|items| !items.is_empty())
+                .unwrap_or(false)
+        })
         .count();
     let claim_count = claim_grounding.len();
-    let citation_coverage = if claim_count == 0 { 0.0 } else { claims_with_citations as f64 / claim_count as f64 };
+    let citation_coverage = if claim_count == 0 {
+        0.0
+    } else {
+        claims_with_citations as f64 / claim_count as f64
+    };
     response["crai_project_grounding"] = json!({
         "status": grounding_status,
         "evidence_scan_complete": scan_complete,
