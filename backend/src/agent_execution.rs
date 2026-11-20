@@ -37,7 +37,7 @@ fn valid_relative_path(value: &str) -> bool {
 }
 
 fn sensitive_project_path(value: &str) -> bool {
-    let normalized = value.replace('\\\\', "/").to_ascii_lowercase();
+    let normalized = value.replace('\\', "/").to_ascii_lowercase();
     let components: Vec<&str> = normalized.split('/').collect();
     let filename = components.last().copied().unwrap_or_default();
     if components.iter().any(|part| matches!(*part, ".ssh" | "secrets" | "credentials")) {
@@ -182,7 +182,7 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
     for entry in walker {
         let entry = entry.map_err(|error| error.to_string())?;
         if !entry.file_type().is_file() { continue; }
-        let relative_path = entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().replace('\\\\', "/");
+        let relative_path = entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
         if sensitive_project_path(&relative_path) { continue; }
         scanned += 1;
         if scanned > MAX_SEARCH_FILES { break; }
