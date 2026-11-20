@@ -102,7 +102,7 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
     let Some(task) = task else {
         return Value::Null;
     };
-    let details = task.get("details").unwrap_or(&Value::Null);
+    let details = task.get("details").cloned().unwrap_or(Value::Null);
     let intent = details.get("goal")
         .or_else(|| details.get("description"))
         .cloned()
@@ -471,7 +471,7 @@ pub async fn next_step(
     object.insert("roadmap_phase_policy".to_string(), json!("Existing CRAI Phase 0-18 numbering is unchanged."));
     object.insert("next".to_string(), next);
     object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
-    let selected_task = next.get("task").and_then(Value::as_object).map(|_| next["task"].clone());
+    let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
     let work_package = build_work_package(&project_id, &name, selected_task.as_ref());
     object.insert("task_lifecycle".to_string(), task_lifecycle_catalog());
     object.insert("work_package".to_string(), work_package);
