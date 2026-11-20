@@ -67,6 +67,7 @@ enum AgentAction {
     SearchProject { query: String, limit: Option<usize> },
     SearchProjectSymbols { query: String, limit: Option<usize> },
     AnalyzeSymbolImpact { symbol: String, limit: Option<usize> },
+    InspectProjectArchitecture {},
     ProposePatchBatch {
         title: String,
         task_id: Option<String>,
@@ -177,6 +178,76 @@ async fn search_project_symbols(
     }))
 }
 
+async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Result<Value,String> {
+    let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
+    let scan = sqlx::query(
+        "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
+         FROM workspace_scan_runs WHERE id=? AND project_id=?"
+    ).bind(&scan_id).bind(project_id).fetch_one(&state.agent_db).await
+        .map_err(|error| error.to_string())?;
+    let rows = sqlx::query(
+        "SELECT path,language,analysis_json FROM workspace_semantic_files
+         WHERE scan_id=? ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    let mut languages = std::collections::BTreeMap::<String,usize>::new();
+    let mut top_directories = std::collections::BTreeMap::<String,usize>::new();
+    let mut symbol_kinds = std::collections::BTreeMap::<String,usize>::new();
+    let mut dependency_kinds = std::collections::BTreeMap::<String,usize>::new();
+    let mut symbols = 0usize;
+    let mut dependencies = 0usize;
+    let mut malformed = 0usize;
+    for row in &rows {
+        let path: String = row.get("path");
+        if !valid_relative_path(&path) || sensitive_project_path(&path) { continue; }
+        let language: String = row.get("language");
+        *languages.entry(language).or_default() += 1;
+        let directory = path.split('/').next().unwrap_or(".").to_string();
+        *top_directories.entry(directory).or_default() += 1;
+        let raw: Option<String> = row.get("analysis_json");
+        let Some(raw) = raw else { continue; };
+        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { malformed += 1; continue; };
+        if let Some(items) = analysis.get("symbols").and_then(Value::as_array) {
+            symbols += items.len();
+            for item in items {
+                let kind = item.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+                *symbol_kinds.entry(kind.to_string()).or_default() += 1;
+            }
+        }
+        if let Some(items) = analysis.get("dependencies").and_then(Value::as_array) {
+            dependencies += items.len();
+            for item in items {
+                let kind = item.get("dependency_kind").and_then(Value::as_str).unwrap_or("unknown");
+                *dependency_kinds.entry(kind.to_string()).or_default() += 1;
+            }
+        }
+    }
+    let mut directories: Vec<(String,usize)> = top_directories.into_iter().collect();
+    directories.sort_by(|a,b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    directories.truncate(20);
+    Ok(json!({
+        "scan_id":scan_id,
+        "scan":{
+            "root_path":scan.get::<String,_>("root_path"),
+            "scanned_at_unix":scan.get::<i64,_>("scanned_at_unix"),
+            "total_files":scan.get::<i64,_>("total_files"),
+            "total_bytes":scan.get::<i64,_>("total_bytes"),
+            "hashed_files":scan.get::<i64,_>("hashed_files"),
+            "skipped_hash_files":scan.get::<i64,_>("skipped_hash_files"),
+            "scan_errors":scan.get::<i64,_>("scan_errors"),
+            "truncated":scan.get::<i64,_>("truncated") != 0
+        },
+        "semantic_index":{
+            "semantic_files":rows.len(),"languages":languages,
+            "symbol_count":symbols,"symbol_kinds":symbol_kinds,
+            "dependency_count":dependencies,"dependency_kinds":dependency_kinds,
+            "malformed_records":malformed,"record_limit":5000
+        },
+        "top_level_directories":directories.into_iter().map(|(path,count)|json!({"path":path,"files":count})).collect::<Vec<_>>(),
+        "limitations":["Architecture is derived from the latest static scan, not a build-system or compiler-resolved graph.",
+            "Conditional compilation, generated code and runtime-loaded modules may be missing."]
+    }))
+}
+
 async fn analyze_symbol_impact(
     state: &AppState,
     project_id: &str,
@@ -268,6 +339,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 return Err("analyze_symbol_impact symbol or result limit is outside allowed bounds".into());
             }
         }
+        AgentAction::InspectProjectArchitecture {} => {}
 
 
 
@@ -383,6 +455,9 @@ async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &Agent
         AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
             analyze_symbol_impact(state, project_id, symbol, limit.unwrap_or(100)).await
         }
+        AgentAction::InspectProjectArchitecture {} => {
+            inspect_project_architecture(state, project_id).await
+        }
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             let payload = workspace::CreatePatchBatch {
                 title: title.clone(),
@@ -414,6 +489,7 @@ fn action_name(action: &AgentAction) -> &'static str {
         AgentAction::SearchProject { .. } => "search_project",
         AgentAction::SearchProjectSymbols { .. } => "search_project_symbols",
         AgentAction::AnalyzeSymbolImpact { .. } => "analyze_symbol_impact",
+        AgentAction::InspectProjectArchitecture {} => "inspect_project_architecture",
         AgentAction::ProposePatchBatch { .. } => "propose_patch_batch",
         AgentAction::RequestVerification { .. } => "request_verification",
     }
@@ -1031,6 +1107,11 @@ mod tests {
         assert!(sensitive_project_path(".ssh/id_ed25519"));
         assert!(!sensitive_project_path(".env.example"));
         assert!(!sensitive_project_path("src/main.rs"));
+    }
+
+    #[test]
+    fn architecture_action_is_typed_and_requires_no_unbounded_input() {
+        assert!(validate_action(&AgentAction::InspectProjectArchitecture {}).is_ok());
     }
 
     #[test]
