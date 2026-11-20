@@ -809,6 +809,7 @@ async fn run_tool_followup(
         )
     }));
     payload["stream"] = json!(false);
+    if let Some(object) = payload.as_object_mut() { object.remove("stream_options"); }
     let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(4096).min(4096);
     payload["max_tokens"] = json!(followup_tokens);
     let url = format!("{}/v1/chat/completions", state.runtime_url);

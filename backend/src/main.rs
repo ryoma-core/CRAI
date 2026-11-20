@@ -3283,9 +3283,14 @@ async fn chat(
             // generic model knowledge alone. Collect real filesystem evidence
             // before the request is sent to llama.cpp.
             if let Some(query) = user_query.as_deref() {
-                let semantic_context = agent_execution::build_project_code_context(
-                    &state.agent_db, project_id, &root, query,
+                let project_code_embeddings_enabled = env::var("CRAI_PROJECT_CODE_EMBEDDINGS")
+                    .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                    .unwrap_or(false);
+                let project_embedding_provider = if project_code_embeddings_enabled {
                     state.embedding_provider.as_deref()
+                } else { None };
+                let semantic_context = agent_execution::build_project_code_context(
+                    &state.agent_db, project_id, &root, query, project_embedding_provider
                 ).await;
                 project_context.push_str(&semantic_context);
                 if project_evidence::requires_project_evidence(query) {
