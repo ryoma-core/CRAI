@@ -2389,7 +2389,7 @@ pub async fn recover_patch_lock(
 }
 
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct CreatePatchBatchItem {
     pub path: String,
     #[serde(default)]
