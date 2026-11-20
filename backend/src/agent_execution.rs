@@ -1840,10 +1840,13 @@ pub async fn resume_run(
         "action_rounds":action_rounds,"additional_actions_deferred":deferred_actions
     }));
 
-    let has_failure = results.iter().any(|item| {
-        matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
-    });
     let awaiting_approval = results.iter().any(|item| item.pointer("/result/approval_required").and_then(Value::as_bool)==Some(true));
+    let has_failure = results.iter().any(|item| {
+        let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
+        let historical_verification_failure = awaiting_approval
+            && item.get("type").and_then(Value::as_str) == Some("controlled_verification");
+        failed && !historical_verification_failure
+    });
     let awaiting_verification = results.iter().any(|item| item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
     let status = if has_failure || execution_error.is_some() {
         "failed"
