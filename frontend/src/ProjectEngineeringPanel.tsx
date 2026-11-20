@@ -117,11 +117,14 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     }
   }
 
-  const refreshBatchesSafely = async () => {
+  const refreshBatchesSafely = async (requestProjectId: string = projectId) => {
     try {
-      setBatches(await loadBatches())
+      const latestBatches = await loadBatches()
+      if (isCurrentProject(requestProjectId)) setBatches(latestBatches)
     } catch (refreshError) {
-      setError(`작업은 서버에 반영됐지만 Patch Batch 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      if (isCurrentProject(requestProjectId)) {
+        setError(`작업은 서버에 반영됐지만 Patch Batch 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
     }
   }
 
