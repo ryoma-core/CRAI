@@ -204,7 +204,7 @@ pub async fn reject_patch_proposal(
              finished_at_unix=CAST(strftime('%s','now') AS INTEGER)
              WHERE project_id=? AND id IN (
                  SELECT run_id FROM agent_run_patch_batches WHERE project_id=? AND batch_id=?
-             ) AND status IN ('awaiting_approval','completed')"
+             ) AND status IN ('awaiting_approval','failed','completed')"
         ).bind(&project_id).bind(&project_id).bind(&batch_id)
             .execute(&mut *tx).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
