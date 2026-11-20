@@ -722,7 +722,7 @@ pub async fn process_chat_response(
         Err(error) => (Vec::new(), content, Some(error)),
     };
     if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
-        message.insert("content".to_string(), json!(clean_content));
+        message.insert("content".to_string(), json!(clean_content.clone()));
     }
 
     let run_id = Uuid::new_v4().to_string();
