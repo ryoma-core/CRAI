@@ -182,6 +182,7 @@ Remaining gates:
 - Add a dedicated cargo test/frontend test allowlist only after process isolation and command-specific resource limits are reviewed.
 - Add run-level cancellation, idempotency, stale-running recovery and stronger conversation linkage.
 - Add a bounded model repair turn that consumes failure evidence without automatically applying patches or repeating side effects.
+- Feed file/search dispatcher results into a bounded same-turn model follow-up; current action results are persisted and exposed in Agent Run metadata but are not yet consumed by a second model completion.
 - Expand adversarial tests for symlink races, path edge cases, malformed action payloads, DB failure and cross-project isolation.
 - Run backend/frontend local validation and end-to-end verification in the user's environment. GitLab CI remains intentionally skipped.
 
