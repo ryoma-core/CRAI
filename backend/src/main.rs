@@ -1,5 +1,6 @@
 mod bm25;
 mod agent_control;
+mod asset;
 mod cognitive_core;
 mod cognitive_memory;
 mod domain_intelligence;

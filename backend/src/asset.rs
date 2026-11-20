@@ -1,0 +1,185 @@
+use crate::AppState;
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use uuid::Uuid;
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
+}
+fn hash(value: &str) -> String { hex::encode(Sha256::digest(value.as_bytes())) }
+fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({"error": message.to_string()})))
+}
+fn agent_token(headers: &HeaderMap) -> Result<String, (StatusCode, Json<Value>)> {
+    headers.get("x-crai-agent-token").and_then(|v| v.to_str().ok())
+        .filter(|v| v.len() >= 32 && v.len() <= 256)
+        .map(str::to_owned).ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Missing or invalid agent token"))
+}
+async fn authenticate_agent(state: &AppState, headers: &HeaderMap) -> Result<(String,String), (StatusCode, Json<Value>)> {
+    let token = agent_token(headers)?;
+    let row = sqlx::query("SELECT id, asset_project_id FROM asset_agents WHERE token_hash = ? AND status = 'paired'")
+        .bind(hash(&token)).fetch_optional(&state.agent_db).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED,"Agent token is not recognized or has been revoked"))?;
+    let id: String = row.get("id");
+    let project_id: String = row.get("asset_project_id");
+    sqlx::query("UPDATE asset_agents SET last_seen_unix = ?, status = 'online' WHERE id = ?")
+        .bind(now()).bind(&id).execute(&state.agent_db).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok((id,project_id))
+}
+
+#[derive(Deserialize)]
+pub struct CreateAssetProject { name: String, description: Option<String>, target_project_id: Option<String> }
+pub async fn create_project(State(state): State<Arc<AppState>>, Json(p): Json<CreateAssetProject>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    let name=p.name.trim();
+    if name.is_empty() || name.len()>120 { return Err(err(StatusCode::BAD_REQUEST,"Project name must contain 1 to 120 characters")); }
+    let id=Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)")
+        .bind(&id).bind(name).bind(p.description).bind(p.target_project_id)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"name":name,"project_type":"asset","agent_status":"not_paired"})))
+}
+pub async fn list_projects(State(state):State<Arc<AppState>>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at, a.id AS agent_id,a.name AS agent_name,a.status AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
+        .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|r|json!({
+        "id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),
+        "description":r.get::<Option<String>,_>("description"),
+        "target_project_id":r.get::<Option<String>,_>("target_project_id"),
+        "created_at":r.get::<String,_>("created_at"),
+        "agent":r.get::<Option<String>,_>("agent_id").map(|id|json!({
+            "id":id,"name":r.get::<Option<String>,_>("agent_name"),
+            "status":r.get::<Option<String>,_>("agent_status"),
+            "blender_version":r.get::<Option<String>,_>("blender_version"),
+            "last_seen_unix":r.get::<Option<i64>,_>("last_seen_unix")
+        }))
+    })).collect();
+    Ok(Json(json!({"items":items})))
+}
+pub async fn create_pairing_code(State(state):State<Arc<AppState>>,Path(id):Path<String>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Asset Project not found"));}
+    let code=Uuid::new_v4().simple().to_string()[..8].to_uppercase();
+    let timestamp=now();
+    sqlx::query("INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES(?,?,?,?)")
+        .bind(hash(&code)).bind(&id).bind(timestamp+600).bind(timestamp)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"project_id":id,"pairing_code":code,"expires_in_seconds":600})))
+}
+#[derive(Deserialize)]
+pub struct EnrollRequest { pairing_code:String, name:String, os:String, blender_path:Option<String>, blender_version:Option<String> }
+pub async fn enroll_agent(State(state):State<Arc<AppState>>,Json(p):Json<EnrollRequest>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    let code=p.pairing_code.trim().to_uppercase();
+    if code.len()!=8 || p.name.trim().is_empty() || p.os.trim().is_empty(){return Err(err(StatusCode::BAD_REQUEST,"Invalid enrollment payload"));}
+    let timestamp=now();
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query("SELECT asset_project_id FROM asset_pairing_codes WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?")
+        .bind(hash(&code)).bind(timestamp).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::UNAUTHORIZED,"Pairing code is invalid, expired, or already used"))?;
+    let project_id:String=row.get("asset_project_id");
+    sqlx::query("UPDATE asset_pairing_codes SET consumed_at_unix=? WHERE code_hash=? AND consumed_at_unix IS NULL")
+        .bind(timestamp).bind(hash(&code)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let device_id=Uuid::new_v4().to_string();
+    let token=Uuid::new_v4().simple().to_string()+&Uuid::new_v4().simple().to_string();
+    sqlx::query("INSERT INTO asset_agents(id,asset_project_id,name,os,token_hash,blender_path,blender_version,last_seen_unix,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(&device_id).bind(&project_id).bind(p.name.trim()).bind(p.os.trim()).bind(hash(&token)).bind(p.blender_path).bind(p.blender_version).bind(timestamp).bind(timestamp)
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"device_id":device_id,"asset_project_id":project_id,"token":token,"status":"paired"})))
+}
+pub async fn heartbeat_agent(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
+    Ok(Json(json!({"device_id":device_id,"asset_project_id":project_id,"status":"online","server_time_unix":now()})))
+}
+pub async fn request_directory_registration(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let agent=sqlx::query("SELECT id FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') ORDER BY last_seen_unix DESC LIMIT 1")
+        .bind(&id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::CONFLICT,"No paired Asset Agent is online"))?;
+    let agent_id:String=agent.get("id"); let command_id=Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) VALUES(?,?,?,'select_directory','{}',?)")
+        .bind(&command_id).bind(&id).bind(&agent_id).bind(now()).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"command_id":command_id,"status":"pending"})))
+}
+pub async fn next_command(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let (device_id,_)=authenticate_agent(&state,&headers).await?;
+    let row=sqlx::query("SELECT id,command_type,payload_json FROM asset_agent_commands WHERE agent_id=? AND status='pending' ORDER BY created_at_unix LIMIT 1")
+        .bind(&device_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if let Some(r)=row {
+        let id:String=r.get("id"); let kind:String=r.get("command_type"); let payload:String=r.get("payload_json");
+        sqlx::query("UPDATE asset_agent_commands SET status='running' WHERE id=? AND status='pending'").bind(&id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        Ok(Json(json!({"command":{"id":id,"type":kind,"payload":serde_json::from_str::<Value>(&payload).unwrap_or(json!({}))}})))
+    } else {Ok(Json(json!({"command":null})))}
+}
+#[derive(Deserialize)]
+pub struct CommandResult { success:bool, directory_id:Option<String>, display_label:Option<String>, error:Option<String> }
+pub async fn complete_command(State(state):State<Arc<AppState>>,Path(command_id):Path<String>,headers:HeaderMap,Json(p):Json<CommandResult>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
+    let row=sqlx::query("SELECT id FROM asset_agent_commands WHERE id=? AND agent_id=? AND status='running'").bind(&command_id).bind(&device_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Command not found or already completed"))?;
+    let _=row;
+    if p.success {
+        let directory_id=p.directory_id.filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"directory_id is required"))?;
+        let label=p.display_label.filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"display_label is required"))?;
+        sqlx::query("INSERT INTO asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix) VALUES(?,?,?,?,?)")
+            .bind(directory_id).bind(&project_id).bind(&device_id).bind(label).bind(now()).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    }
+    sqlx::query("UPDATE asset_agent_commands SET status=?,result_json=?,completed_at_unix=? WHERE id=?")
+        .bind(if p.success{"completed"}else{"failed"}).bind(json!({"success":p.success,"error":p.error}).to_string()).bind(now()).bind(command_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"accepted":true})))
+}
+#[derive(Deserialize)]
+pub struct CreateJob { title:String, brief:String, #[serde(default)] parameters:Value }
+pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,Json(p):Json<CreateJob>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len()>16000{return Err(err(StatusCode::BAD_REQUEST,"A title and brief up to 16 KiB are required"));}
+    let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
+    let id_job=Uuid::new_v4().to_string(); let timestamp=now();
+    let params=if p.parameters.is_object(){p.parameters}else{json!({})};
+    sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix) VALUES(?,?,'static_prop',?,?,?,'awaiting_approval',?,?)")
+        .bind(&id_job).bind(&id).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string()).bind(timestamp).bind(timestamp).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":"static_prop"})))
+}
+pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let rows=sqlx::query("SELECT id,title,brief,status,job_type,created_at_unix,updated_at_unix,result_json FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC LIMIT 100")
+        .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),"status":r.get::<String,_>("status"),"job_type":r.get::<String,_>("job_type"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),"result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok())})).collect();
+    Ok(Json(json!({"items":items})))
+}
+pub async fn approve_job(State(state):State<Arc<AppState>>,Path((project_id,job_id)):Path<(String,String)>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
+        .bind(now()).bind(&job_id).bind(&project_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if result.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"Job not found or is not awaiting approval"));}
+    Ok(Json(json!({"id":job_id,"status":"queued"})))
+}
+pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
+    let row=sqlx::query("SELECT id,title,brief,parameters_json FROM asset_jobs WHERE asset_project_id=? AND status='queued' ORDER BY created_at_unix LIMIT 1")
+        .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if let Some(r)=row {
+        let id:String=r.get("id"); let title:String=r.get("title"); let brief:String=r.get("brief"); let params:String=r.get("parameters_json");
+        let changed=sqlx::query("UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=? WHERE id=? AND status='queued'")
+            .bind(&device_id).bind(now()).bind(&id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if changed.rows_affected()==0{return Ok(Json(json!({"job":null})));}
+        Ok(Json(json!({"job":{"id":id,"title":title,"brief":brief,"job_type":"static_prop","parameters":serde_json::from_str::<Value>(&params).unwrap_or(json!({}))}})))
+    } else {Ok(Json(json!({"job":null})))}
+}
+#[derive(Deserialize)]
+pub struct JobResult { success:bool, output_files:Vec<String>, blender_version:Option<String>, exit_code:Option<i32>, log_tail:Option<String>, error:Option<String> }
+pub async fn report_job_result(State(state):State<Arc<AppState>>,Path(job_id):Path<String>,headers:HeaderMap,Json(p):Json<JobResult>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let (device_id,_)=authenticate_agent(&state,&headers).await?;
+    if p.output_files.len()>32 || p.log_tail.as_ref().is_some_and(|v|v.len()>16000){return Err(err(StatusCode::BAD_REQUEST,"Result payload exceeds limits"));}
+    let result=json!({"output_files":p.output_files,"blender_version":p.blender_version,"exit_code":p.exit_code,"log_tail":p.log_tail,"error":p.error});
+    let changed=sqlx::query("UPDATE asset_jobs SET status=?,result_json=?,updated_at_unix=? WHERE id=? AND agent_id=? AND status='running'")
+        .bind(if p.success{"succeeded"}else{"failed"}).bind(result.to_string()).bind(now()).bind(&job_id).bind(&device_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if changed.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Running job not found for this agent"));}
+    Ok(Json(json!({"accepted":true,"status":if p.success{"succeeded"}else{"failed"}})))
+}

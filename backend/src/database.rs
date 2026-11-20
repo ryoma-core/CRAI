@@ -68,6 +68,75 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
         r#"
+        CREATE TABLE IF NOT EXISTS asset_projects (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT,
+            target_project_id TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS asset_pairing_codes (
+            code_hash TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            expires_at_unix INTEGER NOT NULL,
+            consumed_at_unix INTEGER,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS asset_agents (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            os TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            blender_path TEXT,
+            blender_version TEXT,
+            status TEXT NOT NULL DEFAULT 'paired',
+            last_seen_unix INTEGER,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_agents_project ON asset_agents(asset_project_id);
+        CREATE TABLE IF NOT EXISTS asset_directories (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            display_label TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS asset_agent_commands (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            command_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            result_json TEXT,
+            created_at_unix INTEGER NOT NULL,
+            completed_at_unix INTEGER,
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_agent_commands_pending ON asset_agent_commands(agent_id, status, created_at_unix);
+        CREATE TABLE IF NOT EXISTS asset_jobs (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            agent_id TEXT,
+            job_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            brief TEXT NOT NULL,
+            parameters_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('awaiting_approval','queued','running','succeeded','failed','cancelled')),
+            result_json TEXT,
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue ON asset_jobs(status, created_at_unix);
         CREATE TABLE IF NOT EXISTS projects (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
