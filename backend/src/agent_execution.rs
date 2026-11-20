@@ -1256,8 +1256,8 @@ pub async fn process_chat_response(
                     if !action_budget_allows(actions.len(), next_actions.len()) {
                         deferred_actions = true;
                         results.push(json!({
-                            "type":"additional_actions", "status":"rejected",
-                            "error":format!("Total action budget is limited to {MAX_TOTAL_ACTIONS} per Agent Run")
+                            "type":"additional_actions", "status":"deferred",
+                            "reason":format!("Total action budget is limited to {MAX_TOTAL_ACTIONS} per Agent Run")
                         }));
                         if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
                             message.insert("content".to_string(), json!(analysis));
