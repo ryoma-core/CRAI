@@ -1632,27 +1632,31 @@ pub async fn process_chat_response(
         results.push(json!({ "type":"action_envelope_parse", "status": "rejected", "error": error }));
     } else {
         if !actions.is_empty() {
-            persist_round_plan(state,project_id,&run_id,1,&actions,&actions,None).await
-                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent action plan: {error}")))?;
-        }
-        for (index, action) in actions.iter().enumerate() {
-            if agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
-                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
-                cancellation_requested = true;
-                break;
-            }
-            let action_key = format!("{run_id}:1:{index}");
-            let result = match dispatch_action(state, project_id, &run_id, 1, index, action, Some(&action_key)).await {
-                Ok(value) => json!({ "index": index, "status": "completed", "result": value }),
-                Err(error) => json!({ "index": index, "status": "failed", "error": error }),
-            };
-            results.push(result);
-            if let Err(error) = persist_action_checkpoint(
-                state, project_id, &run_id, 1, index, actions.len(), action, &actions, &results
-            ).await {
+            if let Err(error) = persist_round_plan(state,project_id,&run_id,1,&actions,&actions,None).await {
                 checkpoint_failed = true;
-                results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
-                break;
+                results.push(json!({"type":"action_round_persistence","status":"failed","error":error}));
+            }
+        }
+        if !checkpoint_failed {
+            for (index, action) in actions.iter().enumerate() {
+                if agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+                    .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
+                    cancellation_requested = true;
+                    break;
+                }
+                let action_key = format!("{run_id}:1:{index}");
+                let result = match dispatch_action(state, project_id, &run_id, 1, index, action, Some(&action_key)).await {
+                    Ok(value) => json!({ "index": index, "status": "completed", "result": value }),
+                    Err(error) => json!({ "index": index, "status": "failed", "error": error }),
+                };
+                results.push(result);
+                if let Err(error) = persist_action_checkpoint(
+                    state, project_id, &run_id, 1, index, actions.len(), action, &actions, &results
+                ).await {
+                    checkpoint_failed = true;
+                    results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
+                    break;
+                }
             }
         }
     }
