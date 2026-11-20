@@ -25,7 +25,7 @@ fn agent_token(headers: &HeaderMap) -> Result<String, (StatusCode, Json<Value>)>
 }
 async fn authenticate_agent(state: &AppState, headers: &HeaderMap) -> Result<(String,String), (StatusCode, Json<Value>)> {
     let token = agent_token(headers)?;
-    let row = sqlx::query("SELECT id, asset_project_id FROM asset_agents WHERE token_hash = ? AND status = 'paired'")
+    let row = sqlx::query("SELECT id, asset_project_id FROM asset_agents WHERE token_hash = ? AND status IN ('paired','online')")
         .bind(hash(&token)).fetch_optional(&state.agent_db).await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED,"Agent token is not recognized or has been revoked"))?;
@@ -68,7 +68,7 @@ pub async fn list_projects(State(state):State<Arc<AppState>>) -> Result<Json<Val
 pub async fn create_pairing_code(State(state):State<Arc<AppState>>,Path(id):Path<String>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
     let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if exists==0{return Err(err(StatusCode::NOT_FOUND,"Asset Project not found"));}
-    let code=Uuid::new_v4().simple().to_string()[..8].to_uppercase();
+    let code=Uuid::new_v4().simple().to_string()[..16].to_uppercase();
     let timestamp=now();
     sqlx::query("INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES(?,?,?,?)")
         .bind(hash(&code)).bind(&id).bind(timestamp+600).bind(timestamp)
@@ -79,7 +79,7 @@ pub async fn create_pairing_code(State(state):State<Arc<AppState>>,Path(id):Path
 pub struct EnrollRequest { pairing_code:String, name:String, os:String, blender_path:Option<String>, blender_version:Option<String> }
 pub async fn enroll_agent(State(state):State<Arc<AppState>>,Json(p):Json<EnrollRequest>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
     let code=p.pairing_code.trim().to_uppercase();
-    if code.len()!=8 || p.name.trim().is_empty() || p.os.trim().is_empty(){return Err(err(StatusCode::BAD_REQUEST,"Invalid enrollment payload"));}
+    if code.len()!=16 || p.name.trim().is_empty() || p.os.trim().is_empty(){return Err(err(StatusCode::BAD_REQUEST,"Invalid enrollment payload"));}
     let timestamp=now();
     let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let row=sqlx::query("SELECT asset_project_id FROM asset_pairing_codes WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?")

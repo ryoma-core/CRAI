@@ -65,7 +65,7 @@ fn normalize_backend_url(input:&str)->Result<String,String>{
 }
 async fn pair(url:&str)->Result<(),String>{
     let backend=normalize_backend_url(url)?;
-    print!("8-character pairing code: "); io::stdout().flush().map_err(|e|e.to_string())?;
+    print!("16-character pairing code: "); io::stdout().flush().map_err(|e|e.to_string())?;
     let mut code=String::new(); io::stdin().read_line(&mut code).map_err(|e|e.to_string())?;
     let client=Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e|e.to_string())?;
     let name=env::var("COMPUTERNAME").unwrap_or_else(|_|"Windows Asset Workstation".into());

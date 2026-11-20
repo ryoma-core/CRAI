@@ -27,7 +27,7 @@ Create an Asset Project in CRAI, generate its one-time pairing code, then:
 .\asset-agent\target\release\crai-asset-agent.exe pair https://YOUR-CRAI-HOST
 ```
 
-Enter the 8-character code. The agent stores its device credential in `%LOCALAPPDATA%\CRAI\asset-agent.json`. Restrict access to this file to your Windows account. Revoke the paired agent in CRAI if the workstation is lost.
+Enter the 16-character code. The agent stores its device credential in `%LOCALAPPDATA%\CRAI\asset-agent.json`. Restrict access to this file to your Windows account. Revoke the paired agent in CRAI if the workstation is lost.
 
 ## Run
 
