@@ -1760,13 +1760,15 @@ pub async fn resume_run(
         if round2.is_some() && tool_feedback.is_empty() {
             execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
         }
-        if let Some(actions) = round2.as_ref() {
-            action_rounds = 2;
-            let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
-            if let Err(error) = execute_resumable_round(
-                &state,&project_id,&run_id,2,offset,actions,&all_actions,&mut results
-            ).await {
-                execution_error = Some(error);
+        if execution_error.is_none() {
+            if let Some(actions) = round2.as_ref() {
+                action_rounds = 2;
+                let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
+                if let Err(error) = execute_resumable_round(
+                    &state,&project_id,&run_id,2,offset,actions,&all_actions,&mut results
+                ).await {
+                    execution_error = Some(error);
+                }
             }
         }
     }
