@@ -1888,6 +1888,21 @@ fn verification_run_status(existing_status: &str, check_succeeded: bool) -> &'st
     }
 }
 
+async fn agent_run_has_pending_patch(
+    conn: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<bool,String> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM agent_run_patch_batches l
+            JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+            WHERE l.project_id=? AND l.run_id=? AND b.status IN ('proposed','approved')
+        )"
+    ).bind(project_id).bind(run_id).fetch_one(conn).await
+        .map_err(|error|error.to_string())
+}
+
 fn verification_can_attach(run_status: &str) -> bool {
     !matches!(run_status,"running"|"awaiting_approval")
 }
@@ -1937,13 +1952,7 @@ pub async fn attach_verification(
             "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
         ));
     }
-    let has_pending_patch: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM agent_run_patch_batches l
-            JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-            WHERE l.project_id=? AND l.run_id=? AND b.status IN ('proposed','approved')
-        )"
-    ).bind(&project_id).bind(&run_id).fetch_one(&mut *tx).await
+    let has_pending_patch = agent_run_has_pending_patch(&mut *tx,&project_id,&run_id).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if has_pending_patch {
         return Err(api_error(StatusCode::CONFLICT,"Resolve every linked Patch Batch approval before attaching Compiler Check evidence"));
@@ -3273,6 +3282,43 @@ mod tests {
         assert_eq!(verification_run_status("awaiting_approval", true), "awaiting_approval");
         assert_eq!(verification_run_status("completed", false), "failed");
         assert_eq!(verification_run_status("completed", true), "awaiting_user_verification");
+    }
+
+    #[tokio::test]
+    async fn pending_patch_state_is_project_scoped_and_tracks_batch_lifecycle() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-patch-state-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('patch-state-a','A'),('patch-state-b','B')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('patch-state-run','patch-state-a','failed','patch',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO project_patch_batches(id,project_id,title,status,file_count,total_bytes)
+             VALUES('patch-state-batch','patch-state-a','Pending','proposed',1,10)"
+        ).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_patch_batches(run_id,project_id,batch_id,created_at_unix)
+             VALUES('patch-state-run','patch-state-a','patch-state-batch',?)"
+        ).bind(now).execute(&databases.agent).await.unwrap();
+        let mut conn = databases.agent.acquire().await.unwrap();
+        assert!(agent_run_has_pending_patch(&mut conn,"patch-state-a","patch-state-run").await.unwrap());
+        assert!(!agent_run_has_pending_patch(&mut conn,"patch-state-b","patch-state-run").await.unwrap());
+        sqlx::query("UPDATE project_patch_batches SET status='rejected' WHERE id='patch-state-batch'")
+            .execute(&mut *conn).await.unwrap();
+        assert!(!agent_run_has_pending_patch(&mut conn,"patch-state-a","patch-state-run").await.unwrap());
+        drop(conn);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
