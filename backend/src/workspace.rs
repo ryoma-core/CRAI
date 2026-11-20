@@ -1215,10 +1215,52 @@ pub async fn connect_project(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    // Every connected project must have exactly one durable, project-owned
+    // archive conversation. The lifecycle lock makes this check-and-create
+    // sequence idempotent across concurrent connect requests.
+    let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let existing_conversation: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM conversations WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.user_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let conversation_id = if let Some(conversation_id) = existing_conversation {
+        sqlx::query("UPDATE conversations SET is_archived = 1 WHERE id = ? AND project_id = ?")
+            .bind(&conversation_id)
+            .bind(&id)
+            .execute(&state.user_db)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        conversation_id
+    } else {
+        let conversation_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
+        )
+        .bind(&conversation_id)
+        .bind(&id)
+        .bind(format!("{project_name} 프로젝트"))
+        .execute(&state.user_db)
+        .await
+        .map_err(|error| api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Project folder was connected, but its archive conversation could not be created: {error}"),
+        ))?;
+        conversation_id
+    };
+
     Ok(Json(json!({
         "id": id,
         "root_path": root_path,
-        "connected": true
+        "connected": true,
+        "conversation_id": conversation_id
     })))
 }
 
