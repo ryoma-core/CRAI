@@ -26,7 +26,7 @@ These are implementation observations, not claims that the complete end-to-end w
 5. PDF and Office extraction support must be verified against representative documents and the actual deployment dependencies.
 6. Domain guidance packs cover Windows Internals, Linux, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, Shader Engineering, Identity/Directory, Networking, Security Engineering and AI/Knowledge Systems. Packs are prompt guidance, not separately trained models.
 7. Workspace read and write operations require project grants and append permission/patch events to a SHA-256 audit chain. The grant-management API currently assumes a trusted local operator; there is no user authentication/identity binding yet. The audit chain is tamper-evident, not immutable against an administrator who can modify the SQLite database and recompute hashes.
-8. Process execution is not implemented. The process.execute capability is reserved and no shell/command endpoint is exposed. The knowledge.acquire capability is not yet enforced by the project grant layer.
+8. Process execution is restricted to the dedicated Compiler Feedback endpoint, which invokes only cargo check --locked --message-format=json after an explicit project-scoped process.execute grant. This command can still execute project build.rs scripts, proc-macros, and Cargo-configured build tools under the server account; it is not a sandbox. Arbitrary commands, shell access, Blender execution, and general-purpose process APIs are not exposed. The knowledge.acquire capability is not yet enforced by the project grant layer.
 
 ## Engineering workflow target
 
@@ -264,3 +264,52 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - Snapshot creation and restoration append outcome events to the project audit chain.
 - Project task, planning, memory and patch lifecycle operations append resource-specific audit events where implemented.
 - Permission consumption events remain separate from outcome events. Some outcome audit appends occur after the underlying database/filesystem operation and therefore report `audit_recorded` in the API response rather than rolling back a completed operation if the audit append fails.
+
+
+## Blender-based Asset Generation Engine (design baseline)
+
+The target is a user-supervised, local-first asset production workflow for production-oriented game assets, not primitive-only procedural geometry or image-only generation. This section records the intended architecture; it does not claim that asset generation, Blender automation, rigging, or animation execution is implemented.
+
+### Target workflow
+
+1. Capture an asset brief and acceptance criteria: art direction, silhouette, dimensions, target platform, polygon/texture budgets, rig requirements, animation list, and license constraints.
+2. Generate or approve reference views and concept images.
+3. Generate an initial 3D shape and material/texture candidates with a pluggable local model provider.
+4. Run Blender as the deterministic DCC stage: inspect and repair transforms, normals, mesh topology, UVs, materials, texture packing, object naming, origins, and collection structure.
+5. Retopologize or simplify the mesh when required; do not assume generated topology is suitable for deformation.
+6. Rig humanoid assets with a compatible skeleton, skin weights, and optional IK controls. Validate joint hierarchy and deformation at representative poses.
+7. Generate or retarget animation clips such as Idle, Walk, Run, Jump, and interaction actions. Validate clip names, frame ranges, root motion policy, and armature compatibility.
+8. Export GLB/glTF and re-import the result in a clean validation scene. Check material references, texture dimensions, mesh bounds, skeleton hierarchy, animation clips, and file size.
+9. Register the approved artifact in the connected game project's asset directory with provenance metadata and a reviewable change record.
+
+### Component boundaries
+
+- Asset Brief Manager: stores requirements, references, target budgets, and approval state.
+- Model Provider Adapters: separate adapters for image generation, image-to-3D, texture/material generation, auto-rigging, and motion generation. Providers must be independently configurable and replaceable.
+- Blender Automation Worker: runs versioned Python scripts against a dedicated working copy and emits structured logs and artifacts.
+- Asset QA: performs deterministic geometry, UV, material, rig, animation, export, and re-import checks. Visual review remains a human approval step.
+- Asset Archive: stores source references, generated intermediates, final GLB/glTF, texture files, model/provider versions, prompts, license metadata, Blender version, script revision, and QA results.
+- Bevy Integration: registers approved assets and animation names in the project. Engine-specific validation must use the project's pinned Bevy version.
+
+### Safety and execution constraints
+
+Blender Python scripts are executable code and can access files, environment variables, and potentially the network. Never execute model-generated scripts in the CRAI API process or with unrestricted server credentials. Use a dedicated worker identity, isolated per-job working directory, explicit input/output mounts, no network by default, resource/time limits, and an explicit user approval/grant before execution. Keep this capability separate from the narrowly allowlisted Compiler Feedback command. Do not broaden process.execute into arbitrary command execution.
+
+### Initial provider candidates for evaluation
+
+- Image-to-3D: Hunyuan3D and TRELLIS.2.
+- Rigging: UniRig and compatible Blender rigging workflows.
+- Motion generation: HY-Motion and retargeting workflows.
+- DCC automation: Blender Python API.
+
+These are candidates, not selected dependencies or verified production integrations. Evaluate current licenses, commercial-use terms, supported formats, GPU memory, model quality, and compatibility before adoption.
+
+### Acceptance criteria
+
+- A generated character has a clean, documented mesh/UV/material structure and meets a declared polygon and texture budget.
+- Rigged characters pass pose-based deformation checks at shoulders, elbows, hips, knees, wrists, and ankles.
+- Animation clips have stable naming, frame ranges, root-motion policy, and compatible armature bindings.
+- Exported GLB re-imports without missing textures, broken transforms, or lost animation clips.
+- Bevy can load the asset using the project's pinned engine version, and the user has visually approved the result.
+- Every artifact records its source/provider/license and the exact generation/Blender script versions.
+- No asset task is marked verified solely because a model returned a file or Blender exited successfully.
