@@ -1007,6 +1007,46 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
     Value::Object(compact)
 }
 
+fn compact_action_results(items: &[Value]) -> Vec<Value> {
+    let mut budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+    items.iter().map(|item| compact_action_result(item,&mut budget)).collect()
+}
+
+fn summarize_action_value(action: &Value) -> Value {
+    let mut summary = action.clone();
+    if let Some(object) = summary.as_object_mut() {
+        if let Some(files) = object.get_mut("files").and_then(Value::as_array_mut) {
+            for file in files {
+                if let Some(fields) = file.as_object_mut() {
+                    if let Some(content) = fields.remove("proposed_content") {
+                        let text = content.as_str().unwrap_or_default();
+                        fields.insert("proposed_content_bytes".into(),json!(text.len()));
+                    }
+                    if let Some(edits) = fields.get_mut("edits").and_then(Value::as_array_mut) {
+                        for edit in edits {
+                            if let Some(edit_fields) = edit.as_object_mut() {
+                                for key in ["expected_text","replacement"] {
+                                    if let Some(value) = edit_fields.remove(key) {
+                                        let text = value.as_str().unwrap_or_default();
+                                        edit_fields.insert(format!("{key}_bytes"),json!(text.len()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    summary
+}
+
+fn summarize_agent_actions(actions: &[AgentAction]) -> Vec<Value> {
+    actions.iter().map(|action| {
+        serde_json::to_value(action).map(|value|summarize_action_value(&value)).unwrap_or(Value::Null)
+    }).collect()
+}
+
 async fn run_tool_followup(
     state: &AppState,
     request_payload: &Value,
@@ -1835,8 +1875,8 @@ pub async fn resume_run(
         "assistant_message":final_answer,
         "action_rounds":action_rounds,
         "additional_actions_deferred":deferred_actions,
-        "actions":all_actions,
-        "results":results
+        "actions":summarize_agent_actions(&all_actions),
+        "results":compact_action_results(&results)
     })))
 }
 
@@ -1870,6 +1910,10 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     let actions_raw: String = row.get("actions_json");
     let results_raw: String = row.get("result_json");
+    let raw_actions = serde_json::from_str::<Vec<Value>>(&actions_raw).unwrap_or_default();
+    let actions: Vec<Value> = raw_actions.iter().map(summarize_action_value).collect();
+    let raw_results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
+    let results = raw_results.as_array().map(|items|compact_action_results(items)).unwrap_or_default();
     let checkpoint_rows = sqlx::query(
         "SELECT action_round,action_index,action_type,action_json,result_json,created_at_unix
          FROM agent_run_checkpoints WHERE run_id=? AND project_id=?
@@ -1880,8 +1924,11 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "action_round":checkpoint.get::<i64,_>("action_round"),
         "action_index":checkpoint.get::<i64,_>("action_index"),
         "action_type":checkpoint.get::<String,_>("action_type"),
-        "action":serde_json::from_str::<Value>(&checkpoint.get::<String,_>("action_json")).unwrap_or(Value::Null),
-        "result":serde_json::from_str::<Value>(&checkpoint.get::<String,_>("result_json")).unwrap_or(Value::Null),
+        "action":summarize_action_value(&serde_json::from_str::<Value>(&checkpoint.get::<String,_>("action_json")).unwrap_or(Value::Null)),
+        "result":compact_action_result(
+            &serde_json::from_str::<Value>(&checkpoint.get::<String,_>("result_json")).unwrap_or(Value::Null),
+            &mut MAX_TOOL_CONTENT_BUDGET_BYTES.clone()
+        ),
         "created_at_unix":checkpoint.get::<i64,_>("created_at_unix")
     })).collect();
     Ok(Json(json!({
@@ -1889,8 +1936,8 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "project_id": project_id,
         "status": row.get::<String,_>("status"),
         "request": row.get::<String,_>("request_text"),
-        "actions": serde_json::from_str::<Value>(&actions_raw).unwrap_or(json!([])),
-        "results": serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([])),
+        "actions": actions,
+        "results": results,
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "error": row.get::<Option<String>,_>("error_text"),
