@@ -1350,7 +1350,7 @@ pub async fn process_chat_response(
             tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
          ) VALUES(?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
     )
-        .bind(&run_id).bind(project_id).bind(conversation_id).bind(user_request)
+        .bind(&run_id).bind(project_id).bind(conversation_id).bind(truncate_text(user_request,8192))
         .bind(&request_payload_json).bind(&clean_content).bind(&initial_actions_json)
         .bind(now).bind(now).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
@@ -1971,6 +1971,9 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     let actions_raw: String = row.get("actions_json");
     let results_raw: String = row.get("result_json");
+    let initial_answer: String = row.get("initial_answer");
+    let tool_feedback: String = row.get("tool_feedback_text");
+    let final_answer: String = row.get("final_answer");
     let raw_actions = serde_json::from_str::<Vec<Value>>(&actions_raw).unwrap_or_default();
     let actions: Vec<Value> = raw_actions.iter().map(summarize_action_value).collect();
     let raw_results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
@@ -2017,9 +2020,9 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "error": row.get::<Option<String>,_>("error_text"),
-        "initial_answer": row.get::<String,_>("initial_answer"),
-        "tool_feedback": row.get::<String,_>("tool_feedback_text"),
-        "assistant_message": row.get::<String,_>("final_answer"),
+        "initial_answer": truncate_text(&initial_answer,12000),
+        "tool_feedback": truncate_text(&tool_feedback,12000),
+        "assistant_message": truncate_text(&final_answer,12000),
         "started_at_unix": row.get::<i64,_>("started_at_unix"),
         "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
         "finished_at_unix": row.get::<Option<i64>,_>("finished_at_unix")
