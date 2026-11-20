@@ -101,10 +101,6 @@ fn task_priority(details: &Value) -> i64 {
         .unwrap_or(3)
 }
 
-fn is_terminal_status(status: &str) -> bool {
-    matches!(status, "completed" | "cancelled")
-}
-
 fn is_ready_status(status: &str) -> bool {
     matches!(status, "planned" | "in_progress")
 }
