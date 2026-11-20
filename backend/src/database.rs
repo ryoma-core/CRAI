@@ -1215,7 +1215,7 @@ mod tests {
         ).fetch_one(&migrated.user).await.unwrap();
         assert_eq!(runs, 1);
         assert_eq!(experiences, 1);
-        assert_eq!(user_run_tables, 0);
+        assert_eq!(user_run_tables, 2, "legacy User DB copies remain untouched as a rollback source");
 
         migrated.user.close().await;
         migrated.agent.close().await;

@@ -35,6 +35,26 @@ fn api_error(status: StatusCode, message: impl ToString) -> ApiError {
     (status, Json(json!({ "error": message.to_string() })))
 }
 
+fn utf8_chunk_bounds(content: &str, offset: u64, max_bytes: usize) -> Result<(usize,usize),String> {
+    if !(4..=MAX_INSPECT_CHUNK_BYTES).contains(&max_bytes) {
+        return Err("Chunk size must be between 4 bytes and 8 KiB".into());
+    }
+    let start = usize::try_from(offset)
+        .map_err(|_| "File offset is outside the supported range".to_string())?;
+    if start > content.len() {
+        return Err(format!("File offset {start} exceeds the current file size {}", content.len()));
+    }
+    if !content.is_char_boundary(start) {
+        return Err("File offset must be on a UTF-8 character boundary".into());
+    }
+    let mut end = start.saturating_add(max_bytes).min(content.len());
+    while end > start && !content.is_char_boundary(end) { end -= 1; }
+    if end == start && start < content.len() {
+        return Err("Chunk size cannot contain the next UTF-8 character".into());
+    }
+    Ok((start,end))
+}
+
 fn now_unix() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|v| v.as_secs() as i64).unwrap_or(0)
 }
@@ -474,17 +494,9 @@ async fn inspect_project_file(
     let sha256 = hex::encode(Sha256::digest(&bytes));
     let content = String::from_utf8(bytes).map_err(|_| "Binary or non-UTF-8 files are not supported".to_string())?;
     let total_bytes = content.len();
-    let start = usize::try_from(offset.unwrap_or(0))
-        .map_err(|_| "File offset is outside the supported range".to_string())?;
-    if start > total_bytes {
-        return Err(format!("File offset {start} exceeds the current file size {total_bytes}"));
-    }
-    if !content.is_char_boundary(start) {
-        return Err("File offset must be on a UTF-8 character boundary".into());
-    }
-    let chunk_bytes = max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES);
-    let mut end = start.saturating_add(chunk_bytes).min(total_bytes);
-    while end > start && !content.is_char_boundary(end) { end -= 1; }
+    let (start,end) = utf8_chunk_bounds(
+        &content, offset.unwrap_or(0), max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES)
+    )?;
     let chunk = &content[start..end];
     Ok(json!({
         "path":relative,"sha256":sha256,"total_bytes":total_bytes,
@@ -1398,6 +1410,16 @@ mod tests {
         assert_eq!(envelope.version, 1);
         assert_eq!(envelope.actions.len(), 1);
         assert_eq!(clean, "Inspecting now.");
+    }
+
+    #[test]
+    fn utf8_file_chunks_preserve_character_boundaries_and_offsets() {
+        let content = "가😀b";
+        assert_eq!(utf8_chunk_bounds(content, 0, 4).unwrap(), (0,3));
+        assert_eq!(utf8_chunk_bounds(content, 3, 4).unwrap(), (3,7));
+        assert_eq!(utf8_chunk_bounds(content, 7, 4).unwrap(), (7,8));
+        assert!(utf8_chunk_bounds(content, 1, 8).is_err());
+        assert!(utf8_chunk_bounds(content, 0, 1).is_err());
     }
 
     #[test]
