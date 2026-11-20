@@ -166,23 +166,23 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - These are implementation changes only; runtime/build validation remains pending.
 
 
-## Supervised Coding Agent execution loop (implementation status: initial integrated slice)
+## Supervised Coding Agent execution loop (implementation status: bounded two-round execution)
 
-The first integrated execution slice is now present in the backend and Project Engineering UI. It is a supervised project agent, not yet a fully autonomous coding agent. All actions are parsed and enforced server-side; model output is untrusted input.
+The project Chat path now uses the existing semantic workspace index as code evidence and can perform a bounded two-round tool interaction. It remains a supervised agent: all model output is untrusted and all writes remain proposals pending explicit approval.
 
-1. **Agent Action Protocol v1:** project Chat accepts a versioned <crai_actions> JSON envelope with a strict typed allowlist: inspect_project_file, search_project, propose_patch_batch, and request_verification. Unknown fields, unsupported versions, excessive action counts, malformed paths and oversized patch payloads are rejected.
-2. **Tool Dispatcher:** bounded UTF-8 file inspection and bounded lexical project search run beneath the canonical registered project root. Symlinks are not followed during search; ignored build/dependency directories are skipped.
-3. **Automatic Patch Proposal:** a model-proposed multi-file change is passed to the existing transactional Patch Batch API. The API creates reviewable diffs only; approval and workspace.write are still required to apply changes.
-4. **Controlled Test Runner:** the existing audited Compiler Check runner is exposed in Project Engineering UI. Its current allowlist is deliberately narrow: cargo check --locked --message-format=json. It requires the separate process.execute grant, uses a sanitized environment, a 120-second timeout and bounded stdout/stderr. Cargo build scripts and proc-macros may execute, so this is still a code-execution capability. cargo test, npm and arbitrary commands are not enabled.
-5. **Failure Feedback Loop:** a user can attach an existing Compiler Check result to an Agent Run. Failed diagnostics are persisted as project-scoped execution experience and injected into a later project Chat when lexically relevant. This is a next-turn feedback loop, not an automatic unbounded retry loop.
-6. **Agent Run Persistence:** project Chat responses persist the request, typed actions, action results, status and timestamps in the Agent DB. Project-scoped list/detail APIs and the UI allow the history to be reopened after a chat reload.
-7. **Experience Memory:** successful/failed action outcomes and attached verification summaries are stored per project with confidence metadata. Retrieval is bounded and treats memories as evidence examples, not instructions or universal rules.
+1. **Project code context:** latest project semantic scan records are ranked against the user request using file paths, AST symbol names, qualified names and dependency targets. Up to eight candidate files are read beneath the canonical project root. Current SHA-256 is compared with the indexed SHA-256; stale files are re-analyzed in memory through the existing language-aware semantic analyzer before their AST metadata is injected. Source excerpts, symbol metadata and dependency metadata are JSON-encoded, capped at 48 KiB total, and treated as untrusted evidence.
+2. **Agent Action Protocol v1:** project Chat accepts a versioned JSON envelope with a strict typed allowlist: inspect_project_file, search_project, propose_patch_batch, and request_verification. Unknown fields, unsupported versions, excessive action counts, malformed paths and oversized patch payloads are rejected.
+3. **Tool Dispatcher:** bounded UTF-8 file inspection and bounded lexical project search run beneath the canonical registered project root. Symlinks are not followed during search; canonical targets are checked again for root escape and sensitive credential paths.
+4. **Two-round Agent Orchestration:** first model response can inspect/search; the first tool results are returned to the model in a follow-up completion. The model may then request one additional bounded Action Round, including a multi-file Patch Batch proposal. A final synthesis completion consumes both rounds' results. The run is capped at two Action Rounds, eight actions per response, twelve total actions, and 4,096 completion tokens per follow-up. There is no unbounded tool loop.
+5. **Automatic Patch Proposal:** multi-file changes are passed to the existing transactional Patch Batch API. The API creates reviewable diffs only; approval and workspace.write are still required to apply changes.
+6. **Controlled Test Runner:** the existing audited Compiler Check runner remains deliberately narrow: cargo check --locked --message-format=json. It requires the separate process.execute grant, uses a sanitized environment, a 120-second timeout and bounded stdout/stderr. Cargo build scripts and proc-macros may execute, so this is still a code-execution capability. cargo test, npm and arbitrary commands are not enabled.
+7. **Failure Feedback and Experience Memory:** action failures and attached Compiler Check results are stored as project-scoped execution observations and injected into later project Chat when lexically relevant. This is bounded next-turn memory plus a two-round same-turn tool feedback loop, not an automatic unbounded repair loop.
+8. **Agent Run Persistence:** request, typed actions, action results, status and timestamps are stored in the Agent DB. Project-scoped list/detail APIs and the UI allow history to be reopened after a chat reload.
 
 Remaining gates:
 - Add a dedicated cargo test/frontend test allowlist only after process isolation and command-specific resource limits are reviewed.
 - Add run-level cancellation, idempotency, stale-running recovery and stronger conversation linkage.
-- Add a bounded model repair turn that consumes failure evidence without automatically applying patches or repeating side effects.
-- Feed file/search dispatcher results into a bounded same-turn model follow-up; current action results are persisted and exposed in Agent Run metadata but are not yet consumed by a second model completion.
+- Add an automated repair strategy that compares patch attempts and avoids repeating failed edits; it must remain approval-gated.
 - Expand adversarial tests for symlink races, path edge cases, malformed action payloads, DB failure and cross-project isolation.
 - Run backend/frontend local validation and end-to-end verification in the user's environment. GitLab CI remains intentionally skipped.
 

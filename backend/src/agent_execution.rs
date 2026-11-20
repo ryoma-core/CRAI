@@ -298,6 +298,10 @@ fn query_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
+fn action_budget_allows(existing: usize, additional: usize) -> bool {
+    existing.saturating_add(additional) <= MAX_TOTAL_ACTIONS
+}
+
 fn lexical_score(haystack: &str, terms: &[String]) -> usize {
     let normalized = haystack.to_lowercase();
     terms.iter().map(|term| normalized.matches(term.as_str()).count().min(8)).sum()
@@ -493,7 +497,8 @@ async fn run_tool_followup(
         )
     }));
     payload["stream"] = json!(false);
-    payload["max_tokens"] = json!(payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(4096).min(4096));
+    let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(4096).min(4096);
+    payload["max_tokens"] = json!(followup_tokens);
     let url = format!("{}/v1/chat/completions", state.runtime_url);
     let response = state.client.post(&url).json(&payload).send().await
         .map_err(|error| format!("Tool feedback completion request failed: {error}"))?;
@@ -601,7 +606,7 @@ pub async fn process_chat_response(
                 deferred_actions |= deferred;
                 followup_status = "completed";
                 if !next_actions.is_empty() {
-                    if actions.len().saturating_add(next_actions.len()) > MAX_TOTAL_ACTIONS {
+                    if !action_budget_allows(actions.len(), next_actions.len()) {
                         deferred_actions = true;
                         results.push(json!({
                             "type":"additional_actions", "status":"rejected",
@@ -863,6 +868,13 @@ mod tests {
         assert!(sensitive_project_path(".ssh/id_ed25519"));
         assert!(!sensitive_project_path(".env.example"));
         assert!(!sensitive_project_path("src/main.rs"));
+    }
+
+    #[test]
+    fn action_budget_is_enforced_across_multiple_rounds() {
+        assert!(action_budget_allows(8, 4));
+        assert!(!action_budget_allows(8, 5));
+        assert!(!action_budget_allows(usize::MAX, 1));
     }
 
     #[test]
