@@ -1381,7 +1381,10 @@ async fn append_round_two_actions(
 fn latest_verification_failed(results: &[Value]) -> bool {
     results.iter().rev().find(|item|
         item.get("type").and_then(Value::as_str) == Some("controlled_verification")
-    ).is_some_and(|item|item.get("status").and_then(Value::as_str)==Some("failed"))
+    ).is_some_and(|item| {
+        item.get("passed").and_then(Value::as_bool) == Some(false)
+            || item.get("status").and_then(Value::as_str) == Some("failed")
+    })
 }
 
 fn has_repairable_failure(results: &[Value]) -> bool {
@@ -1852,6 +1855,7 @@ pub async fn attach_verification(
         "check_id":payload.check_id,
         "command":command,
         "status":check_status,
+        "passed":succeeded,
         "exit_code":exit_code,
         "timed_out":timed_out != 0,
         "output_limited":output_limited != 0,
@@ -2738,6 +2742,14 @@ mod tests {
             json!({"type":"controlled_verification","status":"failed"})
         ];
         assert!(latest_verification_failed(&succeeded_then_failed));
+        let successful_status_nonzero_exit = vec![
+            json!({"type":"controlled_verification","status":"succeeded","passed":false,"exit_code":1})
+        ];
+        assert!(latest_verification_failed(&successful_status_nonzero_exit));
+        let successful_status_limited_output = vec![
+            json!({"type":"controlled_verification","status":"succeeded","passed":false,"output_limited":true})
+        ];
+        assert!(latest_verification_failed(&successful_status_limited_output));
     }
 
     #[test]
