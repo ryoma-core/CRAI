@@ -1860,7 +1860,8 @@ fn verification_can_attach(run_status: &str) -> bool {
 }
 
 fn verification_check_is_fresh(check_started_at_unix: i64, run_updated_at_unix: i64) -> bool {
-    check_started_at_unix >= run_updated_at_unix
+    // Timestamps have one-second precision; equality is ambiguous and must be rejected.
+    check_started_at_unix > run_updated_at_unix
 }
 
 fn compiler_check_succeeded(
@@ -3131,7 +3132,7 @@ mod tests {
 
     #[test]
     fn compiler_check_must_start_after_latest_agent_or_patch_update() {
-        assert!(verification_check_is_fresh(200,200));
+        assert!(!verification_check_is_fresh(200,200));
         assert!(verification_check_is_fresh(201,200));
         assert!(!verification_check_is_fresh(199,200));
     }
