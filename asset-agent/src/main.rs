@@ -1,0 +1,217 @@
+use reqwest::{Client, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+use tokio::time::sleep;
+use uuid::Uuid;
+
+const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CONFIG_FILE: &str = "asset-agent.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Config {
+    backend_url: String,
+    device_id: String,
+    asset_project_id: String,
+    token: String,
+    blender_exe: Option<String>,
+    directories: HashMap<String, String>,
+}
+#[derive(Deserialize)]
+struct Envelope<T> { #[serde(default)] data: Option<T>, #[serde(flatten)] extra: HashMap<String, Value> }
+#[derive(Deserialize)]
+struct CommandEnvelope { command: Option<AgentCommand> }
+#[derive(Deserialize)]
+struct AgentCommand { id: String, #[serde(rename="type")] kind: String, payload: Value }
+#[derive(Deserialize)]
+struct JobEnvelope { job: Option<AgentJob> }
+#[derive(Deserialize)]
+struct AgentJob { id: String, title: String, brief: String, job_type: String, parameters: Value }
+
+fn config_path() -> Result<PathBuf, String> {
+    let base = dirs::data_local_dir().ok_or("Could not resolve LOCALAPPDATA")?.join("CRAI");
+    fs::create_dir_all(&base).map_err(|e| format!("Create config directory: {e}"))?;
+    Ok(base.join(CONFIG_FILE))
+}
+fn load_config() -> Result<Config, String> {
+    let path=config_path()?;
+    let raw=fs::read_to_string(&path).map_err(|e|format!("Read {}: {e}",path.display()))?;
+    serde_json::from_str(&raw).map_err(|e|format!("Parse agent config: {e}"))
+}
+fn save_config(config:&Config)->Result<(),String>{
+    let path=config_path()?;
+    let tmp=path.with_extension("tmp");
+    fs::write(&tmp,serde_json::to_vec_pretty(config).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    fs::rename(&tmp,&path).map_err(|e|e.to_string())?;
+    println!("Agent configuration saved: {}",path.display());
+    println!("IMPORTANT: Restrict this file to your Windows account. It contains the device credential.");
+    Ok(())
+}
+fn normalize_backend_url(input:&str)->Result<String,String>{
+    let mut url=Url::parse(input.trim()).map_err(|e|format!("Invalid backend URL: {e}"))?;
+    if url.scheme()!="https" && !(url.scheme()=="http" && (url.host_str()==Some("127.0.0.1") || url.host_str()==Some("localhost"))) {
+        return Err("Backend URL must use HTTPS (HTTP is allowed only for localhost testing)".into());
+    }
+    url.set_path(""); url.set_query(None); url.set_fragment(None);
+    Ok(url.to_string().trim_end_matches('/').to_string())
+}
+async fn pair(url:&str)->Result<(),String>{
+    let backend=normalize_backend_url(url)?;
+    print!("8-character pairing code: "); io::stdout().flush().map_err(|e|e.to_string())?;
+    let mut code=String::new(); io::stdin().read_line(&mut code).map_err(|e|e.to_string())?;
+    let client=Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e|e.to_string())?;
+    let name=env::var("COMPUTERNAME").unwrap_or_else(|_|"Windows Asset Workstation".into());
+    let response=client.post(format!("{backend}/api/asset-agent/enroll"))
+        .json(&json!({"pairing_code":code.trim(),"name":name,"os":env::consts::OS,"blender_path":find_blender().map(|p|p.to_string_lossy().to_string()),"blender_version":blender_version()}))
+        .send().await.map_err(|e|format!("Enrollment request failed: {e}"))?;
+    let status=response.status(); let body:Value=response.json().await.map_err(|e|e.to_string())?;
+    if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Enrollment rejected").to_string());}
+    let config=Config{
+        backend_url:backend,
+        device_id:body["device_id"].as_str().ok_or("Missing device_id")?.to_string(),
+        asset_project_id:body["asset_project_id"].as_str().ok_or("Missing asset_project_id")?.to_string(),
+        token:body["token"].as_str().ok_or("Missing token")?.to_string(),
+        blender_exe:find_blender().map(|p|p.to_string_lossy().to_string()),
+        directories:HashMap::new(),
+    };
+    save_config(&config)?;
+    println!("Paired with Asset Project {}. Device ID: {}",config.asset_project_id,config.device_id);
+    Ok(())
+}
+fn find_blender()->Option<PathBuf>{
+    if let Ok(value)=env::var("BLENDER_EXE"){let p=PathBuf::from(value);if p.is_file(){return Some(p);}}
+    if let Ok(output)=Command::new("where.exe").arg("blender").output(){
+        if output.status.success(){let line=String::from_utf8_lossy(&output.stdout).lines().next()?.trim().to_string();let p=PathBuf::from(line);if p.is_file(){return Some(p);}}
+    }
+    for root in [r"C:\Program Files\Blender Foundation",r"C:\Program Files"] {
+        let path=Path::new(root);
+        if let Ok(entries)=fs::read_dir(path){
+            for entry in entries.flatten(){
+                let candidate=entry.path().join("blender.exe");
+                if candidate.is_file(){return Some(candidate);}
+            }
+        }
+    }
+    None
+}
+fn blender_version()->Option<String>{
+    let exe=find_blender()?;
+    let out=Command::new(exe).arg("--version").stdout(Stdio::piped()).stderr(Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().next().map(str::to_string)
+}
+fn api(client:&Client,config:&Config,path:&str)->reqwest::RequestBuilder{
+    client.get(format!("{}{path}",config.backend_url)).header("x-crai-agent-token",&config.token)
+}
+async fn post_json(client:&Client,config:&Config,path:&str,payload:Value)->Result<Value,String>{
+    let response=client.post(format!("{}{path}",config.backend_url)).header("x-crai-agent-token",&config.token).json(&payload).send().await.map_err(|e|e.to_string())?;
+    let status=response.status();let body=response.json::<Value>().await.map_err(|e|e.to_string())?;
+    if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Backend rejected request").to_string());}
+    Ok(body)
+}
+fn choose_directory()->Result<PathBuf,String>{
+    let selected=rfd::FileDialog::new().set_title("Select CRAI Asset Project directory").pick_folder().ok_or("Directory selection cancelled")?;
+    let canonical=fs::canonicalize(&selected).map_err(|e|e.to_string())?;
+    if !canonical.is_dir(){return Err("Selected path is not a directory".into());}
+    Ok(canonical)
+}
+async fn handle_command(client:&Client,config:&mut Config,command:AgentCommand)->Result<(),String>{
+    if command.kind!="select_directory"{return Err(format!("Unsupported agent command: {}",command.kind));}
+    let selected=choose_directory()?;
+    let directory_id=Uuid::new_v4().to_string();
+    let label=selected.file_name().and_then(|v|v.to_str()).unwrap_or("Asset Project").to_string();
+    config.directories.insert(config.asset_project_id.clone(),selected.to_string_lossy().to_string());
+    save_config(config)?;
+    post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),json!({"success":true,"directory_id":directory_id,"display_label":label})).await?;
+    println!("Registered local directory: {label}");
+    Ok(())
+}
+fn safe_job_dir(root:&Path,job_id:&str)->Result<PathBuf,String>{
+    if job_id.is_empty() || !job_id.chars().all(|c|c.is_ascii_hexdigit()||c=='-'){return Err("Invalid job identifier".into());}
+    let work=root.join(".crai").join("jobs").join(job_id);
+    fs::create_dir_all(&work).map_err(|e|format!("Create job directory: {e}"))?;
+    let canonical_root=fs::canonicalize(root).map_err(|e|e.to_string())?;
+    let canonical_work=fs::canonicalize(&work).map_err(|e|e.to_string())?;
+    if !canonical_work.starts_with(&canonical_root){return Err("Job work directory escaped registered root".into());}
+    Ok(canonical_work)
+}
+async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
+    if job.job_type!="static_prop"{return Err(format!("Unsupported job type: {}",job.job_type));}
+    let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
+    let root=PathBuf::from(root);
+    let work=safe_job_dir(&root,&job.id)?;
+    let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
+    let script=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts").join("create_static_prop.py");
+    if !script.is_file(){return Err(format!("Reviewed Blender script missing: {}",script.display()));}
+    let manifest=work.join("manifest.json");
+    let output_blend=work.join("asset.blend");
+    let output_glb=work.join("asset.glb");
+    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb});
+    fs::write(&manifest,serde_json::to_vec_pretty(&payload).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    let output=Command::new(&blender).arg("--background").arg("--factory-startup").arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
+        .current_dir(&work).output().map_err(|e|format!("Launch Blender: {e}"))?;
+    let stdout=String::from_utf8_lossy(&output.stdout);let stderr=String::from_utf8_lossy(&output.stderr);
+    let mut log=stdout.to_string();log.push_str(&stderr);
+    let success=output.status.success()&&output_blend.is_file()&&output_glb.is_file();
+    let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
+    let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
+    post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
+        "success":success,"output_files":[rel_blend,rel_glb].into_iter().flatten().collect::<Vec<_>>(),
+        "blender_version":blender_version(),"exit_code":output.status.code(),
+        "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
+        "error":if success{Value::Null}else{json!("Blender failed or expected output files were not created")}
+    })).await?;
+    if !success{return Err(format!("Blender job failed. Logs: {}",work.display()));}
+    println!("Asset job {} completed. GLB: {}",job.id,output_glb.display());
+    Ok(())
+}
+async fn run()->Result<(),String>{
+    let config=load_config()?;
+    let client=Client::builder().timeout(Duration::from_secs(60)).build().map_err(|e|e.to_string())?;
+    println!("CRAI Local Asset Agent {} | device {}",AGENT_VERSION,config.device_id);
+    loop {
+        match api(&client,&config,"/api/asset-agent/heartbeat").send().await {
+            Ok(r) if r.status().is_success()=>{},
+            Ok(r)=>eprintln!("Heartbeat rejected: HTTP {}",r.status()),
+            Err(e)=>eprintln!("Heartbeat failed: {e}"),
+        }
+        match api(&client,&config,"/api/asset-agent/commands/next").send().await {
+            Ok(r) if r.status().is_success()=>if let Ok(envelope)=r.json::<CommandEnvelope>().await {
+                if let Some(command)=envelope.command {
+                    let command_id=command.id.clone();
+                    if let Err(e)=handle_command(&client,&mut {let mut c=config.clone();c},command).await {
+                        eprintln!("Directory command failed: {e}");
+                        let _=post_json(&client,&config,&format!("/api/asset-agent/commands/{command_id}/complete"),json!({"success":false,"error":e})).await;
+                    }
+                }
+            },
+            Ok(r)=>eprintln!("Command poll rejected: HTTP {}",r.status()),
+            Err(e)=>eprintln!("Command poll failed: {e}"),
+        }
+        match api(&client,&config,"/api/asset-agent/jobs/next").send().await {
+            Ok(r) if r.status().is_success()=>if let Ok(envelope)=r.json::<JobEnvelope>().await {
+                if let Some(job)=envelope.job {if let Err(e)=run_job(&client,&config,job).await{eprintln!("Asset job error: {e}");}}
+            },
+            Ok(r)=>eprintln!("Job poll rejected: HTTP {}",r.status()),
+            Err(e)=>eprintln!("Job poll failed: {e}"),
+        }
+        sleep(Duration::from_secs(5)).await;
+    }
+}
+#[tokio::main]
+async fn main(){
+    let args:Vec<String>=env::args().collect();
+    let result=match args.get(1).map(String::as_str){
+        Some("pair")=>match args.get(2){Some(url)=>pair(url).await,None=>Err("Usage: crai-asset-agent pair <https://crai-host>".into())},
+        Some("run")=>run().await,
+        Some("status")=>match load_config(){Ok(c)=>{println!("Paired device {} for project {} at {}",c.device_id,c.asset_project_id,c.backend_url);Ok(())},Err(e)=>Err(e)},
+        _=>Err("Usage: crai-asset-agent pair <backend-url> | run | status".into()),
+    };
+    if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+}
