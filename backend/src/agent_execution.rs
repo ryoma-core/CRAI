@@ -1058,11 +1058,18 @@ async fn run_tool_followup(
     let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(4096).min(4096);
     payload["max_tokens"] = json!(followup_tokens);
     let url = format!("{}/v1/chat/completions", state.runtime_url);
-    let response = state.client.post(&url).json(&payload).send().await
-        .map_err(|error| format!("Tool feedback completion request failed: {error}"))?;
-    let status = response.status();
-    let body: Value = response.json().await
-        .map_err(|error| format!("Tool feedback completion returned invalid JSON: {error}"))?;
+    let timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
+        .ok().and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (30..=240).contains(value)).unwrap_or(180);
+    let response = tokio::time::timeout(Duration::from_secs(timeout_seconds), async {
+        let response = state.client.post(&url).json(&payload).send().await?;
+        let status = response.status();
+        let body = response.json::<Value>().await?;
+        Ok::<(reqwest::StatusCode,Value),reqwest::Error>((status,body))
+    }).await
+        .map_err(|_| format!("Tool feedback completion timed out after {timeout_seconds} seconds"))?
+        .map_err(|error| format!("Tool feedback completion request/response failed: {error}"))?;
+    let (status,body) = response;
     if !status.is_success() {
         return Err(format!("Tool feedback completion returned HTTP {}", status.as_u16()));
     }
