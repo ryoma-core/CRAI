@@ -715,6 +715,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("initial_answer","TEXT NOT NULL DEFAULT ''"),
         ("tool_feedback_text","TEXT NOT NULL DEFAULT ''"),
         ("final_answer","TEXT NOT NULL DEFAULT ''"),
+        ("repair_attempted","INTEGER NOT NULL DEFAULT 0 CHECK(repair_attempted IN (0,1))"),
     ] {
         let exists = agent_run_columns.iter()
             .any(|row| row.get::<String,_>("name") == column);

@@ -1658,6 +1658,10 @@ pub async fn process_chat_response(
 
 
 
+fn repair_attempt_is_available(persisted_attempted: i64) -> bool {
+    persisted_attempted == 0
+}
+
 fn should_infer_first_round(has_round_one: bool, has_round_two: bool, aggregate_action_count: usize) -> bool {
     !has_round_one && !has_round_two && aggregate_action_count > 0
 }
@@ -1891,12 +1895,13 @@ pub async fn resume_run(
 
     let row = sqlx::query(
         "SELECT status,request_payload_json,initial_answer,tool_feedback_text,
-                actions_json,result_json,error_text
+                actions_json,result_json,error_text,repair_attempted
          FROM agent_runs WHERE id=? AND project_id=?"
     ).bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
     let current_status: String = row.get("status");
+    let repair_attempted: i64 = row.get("repair_attempted");
     if current_status != "failed" {
         return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs can be resumed"));
     }
@@ -1977,7 +1982,7 @@ pub async fn resume_run(
     }
 
     let mut deferred_actions = false;
-    let mut repair_turn_used = false;
+    let mut repair_turn_used = repair_attempt_is_available(repair_attempted) == false;
     if round2.is_some() && tool_feedback.is_empty() {
         execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
     }
@@ -2042,7 +2047,17 @@ pub async fn resume_run(
         };
         let should_repair = has_repairable_failure(&results) || rejected_patch;
         if should_repair && action_budget_allows(all_actions.len(),1) {
-            repair_turn_used = true;
+            let claimed = sqlx::query(
+                "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
+                 WHERE id=? AND project_id=? AND status='running' AND repair_attempted=0"
+            ).bind(now_unix()).bind(&run_id).bind(&project_id)
+                .execute(&state.agent_db).await
+                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            if claimed.rows_affected() != 1 {
+                execution_error = Some("Agent Run repair attempt was already consumed or the run stopped accepting repair work".into());
+            } else {
+                repair_turn_used = true;
+            }
             let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
             match run_tool_followup(&state,&request_payload,repair_context,&results,all_actions.len(),true).await {
                 Ok((analysis,next_actions,deferred)) => {
@@ -2103,6 +2118,7 @@ pub async fn resume_run(
                     }
                 }
                 Err(error) => execution_error = Some(error),
+            }
             }
         } else if should_repair {
             deferred_actions = true;
@@ -2527,6 +2543,12 @@ mod tests {
         assert!(terms.contains(&"mixer".to_string()));
         assert!(lexical_score("pub struct Mixer { }", &terms) > 0);
         assert_eq!(lexical_score("unrelated network socket", &terms), 0);
+    }
+
+    #[test]
+    fn repair_attempt_flag_is_a_single_use_persisted_gate() {
+        assert!(!repair_attempt_is_available(1));
+        assert!(repair_attempt_is_available(0));
     }
 
     #[test]
