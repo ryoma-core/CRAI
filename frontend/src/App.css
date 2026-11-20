@@ -645,6 +645,12 @@ button:disabled {
 .evidence-status.partial, .project-grounding-warning, .project-evidence-warning { color: #98620B; }
 .project-evidence-stats { margin-top: 8px; color: var(--lego-muted, #716B5F); }
 .project-evidence-warning, .project-grounding-warning, .project-grounding-ok { margin: 8px 0 0; line-height: 1.5; }
+.project-evidence-details { margin-top: 9px; border-top: 1px solid var(--lego-border, #D8D2C4); padding-top: 8px; }
+.project-evidence-details summary { cursor: pointer; font-weight: 800; }
+.project-evidence-details ul { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 18px; }
+.project-evidence-details li { min-width: 0; }
+.project-evidence-details code { font-size: 10px; font-weight: 800; overflow-wrap: anywhere; }
+.project-evidence-details pre { margin: 4px 0 0; padding: 7px 9px; border-radius: 6px; background: rgba(0,0,0,.045); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .project-evidence-invalid-list { margin: 5px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 
 .message-warning {

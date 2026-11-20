@@ -2108,6 +2108,19 @@ ${fileContext}`
                             출처 검증: {message.projectGrounding.invalid_citations?.length ? '확인되지 않은 인용 ' + message.projectGrounding.invalid_citations.length + '개' : '검증된 인용 ' + (message.projectGrounding.checked_citations?.length ?? 0) + '개'}
                           </p>
                         )}
+                        {!!message.projectEvidence.matches?.length && (
+                          <details className="project-evidence-details">
+                            <summary>수집된 실제 소스 근거 보기 ({message.projectEvidence.matches.length})</summary>
+                            <ul>
+                              {message.projectEvidence.matches.map((match) => (
+                                <li key={match.path + ':' + match.line}>
+                                  <code>{match.path}:{match.line}</code>
+                                  <pre>{match.content}</pre>
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
                         {!!message.projectGrounding?.invalid_citations?.length && (
                           <ul className="project-evidence-invalid-list">
                             {message.projectGrounding.invalid_citations.map((citation) => <li key={citation}>{citation}</li>)}
