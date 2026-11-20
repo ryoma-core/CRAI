@@ -54,6 +54,23 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
         CREATE INDEX IF NOT EXISTS idx_conversations_archived ON conversations(is_archived);
         CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            conversation_id TEXT,
+            status TEXT NOT NULL CHECK(status IN ('running','completed','awaiting_approval','awaiting_user_verification','failed')),
+            request_text TEXT NOT NULL,
+            actions_json TEXT NOT NULL DEFAULT '[]',
+            result_json TEXT NOT NULL DEFAULT '[]',
+            error_text TEXT,
+            started_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            finished_at_unix INTEGER,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_project_started
+            ON agent_runs(project_id, started_at_unix DESC);
+
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
