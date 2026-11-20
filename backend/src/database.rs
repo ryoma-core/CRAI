@@ -669,7 +669,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     }
     sqlx::query(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_patch_batches_agent_action_key
-         ON project_patch_batches(agent_action_key) WHERE agent_action_key IS NOT NULL"
+         ON project_patch_batches(project_id,agent_action_key) WHERE agent_action_key IS NOT NULL"
     ).execute(pool).await?;
     Ok(())
 }

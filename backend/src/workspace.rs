@@ -2373,7 +2373,7 @@ pub async fn recover_patch_lock(
 }
 
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct CreatePatchBatchItem {
     pub path: String,
     #[serde(default)]
@@ -2422,6 +2422,8 @@ pub struct CreatePatchBatch {
     pub title: String,
     pub task_id: Option<String>,
     pub files: Vec<CreatePatchBatchItem>,
+    #[serde(default)]
+    pub agent_action_key: Option<String>,
 }
 
 /// Creates one review unit containing multiple file proposals. Proposal creation
@@ -2438,6 +2440,62 @@ pub async fn create_patch_batch(
     {
         return Err(api_error(StatusCode::BAD_REQUEST, "A title and 1-20 patch files are required"));
     }
+    if let Some(key) = payload.agent_action_key.as_deref() {
+        if key.is_empty() || key.len() > 256
+            || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
+        {
+            return Err(api_error(StatusCode::BAD_REQUEST, "agent_action_key contains invalid characters or length"));
+        }
+    }
+    let idempotency_hash = if payload.agent_action_key.is_some() {
+        let canonical = serde_json::to_vec(&(title, payload.task_id.as_deref(), &payload.files))
+            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        Some(patch_engine::sha256_hex(&canonical))
+    } else { None };
+
+    if let (Some(key),Some(expected_hash)) = (payload.agent_action_key.as_deref(), idempotency_hash.as_deref()) {
+        let existing = sqlx::query(
+            "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash
+             FROM project_patch_batches WHERE project_id=? AND agent_action_key=?"
+        ).bind(&project_id).bind(key).fetch_optional(&state.agent_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if let Some(existing) = existing {
+            let stored_hash: Option<String> = existing.get("agent_action_hash");
+            if stored_hash.as_deref() != Some(expected_hash) {
+                return Err(api_error(StatusCode::CONFLICT, "Agent action idempotency key was already used with a different patch payload"));
+            }
+            let existing_id: String = existing.get("id");
+            let existing_status: String = existing.get("status");
+            let existing_files = sqlx::query(
+                "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.unified_diff,p.status
+                 FROM project_patch_batch_items i
+                 JOIN project_patch_proposals p ON p.id=i.proposal_id
+                 WHERE i.batch_id=? ORDER BY i.ordinal"
+            ).bind(&existing_id).fetch_all(&state.agent_db).await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            let files: Vec<Value> = existing_files.into_iter().map(|row| json!({
+                "patch_id":row.get::<String,_>("id"),
+                "path":row.get::<String,_>("path"),
+                "expected_sha256":row.get::<String,_>("expected_sha256"),
+                "proposed_sha256":row.get::<String,_>("proposed_sha256"),
+                "unified_diff":row.get::<String,_>("unified_diff"),
+                "status":row.get::<String,_>("status")
+            })).collect();
+            return Ok(Json(json!({
+                "batch_id":existing_id,"project_id":project_id,
+                "task_id":existing.get::<Option<String>,_>("task_id"),
+                "title":existing.get::<String,_>("title"),
+                "status":existing_status,
+                "file_count":existing.get::<i64,_>("file_count"),
+                "total_bytes":existing.get::<i64,_>("total_bytes"),
+                "files":files,"audit_recorded":false,
+                "approval_required":existing_status == "proposed",
+                "applied":existing_status == "applied",
+                "idempotent_replay":true
+            })));
+        }
+    }
+
     let mut seen = std::collections::BTreeSet::new();
     let mut input_bytes = 0usize;
     for item in &payload.files {
@@ -2491,9 +2549,10 @@ pub async fn create_patch_batch(
     let batch_id = Uuid::new_v4().to_string();
     let mut tx = state.agent_db.begin().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    sqlx::query("INSERT INTO project_patch_batches (id, project_id, task_id, title, status, file_count, total_bytes) VALUES (?, ?, ?, ?, 'proposed', ?, ?)")
+    sqlx::query("INSERT INTO project_patch_batches (id, project_id, task_id, title, status, file_count, total_bytes, agent_action_key, agent_action_hash) VALUES (?, ?, ?, ?, 'proposed', ?, ?, ?, ?)")
         .bind(&batch_id).bind(&project_id).bind(&payload.task_id).bind(title)
         .bind(payload.files.len() as i64).bind(0_i64)
+        .bind(&payload.agent_action_key).bind(&idempotency_hash)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -2555,7 +2614,7 @@ pub async fn create_patch_batch(
         "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
         "title": title, "status": "proposed", "file_count": previews.len(),
         "total_bytes": total_bytes, "files": previews, "audit_recorded": audit_recorded,
-        "approval_required": true, "applied": false
+        "approval_required": true, "applied": false, "idempotent_replay": false
     })))
 }
 
