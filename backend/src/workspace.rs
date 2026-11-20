@@ -537,16 +537,22 @@ pub struct UpdateProjectTask {
     verification_evidence: Option<String>,
 }
 
-fn batch_apply_preflight_matches(
-    current: &[u8],
-    expected_hash: &str,
-    original: &str,
-    proposed: &str,
-    proposed_hash: &str,
-) -> bool {
-    patch_engine::sha256_hex(current) == expected_hash
-        && patch_engine::sha256_hex(original.as_bytes()) == expected_hash
-        && patch_engine::sha256_hex(proposed.as_bytes()) == proposed_hash
+struct BatchApplyPreflight<'a> {
+    current: &'a [u8],
+    expected_hash: &'a str,
+    original: &'a str,
+    proposed: &'a str,
+    proposed_hash: &'a str,
+}
+
+fn batch_apply_preflight_matches(item: &BatchApplyPreflight<'_>) -> bool {
+    patch_engine::sha256_hex(item.current) == item.expected_hash
+        && patch_engine::sha256_hex(item.original.as_bytes()) == item.expected_hash
+        && patch_engine::sha256_hex(item.proposed.as_bytes()) == item.proposed_hash
+}
+
+fn batch_apply_preflight_all_match(items: &[BatchApplyPreflight<'_>]) -> bool {
+    !items.is_empty() && items.iter().all(batch_apply_preflight_matches)
 }
 
 fn batch_rollback_preflight_matches(
@@ -1744,7 +1750,7 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_replace, batch_apply_preflight_matches, batch_rollback_preflight_matches,
+        atomic_replace, batch_apply_preflight_all_match, batch_apply_preflight_matches, batch_rollback_preflight_matches, BatchApplyPreflight,
         insert_patch_lock, project_conversation_is_archived, project_patch_file,
         restore_file_if_hash_matches, valid_relative_file_path, valid_task_status,
         valid_task_title, valid_task_transition, allowed_task_transitions,
@@ -1805,20 +1811,31 @@ mod tests {
         tokio::fs::write(&first, b"first-original").await.unwrap();
         tokio::fs::write(&second, b"second-modified-externally").await.unwrap();
 
-        let first_ok = batch_apply_preflight_matches(
-            &tokio::fs::read(&first).await.unwrap(),
-            &crate::patch_engine::sha256_hex(b"first-original"),
-            "first-original", "first-proposed",
-            &crate::patch_engine::sha256_hex(b"first-proposed"),
-        );
-        let second_ok = batch_apply_preflight_matches(
-            &tokio::fs::read(&second).await.unwrap(),
-            &crate::patch_engine::sha256_hex(b"second-original"),
-            "second-original", "second-proposed",
-            &crate::patch_engine::sha256_hex(b"second-proposed"),
-        );
-        assert!(first_ok);
-        assert!(!second_ok);
+        let first_current = tokio::fs::read(&first).await.unwrap();
+        let second_current = tokio::fs::read(&second).await.unwrap();
+        let first_expected = crate::patch_engine::sha256_hex(b"first-original");
+        let second_expected = crate::patch_engine::sha256_hex(b"second-original");
+        let first_proposed = crate::patch_engine::sha256_hex(b"first-proposed");
+        let second_proposed = crate::patch_engine::sha256_hex(b"second-proposed");
+        let preflight = [
+            BatchApplyPreflight {
+                current: &first_current,
+                expected_hash: &first_expected,
+                original: "first-original",
+                proposed: "first-proposed",
+                proposed_hash: &first_proposed,
+            },
+            BatchApplyPreflight {
+                current: &second_current,
+                expected_hash: &second_expected,
+                original: "second-original",
+                proposed: "second-proposed",
+                proposed_hash: &second_proposed,
+            },
+        ];
+        assert!(batch_apply_preflight_matches(&preflight[0]));
+        assert!(!batch_apply_preflight_matches(&preflight[1]));
+        assert!(!batch_apply_preflight_all_match(&preflight));
         assert_eq!(tokio::fs::read(&first).await.unwrap(), b"first-original", "no file may be written before every preflight succeeds");
         assert_eq!(tokio::fs::read(&second).await.unwrap(), b"second-modified-externally");
         tokio::fs::remove_dir_all(&directory).await.unwrap();
@@ -2619,7 +2636,7 @@ pub async fn apply_patch_batch(
 
     struct PreparedPatch {
         id: String, path: String, file: std::path::PathBuf,
-        expected: String, proposed_hash: String, original: String, proposed: String,
+        expected: String, proposed_hash: String, original: String, proposed: String, current: Vec<u8>,
     }
     let mut prepared = Vec::new();
     let mut locked: Vec<String> = Vec::new();
@@ -2655,11 +2672,24 @@ pub async fn apply_patch_batch(
         let proposed_hash: String = row.get("proposed_sha256");
         let original: String = row.get("original_content");
         let proposed: String = row.get("proposed_content");
-        if !batch_apply_preflight_matches(&current, &expected, &original, &proposed, &proposed_hash) {
-            for held in &locked { release_patch_lock(&state, held).await; }
-            return Err(api_error(StatusCode::CONFLICT, format!("File or stored patch hash mismatch: {path}")));
-        }
-        prepared.push(PreparedPatch { id, path, file, expected, proposed_hash, original, proposed });
+        prepared.push(PreparedPatch {
+            id, path, file, expected, proposed_hash, original, proposed, current,
+        });
+    }
+
+    let preflight: Vec<BatchApplyPreflight<'_>> = prepared
+        .iter()
+        .map(|patch| BatchApplyPreflight {
+            current: &patch.current,
+            expected_hash: &patch.expected,
+            original: &patch.original,
+            proposed: &patch.proposed,
+            proposed_hash: &patch.proposed_hash,
+        })
+        .collect();
+    if !batch_apply_preflight_all_match(&preflight) {
+        for held in &locked { release_patch_lock(&state, held).await; }
+        return Err(api_error(StatusCode::CONFLICT, "One or more batch files changed or failed stored hash validation; no files were written"));
     }
 
     let mut applied: Vec<usize> = Vec::new();
