@@ -243,7 +243,7 @@ function App() {
   const [messages, setMessages] = useState<Message[]>([])
   const [activeView, setActiveView] = useState<WorkspaceView>('general')
 
-  const [archives, set대화 보관함] = useState<ArchivedChat[]>([])
+  const [archives, setArchives] = useState<ArchivedChat[]>([])
   const [archiveQuery, setArchiveQuery] = useState('')
   const [archiveSort, setArchiveSort] = useState<'recent' | 'oldest' | 'title'>('recent')
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
@@ -291,7 +291,7 @@ function App() {
   const selectedProjectIdRef = useRef<string | null>(null)
   const activeConversationProjectIdRef = useRef<string | null>(null)
 
-  const fetch대화 보관함 = useCallback(async (): Promise<ArchivedChat[]> => {
+  const fetchArchives = useCallback(async (): Promise<ArchivedChat[]> => {
     const data = await apiRequest<ArchiveApiResponse[]>(`${API_BASE}/archives`, { cache: 'no-store' })
     if (!Array.isArray(data)) throw new Error('Backend Archive 응답 형식이 배열이 아닙니다.')
     return data.map((item) => {
@@ -308,21 +308,21 @@ function App() {
     })
   }, [])
 
-  const load대화 보관함 = useCallback(async () => {
+  const loadArchives = useCallback(async () => {
     const requestSequence = ++archiveRequestSequenceRef.current
-    const items = await fetch대화 보관함()
-    if (requestSequence === archiveRequestSequenceRef.current) set대화 보관함(items)
+    const items = await fetchArchives()
+    if (requestSequence === archiveRequestSequenceRef.current) setArchives(items)
     return items
-  }, [fetch대화 보관함])
+  }, [fetchArchives])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
     let cancelled = false
     const requestSequence = ++archiveRequestSequenceRef.current
 
-    void fetch대화 보관함()
+    void fetchArchives()
       .then((items) => {
-        if (!cancelled && requestSequence === archiveRequestSequenceRef.current) set대화 보관함(items)
+        if (!cancelled && requestSequence === archiveRequestSequenceRef.current) setArchives(items)
       })
       .catch((err) => {
         if (!cancelled && requestSequence === archiveRequestSequenceRef.current) setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
@@ -332,8 +332,8 @@ function App() {
       cancelled = true
       if (requestSequence === archiveRequestSequenceRef.current) archiveRequestSequenceRef.current += 1
     }
-  }, [backendStatus, fetch대화 보관함])
-  const filtered대화 보관함 = archives
+  }, [backendStatus, fetchArchives])
+  const filteredArchives = archives
     .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
     .sort((a, b) => {
       if (archiveSort === 'title') return a.title.localeCompare(b.title)
@@ -578,7 +578,7 @@ function App() {
     }
   }
 
-  const searchAcquired지식 베이스 = async () => {
+  const searchAcquiredKnowledge = async () => {
     const query = knowledgeQuery.trim()
     if (!query || knowledgeBusy) return
     setKnowledgeBusy(true)
@@ -605,7 +605,7 @@ function App() {
       setBackendStatus(connected ? 'connected' : 'disconnected')
       if (!connected) {
         set프로젝트([])
-        set대화 보관함([])
+        setArchives([])
         selectedProjectIdRef.current = null
         setSelectedProjectId(null)
         setProjectSnapshots([])
@@ -616,7 +616,7 @@ function App() {
     } catch {
       setBackendStatus('disconnected')
       set프로젝트([])
-      set대화 보관함([])
+      setArchives([])
       selectedProjectIdRef.current = null
       setSelectedProjectId(null)
       setProjectSnapshots([])
@@ -884,7 +884,7 @@ ${fileContext}`
 
     await persistConversation(messages, true)
     try {
-      await load대화 보관함()
+      await loadArchives()
       return null
     } catch (refreshError) {
       // Persistence succeeded. Return a warning so newChat can clear the
@@ -915,7 +915,7 @@ ${fileContext}`
         (data.conversation.project_id ?? null) !== archive.projectId ||
         !data.conversation.is_archived
       ) {
-        await load대화 보관함().catch(() => undefined)
+        await loadArchives().catch(() => undefined)
         if (!isCurrentRequest()) return
         throw new Error('Archive 정보가 최신 상태와 일치하지 않습니다. 목록을 새로고침한 뒤 다시 열어 주세요.')
       }
@@ -936,7 +936,7 @@ ${fileContext}`
       activeConversationProjectIdRef.current = archive.projectId
       setActiveConversationProjectId(archive.projectId)
       try {
-        await load대화 보관함()
+        await loadArchives()
       } catch (refreshError) {
         if (isCurrentRequest()) setError(`대화는 열렸지만 Archive 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
@@ -977,9 +977,9 @@ ${fileContext}`
         method: 'DELETE',
       })
       if (result?.deleted !== true) throw new Error('Backend가 Archive 삭제 완료를 확인하지 않았습니다.')
-      set대화 보관함((previous) => previous.filter((archive) => archive.id !== id))
+      setArchives((previous) => previous.filter((archive) => archive.id !== id))
       try {
-        await load대화 보관함()
+        await loadArchives()
       } catch (refreshError) {
         setError(`Archive 삭제는 완료됐지만 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
@@ -987,7 +987,7 @@ ${fileContext}`
       const originalError = err instanceof Error ? err.message : 'Archive를 삭제하지 못했습니다.'
       if (isAmbiguousApiCompletion(originalError)) {
         try {
-          const freshArchives = await load대화 보관함()
+          const freshArchives = await loadArchives()
           if (!freshArchives.some((archive) => archive.id === id)) {
             setError('')
             setProjectNotice('삭제 응답이 유실됐지만 서버 재조회 결과 Archive가 삭제된 것을 확인했습니다.')
@@ -1049,7 +1049,7 @@ ${fileContext}`
       setProjectRootPath('')
       setProjectDescription('')
 
-      const refreshes = await Promise.allSettled([load프로젝트(), load대화 보관함()])
+      const refreshes = await Promise.allSettled([load프로젝트(), loadArchives()])
       const failedRefresh = refreshes.find((item): item is PromiseRejectedResult => item.status === 'rejected')
       setProjectNotice(failedRefresh
         ? `${name} 프로젝트는 생성됐지만 목록 새로고침에 실패했습니다: ${failedRefresh.reason instanceof Error ? failedRefresh.reason.message : '알 수 없는 오류'}`
@@ -1059,7 +1059,7 @@ ${fileContext}`
     } catch (err) {
       const originalError = err instanceof Error ? err.message : '프로젝트 생성에 실패했어.'
       if (isAmbiguousApiCompletion(originalError)) {
-        const [projectRefresh, archiveRefresh] = await Promise.allSettled([load프로젝트(), load대화 보관함()])
+        const [projectRefresh, archiveRefresh] = await Promise.allSettled([load프로젝트(), loadArchives()])
         const refreshFailures = [projectRefresh, archiveRefresh]
           .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
         setProjectNotice(refreshFailures.length > 0
@@ -1295,7 +1295,7 @@ ${fileContext}`
       }
 
       try {
-        await load대화 보관함()
+        await loadArchives()
       } catch (refreshError) {
         setError(`프로젝트는 삭제됐지만 Archive 목록을 새로고침하지 못했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
@@ -1311,7 +1311,7 @@ ${fileContext}`
         // DELETE may have committed even if the response was lost. Reconcile
         // against both databases' read models before showing a false failure.
         try {
-          const [freshProjects, freshArchives] = await Promise.all([load프로젝트(), load대화 보관함()])
+          const [freshProjects, freshArchives] = await Promise.all([load프로젝트(), loadArchives()])
           const projectRemains = freshProjects.some((project) => project.id === id)
           const archiveRemains = freshArchives.some((archive) => archive.projectId === id)
           if (!projectRemains && !archiveRemains) {
@@ -1493,7 +1493,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'archives' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('archives')
-              void load대화 보관함().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
+              void loadArchives().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
             }}
           >
             <span>▣</span> 대화 보관함
@@ -1597,7 +1597,7 @@ ${fileContext}`
               <button className="new-chat-button" onClick={() => void searchKnowledgeSources()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
                 {knowledgeBusy ? 'Working…' : 'Search web'}
               </button>
-              <button className="secondary-button" onClick={() => void searchAcquired지식 베이스()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
+              <button className="secondary-button" onClick={() => void searchAcquiredKnowledge()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
                 Search acquired
               </button>
             </div>
@@ -1727,7 +1727,7 @@ ${fileContext}`
                 <p>Saved conversations will appear here. You can reopen them whenever you need to pick up where you left off.</p>
                 <button className="new-chat-button" onClick={() => setActiveView('general')}>새 대화 시작</button>
               </div>
-            ) : filtered대화 보관함.length === 0 ? (
+            ) : filteredArchives.length === 0 ? (
               <div className="workspace-empty compact-empty">
                 <h2>No matching conversations</h2>
                 <p>Try another search term or clear the current filter.</p>
@@ -1735,7 +1735,7 @@ ${fileContext}`
               </div>
             ) : (
               <div className="workspace-list">
-                {filtered대화 보관함.map((archive) => (
+                {filteredArchives.map((archive) => (
                   <article className="workspace-item" key={archive.id}>
                     <div className="archive-item-icon">▤</div>
                     <div className="workspace-item-main">
