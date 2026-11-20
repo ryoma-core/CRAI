@@ -1,6 +1,7 @@
 use axum::{extract::{Path, State}, http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::{path::{Component, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
@@ -383,14 +384,21 @@ pub async fn build_project_code_context(
         let Ok(metadata) = tokio::fs::metadata(&canonical).await else { continue; };
         if !metadata.is_file() || metadata.len() > 256 * 1024 { continue; }
         let Ok(bytes) = tokio::fs::read(&canonical).await else { continue; };
+        let current_sha256 = hex::encode(Sha256::digest(&bytes));
+        let index_stale = sha256.as_deref().is_some_and(|indexed| indexed != current_sha256);
+        let current_analysis = if index_stale {
+            crate::semantic_analysis::analyze_source(&path, &bytes)
+                .ok().and_then(|value| serde_json::to_value(value).ok())
+                .unwrap_or_else(|| json!({"symbols":[],"dependencies":[]}))
+        } else { analysis };
         let Ok(source) = String::from_utf8(bytes) else { continue; };
 
-        let symbols: Vec<Value> = analysis.get("symbols").and_then(Value::as_array)
+        let symbols: Vec<Value> = current_analysis.get("symbols").and_then(Value::as_array)
             .map(|items| items.iter().take(24).map(|item| json!({
                 "name":item.get("name"), "qualified_name":item.get("qualified_name"),
                 "kind":item.get("kind"), "public":item.get("public")
             })).collect()).unwrap_or_default();
-        let dependencies: Vec<Value> = analysis.get("dependencies").and_then(Value::as_array)
+        let dependencies: Vec<Value> = current_analysis.get("dependencies").and_then(Value::as_array)
             .map(|items| items.iter().take(20).map(|item| json!({
                 "target":item.get("target"), "kind":item.get("dependency_kind")
             })).collect()).unwrap_or_default();
@@ -423,11 +431,19 @@ pub async fn build_project_code_context(
             excerpt.push_str(&numbered);
             previous = Some(index);
         }
-        let record = format!(
-            "\n<semantic_file path=\"{}\" language=\"{}\" relevance=\"{}\" indexed_bytes=\"{}\" sha256=\"{}\">\nSymbols: {}\nDependencies: {}\nSource excerpt:\n{}\n</semantic_file>\n",
-            path, language, score, size_bytes, sha256.as_deref().unwrap_or("unavailable"),
-            Value::Array(symbols), Value::Array(dependencies), excerpt
-        );
+        let record = json!({
+            "path":path,
+            "language":language,
+            "relevance_score":score,
+            "indexed_bytes":size_bytes,
+            "indexed_sha256":sha256,
+            "current_sha256":current_sha256,
+            "index_stale":index_stale,
+            "symbols":symbols,
+            "dependencies":dependencies,
+            "source_excerpt":excerpt
+        }).to_string();
+        let record = format!("\n{record}\n");
         let mut take = record.len().min(remaining);
         while !record.is_char_boundary(take) { take -= 1; }
         if take == 0 { break; }
