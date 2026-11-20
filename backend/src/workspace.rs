@@ -558,19 +558,22 @@ fn valid_task_status(status: &str) -> bool {
     )
 }
 
-fn valid_task_transition(current: &str, next: &str) -> bool {
-    if current == next { return true; }
+fn allowed_task_transitions(current: &str) -> &'static [&'static str] {
     match current {
-        "planned" => matches!(next, "in_progress" | "blocked" | "cancelled"),
-        "in_progress" => matches!(next, "blocked" | "failed" | "implemented" | "cancelled"),
-        "blocked" => matches!(next, "in_progress" | "cancelled"),
-        "failed" => matches!(next, "in_progress" | "cancelled"),
-        "implemented" => matches!(next, "awaiting_user_verification" | "in_progress" | "blocked"),
-        "awaiting_user_verification" => matches!(next, "verified" | "implemented" | "blocked"),
-        "verified" => matches!(next, "completed" | "implemented"),
-        "completed" | "cancelled" => false,
-        _ => false,
+        "planned" => &["in_progress", "blocked", "cancelled"],
+        "in_progress" => &["blocked", "failed", "implemented", "cancelled"],
+        "blocked" => &["in_progress", "cancelled"],
+        "failed" => &["in_progress", "cancelled"],
+        "implemented" => &["awaiting_user_verification", "in_progress", "blocked"],
+        "awaiting_user_verification" => &["verified", "implemented", "blocked"],
+        "verified" => &["completed", "implemented"],
+        "completed" | "cancelled" => &[],
+        _ => &[],
     }
+}
+
+fn valid_task_transition(current: &str, next: &str) -> bool {
+    current == next || allowed_task_transitions(current).contains(&next)
 }
 
 fn valid_verification_evidence(evidence: &str) -> bool {
@@ -605,10 +608,12 @@ pub async fn list_project_tasks(
         .into_iter()
         .map(|row| {
             let details: Option<String> = row.get("details_json");
+            let status: String = row.get("status");
             json!({
                 "id": row.get::<String, _>("id"),
                 "title": row.get::<String, _>("title"),
-                "status": row.get::<String, _>("status"),
+                "status": status,
+                "allowed_transitions": allowed_task_transitions(&status),
                 "details": details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
                 "created_at": row.get::<String, _>("created_at"),
                 "updated_at": row.get::<String, _>("updated_at")
@@ -1703,7 +1708,7 @@ pub async fn delete_archive(
 mod tests {
     use super::{
         atomic_replace, project_conversation_is_archived, restore_file_if_hash_matches,
-        valid_relative_file_path, valid_task_title, valid_task_status, valid_task_transition,
+        valid_relative_file_path, valid_task_title, valid_task_status, valid_task_transition, allowed_task_transitions,
         valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
     };
 
@@ -1799,13 +1804,27 @@ mod tests {
     }
 
     #[test]
-    fn task_transitions_follow_review_and_verification_lifecycle() {
-        assert!(valid_task_transition("planned", "in_progress"));
-        assert!(valid_task_transition("in_progress", "implemented"));
-        assert!(valid_task_transition("implemented", "awaiting_user_verification"));
-        assert!(valid_task_transition("awaiting_user_verification", "verified"));
-        assert!(valid_task_transition("verified", "completed"));
-        assert!(valid_task_transition("awaiting_user_verification", "implemented"));
+    fn task_transitions_follow_backend_allowlist_including_failed_retry() {
+        let cases: &[(&str, &[&str])] = &[
+            ("planned", &["in_progress", "blocked", "cancelled"]),
+            ("in_progress", &["blocked", "failed", "implemented", "cancelled"]),
+            ("blocked", &["in_progress", "cancelled"]),
+            ("failed", &["in_progress", "cancelled"]),
+            ("implemented", &["awaiting_user_verification", "in_progress", "blocked"]),
+            ("awaiting_user_verification", &["verified", "implemented", "blocked"]),
+            ("verified", &["completed", "implemented"]),
+            ("completed", &[]),
+            ("cancelled", &[]),
+        ];
+        for (current, expected) in cases {
+            assert_eq!(allowed_task_transitions(current), *expected, "current status: {current}");
+            for next in *expected {
+                assert!(valid_task_transition(current, next), "{current} -> {next}");
+            }
+        }
+        assert!(valid_task_transition("failed", "in_progress"));
+        assert!(valid_task_transition("failed", "cancelled"));
+        assert!(!valid_task_transition("failed", "completed"));
         assert!(!valid_task_transition("planned", "completed"));
         assert!(!valid_task_transition("completed", "in_progress"));
         assert!(!valid_task_transition("cancelled", "planned"));
