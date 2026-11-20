@@ -96,15 +96,19 @@ pub struct CreateGrant {
 pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let grants:Vec<Value>=rows.into_iter().map(|r|json!({
-        "id":r.get::<String,_>("id"),"capability":r.get::<String,_>("capability"),
-        "resource_scope":r.get::<String,_>("resource_scope"),
-        "expires_at_unix":r.get::<Option<i64>,_>("expires_at_unix"),
-        "one_time":r.get::<i64,_>("one_time")!=0,
-        "consumed_at_unix":r.get::<Option<i64>,_>("consumed_at_unix"),
-        "revoked_at_unix":r.get::<Option<i64>,_>("revoked_at_unix"),
-        "created_at_unix":r.get::<i64,_>("created_at_unix")
-    })).collect();
+    let grants:Vec<Value>=rows.into_iter().map(|r|{
+        let capability:String=r.get("capability");
+        json!({
+            "id":r.get::<String,_>("id"),"capability":capability,
+            "resource_scope":r.get::<String,_>("resource_scope"),
+            "expires_at_unix":r.get::<Option<i64>,_>("expires_at_unix"),
+            "one_time":r.get::<i64,_>("one_time")!=0,
+            "consumed_at_unix":r.get::<Option<i64>,_>("consumed_at_unix"),
+            "revoked_at_unix":r.get::<Option<i64>,_>("revoked_at_unix"),
+            "created_at_unix":r.get::<i64,_>("created_at_unix"),
+            "warning":if capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }
+        })
+    }).collect();
     Ok(Json(json!({"project_id":project_id,"grants":grants,"default_policy":"deny"})))
 }
 pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<CreateGrant>)->ApiResult{
