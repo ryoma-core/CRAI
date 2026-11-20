@@ -658,7 +658,9 @@ async fn persist_action_experiences(
     results: &[Value],
 ) {
     for (index, action) in actions.iter().enumerate() {
-        let result = results.get(index).cloned().unwrap_or_else(|| json!({"status":"unknown"}));
+        let result = results.iter()
+            .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
+            .cloned().unwrap_or_else(|| json!({"status":"unknown"}));
         let outcome = result.get("status").and_then(Value::as_str).unwrap_or("unknown");
         let detail = describe_action(action);
         let summary = if outcome == "failed" || outcome == "rejected" {
