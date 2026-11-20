@@ -180,6 +180,23 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_runs_project_started
             ON agent_runs(project_id, started_at_unix DESC);
 
+        CREATE TABLE IF NOT EXISTS agent_run_checkpoints (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            action_round INTEGER NOT NULL CHECK(action_round IN (1,2)),
+            action_index INTEGER NOT NULL CHECK(action_index >= 0),
+            action_type TEXT NOT NULL,
+            action_json TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(run_id, action_round, action_index),
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_checkpoints_run
+            ON agent_run_checkpoints(project_id, run_id, action_round, action_index);
+
         CREATE TABLE IF NOT EXISTS agent_experiences (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -958,6 +975,15 @@ mod tests {
         )
         .await
         .expect("initialize split databases");
+
+        let checkpoint_agent_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_checkpoints'"
+        ).fetch_one(&databases.agent).await.expect("query Agent Run checkpoint table");
+        let checkpoint_user_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_checkpoints'"
+        ).fetch_one(&databases.user).await.expect("query User Run checkpoint table");
+        assert_eq!(checkpoint_agent_count,1,"Agent DB must own Agent Run checkpoints");
+        assert_eq!(checkpoint_user_count,0,"Agent Run checkpoints must not be created in User DB");
 
         for table in ["cognitive_profiles", "cognitive_experiences"] {
             let agent_count: i64 = sqlx::query_scalar(
