@@ -14,7 +14,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   const raw = await response.text()
   let body: unknown = null
-  try { body = raw ? JSON.parse(raw) : null } catch { body = raw }
+  try { body = raw ? JSON.parse(raw) : null } catch { body = { error: raw } }
   if (!response.ok) {
     const message = body && typeof body === 'object' && 'error' in body ? String((body as { error: unknown }).error) : `HTTP ${response.status}`
     throw new Error(message)
@@ -46,10 +46,29 @@ export default function AssetWorkspace() {
   }, [])
 
   useEffect(() => {
-    void load().catch((error) => setNotice(error instanceof Error ? error.message : 'Asset Project load failed'))
-    const refresh = window.setInterval(() => { void load().catch(() => undefined) }, 10000)
-    return () => window.clearInterval(refresh)
-  }, [load])
+    let cancelled = false
+    const refresh = async () => {
+      try {
+        const response = await request<{ items: AssetProject[] }>('/asset-projects')
+        const nextProjects = response.items ?? []
+        const jobResults = await Promise.all(nextProjects.map(async (project) => {
+          const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
+          return [project.id, result.items ?? []] as const
+        }))
+        if (cancelled) return
+        setProjects(nextProjects)
+        setJobs(Object.fromEntries(jobResults))
+      } catch (error) {
+        if (!cancelled) setNotice(error instanceof Error ? error.message : 'Asset Project load failed')
+      }
+    }
+    void refresh()
+    const interval = window.setInterval(() => { void refresh() }, 10000)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+    }
+  }, [])
 
   const createProject = async (event: FormEvent) => {
     event.preventDefault()
