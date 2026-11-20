@@ -128,7 +128,7 @@ export default function AssetWorkspace() {
               <div className="asset-job-create">
                 <h3>Static Prop Job</h3>
                 <textarea rows={3} value={briefs[project.id] ?? ''} onChange={(event) => setBriefs((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="예: TEA TIME의 오래된 찻집 나무 상자. 게임용 low-poly prop." />
-                <div className="asset-job-controls"><label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label><button className="new-chat-button" disabled={busy || !briefs[project.id]?.trim() || !project.agent}>작업 계획 생성</button></div>
+                <div className="asset-job-controls"><label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label><button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent}>작업 계획 생성</button></div>
                 <p>현재 실행 가능한 첫 vertical slice는 고정 Blender 스크립트 기반의 crate / pillar / orb 생성입니다. 캐릭터 자동 생성은 아직 연결되지 않았습니다.</p>
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>

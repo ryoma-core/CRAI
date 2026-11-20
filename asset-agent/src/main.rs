@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     fs::File,
@@ -133,6 +133,15 @@ async fn handle_command(client:&Client,config:&mut Config,command:AgentCommand)-
     println!("Registered local directory: {label}");
     Ok(())
 }
+fn read_tail(path:&Path, max_bytes:u64)->String {
+    let Ok(mut file)=File::open(path) else { return String::new(); };
+    let Ok(metadata)=file.metadata() else { return String::new(); };
+    let start=metadata.len().saturating_sub(max_bytes);
+    if file.seek(SeekFrom::Start(start)).is_err(){return String::new();}
+    let mut bytes=Vec::new();
+    let _=file.take(max_bytes).read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
 fn safe_job_dir(root:&Path,job_id:&str)->Result<PathBuf,String>{
     if job_id.is_empty() || !job_id.chars().all(|c|c.is_ascii_hexdigit()||c=='-'){return Err("Invalid job identifier".into());}
     let work=root.join(".crai").join("jobs").join(job_id);
@@ -165,8 +174,8 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let status=timeout(Duration::from_secs(900),command.status()).await
         .map_err(|_|"Blender job exceeded the 15-minute execution timeout".to_string())?
         .map_err(|e|format!("Launch Blender: {e}"))?;
-    let mut log=fs::read_to_string(&stdout_path).unwrap_or_default();
-    log.push_str(&fs::read_to_string(&stderr_path).unwrap_or_default());
+    let mut log=read_tail(&stdout_path,6000);
+    log.push_str(&read_tail(&stderr_path,6000));
     let success=status.success()&&output_blend.is_file()&&output_glb.is_file();
     let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
@@ -176,8 +185,11 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
         "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
         "error":if success{Value::Null}else{json!("Blender failed or expected output files were not created")}
     })).await?;
-    if !success{return Err(format!("Blender job failed. Logs: {}",work.display()));}
-    println!("Asset job {} completed. GLB: {}",job.id,output_glb.display());
+    if success {
+        println!("Asset job {} completed. GLB: {}",job.id,output_glb.display());
+    } else {
+        eprintln!("Asset job {} failed. Logs: {}",job.id,work.display());
+    }
     Ok(())
 }
 async fn run()->Result<(),String>{
@@ -205,7 +217,16 @@ async fn run()->Result<(),String>{
         }
         match api(&client,&config,"/api/asset-agent/jobs/next").send().await {
             Ok(r) if r.status().is_success()=>if let Ok(envelope)=r.json::<JobEnvelope>().await {
-                if let Some(job)=envelope.job {if let Err(e)=run_job(&client,&config,job).await{eprintln!("Asset job error: {e}");}}
+                if let Some(job)=envelope.job {
+                    let job_id=job.id.clone();
+                    if let Err(e)=run_job(&client,&config,job).await {
+                        eprintln!("Asset job error: {e}");
+                        let _=post_json(&client,&config,&format!("/api/asset-agent/jobs/{job_id}/result"),json!({
+                            "success":false,"output_files":[],"blender_version":blender_version(),
+                            "exit_code":null,"log_tail":"","error":e
+                        })).await;
+                    }
+                }
             },
             Ok(r)=>eprintln!("Job poll rejected: HTTP {}",r.status()),
             Err(e)=>eprintln!("Job poll failed: {e}"),
