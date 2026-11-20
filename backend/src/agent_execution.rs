@@ -1950,11 +1950,11 @@ async fn agent_run_cancel_requested(
     project_id: &str,
     run_id: &str,
 ) -> Result<bool,String> {
-    let requested: Option<i64> = sqlx::query_scalar(
+    let requested: Option<Option<i64>> = sqlx::query_scalar::<_,Option<i64>>(
         "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?"
     ).bind(run_id).bind(project_id).fetch_optional(pool).await
-        .map_err(|error|error.to_string())?
-        .ok_or_else(||"Agent Run disappeared while checking cancellation".to_string())?;
+        .map_err(|error|error.to_string())?;
+    let requested = requested.ok_or_else(||"Agent Run disappeared while checking cancellation".to_string())?;
     Ok(requested.is_some())
 }
 
