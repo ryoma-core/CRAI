@@ -183,7 +183,7 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new Error(error instanceof Error
       ? `Backend 연결에 실패했습니다: ${error.message}`
-      : 'Backend 연결에 실패했습니다.')
+      : 'Backend 연결에 실패했습니다.', { cause: error })
   }
 
   let raw: string
@@ -192,7 +192,7 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   } catch (error) {
     throw new Error(error instanceof Error
       ? `Backend 응답 수신 중 연결이 끊겼습니다: ${error.message}`
-      : 'Backend 응답 수신 중 연결이 끊겼습니다.')
+      : 'Backend 응답 수신 중 연결이 끊겼습니다.', { cause: error })
   }
   let body: unknown = null
   if (raw.trim()) {
@@ -1880,7 +1880,7 @@ ${fileContext}`
                               </div>
                             </div>
                           ))}
-                          <ProjectEngineeringPanel projectId={project.id} />
+                          <ProjectEngineeringPanel key={project.id} projectId={project.id} />
                         </div>
                       )}
                     </article>
