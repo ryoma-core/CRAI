@@ -302,7 +302,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Grant create/revoke/consume events are written atomically with grant state.
 - Audit UPDATE and DELETE are rejected by database triggers.
 - Verify per-project previous-hash chain continuity and event hash recomputation.
-- Audit persistence failure must prevent grant mutation or one-time consumption.
+- Audit persistence failure must prevent grant mutation or one-time consumption. Agent Run start, resume, cancellation, finalization and verification attachment events are written to the same project audit chain; failed audit writes must roll back the corresponding state transition.
 - Confirm process.execute grants do not expose a process execution endpoint.
 - Verify workspace.read and knowledge.acquire are not accidentally treated as workspace.write.
 - No formatter, compiler, concurrency test or runtime security test was run for this implementation.
