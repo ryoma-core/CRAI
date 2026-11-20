@@ -17,6 +17,10 @@ const MAX_TOTAL_ACTIONS: usize = 12;
 const MAX_SEARCH_FILES: usize = 500;
 const MAX_SEARCH_RESULTS: usize = 20;
 const MAX_READ_BYTES: u64 = 64 * 1024;
+const MAX_INSPECT_CHUNK_BYTES: usize = 8 * 1024;
+const MAX_TOOL_CONTENT_BUDGET_BYTES: usize = 16 * 1024;
+const MAX_TOOL_CONTENT_PER_RESULT_BYTES: usize = 8 * 1024;
+const MAX_TOOL_RESULT_JSON_BYTES: usize = 40 * 1024;
 const MAX_SEARCH_FILE_BYTES: u64 = 128 * 1024;
 const MAX_SEARCH_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SEMANTIC_SCAN_ROWS: usize = 2048;
@@ -78,7 +82,13 @@ pub(crate) fn sensitive_project_path(value: &str) -> bool {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AgentAction {
-    InspectProjectFile { path: String },
+    InspectProjectFile {
+        path: String,
+        #[serde(default)]
+        offset: Option<u64>,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+    },
     SearchProject { query: String, limit: Option<usize> },
     SearchProjectSymbols { query: String, limit: Option<usize> },
     AnalyzeSymbolImpact { symbol: String, limit: Option<usize> },
@@ -354,9 +364,15 @@ async fn analyze_symbol_impact(
 
 fn validate_action(action: &AgentAction) -> Result<(), String> {
     match action {
-        AgentAction::InspectProjectFile { path } => {
+        AgentAction::InspectProjectFile { path, offset, max_bytes } => {
             if !valid_relative_path(path) || sensitive_project_path(path) {
                 return Err("inspect_project_file requires a normalized, non-sensitive project-relative path".into());
+            }
+            if offset.unwrap_or(0) > MAX_READ_BYTES
+                || max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES) == 0
+                || max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES) > MAX_INSPECT_CHUNK_BYTES
+            {
+                return Err("inspect_project_file offset or chunk size is outside allowed bounds".into());
             }
         }
         AgentAction::SearchProject { query, limit } => {
@@ -422,7 +438,13 @@ async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, Str
     tokio::fs::canonicalize(root).await.map_err(|error| format!("Project root is unavailable: {error}"))
 }
 
-async fn inspect_project_file(state: &AppState, project_id: &str, relative: &str) -> Result<Value, String> {
+async fn inspect_project_file(
+    state: &AppState,
+    project_id: &str,
+    relative: &str,
+    offset: Option<u64>,
+    max_bytes: Option<usize>,
+) -> Result<Value, String> {
     let root = project_root(state, project_id).await?;
     if !valid_relative_path(relative) || sensitive_project_path(relative) {
         return Err("Invalid or sensitive project-relative path".into());
@@ -451,7 +473,24 @@ async fn inspect_project_file(state: &AppState, project_id: &str, relative: &str
     }
     let sha256 = hex::encode(Sha256::digest(&bytes));
     let content = String::from_utf8(bytes).map_err(|_| "Binary or non-UTF-8 files are not supported".to_string())?;
-    Ok(json!({ "path": relative, "bytes": content.len(), "sha256": sha256, "content": content }))
+    let total_bytes = content.len();
+    let start = usize::try_from(offset.unwrap_or(0))
+        .map_err(|_| "File offset is outside the supported range".to_string())?;
+    if start > total_bytes {
+        return Err(format!("File offset {start} exceeds the current file size {total_bytes}"));
+    }
+    if !content.is_char_boundary(start) {
+        return Err("File offset must be on a UTF-8 character boundary".into());
+    }
+    let chunk_bytes = max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES);
+    let mut end = start.saturating_add(chunk_bytes).min(total_bytes);
+    while end > start && !content.is_char_boundary(end) { end -= 1; }
+    let chunk = &content[start..end];
+    Ok(json!({
+        "path":relative,"sha256":sha256,"total_bytes":total_bytes,
+        "offset":start,"next_offset":end,"eof":end >= total_bytes,
+        "content_bytes":chunk.len(),"content":chunk
+    }))
 }
 
 fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result<Value, String> {
@@ -503,7 +542,7 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
 async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &AgentAction) -> Result<Value, String> {
     validate_action(action)?;
     match action {
-        AgentAction::InspectProjectFile { path } => inspect_project_file(state, project_id, path).await,
+        AgentAction::InspectProjectFile { path, offset, max_bytes } => inspect_project_file(state, project_id, path, *offset, *max_bytes).await,
         AgentAction::SearchProject { query, limit } => {
             let root = project_root(state, project_id).await?;
             let query = query.clone();
@@ -560,7 +599,7 @@ fn action_name(action: &AgentAction) -> &'static str {
 
 fn describe_action(action: &AgentAction) -> String {
     match action {
-        AgentAction::InspectProjectFile { path } => format!("Inspected project file {path}"),
+        AgentAction::InspectProjectFile { path, offset, .. } => format!("Inspected project file {path} at byte offset {}", offset.unwrap_or(0)),
         AgentAction::SearchProject { query, .. } => format!("Searched project text for {query}"),
         AgentAction::SearchProjectSymbols { query, .. } => format!("Searched semantic symbols for {query}"),
         AgentAction::AnalyzeSymbolImpact { symbol, .. } => format!("Analyzed symbol impact for {symbol}"),
@@ -829,7 +868,7 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
-fn compact_action_result(item: &Value) -> Value {
+fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
     let mut compact = serde_json::Map::new();
     for key in ["index","status","type"] {
         if let Some(value) = item.get(key) { compact.insert(key.to_string(), value.clone()); }
@@ -841,6 +880,7 @@ fn compact_action_result(item: &Value) -> Value {
         let mut details = serde_json::Map::new();
         for key in [
             "path","bytes","sha256","batch_id","project_id","task_id","title","status",
+            "offset","next_offset","total_bytes","eof","content_bytes",
             "file_count","total_bytes","approval_required","applied","execution_started",
             "reason","query","scanned_files","truncated","scan_id","source","summary",
             "root_path","scanned_at_unix","total_files","total_bytes","hashed_files",
@@ -877,7 +917,17 @@ fn compact_action_result(item: &Value) -> Value {
             }));
         }
         if let Some(content) = result.get("content").and_then(Value::as_str) {
-            details.insert("content".to_string(), json!(truncate_text(content, 1800)));
+            let allowed = (*content_budget).min(MAX_TOOL_CONTENT_PER_RESULT_BYTES);
+            if content.len() <= allowed {
+                details.insert("content".to_string(), json!(content));
+                details.insert("content_truncated_by_feedback".to_string(), json!(false));
+                *content_budget = (*content_budget).saturating_sub(content.len());
+            } else {
+                details.insert("content".to_string(), json!(""));
+                details.insert("content_truncated_by_feedback".to_string(), json!(true));
+                details.insert("content_available_bytes".to_string(), json!(content.len()));
+                details.insert("content_budget_remaining".to_string(), json!(*content_budget));
+            }
         }
         if let Some(items) = result.get("matches").and_then(Value::as_array) {
             details.insert("matches".to_string(), json!(items.iter().take(5).map(|item| {
@@ -935,9 +985,11 @@ async fn run_tool_followup(
     } else {
         messages.insert(0, json!({"role":"system","content":followup_instruction}));
     }
-    let compact_results: Vec<Value> = action_results.iter().map(compact_action_result).collect();
+    let mut content_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+    let compact_results: Vec<Value> = action_results.iter()
+        .map(|item| compact_action_result(item, &mut content_budget)).collect();
     let mut result_text = json!({"tool_results":compact_results}).to_string();
-    if result_text.len() > 24_000 {
+    if result_text.len() > MAX_TOOL_RESULT_JSON_BYTES {
         let minimal_results: Vec<Value> = action_results.iter().map(|item| {
             let null_result = Value::Null;
             let result = item.get("result").unwrap_or(&null_result);
@@ -1345,6 +1397,19 @@ mod tests {
     }
 
     #[test]
+    fn inspect_file_action_bounds_chunk_offsets_and_sizes() {
+        assert!(validate_action(&AgentAction::InspectProjectFile {
+            path:"src/main.rs".into(),offset:Some(8192),max_bytes:Some(8192)
+        }).is_ok());
+        assert!(validate_action(&AgentAction::InspectProjectFile {
+            path:"src/main.rs".into(),offset:Some(65 * 1024),max_bytes:Some(8192)
+        }).is_err());
+        assert!(validate_action(&AgentAction::InspectProjectFile {
+            path:"src/main.rs".into(),offset:None,max_bytes:Some(8193)
+        }).is_err());
+    }
+
+    #[test]
     fn rejects_unknown_action_fields_and_protocol_versions() {
         let unknown = "<crai_actions>{\"version\":1,\"actions\":[{\"type\":\"search_project\",\"query\":\"foo\",\"shell\":\"rm -rf /\"}]}</crai_actions>";
         assert!(parse_action_envelope(unknown).is_err());
@@ -1456,8 +1521,10 @@ mod tests {
             "index":0,"status":"completed",
             "result":{"path":"src/main.rs","content":"x".repeat(10000)}
         });
-        let compact = compact_action_result(&source);
-        assert!(compact.pointer("/result/content").and_then(Value::as_str).unwrap().chars().count() <= 1800);
+        let mut budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+        let compact = compact_action_result(&source, &mut budget);
+        assert!(compact.pointer("/result/content").and_then(Value::as_str).unwrap().is_empty());
+        assert_eq!(compact.pointer("/result/content_truncated_by_feedback").and_then(Value::as_bool), Some(true));
         let encoded = json!({"tool_results":[compact]}).to_string();
         assert!(serde_json::from_str::<Value>(&encoded).is_ok());
     }

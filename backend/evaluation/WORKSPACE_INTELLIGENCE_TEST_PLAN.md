@@ -472,6 +472,7 @@ The following cases are required for the supervised project-coding path. They ar
 - Symbol search returns bounded top-K definitions with language, path, qualified name and kind; symbol impact bounds returned definitions/references, and both report scan/result truncation and explicit static-analysis limitations. Each scan reads at most 2,048 records of at most 32 KiB of UTF-8 payload each.
 - Architecture inspection reports scan quality, language distribution, symbol/dependency counts and top-level directories without reading credential files.
 - First-round inspect/search results are sent to a bounded follow-up completion; the model may request one additional action round, after which a final synthesis is required.
+- File inspection returns 8 KiB UTF-8 chunks with a full-file SHA-256, byte offsets and EOF metadata; the follow-up context includes at most 16 KiB of source content and marks omitted chunks explicitly.
 - The total action budget is 12, and an additional action envelope emitted during final synthesis is stripped and reported as deferred.
 - A patch proposal must include the SHA-256 returned by current file inspection; the Patch Batch API rechecks it before creating the proposal. The batch remains unapplied until the existing approval flow is used.
 - Symlinked targets resolving to .env, .git metadata, .ssh, .aws, .terraform state, service-account credentials, .npmrc, .netrc, private keys, certificates or other credential paths are rejected for inspection, context injection and patch proposal.
