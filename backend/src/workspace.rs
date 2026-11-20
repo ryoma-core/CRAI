@@ -286,34 +286,32 @@ pub async fn apply_patch_proposal(
         release_patch_lock(&state, &patch_id).await;
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
-    let update_result = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
-        .bind(&actual_hash).bind(&patch_id).bind(&project_id).execute(&state.agent_db).await;
-    match update_result {
-        Ok(update) if update.rows_affected() == 1 => {}
-        Ok(_) => {
-            let restored = restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes()).await.unwrap_or(false);
-            let message = if restored {
-                "Patch state changed during apply; original file content was restored"
-            } else {
-                "Patch state changed during apply; file changed concurrently and automatic restore was refused"
-            };
-            release_patch_lock(&state, &patch_id).await;
-            return Err(api_error(StatusCode::CONFLICT, message));
+    let transaction_result: Result<(), String> = async {
+        let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+        let update = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
+            .bind(&actual_hash).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
+            .map_err(|error| error.to_string())?;
+        if update.rows_affected() != 1 {
+            return Err("Patch state changed during apply".to_string());
         }
-        Err(error) => {
-            let restored = restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes()).await.unwrap_or(false);
-            let message = if restored {
-                format!("Database state update failed; original file content was restored: {error}")
-            } else {
-                format!("Database state update failed and automatic restore was refused: {error}")
-            };
-            release_patch_lock(&state, &patch_id).await;
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
-        }
+        agent_control::record_event_in_transaction(
+            &mut tx, &project_id, "patch.applied", Some(&patch_id), json!({"sha256":actual_hash}),
+        ).await.map_err(|error| format!("Patch audit recording failed: {error}"))?;
+        tx.commit().await.map_err(|error| format!("Patch state commit failed: {error}"))?;
+        Ok(())
+    }.await;
+    if let Err(error) = transaction_result {
+        let restored = restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes()).await.unwrap_or(false);
+        let message = if restored {
+            format!("Patch state or audit commit failed; original file content was restored: {error}")
+        } else {
+            format!("Patch state or audit commit failed and automatic restore was refused: {error}")
+        };
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
     }
     release_patch_lock(&state, &patch_id).await;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.applied", Some(&patch_id), json!({"sha256":actual_hash})).await.is_ok();
-    Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash, "audit_recorded":audit_recorded})))
+    Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash, "audit_recorded":true})))
 }
 
 pub async fn rollback_patch_proposal(
@@ -361,35 +359,32 @@ pub async fn rollback_patch_proposal(
         release_patch_lock(&state, &patch_id).await;
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
-    let update_result = sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied' AND applied_sha256 = ?")
-        .bind(&patch_id).bind(&project_id).bind(applied_hash.as_deref().unwrap_or_default())
-        .execute(&state.agent_db).await;
-    match update_result {
-        Ok(update) if update.rows_affected() == 1 => {}
-        Ok(_) => {
-            let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes()).await.unwrap_or(false);
-            let message = if restored {
-                "Patch state changed during rollback; proposed content was restored"
-            } else {
-                "Patch state changed during rollback; file changed concurrently and automatic restore was refused"
-            };
-            release_patch_lock(&state, &patch_id).await;
-            return Err(api_error(StatusCode::CONFLICT, message));
+    let transaction_result: Result<(), String> = async {
+        let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+        let update = sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied' AND applied_sha256 = ?")
+            .bind(&patch_id).bind(&project_id).bind(applied_hash.as_deref().unwrap_or_default())
+            .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        if update.rows_affected() != 1 {
+            return Err("Patch state changed during rollback".to_string());
         }
-        Err(error) => {
-            let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes()).await.unwrap_or(false);
-            let message = if restored {
-                format!("Database state update failed; proposed content was restored: {error}")
-            } else {
-                format!("Database state update failed and automatic restore was refused: {error}")
-            };
-            release_patch_lock(&state, &patch_id).await;
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
-        }
+        agent_control::record_event_in_transaction(
+            &mut tx, &project_id, "patch.rolled_back", Some(&patch_id), json!({"restored_sha256":restored_hash}),
+        ).await.map_err(|error| format!("Patch audit recording failed: {error}"))?;
+        tx.commit().await.map_err(|error| format!("Patch state commit failed: {error}"))?;
+        Ok(())
+    }.await;
+    if let Err(error) = transaction_result {
+        let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes()).await.unwrap_or(false);
+        let message = if restored {
+            format!("Patch state or audit commit failed; proposed content was restored: {error}")
+        } else {
+            format!("Patch state or audit commit failed and automatic restore was refused: {error}")
+        };
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
     }
     release_patch_lock(&state, &patch_id).await;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.rolled_back", Some(&patch_id), json!({"restored_sha256":restored_hash})).await.is_ok();
-    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash, "audit_recorded":audit_recorded})))
+    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash, "audit_recorded":true})))
 }
 
 pub async fn read_project_file(
