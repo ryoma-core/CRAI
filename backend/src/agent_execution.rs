@@ -955,7 +955,7 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
         for key in [
             "path","bytes","sha256","batch_id","project_id","task_id","title","status",
             "offset","next_offset","total_bytes","eof","content_bytes",
-            "file_count","total_bytes","approval_required","applied","execution_started",
+            "file_count","total_bytes","approval_required","awaiting_apply","applied","execution_started",
             "reason","query","scanned_files","truncated","scan_id","source","summary",
             "root_path","scanned_at_unix","total_files","total_bytes","hashed_files",
             "skipped_hash_files","scan_errors","semantic_index","scan",
@@ -1138,6 +1138,7 @@ async fn run_tool_followup(
                     "path":result.get("path").and_then(Value::as_str).map(|value|truncate_text(value,512)),
                     "batch_id":result.get("batch_id"),
                     "status":result.get("status"),"approval_required":result.get("approval_required"),
+                    "awaiting_apply":result.get("awaiting_apply"),
                     "sha256":result.get("sha256"),
                     "summary":result.get("summary").and_then(Value::as_str).map(|value|truncate_text(value,500)),
                     "file_count":result.get("file_count"),
