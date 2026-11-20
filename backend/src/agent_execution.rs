@@ -2593,6 +2593,21 @@ mod tests {
     }
 
     #[test]
+    fn compact_diagnostics_preserve_counts_and_cap_entries() {
+        let verification = json!({
+            "type":"controlled_verification","status":"failed",
+            "diagnostics":(0..9).map(|index|json!({
+                "file":"src/lib.rs","line":index,"code":"E0001","message":"compiler diagnostic"
+            })).collect::<Vec<_>>()
+        });
+        let mut budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+        let compact = compact_action_result(&verification,&mut budget);
+        assert_eq!(compact.get("diagnostic_count").and_then(Value::as_u64),Some(9));
+        assert_eq!(compact.get("diagnostics_truncated").and_then(Value::as_bool),Some(true));
+        assert_eq!(compact.get("diagnostics").and_then(Value::as_array).map(Vec::len),Some(4));
+    }
+
+    #[test]
     fn followup_history_budget_preserves_system_and_latest_user_messages() {
         let mut messages = vec![
             json!({"role":"system","content":"system"}),
