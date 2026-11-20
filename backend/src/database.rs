@@ -731,6 +731,14 @@ async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sql
         .await?;
 
     let result = async {
+        let has_root_path = legacy_has_column(&mut conn, "projects", "root_path").await?;
+        let project_root = if has_root_path { "root_path" } else { "NULL" };
+        let projects_sql = format!(
+            "INSERT OR IGNORE INTO projects (id, name, description, root_path, created_at, updated_at)
+             SELECT id, name, description, {project_root}, created_at, updated_at FROM legacy.projects"
+        );
+        sqlx::query(&projects_sql).execute(&mut *conn).await?;
+
         let has_agent_runs: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM legacy.sqlite_master WHERE type='table' AND name='agent_runs'"
         ).fetch_one(&mut *conn).await?;
@@ -754,14 +762,6 @@ async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sql
                 ).execute(&mut *conn).await?;
             }
         }
-
-        let has_root_path = legacy_has_column(&mut conn, "projects", "root_path").await?;
-        let project_root = if has_root_path { "root_path" } else { "NULL" };
-        let projects_sql = format!(
-            "INSERT OR IGNORE INTO projects (id, name, description, root_path, created_at, updated_at)
-             SELECT id, name, description, {project_root}, created_at, updated_at FROM legacy.projects"
-        );
-        sqlx::query(&projects_sql).execute(&mut *conn).await?;
 
         for statement in [
             "INSERT OR IGNORE INTO workspace_scan_runs (id, project_id, root_path, scanned_at_unix, total_files, total_bytes, hashed_files, skipped_hash_files, scan_errors, truncated) SELECT id, project_id, root_path, scanned_at_unix, total_files, total_bytes, hashed_files, skipped_hash_files, scan_errors, truncated FROM legacy.workspace_scan_runs",
