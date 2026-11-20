@@ -944,7 +944,7 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
 
 fn compact_diagnostics(value: &Value) -> Value {
     if let Some(items) = value.as_array() {
-        return Value::Array(items.iter().take(20).map(|item| {
+        return Value::Array(items.iter().take(4).map(|item| {
             let mut diagnostic = serde_json::Map::new();
             for key in ["file","path","line","column","code","severity","level","source"] {
                 if let Some(value) = item.get(key) {
@@ -953,17 +953,17 @@ fn compact_diagnostics(value: &Value) -> Value {
             }
             for key in ["message","rendered","description"] {
                 if let Some(text) = item.get(key).and_then(Value::as_str) {
-                    diagnostic.insert(key.to_string(),json!(truncate_text(text,600)));
+                    diagnostic.insert(key.to_string(),json!(truncate_text(text,300)));
                 }
             }
             Value::Object(diagnostic)
         }).collect());
     }
     if let Some(text) = value.as_str() {
-        return json!(truncate_text(text,6000));
+        return json!(truncate_text(text,2000));
     }
     let encoded = value.to_string();
-    json!(truncate_text(&encoded,6000))
+    json!(truncate_text(&encoded,2000))
 }
 
 fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
@@ -978,6 +978,9 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
         compact.insert("summary".to_string(),json!(truncate_text(summary,1000)));
     }
     if let Some(diagnostics) = item.get("diagnostics") {
+        let diagnostic_count = diagnostics.as_array().map(Vec::len).unwrap_or(0);
+        compact.insert("diagnostic_count".to_string(),json!(diagnostic_count));
+        compact.insert("diagnostics_truncated".to_string(),json!(diagnostic_count > 4));
         compact.insert("diagnostics".to_string(),compact_diagnostics(diagnostics));
     }
     if let Some(error) = item.get("error").and_then(Value::as_str) {
@@ -1172,6 +1175,13 @@ async fn run_tool_followup(
             let result = item.get("result").unwrap_or(&null_result);
             json!({
                 "index":item.get("index"),"status":item.get("status"),"type":item.get("type"),
+                "check_id":item.get("check_id"),"command":item.get("command"),
+                "exit_code":item.get("exit_code"),"timed_out":item.get("timed_out"),
+                "output_limited":item.get("output_limited"),"duration_ms":item.get("duration_ms"),
+                "summary":item.get("summary").and_then(Value::as_str).map(|value|truncate_text(value,500)),
+                "diagnostic_count":item.get("diagnostics").and_then(Value::as_array).map(Vec::len),
+                "diagnostics_truncated":item.get("diagnostics").and_then(Value::as_array).map(|items|items.len()>4),
+                "diagnostics":item.get("diagnostics").map(compact_diagnostics),
                 "error":item.get("error").and_then(Value::as_str).map(|value|truncate_text(value,500)),
                 "result":{
                     "path":result.get("path").and_then(Value::as_str).map(|value|truncate_text(value,512)),
