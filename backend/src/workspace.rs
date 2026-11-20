@@ -177,6 +177,7 @@ pub async fn reject_patch_proposal(
         "SELECT batch_id FROM project_patch_batch_items WHERE proposal_id=?"
     ).bind(&patch_id).fetch_all(&mut *tx).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let mut rejected_experiences = Vec::<(String,String,String)>::new();
     for row in batch_ids {
         let batch_id: String = row.get("batch_id");
         sqlx::query(
@@ -232,19 +233,21 @@ pub async fn reject_patch_proposal(
             let summary = format!(
                 "Patch Batch '{batch_title}' was rejected by the user for files [{path_summary}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content."
             );
-            sqlx::query(
-                "INSERT INTO agent_experiences
-                 (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
-                 VALUES(?,?,?,'patch_batch_rejected','rejected',?,0.9,?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    outcome=excluded.outcome,summary=excluded.summary,
-                    confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
-            ).bind(experience_id).bind(&project_id).bind(&linked_run_id)
-                .bind(summary).bind(now_unix()).execute(&mut *tx).await
-                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            rejected_experiences.push((experience_id,linked_run_id,summary));
         }
     }
     tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    for (experience_id,linked_run_id,summary) in rejected_experiences {
+        let _ = sqlx::query(
+            "INSERT INTO agent_experiences
+             (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+             VALUES(?,?,?,'patch_batch_rejected','rejected',?,0.9,?)
+             ON CONFLICT(id) DO UPDATE SET
+                outcome=excluded.outcome,summary=excluded.summary,
+                confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
+        ).bind(experience_id).bind(&project_id).bind(linked_run_id)
+            .bind(summary).bind(now_unix()).execute(&state.agent_db).await;
+    }
     let audit_recorded = agent_control::record_event(&state, &project_id, "patch.rejected", Some(&patch_id), json!({})).await.is_ok();
     Ok(Json(json!({"id": patch_id, "status": "rejected", "audit_recorded":audit_recorded})))
 }
