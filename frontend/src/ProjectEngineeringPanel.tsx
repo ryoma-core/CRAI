@@ -579,6 +579,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
         <div className="project-engineering-actions">
           <button onClick={() => void runCargoCheck()} disabled={busy}>허용된 cargo check 실행</button>
+          <small>주의: cargo check는 Cargo build.rs와 proc-macro를 실행할 수 있어. 별도의 process.execute 권한이 필요하며 현재 허용 명령은 cargo check 하나야.</small>
           <button onClick={() => void attachCheckToRun()} disabled={busy || !selectedAgentRun || !checkResult?.check_id}>검증 결과를 선택한 Run에 연결</button>
         </div>
         {checkResult && <pre className="project-engineering-result">{JSON.stringify(checkResult, null, 2)}</pre>}

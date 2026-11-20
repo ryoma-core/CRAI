@@ -166,24 +166,31 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - These are implementation changes only; runtime/build validation remains pending.
 
 
-## Supervised Coding Agent execution loop (next implementation gate)
+## Supervised Coding Agent execution loop (implementation status: initial integrated slice)
 
-The project Chat context bridge and work-package contract are implemented. The next milestone is the controlled action loop; do not describe CRAI as an autonomous coding agent until this loop is implemented and verified.
+The first integrated execution slice is now present in the backend and Project Engineering UI. It is a supervised project agent, not yet a fully autonomous coding agent. All actions are parsed and enforced server-side; model output is untrusted input.
 
-1. The model receives one selected Task work package, repository evidence, lifecycle transitions, dependency state, and explicit constraints.
-2. The model proposes typed actions: inspect a bounded project-relative file, request additional evidence, or submit a structured multi-file patch proposal.
-3. The backend validates every path against the canonical project root, enforces file/byte limits, checks the active Task and project identity, and records an audit event.
-4. Code changes are persisted only as Patch Batch proposals. The user reviews and approves the batch before workspace.write can apply it.
-5. Verification uses a separate allowlisted execution capability with command, working directory, timeout, output-size, and environment constraints. No arbitrary shell or model-generated script execution.
-6. The agent receives exact stdout/stderr, exit status, changed-file hashes, and test metadata; it diagnoses failures and proposes a revised patch.
-7. Only user-provided verification evidence can move a Task to verified. The agent may recommend the transition but cannot self-certify success.
+1. **Agent Action Protocol v1:** project Chat accepts a versioned <crai_actions> JSON envelope with a strict typed allowlist: inspect_project_file, search_project, propose_patch_batch, and request_verification. Unknown fields, unsupported versions, excessive action counts, malformed paths and oversized patch payloads are rejected.
+2. **Tool Dispatcher:** bounded UTF-8 file inspection and bounded lexical project search run beneath the canonical registered project root. Symlinks are not followed during search; ignored build/dependency directories are skipped.
+3. **Automatic Patch Proposal:** a model-proposed multi-file change is passed to the existing transactional Patch Batch API. The API creates reviewable diffs only; approval and workspace.write are still required to apply changes.
+4. **Controlled Test Runner:** the existing audited Compiler Check runner is exposed in Project Engineering UI. Its current allowlist is deliberately narrow: cargo check --locked --message-format=json. It requires the separate process.execute grant, uses a sanitized environment, a 120-second timeout and bounded stdout/stderr. Cargo build scripts and proc-macros may execute, so this is still a code-execution capability. cargo test, npm and arbitrary commands are not enabled.
+5. **Failure Feedback Loop:** a user can attach an existing Compiler Check result to an Agent Run. Failed diagnostics are persisted as project-scoped execution experience and injected into a later project Chat when lexically relevant. This is a next-turn feedback loop, not an automatic unbounded retry loop.
+6. **Agent Run Persistence:** project Chat responses persist the request, typed actions, action results, status and timestamps in the Agent DB. Project-scoped list/detail APIs and the UI allow the history to be reopened after a chat reload.
+7. **Experience Memory:** successful/failed action outcomes and attached verification summaries are stored per project with confidence metadata. Retrieval is bounded and treats memories as evidence examples, not instructions or universal rules.
 
-Acceptance gate:
-- Every action is schema-validated and permission-checked server-side.
-- Invalid paths, stale file hashes, denied grants, oversized output, timeout, and interrupted execution have deterministic outcomes.
-- Every proposal, approval, apply, execution result, retry, and verification event is auditable.
-- A failed test never advances a Task to verified or completed.
-- A full end-to-end task can be resumed after a chat reload without losing its execution history.
+Remaining gates:
+- Add a dedicated cargo test/frontend test allowlist only after process isolation and command-specific resource limits are reviewed.
+- Add run-level cancellation, idempotency, stale-running recovery and stronger conversation linkage.
+- Add a bounded model repair turn that consumes failure evidence without automatically applying patches or repeating side effects.
+- Expand adversarial tests for symlink races, path edge cases, malformed action payloads, DB failure and cross-project isolation.
+- Run backend/frontend local validation and end-to-end verification in the user's environment. GitLab CI remains intentionally skipped.
+
+Safety invariants:
+- No model-generated shell, PowerShell, script or executable command is dispatched.
+- Patch proposals are never approved or applied by the model.
+- A successful compiler check does not mark a Task verified; explicit user evidence remains required.
+- Agent Run status and Experience Memory are project-scoped and read-protected by workspace.read.
+- Do not describe CRAI as a complete autonomous coding agent until the remaining gates are implemented and verified.
 
 ## Follow-up: security enforcement and audit integrity
 

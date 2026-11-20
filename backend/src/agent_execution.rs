@@ -525,6 +525,14 @@ mod tests {
     }
 
     #[test]
+    fn project_relative_paths_reject_traversal_and_absolute_paths() {
+        assert!(valid_relative_path("src/main.rs"));
+        assert!(!valid_relative_path("../outside.txt"));
+        assert!(!valid_relative_path("/etc/passwd"));
+        assert!(!valid_relative_path("src\\\\..\\\\outside.rs"));
+    }
+
+    #[test]
     fn verification_action_is_only_a_request_not_execution() {
         let action = AgentAction::RequestVerification { reason: "Run the allowed check".into() };
         assert!(validate_action(&action).is_ok());
