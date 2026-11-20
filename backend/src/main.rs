@@ -3997,7 +3997,7 @@ mod workspace_patch_batch_http_tests {
         let batch_id = created["batch_id"].as_str().expect("batch_id string").to_string();
         assert_eq!(created["status"], "proposed");
         assert_eq!(created["file_count"], 1);
-        assert!(created["audit_recorded"].is_boolean());
+        assert_eq!(created["audit_recorded"], true);
         assert!(created["files"].is_array());
         assert!(created["files"][0]["patch_id"].is_string());
 
@@ -4060,7 +4060,7 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(approved["batch_id"], batch_id);
         assert_eq!(approved["status"], "approved");
         assert_eq!(approved["file_count"], 1);
-        assert!(approved["audit_recorded"].is_boolean());
+        assert_eq!(approved["audit_recorded"], true);
 
         let apply_uri = format!("{detail_uri}/apply");
         let (status, applied) = send_json(&app, "POST", &apply_uri, None).await;
@@ -4068,7 +4068,7 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(applied["batch_id"], batch_id);
         assert_eq!(applied["status"], "applied");
         assert_eq!(applied["file_count"], 1);
-        assert!(applied["audit_recorded"].is_boolean());
+        assert_eq!(applied["audit_recorded"], true);
         assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "updated\n");
 
         let (status, applied_detail) = send_json(&app, "GET", &detail_uri, None).await;
@@ -4082,7 +4082,7 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(rolled_back["batch_id"], batch_id);
         assert_eq!(rolled_back["status"], "rolled_back");
         assert_eq!(rolled_back["file_count"], 1);
-        assert!(rolled_back["audit_recorded"].is_boolean());
+        assert_eq!(rolled_back["audit_recorded"], true);
         assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\n");
 
         let (status, final_detail) = send_json(&app, "GET", &detail_uri, None).await;
@@ -4142,6 +4142,14 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(rejected_detail["status"], "approved");
         assert_eq!(rejected_detail["files"][0]["status"], "approved");
         assert_eq!(rejected_detail["files"][1]["status"], "approved");
+
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit WHERE project_id = 'contract-project'",
+        )
+        .fetch_one(&state.agent_db)
+        .await
+        .unwrap();
+        assert!(audit_count >= 6, "successful batch lifecycle actions must be audited");
 
         state.agent_db.close().await;
         state.user_db.close().await;
