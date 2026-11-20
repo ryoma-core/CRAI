@@ -65,6 +65,8 @@ fn sensitive_project_path(value: &str) -> bool {
 enum AgentAction {
     InspectProjectFile { path: String },
     SearchProject { query: String, limit: Option<usize> },
+    SearchProjectSymbols { query: String, limit: Option<usize> },
+    AnalyzeSymbolImpact { symbol: String, limit: Option<usize> },
     ProposePatchBatch {
         title: String,
         task_id: Option<String>,
@@ -119,6 +121,140 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 return Err("search_project query or result limit is outside allowed bounds".into());
             }
         }
+        AgentAction::SearchProjectSymbols { query, limit } => {
+            if query.trim().is_empty() || query.len() > 256 || limit.unwrap_or(20) == 0 || limit.unwrap_or(20) > 100 {
+                return Err("search_project_symbols query or result limit is outside allowed bounds".into());
+            }
+        }
+        AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
+            if symbol.trim().is_empty() || symbol.len() > 256 || limit.unwrap_or(100) == 0 || limit.unwrap_or(100) > 200 {
+                return Err("analyze_symbol_impact symbol or result limit is outside allowed bounds".into());
+            }
+        }
+
+
+async fn latest_semantic_scan_id(pool: &sqlx::SqlitePool, project_id: &str) -> Result<String,String> {
+    sqlx::query_scalar(
+        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
+    ).bind(project_id).fetch_optional(pool).await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_string())
+}
+
+async fn search_project_symbols(
+    state: &AppState,
+    project_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Value,String> {
+    let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
+    let rows = sqlx::query(
+        "SELECT path,language,analysis_json FROM workspace_semantic_files
+         WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    let terms = query_terms(query);
+    let mut matches = Vec::<(usize,String,String,Value)>::new();
+    let mut malformed = 0usize;
+    for row in rows {
+        let path: String = row.get("path");
+        if !valid_relative_path(&path) || sensitive_project_path(&path) { continue; }
+        let language: String = row.get("language");
+        let raw: String = row.get("analysis_json");
+        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { malformed += 1; continue; };
+        if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
+            for symbol in symbols.iter().take(1000) {
+                let name = symbol.get("name").and_then(Value::as_str).unwrap_or_default();
+                let qualified = symbol.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
+                let searchable = format!("{name} {qualified}");
+                let score = lexical_score(&searchable, &terms);
+                if score > 0 || name.eq_ignore_ascii_case(query.trim()) || qualified.eq_ignore_ascii_case(query.trim()) {
+                    matches.push((score,path.clone(),language.clone(),json!({
+                        "path":path,"language":language,"name":name,"qualified_name":qualified,
+                        "kind":symbol.get("kind"),"public":symbol.get("public")
+                    })));
+                }
+            }
+        }
+    }
+    matches.sort_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let total = matches.len();
+    let items: Vec<Value> = matches.into_iter().take(limit)
+        .map(|(score,_,_,mut item)| { item["relevance_score"] = json!(score); item }).collect();
+    Ok(json!({
+        "scan_id":scan_id,"query":query,"items":items,
+        "summary":{"matches":total,"returned":items.len(),"malformed_files":malformed},
+        "source":"workspace_semantic_files"
+    }))
+}
+
+async fn analyze_symbol_impact(
+    state: &AppState,
+    project_id: &str,
+    symbol: &str,
+    limit: usize,
+) -> Result<Value,String> {
+    let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
+    let rows = sqlx::query(
+        "SELECT path,language,analysis_json FROM workspace_semantic_files
+         WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    let needle = symbol.trim();
+    let matches_symbol = |candidate: &str| {
+        candidate == needle || candidate.rsplit("::").next() == Some(needle)
+            || candidate.rsplit('.').next() == Some(needle)
+    };
+    let mut definitions = Vec::new();
+    let mut references = Vec::new();
+    let mut impacted = std::collections::BTreeSet::<String>::new();
+    let mut malformed = 0usize;
+    for row in rows {
+        let path: String = row.get("path");
+        if !valid_relative_path(&path) || sensitive_project_path(&path) { continue; }
+        let language: String = row.get("language");
+        let raw: String = row.get("analysis_json");
+        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { malformed += 1; continue; };
+        if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
+            for item in symbols {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+                let qualified = item.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
+                if matches_symbol(name) || matches_symbol(qualified) {
+                    definitions.push(json!({
+                        "path":path,"language":language,"name":name,"qualified_name":qualified,
+                        "kind":item.get("kind"),"public":item.get("public")
+                    }));
+                }
+            }
+        }
+        if let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) {
+            for dependency in dependencies {
+                let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
+                if matches_symbol(target) {
+                    references.push(json!({
+                        "path":path,"target":target,
+                        "kind":dependency.get("dependency_kind"),
+                        "source_module":dependency.get("source_module")
+                    }));
+                    impacted.insert(path.clone());
+                }
+            }
+        }
+    }
+    let definition_count = definitions.len();
+    let reference_count = references.len();
+    definitions.truncate(limit);
+    references.truncate(limit);
+    let impacted_files: Vec<String> = impacted.into_iter().take(limit).collect();
+    Ok(json!({
+        "scan_id":scan_id,"symbol":needle,
+        "resolution":{"status":if definition_count==1 {"unique"} else if definition_count>1 {"ambiguous"} else {"unresolved"},
+            "definition_count":definition_count,"definitions":definitions},
+        "impact":{"reference_count":reference_count,"files":impacted_files,"references":references},
+        "index":{"malformed_files":malformed,"semantic_file_limit":5000},
+        "limitations":["Static syntax-derived references are not compiler-grade name resolution.",
+            "Dynamic dispatch, macro expansion and conditional compilation may be incomplete."]
+    }))
+}
+
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             if title.trim().is_empty() || title.chars().count() > 160 || files.is_empty() || files.len() > 20 {
                 return Err("propose_patch_batch requires a bounded title and 1-20 files".into());
@@ -225,6 +361,12 @@ async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &Agent
             tokio::task::spawn_blocking(move || search_project_blocking(root, query, limit))
                 .await.map_err(|error| error.to_string())?
         }
+        AgentAction::SearchProjectSymbols { query, limit } => {
+            search_project_symbols(state, project_id, query, limit.unwrap_or(20)).await
+        }
+        AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
+            analyze_symbol_impact(state, project_id, symbol, limit.unwrap_or(100)).await
+        }
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             let payload = workspace::CreatePatchBatch {
                 title: title.clone(),
@@ -254,6 +396,8 @@ fn action_name(action: &AgentAction) -> &'static str {
     match action {
         AgentAction::InspectProjectFile { .. } => "inspect_project_file",
         AgentAction::SearchProject { .. } => "search_project",
+        AgentAction::SearchProjectSymbols { .. } => "search_project_symbols",
+        AgentAction::AnalyzeSymbolImpact { .. } => "analyze_symbol_impact",
         AgentAction::ProposePatchBatch { .. } => "propose_patch_batch",
         AgentAction::RequestVerification { .. } => "request_verification",
     }
@@ -868,6 +1012,13 @@ mod tests {
         assert!(sensitive_project_path(".ssh/id_ed25519"));
         assert!(!sensitive_project_path(".env.example"));
         assert!(!sensitive_project_path("src/main.rs"));
+    }
+
+    #[test]
+    fn semantic_navigation_actions_validate_bounded_queries() {
+        assert!(validate_action(&AgentAction::SearchProjectSymbols { query: "AudioEngine".into(), limit: Some(20) }).is_ok());
+        assert!(validate_action(&AgentAction::AnalyzeSymbolImpact { symbol: "Mixer".into(), limit: Some(100) }).is_ok());
+        assert!(validate_action(&AgentAction::SearchProjectSymbols { query: "x".into(), limit: Some(101) }).is_err());
     }
 
     #[test]
