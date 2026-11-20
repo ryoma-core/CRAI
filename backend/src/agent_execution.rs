@@ -2720,9 +2720,16 @@ mod tests {
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
 
         assert!(!agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
-        assert!(request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+1).await.unwrap());
+        sqlx::query(
+            "CREATE TRIGGER fail_cancel_audit BEFORE INSERT ON project_execution_audit
+             BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
+        ).execute(&databases.agent).await.unwrap();
+        assert!(request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+1).await.is_err());
+        assert!(!agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
+        sqlx::query("DROP TRIGGER fail_cancel_audit").execute(&databases.agent).await.unwrap();
+        assert!(request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+2).await.unwrap());
         assert!(!claim_repair_attempt(&databases.agent,"cancel-project","cancel-run").await.unwrap());
-        assert!(!request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+2).await.unwrap());
+        assert!(!request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+3).await.unwrap());
         assert!(agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id='cancel-project' AND event_type='agent_run.cancel_requested'"
