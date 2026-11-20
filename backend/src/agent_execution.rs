@@ -2263,7 +2263,7 @@ pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Pat
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
+    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
         .bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows.into_iter().map(|row| json!({
@@ -2275,7 +2275,8 @@ pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Pat
         "finished_at_unix": row.get::<Option<i64>,_>("finished_at_unix"),
         "checkpoint_count": row.get::<i64,_>("checkpoint_count"),
         "round_count": row.get::<i64,_>("round_count"),
-        "resume_available": row.get::<bool,_>("resume_available")
+        "resume_available": row.get::<bool,_>("resume_available"),
+        "repair_attempted": row.get::<i64,_>("repair_attempted") != 0
     })).collect();
     Ok(Json(json!({ "items": items })))
 }
@@ -2284,7 +2285,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,repair_attempted,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
@@ -2353,6 +2354,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "patch_batches": patch_batches,
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
+        "repair_attempted": row.get::<i64,_>("repair_attempted") != 0,
         "error": row.get::<Option<String>,_>("error_text"),
         "initial_answer": truncate_text(&initial_answer,12000),
         "tool_feedback": truncate_text(&tool_feedback,12000),
