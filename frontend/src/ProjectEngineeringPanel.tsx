@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import './ProjectEngineeringPanel.css'
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -34,7 +34,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
-type ProjectTask = { id: string; title: string; status: string; details?: Record<string, unknown> | null; updated_at: string }
+type ProjectTask = { id: string; title: string; status: string; allowed_transitions: string[]; details?: Record<string, unknown> | null; updated_at: string }
 
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
@@ -56,12 +56,44 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [batches, setBatches] = useState<BatchSummary[]>([])
   const [tasks, setTasks] = useState<ProjectTask[]>([])
   const [taskTitle, setTaskTitle] = useState('')
-  const [task설명, setTask설명] = useState('')
+  const [taskDescription, setTaskDescription] = useState('')
   const [planGoal, setPlanGoal] = useState('')
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
+  const activeProjectId = useRef(projectId)
+  activeProjectId.current = projectId
 
   const projectPath = encodeURIComponent(projectId)
+
+  const isCurrentProject = (requestProjectId: string) => activeProjectId.current === requestProjectId
+  const isAmbiguousMutationFailure = (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    return message.startsWith('Backend 연결 실패:')
+      || message.startsWith('Backend 응답 수신 중 연결이 끊겼습니다:')
+      || message.startsWith('Backend가 유효하지 않은 JSON 응답을 반환했습니다')
+  }
+
+  const reconcileBatchAfterMutationFailure = async (requestProjectId: string, requestBatchId: string, operation: string, originalError: unknown) => {
+    if (!isCurrentProject(requestProjectId)) return
+    const requestPath = encodeURIComponent(requestProjectId)
+    try {
+      const detail = await api<{ batch_id: string; status: string; rollback_status?: string | null }>(
+        `/api/projects/${requestPath}/patch-batches/${encodeURIComponent(requestBatchId)}`,
+      )
+      const latestBatches = await api<{ batches: BatchSummary[] }>(`/api/projects/${requestPath}/patch-batches`)
+      if (!isCurrentProject(requestProjectId)) return
+      if (!detail || detail.batch_id !== requestBatchId || !Array.isArray(latestBatches.batches)) throw new Error('서버가 Patch Batch 상태를 예상한 형식으로 반환하지 않았습니다.')
+      setBatchId(detail.batch_id)
+      setBatchStatus(detail.status)
+      setRollbackStatus(detail.rollback_status ?? null)
+      setBatches(latestBatches.batches)
+      setResult(JSON.stringify(detail, null, 2))
+      setError(`${operation} 응답을 받지 못했지만 서버의 실제 상태를 다시 조회했습니다. 현재 상태: ${detail.status}${detail.rollback_status ? ` / rollback: ${detail.rollback_status}` : ''}. 원래 요청 오류: ${originalError instanceof Error ? originalError.message : String(originalError)}`)
+    } catch (reconcileError) {
+      if (!isCurrentProject(requestProjectId)) return
+      setError(`${operation} 응답이 불명확하고 Patch Batch 재조회도 실패했습니다. 서버 상태를 확인한 뒤 다시 시도해 주세요. 원래 오류: ${originalError instanceof Error ? originalError.message : String(originalError)}. 재조회 오류: ${reconcileError instanceof Error ? reconcileError.message : String(reconcileError)}`)
+    }
+  }
 
   const loadBatches = useCallback(async () => {
     const data = await api<{ batches: BatchSummary[] }>('/api/projects/' + projectPath + '/patch-batches')
@@ -110,7 +142,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         setTasks(nextTasks)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Project engineering data load failed')
+        if (!cancelled) setError(err instanceof Error ? err.message : '프로젝트 엔지니어링 데이터를 불러오지 못했습니다.')
       })
     return () => { cancelled = true }
   }, [projectId, loadBatches, loadTasks])
@@ -135,17 +167,17 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     setBusy(true); setError('')
     try {
       await api('/api/projects/' + projectPath + '/tasks', {
-        method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: task설명 } }),
+        method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: taskDescription } }),
       })
-      setTaskTitle(''); setTask설명('')
+      setTaskTitle(''); setTaskDescription('')
       await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Task creation failed') }
+    } catch (err) { setError(err instanceof Error ? err.message : '작업 생성에 실패했습니다.') }
     finally { setBusy(false) }
   }
 
   const createPlan = async () => {
     const steps = planSteps.split('\n').map((step) => step.trim()).filter(Boolean)
-    if (!planGoal.trim() || !steps.length) { setError('계획 목표과 1개 이상의 step을 입력해 줘.'); return }
+    if (!planGoal.trim() || !steps.length) { setError('계획 목표와 1개 이상의 단계를 입력해 줘.'); return }
     setBusy(true); setError('')
     try {
       const result = await api<unknown>('/api/projects/' + projectPath + '/plan', {
@@ -154,20 +186,8 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setResult(JSON.stringify(result, null, 2))
       setPlanGoal(''); setPlanSteps('')
       await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Plan creation failed') }
+    } catch (err) { setError(err instanceof Error ? err.message : '작업 계획 생성에 실패했습니다.') }
     finally { setBusy(false) }
-  }
-
-  const allowedTransitions: Record<string, string[]> = {
-    planned: ['in_progress', 'blocked', 'cancelled'],
-    in_progress: ['blocked', 'failed', 'implemented', 'cancelled'],
-    blocked: ['in_progress', 'cancelled'],
-    failed: ['in_progress', 'cancelled'],
-    implemented: ['awaiting_user_verification', 'in_progress', 'blocked'],
-    awaiting_user_verification: ['verified', 'implemented', 'blocked'],
-    verified: ['completed', 'implemented'],
-    completed: [],
-    cancelled: [],
   }
 
   const updateTask = async (task: ProjectTask, status: string) => {
@@ -183,14 +203,14 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         method: 'PUT', body: JSON.stringify({ status, verification_evidence }),
       })
       await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Task update failed') }
+    } catch (err) { setError(err instanceof Error ? err.message : '작업 상태 변경에 실패했습니다.') }
     finally { setBusy(false) }
   }
 
   const scheduleTask = async (task: ProjectTask, priority: number) => {
-    const raw의존성 = task.details?.depends_on
-    const dependencies = Array.isArray(raw의존성)
-      ? raw의존성.filter((value): value is string => typeof value === 'string')
+    const rawDependencies = task.details?.depends_on
+    const dependencies = Array.isArray(rawDependencies)
+      ? rawDependencies.filter((value): value is string => typeof value === 'string')
       : []
     setBusy(true); setError('')
     try {
@@ -198,7 +218,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         method: 'PUT', body: JSON.stringify({ priority, depends_on: dependencies }),
       })
       await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Task scheduling failed') }
+    } catch (err) { setError(err instanceof Error ? err.message : '작업 일정 변경에 실패했습니다.') }
     finally { setBusy(false) }
   }
 
@@ -210,92 +230,120 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setProposedContent(data.content)
       setPatchFileLoaded(true)
       setResult('현재 파일을 읽었어. 수정할 내용을 편집한 뒤 Proposal을 생성해.')
-    } catch (err) { setError(err instanceof Error ? err.message : 'File read failed') }
+    } catch (err) { setError(err instanceof Error ? err.message : '파일을 읽지 못했습니다.') }
     finally { setBusy(false) }
   }
 
   const createSingleFileBatch = async () => {
     if (!patchPath.trim() || !patchFileLoaded) { setError('파일을 먼저 불러오고 변경 내용을 입력해 줘.'); return }
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const data = await api<{ batch_id: string; status: string }>('/api/projects/' + projectPath + '/patch-batches', {
+      const data = await api<{ batch_id: string; status: string }>(`/api/projects/${requestProjectPath}/patch-batches`, {
         method: 'POST',
         body: JSON.stringify({ title: batchTitle, task_id: selectedTaskId || null, files: [{ path: patchPath.trim(), proposed_content: proposedContent }] }),
       })
+      if (!isCurrentProject(requestProjectId)) return
       setBatchId(data.batch_id); setBatchStatus(data.status); setRollbackStatus(null)
       setResult(JSON.stringify(data, null, 2))
       await refreshBatchesSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Single-file proposal failed') }
-    finally { setBusy(false) }
+    } catch (err) { if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '단일 파일 패치 제안 생성에 실패했습니다.') }
+    finally { if (isCurrentProject(requestProjectId)) setBusy(false) }
   }
 
   const createBatch = async () => {
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const files = JSON.parse(filesJson)
-      if (!Array.isArray(files)) throw new Error('Files must be a JSON array')
-      const data = await api<{ batch_id: string; status: string; file_count: number }>('/api/projects/' + projectPath + '/patch-batches', {
+      let files: unknown
+      try { files = JSON.parse(filesJson) } catch (parseError) { throw new Error(`파일 목록 JSON을 해석하지 못했습니다: ${parseError instanceof Error ? parseError.message : String(parseError)}`) }
+      if (!Array.isArray(files)) throw new Error('파일 목록은 JSON 배열이어야 합니다.')
+      const data = await api<{ batch_id: string; status: string; file_count: number }>(`/api/projects/${requestProjectPath}/patch-batches`, {
         method: 'POST', body: JSON.stringify({ title: batchTitle, task_id: selectedTaskId || null, files }),
       })
-      setBatchId(data.batch_id)
-      setBatchStatus(data.status)
+      if (!isCurrentProject(requestProjectId)) return
+      setBatchId(data.batch_id); setBatchStatus(data.status); setRollbackStatus(null)
       setResult(JSON.stringify(data, null, 2))
       await refreshBatchesSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Patch Batch creation failed') }
-    finally { setBusy(false) }
+    } catch (err) { if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'Patch Batch 생성에 실패했습니다.') }
+    finally { if (isCurrentProject(requestProjectId)) setBusy(false) }
   }
 
   const loadBatch = async () => {
-    if (!batchId) { setError('먼저 Patch Batch를 생성해 줘.'); return }
+    const requestProjectId = projectId
+    const requestBatchId = batchId
+    if (!requestBatchId) { setError('먼저 Patch Batch를 생성해 줘.'); return }
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const data = await api<{ status?: string; rollback_status?: string | null }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId))
+      const data = await api<{ batch_id: string; status?: string; rollback_status?: string | null }>(`/api/projects/${requestProjectPath}/patch-batches/${encodeURIComponent(requestBatchId)}`)
+      if (!isCurrentProject(requestProjectId)) return
       setBatchStatus(data.status || 'unknown')
       setRollbackStatus(data.rollback_status || null)
       setResult(JSON.stringify(data, null, 2))
-    } catch (err) { setError(err instanceof Error ? err.message : 'Batch load failed') }
-    finally { setBusy(false) }
+    } catch (err) { if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'Patch Batch 상세 정보를 불러오지 못했습니다.') }
+    finally { if (isCurrentProject(requestProjectId)) setBusy(false) }
   }
 
   const approveBatch = async () => {
-    if (!batchId) { setError('패치 묶음 ID가 없어.'); return }
+    const requestProjectId = projectId
+    const requestBatchId = batchId
+    if (!requestBatchId) { setError('패치 묶음 ID가 없어.'); return }
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const data = await api<{ status: string }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/approve', { method: 'POST' })
+      const data = await api<{ status: string }>(`/api/projects/${requestProjectPath}/patch-batches/${encodeURIComponent(requestBatchId)}/approve`, { method: 'POST' })
+      if (!isCurrentProject(requestProjectId)) return
       setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
       await refreshBatchesSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Batch approval failed') }
-    finally { setBusy(false) }
+    } catch (err) {
+      if (!isCurrentProject(requestProjectId)) return
+      if (isAmbiguousMutationFailure(err)) await reconcileBatchAfterMutationFailure(requestProjectId, requestBatchId, 'Patch Batch 승인', err)
+      else setError(err instanceof Error ? err.message : 'Patch Batch 승인에 실패했습니다.')
+    } finally { if (isCurrentProject(requestProjectId)) setBusy(false) }
   }
 
   const rollbackBatch = async () => {
-    if (!batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back') {
-      setError('아직 롤백할 수 있는 Patch Batch가 아니야.')
-      return
-    }
+    const requestProjectId = projectId
+    const requestBatchId = batchId
+    if (!requestBatchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back') { setError('아직 롤백할 수 있는 Patch Batch가 아니야.'); return }
     if (!window.confirm('현재 파일이 적용 당시 Hash와 일치하는지 확인한 뒤 Batch 전체를 원본으로 복원해. 계속할까?')) return
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const data = await api<{ status: string; audit_recorded: boolean }>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/rollback', { method: 'POST' })
+      const data = await api<{ status: string; audit_recorded: boolean }>(`/api/projects/${requestProjectPath}/patch-batches/${encodeURIComponent(requestBatchId)}/rollback`, { method: 'POST' })
+      if (!isCurrentProject(requestProjectId)) return
       setRollbackStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
       await refreshBatchesSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Batch rollback failed') }
-    finally { setBusy(false) }
+    } catch (err) {
+      if (!isCurrentProject(requestProjectId)) return
+      if (isAmbiguousMutationFailure(err)) await reconcileBatchAfterMutationFailure(requestProjectId, requestBatchId, 'Patch Batch 롤백', err)
+      else setError(err instanceof Error ? err.message : 'Patch Batch 롤백에 실패했습니다.')
+    } finally { if (isCurrentProject(requestProjectId)) setBusy(false) }
   }
 
   const applyBatch = async () => {
-    if (!batchId || batchStatus !== 'approved') { setError('승인된 Patch Batch만 적용할 수 있어.'); return }
+    const requestProjectId = projectId
+    const requestBatchId = batchId
+    if (!requestBatchId || batchStatus !== 'approved') { setError('승인된 Patch Batch만 적용할 수 있어.'); return }
     if (!window.confirm('승인된 Patch Batch가 Workspace 파일을 실제로 변경해. 적용할까?')) return
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const data = await api<unknown>('/api/projects/' + projectPath + '/patch-batches/' + encodeURIComponent(batchId) + '/apply', { method: 'POST' })
+      const data = await api<unknown>(`/api/projects/${requestProjectPath}/patch-batches/${encodeURIComponent(requestBatchId)}/apply`, { method: 'POST' })
+      if (!isCurrentProject(requestProjectId)) return
       setBatchStatus('applied')
       setResult(JSON.stringify(data, null, 2))
       await refreshBatchesSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : 'Batch apply failed') }
-    finally { setBusy(false) }
+    } catch (err) {
+      if (!isCurrentProject(requestProjectId)) return
+      if (isAmbiguousMutationFailure(err)) await reconcileBatchAfterMutationFailure(requestProjectId, requestBatchId, 'Patch Batch 적용', err)
+      else setError(err instanceof Error ? err.message : 'Patch Batch 적용에 실패했습니다.')
+    } finally { if (isCurrentProject(requestProjectId)) setBusy(false) }
   }
 
   return (
@@ -320,7 +368,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
           <div className="project-engineering-task-controls">
             <select value="" onChange={(event) => { if (event.target.value) void updateTask(task, event.target.value) }} disabled={busy}>
               <option value="">상태 변경</option>
-              {(allowedTransitions[task.status] || []).map((status) => <option key={status} value={status}>{status}</option>)}
+              {(task.allowed_transitions || []).map((status) => <option key={status} value={status}>{status}</option>)}
             </select>
             <select value={Number(task.details?.priority || 3)} onChange={(event) => void scheduleTask(task, Number(event.target.value))} disabled={busy}>
               <option value={1}>우선순위 1 · 가장 높음</option><option value={2}>우선순위 2</option><option value={3}>우선순위 3</option><option value={4}>우선순위 4</option><option value={5}>우선순위 5 · 가장 낮음</option>
