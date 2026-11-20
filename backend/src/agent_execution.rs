@@ -15,7 +15,7 @@ use crate::{agent_control, workspace, AppState};
 const MAX_ACTIONS: usize = 8;
 const MAX_TOTAL_ACTIONS: usize = 12;
 const MAX_RESUME_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
-const MAX_FOLLOWUP_HISTORY_BYTES: usize = 80 * 1024;
+const MAX_FOLLOWUP_HISTORY_BYTES: usize = 96 * 1024;
 const MAX_FOLLOWUP_HISTORY_MESSAGES: usize = 30;
 const MAX_SEARCH_FILES: usize = 500;
 const MAX_SEARCH_RESULTS: usize = 20;
@@ -1068,7 +1068,7 @@ fn bound_followup_history(messages: &mut Vec<Value>) -> Result<usize,String> {
             if !is_instruction && Some(index) != latest_user { Some(index) } else { None }
         });
         let Some(index) = removable else {
-            return Err("Follow-up context exceeds the 80 KiB history budget after preserving system instructions and the latest user message".into());
+            return Err("Follow-up context exceeds the 96 KiB history budget after preserving system instructions and the latest user message".into());
         };
         messages.remove(index);
         removed += 1;
