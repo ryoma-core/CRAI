@@ -51,6 +51,18 @@ impl ResponsePlan {
             "시니어",
             "code quality",
             "senior engineer",
+            "프로젝트 구조",
+            "디렉터리 구조",
+            "파일 트리",
+            "http api",
+            "api 목록",
+            "라우트 정의",
+            "실제 코드",
+            "구현 여부",
+            "websocket",
+            "tokio",
+            "비동기 작업",
+            "호출 관계",
         ];
 
         let technical_keywords = [
@@ -78,13 +90,13 @@ impl ResponsePlan {
             .count();
 
         let (mode, max_tokens) = if long_keywords.iter().any(|k| q.contains(k)) {
-            (ResponseMode::LongDocument, 20_480)
+            (ResponseMode::LongDocument, 24_576)
         } else if deep_keywords.iter().any(|k| q.contains(k)) || numbered_sections >= 4 {
-            (ResponseMode::DeepAnalysis, 8_192)
+            (ResponseMode::DeepAnalysis, 24_576)
         } else if technical_keywords.iter().any(|k| q.contains(k)) {
-            (ResponseMode::Technical, 4_096)
+            (ResponseMode::Technical, 8_192)
         } else {
-            (ResponseMode::Simple, 1_024)
+            (ResponseMode::Simple, 4_096)
         };
 
         Self {
@@ -107,7 +119,7 @@ mod tests {
     fn simple_question() {
         let plan = ResponsePlan::from_question("오늘 날씨가 어때?");
         assert_eq!(plan.mode, ResponseMode::Simple);
-        assert_eq!(plan.max_tokens, 1024);
+        assert_eq!(plan.max_tokens, 8192);
     }
 
     #[test]
@@ -143,9 +155,27 @@ mod tests {
     }
 
     #[test]
+    fn project_structure_question_uses_maximum_analysis_budget() {
+        let plan = ResponsePlan::from_question(
+            "현재 연결된 프로젝트의 실제 디렉터리 구조를 분석해줘. 파일 트리를 실제 코드에 근거해 설명해줘.",
+        );
+        assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
+        assert_eq!(plan.max_tokens, 24576);
+    }
+
+    #[test]
+    fn websocket_implementation_question_uses_maximum_analysis_budget() {
+        let plan = ResponsePlan::from_question(
+            "이 프로젝트에서 WebSocket을 이용한 실시간 통신 구조를 설명해줘. 실제 구현이 없다면 없다고 답변해.",
+        );
+        assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
+        assert_eq!(plan.max_tokens, 24576);
+    }
+
+    #[test]
     fn long_document_question() {
         let plan = ResponsePlan::from_question("전체 아키텍처 기술 문서를 작성해 줘.");
         assert_eq!(plan.mode, ResponseMode::LongDocument);
-        assert_eq!(plan.max_tokens, 20480);
+        assert_eq!(plan.max_tokens, 24576);
     }
 }

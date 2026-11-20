@@ -3443,7 +3443,7 @@ async fn chat(
 
 
     }
-    const MAX_COMPLETION_TOKENS: u64 = 20480;
+    const MAX_COMPLETION_TOKENS: u64 = 24576;
 
     let question = payload
         .get("messages")
