@@ -17,6 +17,9 @@ pub struct ProjectEvidence {
     pub mode: &'static str,
     pub searched_files: usize,
     pub scanned_bytes: usize,
+    pub skipped_oversized_files: usize,
+    pub skipped_non_utf8_files: usize,
+    pub unreadable_files: usize,
     pub complete: bool,
     pub tree_entries: Vec<String>,
     pub matches: Vec<EvidenceMatch>,
@@ -158,6 +161,9 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         mode,
         searched_files: 0,
         scanned_bytes: 0,
+        skipped_oversized_files: 0,
+        skipped_non_utf8_files: 0,
+        unreadable_files: 0,
         complete: true,
         tree_entries: Vec::new(),
         matches: Vec::new(),
@@ -189,6 +195,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             Ok(entry) => entry,
             Err(_) => {
                 report.complete = false;
+                report.unreadable_files += 1;
                 continue;
             }
         };
@@ -247,6 +254,8 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             }
         };
         if metadata.len() > MAX_FILE_BYTES {
+            report.complete = false;
+            report.skipped_oversized_files += 1;
             continue;
         }
         if report.scanned_bytes.saturating_add(metadata.len() as usize) > MAX_TOTAL_BYTES {
@@ -265,7 +274,11 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         report.scanned_bytes += bytes.len();
         let content = match String::from_utf8(bytes) {
             Ok(content) => content,
-            Err(_) => continue,
+            Err(_) => {
+                report.complete = false;
+                report.skipped_non_utf8_files += 1;
+                continue;
+            }
         };
 
         for (index, line) in content.lines().enumerate() {
@@ -307,10 +320,13 @@ impl ProjectEvidence {
              Cite every project-specific code claim as [relative/path:line]. Directory entries have no source line; cite their relative path only.\n",
         );
         output.push_str(&format!(
-            "Scan mode: {}\nFiles searched: {}\nBytes scanned: {}\nScan complete: {}\nQuery terms: {}\n",
+            "Scan mode: {}\nFiles searched: {}\nBytes scanned: {}\nOversized source files skipped: {}\nNon-UTF-8 source files skipped: {}\nUnreadable entries/files: {}\nScan complete: {}\nQuery terms: {}\n",
             self.mode,
             self.searched_files,
             self.scanned_bytes,
+            self.skipped_oversized_files,
+            self.skipped_non_utf8_files,
+            self.unreadable_files,
             self.complete,
             if self.query_terms.is_empty() { "(none)".to_string() } else { self.query_terms.join(", ") }
         ));
@@ -342,6 +358,9 @@ impl ProjectEvidence {
             "mode": self.mode,
             "searched_files": self.searched_files,
             "scanned_bytes": self.scanned_bytes,
+            "skipped_oversized_files": self.skipped_oversized_files,
+            "skipped_non_utf8_files": self.skipped_non_utf8_files,
+            "unreadable_files": self.unreadable_files,
             "tree_entries": self.tree_entries,
             "matches": self.matches.iter().map(|item| json!({
                 "path": item.path,
@@ -459,6 +478,37 @@ mod tests {
 
         assert!(report.complete);
         assert!(report.tree_entries.contains(&expected));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_source_file_marks_evidence_incomplete() {
+        let root = test_root();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/large.rs"), vec![b'x'; (MAX_FILE_BYTES + 1) as usize]).unwrap();
+
+        let report = collect(&root, "WebSocket 함수가 어디 있어?").unwrap();
+
+        assert!(!report.complete);
+        assert_eq!(report.skipped_oversized_files, 1);
+        assert!(report.to_prompt().contains("Oversized source files skipped: 1"));
+        assert_eq!(report.to_metadata()["status"], "partial");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn non_utf8_source_file_marks_evidence_incomplete() {
+        let root = test_root();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/binary.rs"), [0xff, 0xfe, 0xfd]).unwrap();
+
+        let report = collect(&root, "WebSocket 함수가 어디 있어?").unwrap();
+
+        assert!(!report.complete);
+        assert_eq!(report.skipped_non_utf8_files, 1);
+        assert_eq!(report.to_metadata()["skipped_non_utf8_files"], 1);
 
         fs::remove_dir_all(root).unwrap();
     }
