@@ -1173,7 +1173,10 @@ mod tests {
         command
             .args(["--exact", "compiler_check::tests::process_runner_child_mode", "--nocapture"])
             .env_clear()
-            .env("CRAI_COMPILER_TEST_CHILD_MODE", mode);
+            .env("CRAI_COMPILER_TEST_CHILD_MODE", mode)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         command
     }
 
