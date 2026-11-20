@@ -1927,6 +1927,18 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     let actions: Vec<Value> = raw_actions.iter().map(summarize_action_value).collect();
     let raw_results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
     let results = raw_results.as_array().map(|items|compact_action_results(items)).unwrap_or_default();
+    let round_rows = sqlx::query(
+        "SELECT action_round,action_count,status,created_at_unix,updated_at_unix
+         FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round"
+    ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let rounds: Vec<Value> = round_rows.into_iter().map(|round| json!({
+        "action_round":round.get::<i64,_>("action_round"),
+        "action_count":round.get::<i64,_>("action_count"),
+        "status":round.get::<String,_>("status"),
+        "created_at_unix":round.get::<i64,_>("created_at_unix"),
+        "updated_at_unix":round.get::<i64,_>("updated_at_unix")
+    })).collect();
     let checkpoint_rows = sqlx::query(
         "SELECT action_round,action_index,action_type,action_json,result_json,created_at_unix
          FROM agent_run_checkpoints WHERE run_id=? AND project_id=?
@@ -1953,6 +1965,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "request": row.get::<String,_>("request_text"),
         "actions": actions,
         "results": results,
+        "rounds": rounds,
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "error": row.get::<Option<String>,_>("error_text"),
