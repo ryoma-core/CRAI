@@ -1751,6 +1751,10 @@ fn verification_run_status(existing_status: &str, check_succeeded: bool) -> &'st
     }
 }
 
+fn verification_check_is_fresh(check_started_at_unix: i64, run_updated_at_unix: i64) -> bool {
+    check_started_at_unix >= run_updated_at_unix
+}
+
 fn compiler_check_succeeded(
     status: &str,
     exit_code: Option<i64>,
@@ -1780,7 +1784,7 @@ pub async fn attach_verification(
 
     let mut tx = state.agent_db.begin().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let run = sqlx::query("SELECT status,result_json,error_text FROM agent_runs WHERE id=? AND project_id=?")
+    let run = sqlx::query("SELECT status,result_json,error_text,updated_at_unix FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
@@ -1805,11 +1809,20 @@ pub async fn attach_verification(
     }
 
     let check = sqlx::query(
-        "SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms
+        "SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms,started_at_unix
          FROM compiler_checks WHERE id=? AND project_id=?"
     ).bind(&payload.check_id).fetch_optional(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Compiler check result is unavailable: {error}")))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found for this project"))?;
+
+    let run_updated_at: i64 = run.get("updated_at_unix");
+    let check_started_at: i64 = check.get("started_at_unix");
+    if !verification_check_is_fresh(check_started_at,run_updated_at) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Compiler Check started before the latest Agent Run or Patch Batch state change. Run a new check and attach that result."
+        ));
+    }
 
     let check_status: String = check.get("status");
     let command: String = check.get("command");
@@ -2746,6 +2759,13 @@ mod tests {
         assert_eq!(verification_run_status("awaiting_approval", true), "awaiting_approval");
         assert_eq!(verification_run_status("completed", false), "failed");
         assert_eq!(verification_run_status("completed", true), "awaiting_user_verification");
+    }
+
+    #[test]
+    fn compiler_check_must_start_after_latest_agent_or_patch_update() {
+        assert!(verification_check_is_fresh(200,200));
+        assert!(verification_check_is_fresh(201,200));
+        assert!(!verification_check_is_fresh(199,200));
     }
 
     #[test]
