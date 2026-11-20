@@ -1351,6 +1351,18 @@ mod tests {
     }
 
     #[test]
+    fn tool_feedback_compaction_keeps_valid_bounded_json() {
+        let source = json!({
+            "index":0,"status":"completed",
+            "result":{"path":"src/main.rs","content":"x".repeat(10000)}
+        });
+        let compact = compact_action_result(&source);
+        assert!(compact.pointer("/result/content").and_then(Value::as_str).unwrap().chars().count() <= 1800);
+        let encoded = json!({"tool_results":[compact]}).to_string();
+        assert!(serde_json::from_str::<Value>(&encoded).is_ok());
+    }
+
+    #[test]
     fn semantic_query_terms_and_scores_rank_relevant_identifiers() {
         let terms = query_terms("Refactor AudioEngine::Mixer and fix underrun");
         assert!(terms.contains(&"audioengine".to_string()));
