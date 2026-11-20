@@ -12,13 +12,13 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     response = await fetch(url, { ...init, headers })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new Error(error instanceof Error ? `Backend 연결 실패: ${error.message}` : 'Backend 연결 실패')
+    throw new Error(error instanceof Error ? `Backend 연결 실패: ${error.message}` : 'Backend 연결 실패', { cause: error })
   }
   let raw: string
   try {
     raw = await response.text()
   } catch (error) {
-    throw new Error(error instanceof Error ? `Backend 응답 수신 중 연결이 끊겼습니다: ${error.message}` : 'Backend 응답 수신 중 연결이 끊겼습니다.')
+    throw new Error(error instanceof Error ? `Backend 응답 수신 중 연결이 끊겼습니다: ${error.message}` : 'Backend 응답 수신 중 연결이 끊겼습니다.', { cause: error })
   }
   let data: unknown = null
   if (raw.trim()) {
@@ -148,24 +148,6 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   useEffect(() => {
     let cancelled = false
-    setBusy(false)
-    setError('')
-    setResult('')
-    setBatchId('')
-    setBatchStatus('')
-    setRollbackStatus(null)
-    setSelectedTaskId('')
-    setPatchPath('')
-    setPatchFileLoaded(false)
-    setProposedContent('')
-    setFilesJson(sampleFiles)
-    setTaskTitle('')
-    setTaskDescription('')
-    setPlanGoal('')
-    setPlanSteps('')
-    setSymbol('')
-    setBatches([])
-    setTasks([])
     void Promise.all([loadBatches(), loadTasks()])
       .then(([nextBatches, nextTasks]) => {
         if (cancelled) return
