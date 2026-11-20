@@ -1270,6 +1270,66 @@ async fn persist_round_plan(
     tx.commit().await.map_err(|error| error.to_string())
 }
 
+async fn append_round_two_actions(
+    state: &AppState,
+    project_id: &str,
+    run_id: &str,
+    new_actions: &[AgentAction],
+    all_actions: &[AgentAction],
+    tool_feedback: &str,
+) -> Result<(Vec<AgentAction>,Vec<AgentAction>),String> {
+    if new_actions.is_empty() || !action_budget_allows(all_actions.len(),new_actions.len()) {
+        return Err("Additional Agent actions exceed the remaining run budget".into());
+    }
+    let mut tx = state.agent_db.begin().await.map_err(|error|error.to_string())?;
+    let existing_raw = sqlx::query_scalar::<_,String>(
+        "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=2"
+    ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await
+        .map_err(|error|error.to_string())?
+        .ok_or_else(||"Agent Run has no second-round plan to extend".to_string())?;
+    let mut combined_round = serde_json::from_str::<Vec<AgentAction>>(&existing_raw)
+        .map_err(|error|error.to_string())?;
+    let mut combined_all = all_actions.to_vec();
+    combined_round.extend(new_actions.iter().cloned());
+    combined_all.extend(new_actions.iter().cloned());
+    if combined_round.len() > MAX_TOTAL_ACTIONS || combined_all.len() > MAX_TOTAL_ACTIONS {
+        return Err("Extended Agent action plan exceeds the total action budget".into());
+    }
+    let all_json = serde_json::to_string(&combined_all).map_err(|error|error.to_string())?;
+    let round_json = serde_json::to_string(&combined_round).map_err(|error|error.to_string())?;
+    let updated_run = sqlx::query(
+        "UPDATE agent_runs SET actions_json=?,tool_feedback_text=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'"
+    ).bind(&all_json).bind(tool_feedback).bind(now_unix()).bind(run_id).bind(project_id)
+        .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if updated_run.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting additional repair actions".into());
+    }
+    let updated_round = sqlx::query(
+        "UPDATE agent_run_rounds SET actions_json=?,action_count=?,status='planned',updated_at_unix=?
+         WHERE run_id=? AND project_id=? AND action_round=2"
+    ).bind(round_json).bind(combined_round.len() as i64).bind(now_unix())
+        .bind(run_id).bind(project_id).execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if updated_round.rows_affected() != 1 {
+        return Err("Could not extend the persisted second-round action plan".into());
+    }
+    tx.commit().await.map_err(|error|error.to_string())?;
+    Ok((combined_round,combined_all))
+}
+
+fn has_repairable_failure(results: &[Value]) -> bool {
+    results.iter().any(|item| {
+        let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
+        if !failed { return false; }
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        !matches!(kind,
+            "llm_tool_followup"|"llm_final_synthesis"|"tool_feedback_persistence"|
+            "action_round_persistence"|"checkpoint_persistence"|"resume_execution"|
+            "patch_lifecycle"
+        )
+    })
+}
+
 async fn persist_run_feedback(
     state: &AppState,
     project_id: &str,
