@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './ProjectEngineeringPanel.css'
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -61,7 +61,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
   const activeProjectId = useRef(projectId)
-  activeProjectId.current = projectId
+  useLayoutEffect(() => { activeProjectId.current = projectId }, [projectId])
 
   const projectPath = encodeURIComponent(projectId)
 
