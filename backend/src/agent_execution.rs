@@ -1190,6 +1190,26 @@ mod tests {
     }
 
     #[test]
+    fn agent_patch_requires_a_valid_inspected_sha256() {
+        let invalid = AgentAction::ProposePatchBatch {
+            title: "stale-safe patch".into(), task_id: None,
+            files: vec![PatchFile {
+                path: "src/lib.rs".into(), expected_sha256: "not-a-hash".into(),
+                proposed_content: "pub fn changed() {}".into()
+            }],
+        };
+        assert!(validate_action(&invalid).is_err());
+        let valid = AgentAction::ProposePatchBatch {
+            title: "stale-safe patch".into(), task_id: None,
+            files: vec![PatchFile {
+                path: "src/lib.rs".into(), expected_sha256: "a".repeat(64),
+                proposed_content: "pub fn changed() {}".into()
+            }],
+        };
+        assert!(validate_action(&valid).is_ok());
+    }
+
+    #[test]
     fn sensitive_project_files_are_excluded_from_agent_actions() {
         assert!(sensitive_project_path(".npmrc"));
         assert!(sensitive_project_path(".netrc"));

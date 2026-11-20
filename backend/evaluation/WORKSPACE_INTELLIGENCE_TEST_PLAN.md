@@ -473,7 +473,7 @@ The following cases are required for the supervised project-coding path. They ar
 - Architecture inspection reports scan quality, language distribution, symbol/dependency counts and top-level directories without reading credential files.
 - First-round inspect/search results are sent to a bounded follow-up completion; the model may request one additional action round, after which a final synthesis is required.
 - The total action budget is 12, and an additional action envelope emitted during final synthesis is stripped and reported as deferred.
-- A patch proposal is persisted as a Patch Batch and remains unapplied until the existing approval flow is used.
+- A patch proposal must include the SHA-256 returned by current file inspection; the Patch Batch API rechecks it before creating the proposal. The batch remains unapplied until the existing approval flow is used.
 - Symlinked targets resolving to .env, .ssh, .aws, .npmrc, .netrc, private keys or other credential paths are rejected for inspection, context injection and patch proposal.
 - Action failures and final synthesis failures remain visible in the Agent Run result history; no test is marked verified by the model.
 
