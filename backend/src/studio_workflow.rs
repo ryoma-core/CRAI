@@ -1,7 +1,7 @@
 use axum::{extract::{Path, State}, http::StatusCode, Json};
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{Row, SqlitePool};
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{agent_control, workspace::{allowed_task_transitions, TASK_STATUSES}, AppState};
@@ -110,7 +110,14 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
     json!({
         "schema_version": 1,
         "project": {"id": project_id, "name": project_name},
-        "task": task,
+        "task": {
+            "id": task.get("id"),
+            "title": task.get("title"),
+            "status": task.get("status"),
+            "priority": task.get("priority"),
+            "depends_on": task.get("depends_on"),
+            "unblocks_count": task.get("unblocks_count")
+        },
         "intent": intent,
         "acceptance_criteria": details.get("acceptance_criteria").cloned().unwrap_or(Value::Null),
         "constraints": details.get("constraints").cloned().unwrap_or_else(|| json!([])),
@@ -119,6 +126,7 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
             .or_else(|| details.get("file_paths"))
             .cloned()
             .unwrap_or_else(|| json!([])),
+        "test_plan": details.get("test_plan").cloned().unwrap_or(Value::Null),
         "execution_policy": {
             "workspace_writes": "patch_batch_only",
             "approval_required": true,
@@ -388,6 +396,92 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
         });
     }
     json!({"stage":"verify","action":"review_completion_evidence","reason":"No actionable tasks remain; review verification evidence and completion state before release"})
+}
+
+pub(crate) async fn build_agent_work_context(
+    db: &SqlitePool,
+    project_id: &str,
+    project_name: &str,
+    root_path: Option<&str>,
+) -> Result<Value, sqlx::Error> {
+    let scan = sqlx::query(
+        "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
+         FROM workspace_scan_runs
+         WHERE project_id = ?
+         ORDER BY scanned_at_unix DESC, id DESC LIMIT 1"
+    )
+    .bind(project_id)
+    .fetch_optional(db)
+    .await?;
+
+    let rows = sqlx::query(
+        "SELECT id, title, status, details_json FROM project_tasks
+         WHERE project_id = ? ORDER BY updated_at DESC, id"
+    )
+    .bind(project_id)
+    .fetch_all(db)
+    .await?;
+
+    let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
+        let raw: Option<String> = row.get("details_json");
+        let (details, details_parse_error) = match raw {
+            Some(value) => match serde_json::from_str::<Value>(&value) {
+                Ok(details) => (details, false),
+                Err(_) => (json!({}), true),
+            },
+            None => (json!({}), false),
+        };
+        TaskRecord {
+            id: row.get("id"),
+            title: row.get("title"),
+            status: row.get("status"),
+            details,
+            details_parse_error,
+        }
+    }).collect();
+
+    let analysis = analyze_tasks(&tasks);
+    let scan_summary = scan.map(|row| {
+        let errors: i64 = row.get("scan_errors");
+        let truncated: i64 = row.get("truncated");
+        json!({
+            "scan_id": row.get::<String,_>("id"),
+            "total_files": row.get::<i64,_>("total_files"),
+            "scan_errors": errors,
+            "truncated": truncated != 0,
+            "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
+        })
+    });
+    let next = recommend_next(root_path, scan_summary.as_ref(), &analysis);
+    let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
+    let work_package = build_work_package(project_id, project_name, selected_task.as_ref());
+    let queue: Vec<Value> = analysis["execution_queue"].as_array()
+        .into_iter()
+        .flatten()
+        .take(5)
+        .map(|task| json!({
+            "id": task["id"],
+            "title": task["title"],
+            "status": task["status"],
+            "priority": task["priority"],
+            "unblocks_count": task["unblocks_count"]
+        }))
+        .collect();
+
+    Ok(json!({
+        "schema_version": 1,
+        "summary": analysis["summary"],
+        "next": {
+            "stage": next["stage"],
+            "action": next["action"],
+            "reason": next["reason"]
+        },
+        "work_package": work_package,
+        "execution_queue": queue,
+        "dependency_errors": analysis["dependency_errors"],
+        "latest_scan": scan_summary,
+        "task_lifecycle": task_lifecycle_catalog()
+    }))
 }
 
 pub async fn next_step(
