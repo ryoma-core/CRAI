@@ -3834,6 +3834,7 @@ mod workspace_patch_batch_http_tests {
         let project_root = root.join("workspace");
         std::fs::create_dir_all(project_root.join("src")).unwrap();
         std::fs::write(project_root.join("src/lib.rs"), "original\n").unwrap();
+        std::fs::write(project_root.join("src/second.rs"), "second-original\n").unwrap();
         std::fs::create_dir_all(&root).unwrap();
         let user_db_path = root.join("user.db");
         let agent_db_path = root.join("agent.db");
@@ -3981,6 +3982,57 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(final_detail["status"], "applied", "historical batch status is retained");
         assert_eq!(final_detail["rollback_status"], "rolled_back");
         assert_eq!(final_detail["files"][0]["status"], "rolled_back");
+
+        // A stale second member must reject the whole batch before the first
+        // member is written. This exercises the real HTTP handler, not only
+        // the pure hash predicate.
+        let (status, second_batch) = send_json(
+            &app,
+            "POST",
+            "/api/projects/contract-project/patch-batches",
+            Some(json!({
+                "title": "All-or-none HTTP fixture",
+                "task_id": null,
+                "files": [
+                    {"path": "src/lib.rs", "proposed_content": "must-not-apply\n"},
+                    {"path": "src/second.rs", "proposed_content": "second-proposed\n"}
+                ]
+            })),
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        let second_batch_id = second_batch["batch_id"].as_str().unwrap();
+        let second_detail_uri = format!("/api/projects/contract-project/patch-batches/{second_batch_id}");
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            &format!("{second_detail_uri}/approve"),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        std::fs::write(project_root.join("src/second.rs"), "external-change\n").unwrap();
+
+        let (status, rejected_apply) = send_json(
+            &app,
+            "POST",
+            &format!("{second_detail_uri}/apply"),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(rejected_apply["error"].is_string());
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(),
+            "original\n",
+            "the first file must remain unchanged when a later member is stale",
+        );
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/second.rs")).unwrap(),
+            "external-change\n",
+        );
+        let (status, rejected_detail) = send_json(&app, "GET", &second_detail_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rejected_detail["status"], "approved");
+        assert_eq!(rejected_detail["files"][0]["status"], "approved");
+        assert_eq!(rejected_detail["files"][1]["status"], "approved");
 
         state.agent_db.close().await;
         state.user_db.close().await;
