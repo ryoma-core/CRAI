@@ -181,7 +181,7 @@ The project Chat path now uses the existing semantic workspace index as code evi
 
 Remaining gates:
 - Add a dedicated cargo test/frontend test allowlist only after process isolation and command-specific resource limits are reviewed.
-- Add explicit run-level cancellation, safe user-requested resume from persisted checkpoints, action idempotency keys for side-effecting Patch Batch creation, and stronger conversation linkage. Stale-running detection is implemented as a 15-minute recovery guard, not as automatic replay.
+- Add explicit run-level cancellation, safe user-requested resume from persisted checkpoints, idempotency keys for any future side-effecting actions beyond Patch Batch creation, and stronger conversation linkage. Patch Batch creation is idempotent per Agent Run round/action index; stale-running detection is implemented as a 15-minute recovery guard, not as automatic replay.
 - Add an automated repair strategy that compares patch attempts and avoids repeating failed edits; it must remain approval-gated.
 - Expand adversarial tests for symlink races, path edge cases, malformed action payloads, DB failure and cross-project isolation.
 - Run backend/frontend local validation and end-to-end verification in the user's environment. GitLab CI remains intentionally skipped.
