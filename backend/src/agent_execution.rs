@@ -2040,7 +2040,7 @@ pub async fn resume_run(
                         }
                     } else if action_budget_allows(all_actions.len(),next_actions.len()) {
                         let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
-                        if let Some(existing_round_two) = round2.as_ref() {
+                        if round2.is_some() {
                             match append_round_two_actions(
                                 &state,&project_id,&run_id,&next_actions,&all_actions,&analysis
                             ).await {
