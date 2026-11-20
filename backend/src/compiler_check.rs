@@ -800,7 +800,7 @@ pub async fn create_check(
     .await
     .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler worker failed"))?;
 
-    let mut output = match process_result {
+    let output = match process_result {
         Ok(output) => output,
         Err(error) if error.kind() == io::ErrorKind::NotFound => ExecutionOutput {
             status: "unavailable".to_string(),
@@ -1117,7 +1117,7 @@ mod tests {
             .get_args()
             .map(|value| value.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, COMMAND_ARGS);
+        assert_eq!(args, COMMAND_ARGS.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
 
         let allowed = [
             "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "CARGO_HOME",
