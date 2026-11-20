@@ -36,6 +36,22 @@ fn valid_relative_path(value: &str) -> bool {
         && path.to_string_lossy().replace('\\', "/") == value
 }
 
+fn sensitive_project_path(value: &str) -> bool {
+    let normalized = value.replace('\\\\', "/").to_ascii_lowercase();
+    let components: Vec<&str> = normalized.split('/').collect();
+    let filename = components.last().copied().unwrap_or_default();
+    if components.iter().any(|part| matches!(*part, ".ssh" | "secrets" | "credentials")) {
+        return true;
+    }
+    if filename == ".env" || (filename.starts_with(".env.") && !matches!(filename, ".env.example" | ".env.sample" | ".env.template")) {
+        return true;
+    }
+    if matches!(filename, "id_rsa" | "id_ed25519" | "known_hosts" | "credentials.json" | "secrets.json") {
+        return true;
+    }
+    [".key", ".pem", ".p12", ".pfx", ".keystore"].iter().any(|suffix| filename.ends_with(suffix))
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AgentAction {
@@ -86,8 +102,8 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
 fn validate_action(action: &AgentAction) -> Result<(), String> {
     match action {
         AgentAction::InspectProjectFile { path } => {
-            if !valid_relative_path(path) {
-                return Err("inspect_project_file requires a normalized project-relative path".into());
+            if !valid_relative_path(path) || sensitive_project_path(path) {
+                return Err("inspect_project_file requires a normalized, non-sensitive project-relative path".into());
             }
         }
         AgentAction::SearchProject { query, limit } => {
@@ -105,7 +121,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
             let mut seen = std::collections::BTreeSet::new();
             let mut total = 0usize;
             for file in files {
-                if !valid_relative_path(&file.path) || !seen.insert(&file.path) {
+                if !valid_relative_path(&file.path) || sensitive_project_path(&file.path) || !seen.insert(&file.path) {
                     return Err("Patch paths must be normalized and unique".into());
                 }
                 if file.proposed_content.len() > 1024 * 1024 {
@@ -138,8 +154,8 @@ async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, Str
 
 async fn inspect_project_file(state: &AppState, project_id: &str, relative: &str) -> Result<Value, String> {
     let root = project_root(state, project_id).await?;
-    if !valid_relative_path(relative) {
-        return Err("Invalid project-relative path".into());
+    if !valid_relative_path(relative) || sensitive_project_path(relative) {
+        return Err("Invalid or sensitive project-relative path".into());
     }
     let candidate = root.join(relative);
     let path = tokio::fs::canonicalize(&candidate).await.map_err(|error| error.to_string())?;
@@ -166,6 +182,8 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
     for entry in walker {
         let entry = entry.map_err(|error| error.to_string())?;
         if !entry.file_type().is_file() { continue; }
+        let relative_path = entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().replace('\\\\', "/");
+        if sensitive_project_path(&relative_path) { continue; }
         scanned += 1;
         if scanned > MAX_SEARCH_FILES { break; }
         let metadata = entry.metadata().map_err(|error| error.to_string())?;
@@ -526,6 +544,15 @@ mod tests {
             ],
         };
         assert!(validate_action(&action).is_err());
+    }
+
+    #[test]
+    fn sensitive_project_files_are_excluded_from_agent_actions() {
+        assert!(sensitive_project_path(".env"));
+        assert!(sensitive_project_path("config/production.pem"));
+        assert!(sensitive_project_path(".ssh/id_ed25519"));
+        assert!(!sensitive_project_path(".env.example"));
+        assert!(!sensitive_project_path("src/main.rs"));
     }
 
     #[test]
