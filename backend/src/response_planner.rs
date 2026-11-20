@@ -119,21 +119,21 @@ mod tests {
     fn simple_question() {
         let plan = ResponsePlan::from_question("오늘 날씨가 어때?");
         assert_eq!(plan.mode, ResponseMode::Simple);
-        assert_eq!(plan.max_tokens, 8192);
+        assert_eq!(plan.max_tokens, 4096);
     }
 
     #[test]
     fn technical_question() {
         let plan = ResponsePlan::from_question("Rust Ownership을 설명해 줘.");
         assert_eq!(plan.mode, ResponseMode::Technical);
-        assert_eq!(plan.max_tokens, 4096);
+        assert_eq!(plan.max_tokens, 8192);
     }
 
     #[test]
     fn deep_analysis_question() {
         let plan = ResponsePlan::from_question("Borrow Checker를 심층 분석해 줘.");
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 8192);
+        assert_eq!(plan.max_tokens, 24576);
     }
 
     #[test]
@@ -150,7 +150,7 @@ mod tests {
             "내 코드가 시니어 시스템 소프트웨어 엔지니어 수준인지 객관적인 근거로 평가하고 부족한 점을 구체적으로 지적해 줘.",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 8192);
+        assert_eq!(plan.max_tokens, 24576);
         assert!(plan.require_completeness_check);
     }
 
@@ -158,6 +158,24 @@ mod tests {
     fn project_structure_question_uses_maximum_analysis_budget() {
         let plan = ResponsePlan::from_question(
             "현재 연결된 프로젝트의 실제 디렉터리 구조를 분석해줘. 파일 트리를 실제 코드에 근거해 설명해줘.",
+        );
+        assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
+        assert_eq!(plan.max_tokens, 24576);
+    }
+
+    #[test]
+    fn http_api_inventory_uses_maximum_analysis_budget() {
+        let plan = ResponsePlan::from_question(
+            "현재 프로젝트에 구현된 HTTP API 전체 목록을 조사해줘. 라우트 정의를 직접 확인해줘.",
+        );
+        assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
+        assert_eq!(plan.max_tokens, 24576);
+    }
+
+    #[test]
+    fn async_runtime_question_uses_maximum_analysis_budget() {
+        let plan = ResponsePlan::from_question(
+            "Tokio Runtime, Task 생성, Channel, 공유 상태 관리가 실제 코드에서 어떻게 구현되어 있는지 확인해줘.",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
         assert_eq!(plan.max_tokens, 24576);
