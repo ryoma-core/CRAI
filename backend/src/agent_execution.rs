@@ -977,7 +977,8 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
     let mut compact = serde_json::Map::new();
     for key in [
         "index","status","type","check_id","command","exit_code","timed_out",
-        "output_limited","duration_ms","task_verified","verification_status"
+        "output_limited","duration_ms","task_verified","verification_status","passed",
+        "reason","recovered_on_resume","superseded_on_resume","cancelled"
     ] {
         if let Some(value) = item.get(key) { compact.insert(key.to_string(), value.clone()); }
     }
@@ -1474,10 +1475,11 @@ async fn finalize_agent_run(
         *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
     }
     let now = now_unix();
+    let persisted_results = Value::Array(compact_action_results(results));
     let updated = sqlx::query(
         "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,
          updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=? AND status='running'"
-    ).bind(&status).bind(actions_json).bind(Value::Array(results.clone()).to_string())
+    ).bind(&status).bind(actions_json).bind(persisted_results.to_string())
         .bind(error_text.as_deref()).bind(final_answer.as_str())
         .bind(now).bind(now).bind(run_id).bind(project_id)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
@@ -1527,10 +1529,14 @@ async fn persist_action_checkpoint(
     actions: &[AgentAction],
     results: &[Value],
 ) -> Result<(),String> {
-    let action_json = serde_json::to_string(action).map_err(|error| error.to_string())?;
+    let action_value = serde_json::to_value(action).map_err(|error|error.to_string())?;
+    let action_json = serde_json::to_string(&summarize_action_value(&action_value)).map_err(|error|error.to_string())?;
     let actions_json = serde_json::to_string(actions).map_err(|error| error.to_string())?;
-    let results_json = serde_json::to_string(results).map_err(|error| error.to_string())?;
-    let result_json = results.last().map(Value::to_string).unwrap_or_else(|| "null".to_string());
+    let results_json = serde_json::to_string(&compact_action_results(results)).map_err(|error| error.to_string())?;
+    let mut checkpoint_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+    let result_json = results.last()
+        .map(|result|compact_action_result(result,&mut checkpoint_budget).to_string())
+        .unwrap_or_else(|| "null".to_string());
     let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_run_checkpoints
