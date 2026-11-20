@@ -169,6 +169,9 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             conversation_id TEXT,
             status TEXT NOT NULL CHECK(status IN ('running','completed','awaiting_approval','awaiting_user_verification','failed')),
             request_text TEXT NOT NULL,
+            request_payload_json TEXT NOT NULL DEFAULT '{}',
+            initial_answer TEXT NOT NULL DEFAULT '',
+            tool_feedback_text TEXT NOT NULL DEFAULT '',
             actions_json TEXT NOT NULL DEFAULT '[]',
             result_json TEXT NOT NULL DEFAULT '[]',
             error_text TEXT,
@@ -196,6 +199,22 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_agent_run_checkpoints_run
             ON agent_run_checkpoints(project_id, run_id, action_round, action_index);
+
+        CREATE TABLE IF NOT EXISTS agent_run_rounds (
+            run_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            action_round INTEGER NOT NULL CHECK(action_round IN (1,2)),
+            actions_json TEXT NOT NULL,
+            action_count INTEGER NOT NULL CHECK(action_count BETWEEN 1 AND 12),
+            status TEXT NOT NULL CHECK(status IN ('planned','running','completed')),
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            PRIMARY KEY(run_id,action_round),
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_rounds_project
+            ON agent_run_rounds(project_id,run_id,action_round);
 
         CREATE TABLE IF NOT EXISTS agent_experiences (
             id TEXT PRIMARY KEY,
@@ -671,6 +690,21 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_patch_batches_agent_action_key
          ON project_patch_batches(project_id,agent_action_key) WHERE agent_action_key IS NOT NULL"
     ).execute(pool).await?;
+
+    let agent_run_columns = sqlx::query("PRAGMA table_info(agent_runs)")
+        .fetch_all(pool).await?;
+    for (column,definition) in [
+        ("request_payload_json","TEXT NOT NULL DEFAULT '{}'"),
+        ("initial_answer","TEXT NOT NULL DEFAULT ''"),
+        ("tool_feedback_text","TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let exists = agent_run_columns.iter()
+            .any(|row| row.get::<String,_>("name") == column);
+        if !exists {
+            sqlx::query(&format!("ALTER TABLE agent_runs ADD COLUMN {column} {definition}"))
+                .execute(pool).await?;
+        }
+    }
     Ok(())
 }
 
