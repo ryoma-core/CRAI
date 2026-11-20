@@ -1941,7 +1941,7 @@ pub async fn resume_run(
     let mut plan_actions = Vec::new();
     if let Some(actions) = round1.as_ref() { plan_actions.extend(actions.iter().cloned()); }
     if let Some(actions) = round2.as_ref() { plan_actions.extend(actions.iter().cloned()); }
-    if all_actions.len() < plan_actions.len() {
+    if !plan_actions.is_empty() {
         all_actions = plan_actions;
     }
 
