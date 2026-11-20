@@ -2570,6 +2570,25 @@ mod tests {
     }
 
     #[test]
+    fn compact_feedback_keeps_compiler_diagnostics_and_patch_lifecycle() {
+        let verification = json!({
+            "type":"controlled_verification","status":"failed","check_id":"check-1",
+            "summary":"cargo check failed","diagnostics":[
+                {"file":"src/lib.rs","line":12,"column":4,"code":"E0308","message":"mismatched types"}
+            ]
+        });
+        let compact = compact_action_result(&verification,&mut MAX_TOOL_CONTENT_BUDGET_BYTES.clone());
+        assert_eq!(compact.get("check_id").and_then(Value::as_str),Some("check-1"));
+        assert_eq!(compact.pointer("/diagnostics/0/code").and_then(Value::as_str),Some("E0308"));
+        let patch_state = json!({
+            "type":"patch_lifecycle","status":"current_state",
+            "result":{"batches":[{"batch_id":"batch-1","title":"repair","status":"rejected","file_count":2}]}
+        });
+        let compact_patch = compact_action_result(&patch_state,&mut MAX_TOOL_CONTENT_BUDGET_BYTES.clone());
+        assert_eq!(compact_patch.pointer("/result/batches/0/status").and_then(Value::as_str),Some("rejected"));
+    }
+
+    #[test]
     fn followup_history_budget_preserves_system_and_latest_user_messages() {
         let mut messages = vec![
             json!({"role":"system","content":"system"}),
