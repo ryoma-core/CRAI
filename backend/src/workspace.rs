@@ -1038,32 +1038,58 @@ pub async fn create_project(
     .await;
 
     if let Err(archive_error) = archive_result {
-        // The insert result can be ambiguous if the database reports an error
-        // during commit. Remove a possibly persisted archive row as well as
-        // compensating the Agent DB project row.
-        let archive_cleanup = sqlx::query(
+        // The archive INSERT outcome may be ambiguous. Reconcile the User DB
+        // first and do not remove the Agent DB project while an owned archive
+        // row may still exist. This preserves referential ownership on failure.
+        let cleanup_result = sqlx::query(
             "DELETE FROM conversations WHERE id = ? AND project_id = ?",
         )
         .bind(&conversation_id)
         .bind(&id)
         .execute(&state.user_db)
         .await;
-        let project_cleanup = sqlx::query("DELETE FROM projects WHERE id = ?")
+
+        let remaining = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM conversations WHERE id = ? AND project_id = ?",
+        )
+        .bind(&conversation_id)
+        .bind(&id)
+        .fetch_one(&state.user_db)
+        .await;
+
+        match remaining {
+            Ok(0) => {}
+            Ok(count) => {
+                let cleanup_detail = cleanup_result
+                    .err()
+                    .map(|error| format!("; cleanup error: {error}"))
+                    .unwrap_or_default();
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "Project archive initialization failed and {count} archive row(s) remain. The project was retained to preserve ownership; manual reconciliation is required: {archive_error}{cleanup_detail}"
+                    ),
+                ));
+            }
+            Err(verify_error) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "Project archive initialization failed and archive cleanup could not be verified. The project was retained to preserve ownership: {archive_error}; verification: {verify_error}"
+                    ),
+                ));
+            }
+        }
+
+        match sqlx::query("DELETE FROM projects WHERE id = ?")
             .bind(&id)
             .execute(&state.agent_db)
-            .await;
-
-        let archive_cleanup_note = archive_cleanup
-            .err()
-            .map(|error| format!("archive cleanup failed: {error}"));
-        return match project_cleanup {
+            .await
+        {
             Ok(result) if result.rows_affected() == 1 => {
-                let cleanup_note = archive_cleanup_note
-                    .map(|note| format!("; {note}"))
-                    .unwrap_or_default();
                 Err(api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Project archive initialization failed; project creation was compensated: {archive_error}{cleanup_note}"),
+                    format!("Project archive initialization failed; project creation was compensated: {archive_error}"),
                 ))
             }
             Ok(_) => Err(api_error(
@@ -1074,7 +1100,7 @@ pub async fn create_project(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Project archive initialization failed: {archive_error}; project rollback also failed: {rollback_error}"),
             )),
-        };
+        }
     }
 
     Ok(Json(json!({
