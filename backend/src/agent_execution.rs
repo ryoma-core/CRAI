@@ -1114,6 +1114,21 @@ fn summarize_agent_actions(actions: &[AgentAction]) -> Vec<Value> {
     }).collect()
 }
 
+fn build_resumable_request_payload(request_payload: &Value) -> Option<String> {
+    let mut bounded = request_payload.clone();
+    let messages = bounded.get_mut("messages")?.as_array_mut()?;
+    bound_followup_history(messages).ok()?;
+    let object = bounded.as_object_mut()?;
+    object.retain(|key,_| matches!(
+        key.as_str(),
+        "model"|"messages"|"max_tokens"|"temperature"|"top_p"|"top_k"|"min_p"|
+        "typical_p"|"repeat_penalty"|"presence_penalty"|"frequency_penalty"|"seed"|"stop"
+    ));
+    object.insert("stream".to_string(),json!(false));
+    let serialized = serde_json::to_string(&bounded).ok()?;
+    (serialized.len() <= MAX_RESUME_PAYLOAD_BYTES).then_some(serialized)
+}
+
 fn bound_followup_history(messages: &mut Vec<Value>) -> Result<usize,String> {
     let mut removed = 0usize;
     loop {
@@ -1569,10 +1584,9 @@ pub async fn process_chat_response(
 
     let run_id = Uuid::new_v4().to_string();
     let now = now_unix();
-    let serialized_request = serde_json::to_string(request_payload).unwrap_or_else(|_| "{}".into());
-    let resume_available = serialized_request.len() <= MAX_RESUME_PAYLOAD_BYTES
-        && request_payload.get("messages").and_then(Value::as_array).is_some();
-    let request_payload_json = if resume_available { serialized_request } else { "{}".into() };
+    let resumable_payload = build_resumable_request_payload(request_payload);
+    let resume_available = resumable_payload.is_some();
+    let request_payload_json = resumable_payload.unwrap_or_else(|| "{}".into());
     let initial_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
     sqlx::query(
         "INSERT INTO agent_runs(
@@ -2895,6 +2909,43 @@ mod tests {
         assert_eq!(compact.get("diagnostic_count").and_then(Value::as_u64),Some(9));
         assert_eq!(compact.get("diagnostics_truncated").and_then(Value::as_bool),Some(true));
         assert_eq!(compact.get("diagnostics").and_then(Value::as_array).map(Vec::len),Some(4));
+    }
+
+    #[test]
+    fn resumable_payload_bounds_long_history_and_discards_unneeded_request_fields() {
+        let mut messages = vec![json!({"role":"system","content":"system instructions"})];
+        for index in 0..80 {
+            messages.push(json!({"role":"user","content":format!("question {index} {}", "x".repeat(4000))}));
+            messages.push(json!({"role":"assistant","content":format!("answer {index} {}", "y".repeat(4000))}));
+        }
+        messages.push(json!({"role":"user","content":"latest question"}));
+        let request = json!({
+            "model":"local-model","messages":messages,"stream":true,
+            "stream_options":{"include_usage":true},
+            "unused_large_field":"z".repeat(2 * 1024 * 1024)
+        });
+        let stored = build_resumable_request_payload(&request).expect("bounded history should be resumable");
+        assert!(stored.len() < MAX_FOLLOWUP_HISTORY_BYTES + 4096);
+        let parsed: Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(parsed["model"],"local-model");
+        assert_eq!(parsed["stream"],false);
+        assert!(parsed.get("stream_options").is_none());
+        assert!(parsed.get("unused_large_field").is_none());
+        assert!(parsed["messages"].as_array().unwrap().len() <= MAX_FOLLOWUP_HISTORY_MESSAGES);
+        assert_eq!(parsed["messages"].as_array().unwrap().last().unwrap()["content"],"latest question");
+    }
+
+    #[test]
+    fn resumable_payload_rejects_missing_or_unbounded_instruction_context() {
+        assert!(build_resumable_request_payload(&json!({"model":"local"})).is_none());
+        let request = json!({
+            "model":"local",
+            "messages":[
+                {"role":"system","content":"s".repeat(MAX_FOLLOWUP_HISTORY_BYTES)},
+                {"role":"user","content":"latest"}
+            ]
+        });
+        assert!(build_resumable_request_payload(&request).is_none());
     }
 
     #[test]
