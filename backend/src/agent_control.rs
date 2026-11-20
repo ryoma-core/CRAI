@@ -32,7 +32,7 @@ fn scope_matches(scope: &str, resource: &str) -> bool {
 
 #[cfg(test)]
 mod capability_tests {
-    use super::valid_capability;
+    use super::{code_execution_acknowledged, valid_capability};
 
     #[test]
     fn only_enforced_workspace_capabilities_can_be_granted() {
