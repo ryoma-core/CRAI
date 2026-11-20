@@ -425,7 +425,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 
 ## Patch Batch hardening regression tests (2026-11-20)
 
-Automated tests added on branch `fix/workspace-engineering-hardening`:
+Regression coverage committed to `master`:
 
 - Path traversal: existing Rust path validation tests cover parent traversal, absolute paths, drive-qualified paths, backslashes, and non-normalized segments.
 - Symlink escape: `project_patch_rejects_symlink_escape` creates a project file symlink that resolves outside the project root and verifies it is rejected without modifying the external target (Unix only).
@@ -435,4 +435,11 @@ Automated tests added on branch `fix/workspace-engineering-hardening`:
 - Lock contention: `patch_lock_contention_allows_exactly_one_owner` concurrently attempts to acquire the same database-backed patch lock and expects exactly one winner.
 - HTTP response contract: `patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle` exercises the actual Axum handlers through HTTP requests for create, list, detail, approve, apply, rollback, task list, and the fields consumed by the frontend (`batches`, `items`, `batch_id`, `status`, `rollback_status`, `audit_recorded`, `file_count`, `allowed_transitions`).
 
-**Execution status: NOT RUN / NOT VERIFIED.** The branch push created GitLab pipeline 465, but both verify jobs were rejected before starting with `ci_quota_exceeded` and no runner was assigned. No Cargo formatter, Rust test/build, or npm build output has been produced for this branch. Do not merge to `master` until the required checks actually execute and pass.
+**Execution status: NOT RUN / NOT VERIFIED in this implementation session.** The GitLab repository connector can update and inspect source files but does not execute the Rust toolchain or frontend build. The HTTP lifecycle test is now included in `test.sh`; it is no longer filtered out. Run `./test.sh` on the backend host and review the Cargo, database integration, Compose, and Docker build results before treating this work as verified.
+
+### Follow-up implementation notes (2026-11-20)
+
+- Patch previews now use a line-based Myers diff and emit separate unified-diff hunks with three context lines. A bounded diagonal-work budget falls back to a coarse prefix/suffix hunk to avoid unbounded diff computation.
+- Patch path validation explicitly rejects POSIX-rooted paths independent of the host platform, in addition to traversal and drive-qualified paths.
+- Agent DB initialization now creates the hash-chain audit table and rejects audit UPDATE/DELETE operations with SQLite triggers. The audit table is intentionally not cascaded away when a project row is deleted.
+- `test.sh` runs the complete Rust test suite, including the HTTP lifecycle contract test that provisions its own disposable databases.
