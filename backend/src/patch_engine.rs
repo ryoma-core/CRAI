@@ -27,6 +27,7 @@ pub fn valid_patch_path(path: &str) -> bool {
     !path.trim().is_empty()
         && !path.contains('\\')
         && !path.contains('\0')
+        && !path.starts_with('/')
         && path.as_bytes().get(1) != Some(&b':')
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
         && std::path::Path::new(path).is_relative()
