@@ -104,6 +104,10 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
         return Err("Action envelope closing marker is missing".to_string());
     };
     let raw = tail[..end].trim();
+    let remainder = &tail[end + ACTION_CLOSE.len()..];
+    if remainder.contains(ACTION_OPEN) {
+        return Err("Only one Agent Action Protocol envelope is allowed per model response".to_string());
+    }
     let envelope: ActionEnvelope = serde_json::from_str(raw)
         .map_err(|error| format!("Invalid Agent Action Protocol JSON: {error}"))?;
     if envelope.version != 1 {
@@ -112,7 +116,7 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
     if envelope.actions.len() > MAX_ACTIONS {
         return Err(format!("At most {MAX_ACTIONS} actions are allowed per response"));
     }
-    let clean = format!("{}{}", &content[..start], &tail[end + ACTION_CLOSE.len()..]).trim().to_string();
+    let clean = format!("{}{}", &content[..start], remainder).trim().to_string();
     Ok(Some((envelope, clean)))
 }
 
@@ -878,7 +882,11 @@ pub async fn process_chat_response(
     let (mut actions, clean_content, parse_error) = match parsed {
         Ok(Some((envelope, clean))) => (envelope.actions, clean, None),
         Ok(None) => (Vec::new(), content, None),
-        Err(error) => (Vec::new(), content, Some(error)),
+        Err(error) => (
+            Vec::new(),
+            content.split(ACTION_OPEN).next().unwrap_or_default().trim().to_string(),
+            Some(error)
+        ),
     };
     if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
         message.insert("content".to_string(), json!(clean_content.clone()));
@@ -1141,6 +1149,12 @@ mod tests {
         assert!(parse_action_envelope(unknown).is_err());
         let version = "<crai_actions>{\"version\":2,\"actions\":[]}</crai_actions>";
         assert!(parse_action_envelope(version).is_err());
+    }
+
+    #[test]
+    fn rejects_multiple_action_envelopes_in_one_response() {
+        let input = "<crai_actions>{\\\"version\\\":1,\\\"actions\\\":[]}</crai_actions> text <crai_actions>{\\\"version\\\":1,\\\"actions\\\":[]}</crai_actions>";
+        assert!(parse_action_envelope(input).is_err());
     }
 
     #[test]
