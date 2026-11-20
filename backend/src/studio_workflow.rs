@@ -235,8 +235,8 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
         let a_in_progress = a["status"] == "in_progress";
         let b_in_progress = b["status"] == "in_progress";
         b_in_progress.cmp(&a_in_progress)
-            .then_with(|| task_priority_from_json(a).cmp(&task_priority_from_json(b)))
             .then_with(|| b["unblocks_count"].as_u64().cmp(&a["unblocks_count"].as_u64()))
+            .then_with(|| task_priority_from_json(a).cmp(&task_priority_from_json(b)))
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
 
@@ -317,11 +317,11 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
     if summary["blocked_status_count"].as_u64().unwrap_or(0) > 0 {
         return json!({"stage":"prepare","action":"resolve_explicitly_blocked_tasks","reason":"One or more tasks are explicitly blocked; resolve their recorded blockers or resume them using valid task transitions"});
     }
-    if summary["dependency_blocked_count"].as_u64().unwrap_or(0) > 0 {
-        return json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"Unfinished tasks are waiting on dependencies that are not yet verified or completed"});
-    }
     if summary["dependency_error_count"].as_u64().unwrap_or(0) > 0 {
         return json!({"stage":"prepare","action":"repair_task_dependencies","reason":"One or more tasks reference missing or duplicate dependencies; repair the task graph before scheduling work"});
+    }
+    if summary["dependency_blocked_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"Unfinished tasks are waiting on dependencies that are not yet verified or completed"});
     }
     if summary["in_progress_count"].as_u64().unwrap_or(0) > 0 {
         let active = task_analysis["ready_tasks"].as_array()

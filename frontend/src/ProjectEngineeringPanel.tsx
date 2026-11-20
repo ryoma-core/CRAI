@@ -434,6 +434,11 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                 <small>NEXT RECOMMENDED ACTION</small>
                 <strong>{String((studioNext.next as Record<string, unknown> | undefined)?.action ?? 'review_project')}</strong>
                 <p>{String((studioNext.next as Record<string, unknown> | undefined)?.reason ?? '')}</p>
+                {((studioNext.next as Record<string, unknown> | undefined)?.task as Record<string, unknown> | null)?.title && (
+                  <p><b>{String(((studioNext.next as Record<string, unknown>).task as Record<string, unknown>).title)}</b>
+                    {' · '}{String(((studioNext.next as Record<string, unknown>).task as Record<string, unknown>).id)}
+                  </p>
+                )}
               </div>
               <span>{String((studioNext.next as Record<string, unknown> | undefined)?.stage ?? 'discover').toUpperCase()}</span>
             </div>
