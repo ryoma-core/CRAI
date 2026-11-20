@@ -110,11 +110,24 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
 }
 
 async fn latest_semantic_scan_id(pool: &sqlx::SqlitePool, project_id: &str) -> Result<String,String> {
-    sqlx::query_scalar(
-        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
+    let row = sqlx::query(
+        "SELECT s.id,s.root_path,p.root_path AS project_root
+         FROM workspace_scan_runs s JOIN projects p ON p.id=s.project_id
+         WHERE s.project_id=? ORDER BY s.scanned_at_unix DESC,s.rowid DESC LIMIT 1"
     ).bind(project_id).fetch_optional(pool).await
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_string())
+        .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_string())?;
+    let scan_root: String = row.get("root_path");
+    let project_root: Option<String> = row.get("project_root");
+    let project_root = project_root.ok_or_else(|| "Project directory is not connected".to_string())?;
+    let canonical_scan = tokio::fs::canonicalize(scan_root).await
+        .map_err(|error| format!("Indexed project root is unavailable: {error}"))?;
+    let canonical_project = tokio::fs::canonicalize(project_root).await
+        .map_err(|error| format!("Registered project root is unavailable: {error}"))?;
+    if canonical_scan != canonical_project {
+        return Err("Latest semantic scan belongs to a different project root; rescan the connected project".to_string());
+    }
+    Ok(row.get("id"))
 }
 
 async fn search_project_symbols(
@@ -466,15 +479,18 @@ pub async fn build_project_code_context(
     let terms = query_terms(question);
     if terms.is_empty() { return String::new(); }
 
-    let scan_id: Option<String> = match sqlx::query_scalar(
-        "SELECT id FROM workspace_scan_runs WHERE project_id=? AND root_path=?
+    let scan = match sqlx::query(
+        "SELECT id,root_path FROM workspace_scan_runs WHERE project_id=?
          ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
-    ).bind(project_id).bind(canonical_root.to_string_lossy().as_ref())
-        .fetch_optional(pool).await {
+    ).bind(project_id).fetch_optional(pool).await {
         Ok(value) => value,
         Err(_) => return String::new(),
     };
-    let Some(scan_id) = scan_id else { return String::new(); };
+    let Some(scan) = scan else { return String::new(); };
+    let scan_id: String = scan.get("id");
+    let scan_root: String = scan.get("root_path");
+    let Ok(indexed_root) = tokio::fs::canonicalize(scan_root).await else { return String::new(); };
+    if indexed_root != canonical_root { return String::new(); }
 
     let rows = match sqlx::query(
         "SELECT s.path,s.language,s.analysis_json,w.sha256,w.size_bytes
