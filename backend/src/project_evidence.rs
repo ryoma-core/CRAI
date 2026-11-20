@@ -166,14 +166,16 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     let mut evidence_chars = 0usize;
     let mut visited_entries = 0usize;
     let mut walker = WalkBuilder::new(&canonical_root);
+    // Match the workspace scanner: project source must not disappear because
+    // of nested ignore files or an arbitrary directory-depth limit. Generated
+    // and dependency directories remain explicitly excluded below.
     walker
         .hidden(true)
-        .git_ignore(true)
-        .git_exclude(true)
-        .parents(true)
-        .ignore(true)
+        .git_ignore(false)
+        .git_exclude(false)
+        .parents(false)
+        .ignore(false)
         .follow_links(false)
-        .max_depth(Some(32))
         .filter_entry(|entry| {
             !matches!(
                 entry.file_name().to_str().unwrap_or(""),
@@ -418,6 +420,45 @@ mod tests {
         assert!(report.complete);
         assert!(report.matches.is_empty());
         assert_eq!(report.query_terms, vec!["websocket"]);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_evidence_does_not_drop_nested_ignored_source_files() {
+        let root = test_root();
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        fs::write(root.join("src/.gitignore"), "nested/\\n").unwrap();
+        fs::write(root.join("src/nested/actual.rs"), "fn actual_websocket_handler() {}\\n").unwrap();
+
+        let report = collect(&root, "src/ 디렉터리 구조를 보여줘").unwrap();
+
+        assert!(report.complete);
+        assert!(report.tree_entries.contains(&"src/nested/actual.rs".to_string()));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_evidence_recurses_beyond_thirty_two_directory_levels() {
+        let root = test_root();
+        let mut nested = root.clone();
+        for index in 0..40 {
+            nested.push(format!("level_{index}"));
+        }
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("deep.rs"), "fn deep_websocket_handler() {}\\n").unwrap();
+
+        let report = collect(&root, "디렉터리 구조를 보여줘").unwrap();
+        let expected = nested
+            .strip_prefix(&root)
+            .unwrap()
+            .join("deep.rs")
+            .to_string_lossy()
+            .replace('\\\\', "/");
+
+        assert!(report.complete);
+        assert!(report.tree_entries.contains(&expected));
 
         fs::remove_dir_all(root).unwrap();
     }
