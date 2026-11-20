@@ -891,7 +891,8 @@ async fn run_tool_followup(
     let mut result_text = json!({"tool_results":compact_results}).to_string();
     if result_text.len() > 24_000 {
         let minimal_results: Vec<Value> = action_results.iter().map(|item| {
-            let result = item.get("result").unwrap_or(&Value::Null);
+            let null_result = Value::Null;
+            let result = item.get("result").unwrap_or(&null_result);
             json!({
                 "index":item.get("index"),"status":item.get("status"),"type":item.get("type"),
                 "error":item.get("error").and_then(Value::as_str).map(|value|truncate_text(value,500)),
