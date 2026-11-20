@@ -1781,6 +1781,9 @@ pub async fn resume_run(
     }
 
     let mut deferred_actions = false;
+    if round2.is_some() && tool_feedback.is_empty() {
+        execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
+    }
     if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some()) {
         match run_tool_followup(&state,&request_payload,&initial_answer,&results,true).await {
             Ok((analysis,next_actions,deferred)) => {
@@ -1815,11 +1818,7 @@ pub async fn resume_run(
             Err(error) => execution_error = Some(error),
         }
     } else if execution_error.is_none() {
-        if round2.is_some() && tool_feedback.is_empty() {
-            execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
-        }
-        if execution_error.is_none() {
-            if let Some(actions) = round2.as_ref() {
+        if let Some(actions) = round2.as_ref() {
                 action_rounds = 2;
                 let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
                 if let Err(error) = execute_resumable_round(
@@ -1827,7 +1826,6 @@ pub async fn resume_run(
                 ).await {
                     execution_error = Some(error);
                 }
-            }
         }
     }
 
