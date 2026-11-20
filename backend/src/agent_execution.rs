@@ -3133,6 +3133,20 @@ mod tests {
     }
 
     #[test]
+    fn compact_action_result_preserves_strict_verification_and_recovery_flags() {
+        let mut budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+        let compact = compact_action_result(&json!({
+            "type":"controlled_verification","status":"succeeded","passed":false,
+            "exit_code":1,"recovered_on_resume":true,"superseded_on_resume":true,
+            "reason":"same-second check is stale"
+        }),&mut budget);
+        assert_eq!(compact.get("passed").and_then(Value::as_bool),Some(false));
+        assert_eq!(compact.get("recovered_on_resume").and_then(Value::as_bool),Some(true));
+        assert_eq!(compact.get("superseded_on_resume").and_then(Value::as_bool),Some(true));
+        assert_eq!(compact.get("reason").and_then(Value::as_str),Some("same-second check is stale"));
+    }
+
+    #[test]
     fn compact_diagnostics_preserve_counts_and_cap_entries() {
         let verification = json!({
             "type":"controlled_verification","status":"failed",
