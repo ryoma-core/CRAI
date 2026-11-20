@@ -1092,12 +1092,11 @@ ${fileContext}`
         throw new Error('Backend 프로젝트 연결 응답이 올바르지 않습니다.')
       }
       set프로젝트((previous) => previous.map((item) => item.id === project.id ? { ...item, rootPath: connected.root_path } : item))
-      try {
-        await load프로젝트()
-        setProjectNotice(`${project.name} connected successfully.`)
-      } catch (refreshError) {
-        setProjectNotice(`폴더 연결은 완료됐지만 프로젝트 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
-      }
+      const refreshResults = await Promise.allSettled([load프로젝트(), loadArchives()])
+      const refreshFailure = refreshResults.find((item): item is PromiseRejectedResult => item.status === 'rejected')
+      setProjectNotice(refreshFailure
+        ? `${project.name} 폴더 연결과 프로젝트 채팅방 초기화는 요청했지만 목록 새로고침에 실패했습니다: ${refreshFailure.reason instanceof Error ? refreshFailure.reason.message : '알 수 없는 오류'}`
+        : `${project.name} 작업 폴더를 연결하고 프로젝트 전용 Archive 채팅방을 준비했습니다.`)
     } catch (err) {
       const originalError = err instanceof Error ? err.message : 'Project connection failed.'
       if (isAmbiguousApiCompletion(originalError)) {
@@ -1343,14 +1342,19 @@ ${fileContext}`
             setProjectNotice('삭제 응답이 유실됐지만 서버 재조회 결과 프로젝트와 Archive 모두 삭제된 것을 확인했습니다.')
             return
           }
-          setError(!projectRemains && archiveRemains
+          const message = !projectRemains && archiveRemains
             ? '프로젝트 레코드는 삭제됐지만 프로젝트 Archive가 남아 있습니다. Backend DB 상태를 추가 확인해야 합니다.'
-            : originalError)
+            : originalError
+          setError(message)
+          setProjectNotice(message)
         } catch (verificationError) {
-          setError(`${originalError} 삭제 결과도 재조회로 확인하지 못했습니다: ${verificationError instanceof Error ? verificationError.message : '알 수 없는 오류'}`)
+          const message = `${originalError} 삭제 결과도 재조회로 확인하지 못했습니다: ${verificationError instanceof Error ? verificationError.message : '알 수 없는 오류'}`
+          setError(message)
+          setProjectNotice(message)
         }
       } else {
         setError(originalError)
+        setProjectNotice(`프로젝트 삭제 실패: ${originalError}`)
       }
     } finally {
       setProjectBusy(false)
