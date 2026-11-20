@@ -357,6 +357,10 @@ pub async fn process_chat_response(
 
 
 
+fn compiler_check_succeeded(status: &str) -> bool {
+    status == "succeeded"
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttachVerificationRequest {
@@ -415,17 +419,17 @@ pub async fn attach_verification(
         "duration_ms": duration_ms,
         "summary": summary
     }));
-    let run_status = if check_status == "succeeded" { "awaiting_user_verification" } else { "failed" };
+    let run_status = if compiler_check_succeeded(&check_status) { "awaiting_user_verification" } else { "failed" };
     let now = now_unix();
     sqlx::query("UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
         .bind(run_status).bind(results.to_string())
-        .bind(if check_status == "succeeded" { None::<String> } else { Some(summary.clone()) })
+        .bind(if compiler_check_succeeded(&check_status) { None::<String> } else { Some(summary.clone()) })
         .bind(now).bind(now).bind(&run_id).bind(&project_id)
         .execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let experience_id = Uuid::new_v4().to_string();
-    let confidence = if check_status == "succeeded" { 0.75_f64 } else { 0.85_f64 };
+    let confidence = if compiler_check_succeeded(&check_status) { 0.75_f64 } else { 0.85_f64 };
     sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,'controlled_verification',?,?,?,?)")
         .bind(experience_id).bind(&project_id).bind(&run_id).bind(&check_status)
         .bind(&summary).bind(confidence).bind(now)
@@ -522,6 +526,14 @@ mod tests {
             ],
         };
         assert!(validate_action(&action).is_err());
+    }
+
+    #[test]
+    fn compiler_check_success_uses_the_runner_terminal_state() {
+        assert!(compiler_check_succeeded("succeeded"));
+        assert!(!compiler_check_succeeded("failed"));
+        assert!(!compiler_check_succeeded("timed_out"));
+        assert!(!compiler_check_succeeded("output_limited"));
     }
 
     #[test]
