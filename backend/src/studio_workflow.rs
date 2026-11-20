@@ -70,20 +70,7 @@ pub async fn catalog() -> Json<Value> {
         "profiles": PROFILES,
         "stages": STAGES,
         "role_groups": ROLE_GROUPS,
-        "task_lifecycle": {
-            "statuses": TASK_STATUSES,
-            "transitions": {
-                "planned": allowed_task_transitions("planned"),
-                "in_progress": allowed_task_transitions("in_progress"),
-                "blocked": allowed_task_transitions("blocked"),
-                "failed": allowed_task_transitions("failed"),
-                "implemented": allowed_task_transitions("implemented"),
-                "awaiting_user_verification": allowed_task_transitions("awaiting_user_verification"),
-                "verified": allowed_task_transitions("verified"),
-                "completed": allowed_task_transitions("completed"),
-                "cancelled": allowed_task_transitions("cancelled")
-            }
-        },
+        "task_lifecycle": task_lifecycle_catalog(),
         "gate_verdicts": ["approved", "concerns", "rejected", "not_assessed"],
         "principles": [
             "A plan is not execution.",
@@ -93,6 +80,55 @@ pub async fn catalog() -> Json<Value> {
         ]
     }))
 }
+
+fn task_lifecycle_catalog() -> Value {
+    json!({
+        "statuses": TASK_STATUSES,
+        "transitions": {
+            "planned": allowed_task_transitions("planned"),
+            "in_progress": allowed_task_transitions("in_progress"),
+            "blocked": allowed_task_transitions("blocked"),
+            "failed": allowed_task_transitions("failed"),
+            "implemented": allowed_task_transitions("implemented"),
+            "awaiting_user_verification": allowed_task_transitions("awaiting_user_verification"),
+            "verified": allowed_task_transitions("verified"),
+            "completed": allowed_task_transitions("completed"),
+            "cancelled": allowed_task_transitions("cancelled")
+        }
+    })
+}
+
+fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>) -> Value {
+    let Some(task) = task else {
+        return Value::Null;
+    };
+    let details = task.get("details").unwrap_or(&Value::Null);
+    let intent = details.get("goal")
+        .or_else(|| details.get("description"))
+        .cloned()
+        .unwrap_or_else(|| task.get("title").cloned().unwrap_or(Value::Null));
+    json!({
+        "schema_version": 1,
+        "project": {"id": project_id, "name": project_name},
+        "task": task,
+        "intent": intent,
+        "acceptance_criteria": details.get("acceptance_criteria").cloned().unwrap_or(Value::Null),
+        "constraints": details.get("constraints").cloned().unwrap_or_else(|| json!([])),
+        "plan_steps": details.get("plan_steps").cloned().unwrap_or_else(|| json!([])),
+        "related_files": details.get("related_files")
+            .or_else(|| details.get("file_paths"))
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+        "execution_policy": {
+            "workspace_writes": "patch_batch_only",
+            "approval_required": true,
+            "process_execution": "disabled",
+            "verification": "user_evidence_required"
+        }
+    })
+}
+
+
 
 #[derive(Debug)]
 struct TaskRecord {
@@ -435,6 +471,10 @@ pub async fn next_step(
     object.insert("roadmap_phase_policy".to_string(), json!("Existing CRAI Phase 0-18 numbering is unchanged."));
     object.insert("next".to_string(), next);
     object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
+    let selected_task = next.get("task").and_then(Value::as_object).map(|_| next["task"].clone());
+    let work_package = build_work_package(&project_id, &name, selected_task.as_ref());
+    object.insert("task_lifecycle".to_string(), task_lifecycle_catalog());
+    object.insert("work_package".to_string(), work_package);
     object.insert("workflow_stages".to_string(), json!(STAGES));
     object.insert("limitations".to_string(), json!([
         "This recommendation uses project connection, scan coverage and task status/dependencies; it does not evaluate game design quality.",
@@ -472,6 +512,28 @@ mod tests {
         assert_eq!(value["task_lifecycle"]["transitions"]["completed"].as_array().unwrap().len(), 0);
         assert_eq!(value["gate_verdicts"].as_array().unwrap().len(), 4);
         assert!(value["gate_verdicts"].as_array().unwrap().iter().any(|v| v == "not_assessed"));
+    }
+
+    #[test]
+    fn work_package_contains_task_intent_and_supervised_execution_policy() {
+        let task = json!({
+            "id":"task-1",
+            "title":"Implement save system",
+            "details":{
+                "goal":"Persist player progress",
+                "acceptance_criteria":["Save survives restart","Corrupt save is rejected"],
+                "constraints":["Do not add runtime dependencies"],
+                "plan_steps":["Define format","Implement serializer"],
+                "related_files":["src/save.rs"]
+            }
+        });
+        let package = build_work_package("project-1", "Game", Some(&task));
+        assert_eq!(package["intent"], "Persist player progress");
+        assert_eq!(package["acceptance_criteria"][0], "Save survives restart");
+        assert_eq!(package["related_files"][0], "src/save.rs");
+        assert_eq!(package["execution_policy"]["approval_required"], true);
+        assert_eq!(package["execution_policy"]["process_execution"], "disabled");
+        assert!(build_work_package("project-1", "Game", None).is_null());
     }
 
     #[test]
