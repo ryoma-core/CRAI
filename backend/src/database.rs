@@ -91,6 +91,30 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_permission_grants_active
             ON project_permission_grants(project_id, capability, revoked_at_unix, expires_at_unix);
+        -- Keep audit history independent of project-row deletion and prohibit mutation.
+        CREATE TABLE IF NOT EXISTS project_execution_audit (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            resource_id TEXT,
+            actor TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            previous_hash TEXT,
+            event_hash TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_execution_audit_chain
+            ON project_execution_audit(project_id, created_at_unix);
+        CREATE TRIGGER IF NOT EXISTS trg_project_execution_audit_no_update
+        BEFORE UPDATE ON project_execution_audit
+        BEGIN
+            SELECT RAISE(ABORT, 'project_execution_audit is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_project_execution_audit_no_delete
+        BEFORE DELETE ON project_execution_audit
+        BEGIN
+            SELECT RAISE(ABORT, 'project_execution_audit is append-only');
+        END;
         CREATE TABLE IF NOT EXISTS project_patch_proposals (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -911,4 +935,67 @@ mod tests {
         second.agent.close().await;
         legacy.close().await;
     }
+    #[tokio::test]
+    async fn execution_audit_schema_is_agent_only_and_append_only() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let databases = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("initialize split databases");
+
+        let agent_table_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'project_execution_audit'",
+        )
+        .fetch_one(&databases.agent)
+        .await
+        .expect("query Agent audit schema");
+        let user_table_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'project_execution_audit'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .expect("query User audit schema");
+        assert_eq!(agent_table_count, 1, "Agent DB must provision the audit table");
+        assert_eq!(user_table_count, 0, "audit history must not leak into User DB");
+
+        sqlx::query("INSERT INTO projects (id, name) VALUES ('audit-project', 'Audit Project')")
+            .execute(&databases.agent)
+            .await
+            .expect("insert audit project");
+        sqlx::query(
+            "INSERT INTO project_execution_audit              (id, project_id, event_type, resource_id, actor, details_json, previous_hash, event_hash, created_at_unix)              VALUES ('audit-1', 'audit-project', 'patch.proposed', 'patch-1', 'test', '{}', NULL, 'hash-1', 1)",
+        )
+        .execute(&databases.agent)
+        .await
+        .expect("append audit event");
+
+        let update = sqlx::query(
+            "UPDATE project_execution_audit SET details_json = '{}' WHERE id = 'audit-1'",
+        )
+        .execute(&databases.agent)
+        .await;
+        assert!(update.is_err(), "audit events must reject UPDATE");
+
+        let delete = sqlx::query("DELETE FROM project_execution_audit WHERE id = 'audit-1'")
+            .execute(&databases.agent)
+            .await;
+        assert!(delete.is_err(), "audit events must reject DELETE");
+
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM project_execution_audit WHERE id = 'audit-1'")
+                .fetch_one(&databases.agent)
+                .await
+                .expect("verify immutable audit event");
+        assert_eq!(count, 1, "failed mutations must preserve the audit event");
+
+        databases.user.close().await;
+        databases.agent.close().await;
+    }
+
+
 }
