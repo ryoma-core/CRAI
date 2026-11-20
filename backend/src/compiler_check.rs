@@ -1143,9 +1143,9 @@ mod tests {
 
     #[test]
     fn concurrency_semaphore_allows_only_one_check() {
-        let semaphore = Arc::new(Semaphore::new(1));
-        let _permit = semaphore.clone().try_acquire_owned().unwrap();
-        assert!(semaphore.try_acquire_owned().is_err());
+        let semaphore = check_semaphore();
+        let _permit = semaphore.try_acquire_owned().unwrap();
+        assert!(check_semaphore().try_acquire_owned().is_err());
     }
 
     #[test]
