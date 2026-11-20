@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -2384,7 +2384,7 @@ pub struct CreatePatchBatchItem {
     pub edits: Option<Vec<CreatePatchBatchEdit>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePatchBatchEdit {
     pub expected_text: String,
