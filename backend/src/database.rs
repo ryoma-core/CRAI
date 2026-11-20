@@ -968,7 +968,12 @@ mod tests {
             .await
             .expect("insert audit project");
         sqlx::query(
-            "INSERT INTO project_execution_audit              (id, project_id, event_type, resource_id, actor, details_json, previous_hash, event_hash, created_at_unix)              VALUES ('audit-1', 'audit-project', 'patch.proposed', 'patch-1', 'test', '{}', NULL, 'hash-1', 1)",
+            r#"
+            INSERT INTO project_execution_audit
+                (id, project_id, event_type, resource_id, actor, details_json, previous_hash, event_hash, created_at_unix)
+            VALUES
+                ('audit-1', 'audit-project', 'patch.proposed', 'patch-1', 'test', '{}', NULL, 'hash-1', 1)
+            "#,
         )
         .execute(&databases.agent)
         .await
