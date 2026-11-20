@@ -1945,6 +1945,19 @@ async fn agent_run_patch_summaries(
     })).collect())
 }
 
+async fn agent_run_cancel_requested(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+) -> Result<bool,String> {
+    let requested: Option<i64> = sqlx::query_scalar(
+        "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?"
+    ).bind(run_id).bind(project_id).fetch_optional(pool).await
+        .map_err(|error|error.to_string())?
+        .ok_or_else(||"Agent Run disappeared while checking cancellation".to_string())?;
+    Ok(requested.is_some())
+}
+
 async fn execute_resumable_round(
     state: &Arc<AppState>,
     project_id: &str,
@@ -1964,6 +1977,9 @@ async fn execute_resumable_round(
         .map(|row| row.get::<i64,_>("action_index") as usize).collect();
     for (index,action) in round_actions.iter().enumerate() {
         if completed.contains(&index) { continue; }
+        if agent_run_cancel_requested(&state.agent_db,project_id,run_id).await? {
+            return Err("Agent Run cancellation requested by user".into());
+        }
         let global_index = offset + index;
         for previous in results.iter_mut().filter(|item|
             item.get("index").and_then(Value::as_u64) == Some(global_index as u64)
