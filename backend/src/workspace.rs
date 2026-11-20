@@ -1892,6 +1892,7 @@ mod tests {
             "planned",
             "in_progress",
             "blocked",
+            "failed",
             "implemented",
             "awaiting_user_verification",
             "verified",

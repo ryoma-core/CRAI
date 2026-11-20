@@ -130,6 +130,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   useEffect(() => {
     let cancelled = false
+    setBusy(false)
     setError('')
     setResult('')
     setBatchId('')
@@ -261,7 +262,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     setBusy(true); setError('')
     try {
       let files: unknown
-      try { files = JSON.parse(filesJson) } catch (parseError) { throw new Error(`파일 목록 JSON을 해석하지 못했습니다: ${parseError instanceof Error ? parseError.message : String(parseError)}`) }
+      try { files = JSON.parse(filesJson) } catch { throw new Error('파일 목록 JSON 형식이 올바르지 않습니다. JSON 배열 형식으로 입력해 주세요.') }
       if (!Array.isArray(files)) throw new Error('파일 목록은 JSON 배열이어야 합니다.')
       const data = await api<{ batch_id: string; status: string; file_count: number }>(`/api/projects/${requestProjectPath}/patch-batches`, {
         method: 'POST', body: JSON.stringify({ title: batchTitle, task_id: selectedTaskId || null, files }),

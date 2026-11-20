@@ -3837,6 +3837,8 @@ mod workspace_patch_batch_http_tests {
         sqlx::query("INSERT INTO projects (id, name, root_path) VALUES ('contract-project', 'Contract Project', ?)")
             .bind(project_root.to_string_lossy().to_string())
             .execute(&pools.agent).await.unwrap();
+        sqlx::query("INSERT INTO project_tasks (id, project_id, title, status, details_json) VALUES ('contract-task', 'contract-project', 'Failed task', 'failed', '{}')")
+            .execute(&pools.agent).await.unwrap();
         for (id, capability) in [("read-grant", "workspace.read"), ("write-grant", "workspace.write")] {
             sqlx::query("INSERT INTO project_permission_grants (id, project_id, capability, resource_scope, expires_at_unix, one_time, created_at_unix) VALUES (?, 'contract-project', ?, 'project', NULL, 0, 1)")
                 .bind(id).bind(capability).execute(&pools.agent).await.unwrap();
@@ -3878,6 +3880,10 @@ mod workspace_patch_batch_http_tests {
         let (status, task_list) = send_json(&app, "GET", "/api/projects/contract-project/tasks", None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(task_list["items"].is_array());
+        assert_eq!(task_list["items"][0]["status"], "failed");
+        assert!(task_list["items"][0]["allowed_transitions"].as_array().unwrap().iter().any(|value| value == "in_progress"));
+        assert!(task_list["items"][0]["allowed_transitions"].as_array().unwrap().iter().any(|value| value == "cancelled"));
+        assert!(!task_list["items"][0]["allowed_transitions"].as_array().unwrap().iter().any(|value| value == "completed"));
 
         let (status, list) = send_json(&app, "GET", "/api/projects/contract-project/patch-batches", None).await;
         assert_eq!(status, StatusCode::OK);
