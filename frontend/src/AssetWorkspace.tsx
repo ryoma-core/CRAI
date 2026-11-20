@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import './AssetWorkspace.css'
 
 const API = '/api'
@@ -44,7 +44,7 @@ export default function AssetWorkspace() {
 
   useEffect(() => { void load().catch((error) => setNotice(error instanceof Error ? error.message : 'Asset Project load failed')) }, [load])
 
-  const createProject = async (event: React.FormEvent) => {
+  const createProject = async (event: FormEvent) => {
     event.preventDefault()
     if (!name.trim() || busy) return
     setBusy(true); setNotice('')

@@ -7,9 +7,10 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    fs::File,
     time::Duration,
 };
-use tokio::time::sleep;
+use tokio::{process::Command as AsyncCommand, time::{sleep, timeout}};
 use uuid::Uuid;
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -147,23 +148,31 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
     let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
-    let script=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts").join("create_static_prop.py");
-    if !script.is_file(){return Err(format!("Reviewed Blender script missing: {}",script.display()));}
+    let script=work.join("create_static_prop.py");
+    fs::write(&script, include_str!("../scripts/create_static_prop.py")).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
     let manifest=work.join("manifest.json");
     let output_blend=work.join("asset.blend");
     let output_glb=work.join("asset.glb");
     let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb});
     fs::write(&manifest,serde_json::to_vec_pretty(&payload).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    let output=Command::new(&blender).arg("--background").arg("--factory-startup").arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
-        .current_dir(&work).output().map_err(|e|format!("Launch Blender: {e}"))?;
-    let stdout=String::from_utf8_lossy(&output.stdout);let stderr=String::from_utf8_lossy(&output.stderr);
-    let mut log=stdout.to_string();log.push_str(&stderr);
-    let success=output.status.success()&&output_blend.is_file()&&output_glb.is_file();
+    let stdout_path=work.join("blender.stdout.log");
+    let stderr_path=work.join("blender.stderr.log");
+    let stdout_file=File::create(&stdout_path).map_err(|e|e.to_string())?;
+    let stderr_file=File::create(&stderr_path).map_err(|e|e.to_string())?;
+    let mut command=AsyncCommand::new(&blender);
+    command.arg("--background").arg("--factory-startup").arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
+        .current_dir(&work).stdout(Stdio::from(stdout_file)).stderr(Stdio::from(stderr_file)).kill_on_drop(true);
+    let status=timeout(Duration::from_secs(900),command.status()).await
+        .map_err(|_|"Blender job exceeded the 15-minute execution timeout".to_string())?
+        .map_err(|e|format!("Launch Blender: {e}"))?;
+    let mut log=fs::read_to_string(&stdout_path).unwrap_or_default();
+    log.push_str(&fs::read_to_string(&stderr_path).unwrap_or_default());
+    let success=status.success()&&output_blend.is_file()&&output_glb.is_file();
     let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
         "success":success,"output_files":[rel_blend,rel_glb].into_iter().flatten().collect::<Vec<_>>(),
-        "blender_version":blender_version(),"exit_code":output.status.code(),
+        "blender_version":blender_version(),"exit_code":status.code(),
         "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
         "error":if success{Value::Null}else{json!("Blender failed or expected output files were not created")}
     })).await?;
