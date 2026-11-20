@@ -943,7 +943,9 @@ ${fileContext}`
       if (!isCurrentRequest()) return
       setMessages(
         data.messages
-          .filter((message) => message.role === 'user' || message.role === 'assistant')
+          .filter((message): message is ConversationApiResponse['messages'][number] & { role: 'user' | 'assistant' } =>
+            message.role === 'user' || message.role === 'assistant',
+          )
           .map((message) => ({
             id: ++messageIdRef.current,
             role: message.role,
