@@ -1229,7 +1229,7 @@ async fn persist_round_plan(
         "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=?"
     ).bind(run_id).bind(project_id).bind(action_round as i64)
         .fetch_optional(&mut *tx).await.map_err(|error|error.to_string())?;
-    if existing_plan.as_deref().is_some_and(|existing| existing != round_json) {
+    if existing_plan.as_deref().is_some_and(|existing| existing != round_json.as_str()) {
         return Err("Agent action round already has a different persisted plan".into());
     }
     if existing_plan.is_none() {
