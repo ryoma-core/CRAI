@@ -1,0 +1,1270 @@
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use uuid::Uuid;
+
+use crate::{agent_control, AppState};
+
+const COMMAND_DISPLAY: &str = "cargo check --locked --message-format=json";
+const COMMAND_ARGS: [&str; 3] = ["check", "--locked", "--message-format=json"];
+const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
+const STDOUT_LIMIT: usize = 1024 * 1024;
+const STDERR_LIMIT: usize = 256 * 1024;
+const CODE_EXECUTION_WARNING: &str =
+    "코드 실행 허용: cargo check는 프로젝트의 build.rs와 proc-macro 코드를 실행할 수 있습니다.";
+
+type ApiError = (StatusCode, Json<Value>);
+type ApiResult = Result<Json<Value>, ApiError>;
+
+static CHECK_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn check_semaphore() -> Arc<Semaphore> {
+    CHECK_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(1)))
+        .clone()
+}
+
+fn api_error(status: StatusCode, message: impl ToString) -> ApiError {
+    (status, Json(json!({ "error": message.to_string() })))
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS compiler_checks (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            command TEXT NOT NULL,
+            status TEXT NOT NULL,
+            exit_code INTEGER,
+            timed_out INTEGER NOT NULL,
+            output_limited INTEGER NOT NULL,
+            stdout TEXT NOT NULL,
+            stderr TEXT NOT NULL,
+            diagnostics_json TEXT NOT NULL,
+            malformed_json_lines INTEGER NOT NULL,
+            error_code TEXT,
+            started_at_unix INTEGER NOT NULL,
+            finished_at_unix INTEGER NOT NULL,
+            duration_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_compiler_checks_project_created
+            ON compiler_checks(project_id, started_at_unix DESC);
+        "#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct CreateCheckRequest {
+    command: Option<String>,
+}
+
+fn requested_command_is_allowed(command: Option<&str>) -> bool {
+    command.is_none() || command == Some(COMMAND_DISPLAY)
+}
+
+#[derive(Debug, Clone)]
+struct GrantCandidate {
+    id: String,
+    resource_scope: String,
+    expires_at_unix: Option<i64>,
+    one_time: bool,
+    consumed_at_unix: Option<i64>,
+    revoked_at_unix: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GrantFailure {
+    Missing,
+    Expired,
+    Revoked,
+    Consumed,
+    OutOfScope,
+}
+
+impl GrantFailure {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "permission_missing",
+            Self::Expired => "permission_expired",
+            Self::Revoked => "permission_revoked",
+            Self::Consumed => "permission_consumed",
+            Self::OutOfScope => "permission_out_of_scope",
+        }
+    }
+}
+
+fn evaluate_grants(
+    grants: &[GrantCandidate],
+    now: i64,
+) -> Result<&GrantCandidate, GrantFailure> {
+    for grant in grants {
+        if grant.revoked_at_unix.is_some()
+            || grant.expires_at_unix.is_some_and(|expires| expires <= now)
+            || (grant.one_time && grant.consumed_at_unix.is_some())
+            || grant.resource_scope != "project"
+        {
+            continue;
+        }
+        return Ok(grant);
+    }
+
+    let Some(latest) = grants.first() else {
+        return Err(GrantFailure::Missing);
+    };
+    if latest.revoked_at_unix.is_some() {
+        return Err(GrantFailure::Revoked);
+    }
+    if latest.expires_at_unix.is_some_and(|expires| expires <= now) {
+        return Err(GrantFailure::Expired);
+    }
+    if latest.one_time && latest.consumed_at_unix.is_some() {
+        return Err(GrantFailure::Consumed);
+    }
+    if latest.resource_scope != "project" {
+        return Err(GrantFailure::OutOfScope);
+    }
+    Err(GrantFailure::Missing)
+}
+
+async fn append_audit_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    details: Value,
+) -> Result<(), sqlx::Error> {
+    agent_control::record_event_in_transaction(
+        &mut **tx,
+        project_id,
+        event_type,
+        resource_id,
+        details,
+    )
+    .await
+}
+
+async fn append_audit(
+    pool: &SqlitePool,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    details: Value,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    append_audit_in_transaction(&mut tx, project_id, event_type, resource_id, details).await?;
+    tx.commit().await
+}
+
+async fn reject_with_audit(
+    state: &AppState,
+    project_id: &str,
+    reason: &str,
+    status: StatusCode,
+    message: &str,
+    details: Value,
+) -> ApiError {
+    let audit_details = json!({
+        "reason": reason,
+        "message": message,
+        "details": details,
+        "command": COMMAND_DISPLAY
+    });
+    match append_audit(
+        &state.agent_db,
+        project_id,
+        "compiler_check.rejected",
+        None,
+        audit_details,
+    )
+    .await
+    {
+        Ok(()) => api_error(status, message),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Compiler check was rejected, but its audit record could not be persisted",
+        ),
+    }
+}
+
+async fn authorize_and_record_start(
+    state: &AppState,
+    project_id: &str,
+    check_id: &str,
+) -> Result<PathBuf, ApiError> {
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not begin permission transaction"))?;
+
+    let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read project"))?;
+
+    let Some(project) = project else {
+        append_audit_in_transaction(
+            &mut tx,
+            project_id,
+            "compiler_check.denied",
+            Some(check_id),
+            json!({ "reason": "project_not_found", "command": COMMAND_DISPLAY }),
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
+        tx.commit()
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    };
+
+    let root_path: Option<String> = project.get("root_path");
+    let Some(root_path) = root_path else {
+        append_audit_in_transaction(
+            &mut tx,
+            project_id,
+            "compiler_check.denied",
+            Some(check_id),
+            json!({ "reason": "project_root_missing", "command": COMMAND_DISPLAY }),
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
+        tx.commit()
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project directory is not connected",
+        ));
+    };
+
+    let canonical_root = match tokio::fs::canonicalize(&root_path).await {
+        Ok(path) if tokio::fs::metadata(&path).await.is_ok_and(|metadata| metadata.is_dir()) => path,
+        _ => {
+            append_audit_in_transaction(
+                &mut tx,
+                project_id,
+                "compiler_check.denied",
+                Some(check_id),
+                json!({ "reason": "project_root_unavailable", "command": COMMAND_DISPLAY }),
+            )
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
+            tx.commit()
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Connected project directory is unavailable",
+            ));
+        }
+    };
+
+    let rows = sqlx::query(
+        "SELECT id, resource_scope, expires_at_unix, one_time, consumed_at_unix, revoked_at_unix
+         FROM project_permission_grants
+         WHERE project_id = ? AND capability = 'process.execute'
+         ORDER BY created_at_unix DESC, rowid DESC",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read execution grants"))?;
+
+    let grants: Vec<GrantCandidate> = rows
+        .into_iter()
+        .map(|row| GrantCandidate {
+            id: row.get("id"),
+            resource_scope: row.get("resource_scope"),
+            expires_at_unix: row.get("expires_at_unix"),
+            one_time: row.get::<i64, _>("one_time") != 0,
+            consumed_at_unix: row.get("consumed_at_unix"),
+            revoked_at_unix: row.get("revoked_at_unix"),
+        })
+        .collect();
+
+    let grant = match evaluate_grants(&grants, now_unix()) {
+        Ok(grant) => grant.clone(),
+        Err(reason) => {
+            append_audit_in_transaction(
+                &mut tx,
+                project_id,
+                "compiler_check.denied",
+                Some(check_id),
+                json!({
+                    "reason": reason.as_str(),
+                    "required_capability": "process.execute",
+                    "required_scope": "project",
+                    "command": COMMAND_DISPLAY
+                }),
+            )
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
+            tx.commit()
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                format!("Compiler check denied: {}", reason.as_str()),
+            ));
+        }
+    };
+
+    if grant.one_time {
+        let updated = sqlx::query(
+            "UPDATE project_permission_grants
+             SET consumed_at_unix = ?
+             WHERE id = ? AND project_id = ? AND consumed_at_unix IS NULL
+               AND revoked_at_unix IS NULL
+               AND (expires_at_unix IS NULL OR expires_at_unix > ?)",
+        )
+        .bind(now_unix())
+        .bind(&grant.id)
+        .bind(project_id)
+        .bind(now_unix())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not consume execution grant"))?;
+
+        if updated.rows_affected() != 1 {
+            append_audit_in_transaction(
+                &mut tx,
+                project_id,
+                "compiler_check.denied",
+                Some(check_id),
+                json!({ "reason": "permission_changed_during_authorization", "command": COMMAND_DISPLAY }),
+            )
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
+            tx.commit()
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "Compiler check denied: execution grant is no longer valid",
+            ));
+        }
+    }
+
+    append_audit_in_transaction(
+        &mut tx,
+        project_id,
+        "compiler_check.started",
+        Some(check_id),
+        json!({
+            "command": COMMAND_DISPLAY,
+            "working_directory": canonical_root.to_string_lossy(),
+            "grant_id": grant.id,
+            "warning": CODE_EXECUTION_WARNING
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not persist execution audit; command was not started"))?;
+
+    tx.commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit execution audit; command was not started"))?;
+
+    Ok(canonical_root)
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Diagnostic {
+    level: String,
+    message: String,
+    file: Option<String>,
+    line: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ParsedDiagnostics {
+    diagnostics: Vec<Diagnostic>,
+    malformed_json_lines: usize,
+}
+
+fn parse_cargo_json_lines(stdout: &str) -> ParsedDiagnostics {
+    let mut diagnostics = Vec::new();
+    let mut malformed_json_lines = 0;
+
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let value: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(_) => {
+                malformed_json_lines += 1;
+                continue;
+            }
+        };
+
+        if value.get("reason").and_then(Value::as_str) != Some("compiler-message") {
+            continue;
+        }
+        let Some(message) = value.get("message") else {
+            continue;
+        };
+        let Some(level) = message.get("level").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(text) = message.get("message").and_then(Value::as_str) else {
+            continue;
+        };
+
+        let primary_span = message
+            .get("spans")
+            .and_then(Value::as_array)
+            .and_then(|spans| {
+                spans
+                    .iter()
+                    .find(|span| span.get("is_primary").and_then(Value::as_bool) == Some(true))
+                    .or_else(|| spans.first())
+            });
+
+        let file = primary_span
+            .and_then(|span| span.get("file_name"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let line = primary_span
+            .and_then(|span| span.get("line_start"))
+            .and_then(Value::as_u64);
+
+        diagnostics.push(Diagnostic {
+            level: level.to_string(),
+            message: text.to_string(),
+            file,
+            line,
+        });
+    }
+
+    ParsedDiagnostics {
+        diagnostics,
+        malformed_json_lines,
+    }
+}
+
+#[derive(Debug)]
+struct ExecutionOutput {
+    status: String,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    output_limited: bool,
+    stdout: String,
+    stderr: String,
+    error_code: Option<String>,
+}
+
+fn sanitized_environment() -> Vec<(OsString, OsString)> {
+    const ALLOWED: [&str; 11] = [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+    ];
+
+    ALLOWED
+        .iter()
+        .filter_map(|key| env::var_os(key).map(|value| (OsString::from(key), value)))
+        .collect()
+}
+
+fn build_cargo_command(project_root: &Path) -> Command {
+    let mut command = Command::new("cargo");
+    command
+        .args(COMMAND_ARGS)
+        .current_dir(project_root)
+        .env_clear()
+        .envs(sanitized_environment())
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_TERM_PROGRESS_WHEN", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
+    command
+}
+
+fn read_capped<R: Read>(
+    mut reader: R,
+    limit: usize,
+    exceeded: Arc<AtomicBool>,
+) -> io::Result<Vec<u8>> {
+    let mut captured = Vec::with_capacity(limit.min(16 * 1024));
+    let mut buffer = [0_u8; 8192];
+
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+
+        let remaining = limit.saturating_sub(captured.len());
+        let keep = remaining.min(read);
+        captured.extend_from_slice(&buffer[..keep]);
+        if keep < read {
+            exceeded.store(true, Ordering::Release);
+        }
+    }
+
+    Ok(captured)
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+fn terminate_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    unsafe {
+        let _ = kill(-(child.id() as i32), 9);
+    }
+    let _ = child.kill();
+}
+
+fn run_bounded_command(
+    mut command: Command,
+    timeout: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+) -> io::Result<ExecutionOutput> {
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Err(error),
+    };
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("stdout pipe was not created"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("stderr pipe was not created"))?;
+
+    let output_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout_flag = output_exceeded.clone();
+    let stderr_flag = output_exceeded.clone();
+
+    let stdout_reader = thread::spawn(move || read_capped(stdout, stdout_limit, stdout_flag));
+    let stderr_reader = thread::spawn(move || read_capped(stderr, stderr_limit, stderr_flag));
+
+    let started = Instant::now();
+    let mut timed_out = false;
+    let mut output_limited = false;
+
+    let status: ExitStatus = loop {
+        if output_exceeded.load(Ordering::Acquire) {
+            output_limited = true;
+            terminate_process_tree(&mut child);
+            break child.wait()?;
+        }
+
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            terminate_process_tree(&mut child);
+            break child.wait()?;
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                terminate_process_tree(&mut child);
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(error);
+            }
+        }
+    };
+
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| io::Error::other("stdout reader thread panicked"))??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| io::Error::other("stderr reader thread panicked"))??;
+
+    let exit_code = status.code();
+    let status_name = if timed_out {
+        "timed_out"
+    } else if output_limited {
+        "output_limited"
+    } else if status.success() {
+        "succeeded"
+    } else {
+        "failed"
+    };
+
+    Ok(ExecutionOutput {
+        status: status_name.to_string(),
+        exit_code,
+        timed_out,
+        output_limited,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        error_code: None,
+    })
+}
+
+async fn persist_check_result(
+    pool: &SqlitePool,
+    project_id: &str,
+    check_id: &str,
+    output: &ExecutionOutput,
+    parsed: &ParsedDiagnostics,
+    started_at_unix: i64,
+    finished_at_unix: i64,
+    duration_ms: i64,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "INSERT INTO compiler_checks
+         (id, project_id, command, status, exit_code, timed_out, output_limited,
+          stdout, stderr, diagnostics_json, malformed_json_lines, error_code,
+          started_at_unix, finished_at_unix, duration_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(check_id)
+    .bind(project_id)
+    .bind(COMMAND_DISPLAY)
+    .bind(&output.status)
+    .bind(output.exit_code)
+    .bind(if output.timed_out { 1_i64 } else { 0_i64 })
+    .bind(if output.output_limited { 1_i64 } else { 0_i64 })
+    .bind(&output.stdout)
+    .bind(&output.stderr)
+    .bind(serde_json::to_string(&parsed.diagnostics).unwrap_or_else(|_| "[]".to_string()))
+    .bind(parsed.malformed_json_lines as i64)
+    .bind(&output.error_code)
+    .bind(started_at_unix)
+    .bind(finished_at_unix)
+    .bind(duration_ms)
+    .execute(&mut *tx)
+    .await?;
+
+    append_audit_in_transaction(
+        &mut tx,
+        project_id,
+        "compiler_check.completed",
+        Some(check_id),
+        json!({
+            "status": output.status,
+            "exit_code": output.exit_code,
+            "timed_out": output.timed_out,
+            "output_limited": output.output_limited,
+            "malformed_json_lines": parsed.malformed_json_lines,
+            "duration_ms": duration_ms,
+            "error_code": output.error_code
+        }),
+    )
+    .await?;
+
+    tx.commit().await
+}
+
+fn check_summary(row: &sqlx::sqlite::SqliteRow) -> Value {
+    json!({
+        "id": row.get::<String, _>("id"),
+        "project_id": row.get::<String, _>("project_id"),
+        "command": row.get::<String, _>("command"),
+        "status": row.get::<String, _>("status"),
+        "exit_code": row.get::<Option<i64>, _>("exit_code"),
+        "timed_out": row.get::<i64, _>("timed_out") != 0,
+        "output_limited": row.get::<i64, _>("output_limited") != 0,
+        "malformed_json_lines": row.get::<i64, _>("malformed_json_lines"),
+        "error_code": row.get::<Option<String>, _>("error_code"),
+        "started_at_unix": row.get::<i64, _>("started_at_unix"),
+        "finished_at_unix": row.get::<i64, _>("finished_at_unix"),
+        "duration_ms": row.get::<i64, _>("duration_ms")
+    })
+}
+
+pub async fn create_check(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    payload: Option<Json<CreateCheckRequest>>,
+) -> ApiResult {
+    ensure_schema(&state.agent_db)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check schema is unavailable"))?;
+
+    let requested_command = payload.as_ref().and_then(|value| value.command.as_deref());
+    if !requested_command_is_allowed(requested_command) {
+        return Err(
+            reject_with_audit(
+                &state,
+                &project_id,
+                "command_not_allowed",
+                StatusCode::BAD_REQUEST,
+                "Only cargo check --locked --message-format=json is allowed",
+                json!({ "requested_command": requested_command }),
+            )
+            .await,
+        );
+    }
+
+    let permit: OwnedSemaphorePermit = match check_semaphore().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return Err(
+                reject_with_audit(
+                    &state,
+                    &project_id,
+                    "concurrency_limit",
+                    StatusCode::CONFLICT,
+                    "Another compiler check is already running",
+                    json!({}),
+                )
+                .await,
+            );
+        }
+    };
+
+    let check_id = Uuid::new_v4().to_string();
+    let project_root = authorize_and_record_start(&state, &project_id, &check_id).await?;
+    let started_at_unix = now_unix();
+    let started = Instant::now();
+
+    let command = build_cargo_command(&project_root);
+    let process_result = tokio::task::spawn_blocking(move || {
+        run_bounded_command(command, CHECK_TIMEOUT, STDOUT_LIMIT, STDERR_LIMIT)
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler worker failed"))?;
+
+    let mut output = match process_result {
+        Ok(output) => output,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => ExecutionOutput {
+            status: "unavailable".to_string(),
+            exit_code: None,
+            timed_out: false,
+            output_limited: false,
+            stdout: String::new(),
+            stderr: "cargo executable was not found in the sanitized PATH".to_string(),
+            error_code: Some("cargo_not_found".to_string()),
+        },
+        Err(_) => ExecutionOutput {
+            status: "failed".to_string(),
+            exit_code: None,
+            timed_out: false,
+            output_limited: false,
+            stdout: String::new(),
+            stderr: "cargo process could not be started".to_string(),
+            error_code: Some("process_start_failed".to_string()),
+        },
+    };
+
+    let parsed = parse_cargo_json_lines(&output.stdout);
+    let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let finished_at_unix = now_unix();
+
+    if let Err(_) = persist_check_result(
+        &state.agent_db,
+        &project_id,
+        &check_id,
+        &output,
+        &parsed,
+        started_at_unix,
+        finished_at_unix,
+        duration_ms,
+    )
+    .await
+    {
+        drop(permit);
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Compiler result and completion audit could not be committed atomically",
+                "check_id": check_id,
+                "execution_started_audit_recorded": true
+            })),
+        ));
+    }
+
+    drop(permit);
+
+    let response = json!({
+        "check_id": check_id,
+        "project_id": project_id,
+        "command": COMMAND_DISPLAY,
+        "status": output.status,
+        "exit_code": output.exit_code,
+        "timed_out": output.timed_out,
+        "output_limited": output.output_limited,
+        "stdout": output.stdout,
+        "stderr": output.stderr,
+        "diagnostics": parsed.diagnostics,
+        "malformed_json_lines": parsed.malformed_json_lines,
+        "error_code": output.error_code,
+        "started_at_unix": started_at_unix,
+        "finished_at_unix": finished_at_unix,
+        "duration_ms": duration_ms,
+        "audit_recorded": true
+    });
+
+    if response["status"] == "unavailable" {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "cargo is not installed or is not available in PATH",
+                "check": response
+            })),
+        ));
+    }
+
+    Ok(Json(response))
+}
+
+pub async fn list_checks(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    ensure_schema(&state.agent_db)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check schema is unavailable"))?;
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+
+    let rows = sqlx::query(
+        "SELECT id, project_id, command, status, exit_code, timed_out, output_limited,
+                malformed_json_lines, error_code, started_at_unix, finished_at_unix, duration_ms
+         FROM compiler_checks WHERE project_id = ?
+         ORDER BY started_at_unix DESC LIMIT 100",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not list compiler checks"))?;
+
+    let checks: Vec<Value> = rows.iter().map(check_summary).collect();
+    Ok(Json(json!({ "project_id": project_id, "checks": checks })))
+}
+
+pub async fn get_check(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, check_id)): Path<(String, String)>,
+) -> ApiResult {
+    ensure_schema(&state.agent_db)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check schema is unavailable"))?;
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+
+    let row = sqlx::query(
+        "SELECT id, project_id, command, status, exit_code, timed_out, output_limited,
+                stdout, stderr, diagnostics_json, malformed_json_lines, error_code,
+                started_at_unix, finished_at_unix, duration_ms
+         FROM compiler_checks WHERE project_id = ? AND id = ?",
+    )
+    .bind(&project_id)
+    .bind(&check_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read compiler check"))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found"))?;
+
+    let diagnostics_json: String = row.get("diagnostics_json");
+    let diagnostics = serde_json::from_str::<Value>(&diagnostics_json).unwrap_or_else(|_| json!([]));
+    let mut result = check_summary(&row);
+    if let Some(object) = result.as_object_mut() {
+        object.insert("stdout".to_string(), json!(row.get::<String, _>("stdout")));
+        object.insert("stderr".to_string(), json!(row.get::<String, _>("stderr")));
+        object.insert("diagnostics".to_string(), diagnostics);
+    }
+
+    Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::io::Write;
+
+    struct TestDbDir(PathBuf);
+
+    impl TestDbDir {
+        fn new() -> Self {
+            let path = env::temp_dir().join(format!("crai-compiler-test-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&path).expect("create temporary test database directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDbDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn test_pool() -> (TestDbDir, SqlitePool) {
+        let temp = TestDbDir::new();
+        let path = temp.0.join("compiler-test.db");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("open temporary test database");
+
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT
+            );
+            CREATE TABLE project_permission_grants (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                resource_scope TEXT NOT NULL,
+                expires_at_unix INTEGER,
+                one_time INTEGER NOT NULL DEFAULT 0,
+                consumed_at_unix INTEGER,
+                revoked_at_unix INTEGER,
+                created_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE project_execution_audit (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                resource_id TEXT,
+                actor TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                previous_hash TEXT,
+                event_hash TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            );
+            INSERT INTO projects (id, name, root_path) VALUES ('test-project', 'Test Project', '.');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create temporary test schema");
+        ensure_schema(&pool).await.expect("create compiler check schema");
+        (temp, pool)
+    }
+
+    fn grant(
+        id: &str,
+        scope: &str,
+        expires_at_unix: Option<i64>,
+        one_time: bool,
+        consumed_at_unix: Option<i64>,
+        revoked_at_unix: Option<i64>,
+    ) -> GrantCandidate {
+        GrantCandidate {
+            id: id.to_string(),
+            resource_scope: scope.to_string(),
+            expires_at_unix,
+            one_time,
+            consumed_at_unix,
+            revoked_at_unix,
+        }
+    }
+
+    #[test]
+    fn rejects_every_command_except_the_fixed_cargo_check() {
+        assert!(requested_command_is_allowed(None));
+        assert!(requested_command_is_allowed(Some(COMMAND_DISPLAY)));
+        assert!(!requested_command_is_allowed(Some("cargo test")));
+        assert!(!requested_command_is_allowed(Some("cargo check")));
+        assert!(!requested_command_is_allowed(Some("sh -c cargo check")));
+    }
+
+    #[test]
+    fn permission_evaluation_denies_missing_and_expired_grants() {
+        assert_eq!(evaluate_grants(&[], 100), Err(GrantFailure::Missing));
+        assert_eq!(
+            evaluate_grants(&[grant("expired", "project", Some(99), false, None, None)], 100),
+            Err(GrantFailure::Expired)
+        );
+    }
+
+    #[test]
+    fn permission_evaluation_denies_revoked_consumed_and_out_of_scope_grants() {
+        assert_eq!(
+            evaluate_grants(&[grant("revoked", "project", None, false, None, Some(1))], 100),
+            Err(GrantFailure::Revoked)
+        );
+        assert_eq!(
+            evaluate_grants(&[grant("used", "project", None, true, Some(1), None)], 100),
+            Err(GrantFailure::Consumed)
+        );
+        assert_eq!(
+            evaluate_grants(&[grant("narrow", "src", None, false, None, None)], 100),
+            Err(GrantFailure::OutOfScope)
+        );
+    }
+
+    #[test]
+    fn permission_evaluation_accepts_only_project_scoped_valid_grants() {
+        let grants = [grant("valid", "project", Some(101), false, None, None)];
+        assert_eq!(evaluate_grants(&grants, 100).unwrap().id, "valid");
+    }
+
+    #[test]
+    fn parses_cargo_compiler_messages_and_ignores_other_valid_events() {
+        let stdout = concat!(
+            "{\"reason\":\"compiler-message\",\"message\":{\"level\":\"error\",\"message\":\"cannot find value\",\"spans\":[{\"file_name\":\"src/lib.rs\",\"line_start\":12,\"is_primary\":true}]}}\n",
+            "{\"reason\":\"build-finished\",\"success\":false}\n"
+        );
+        let parsed = parse_cargo_json_lines(stdout);
+        assert_eq!(parsed.malformed_json_lines, 0);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.diagnostics[0].level, "error");
+        assert_eq!(parsed.diagnostics[0].message, "cannot find value");
+        assert_eq!(parsed.diagnostics[0].file.as_deref(), Some("src/lib.rs"));
+        assert_eq!(parsed.diagnostics[0].line, Some(12));
+    }
+
+    #[test]
+    fn parser_counts_malformed_lines_and_keeps_valid_diagnostics() {
+        let stdout = concat!(
+            "{broken json}\n",
+            "{\"reason\":\"compiler-message\",\"message\":{\"level\":\"warning\",\"message\":\"unused variable\",\"spans\":[]}}\n",
+            "not-json\n"
+        );
+        let parsed = parse_cargo_json_lines(stdout);
+        assert_eq!(parsed.malformed_json_lines, 2);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.diagnostics[0].level, "warning");
+        assert_eq!(parsed.diagnostics[0].file, None);
+        assert_eq!(parsed.diagnostics[0].line, None);
+    }
+
+    #[test]
+    fn parser_accepts_empty_output() {
+        let parsed = parse_cargo_json_lines("");
+        assert!(parsed.diagnostics.is_empty());
+        assert_eq!(parsed.malformed_json_lines, 0);
+    }
+
+    #[test]
+    fn cargo_command_uses_only_fixed_program_arguments_and_sanitized_environment() {
+        let command = build_cargo_command(Path::new("."));
+        assert_eq!(command.get_program(), "cargo");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, COMMAND_ARGS);
+
+        let allowed = [
+            "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "CARGO_HOME",
+            "RUSTUP_HOME", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+            "CARGO_TERM_COLOR", "CARGO_TERM_PROGRESS_WHEN",
+        ];
+        for (key, _) in command.get_envs() {
+            let key = key.to_string_lossy();
+            assert!(allowed.contains(&key.as_ref()), "unexpected environment key: {key}");
+        }
+        assert!(!command.get_envs().any(|(key, _)| key == "OPENAI_API_KEY"));
+        assert!(!command.get_envs().any(|(key, _)| key == "CRAI_EMBEDDING_API_KEY"));
+    }
+
+    #[test]
+    fn concurrency_semaphore_allows_only_one_check() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let _permit = semaphore.clone().try_acquire_owned().unwrap();
+        assert!(semaphore.try_acquire_owned().is_err());
+    }
+
+    #[test]
+    fn process_runner_child_mode() {
+        match env::var("CRAI_COMPILER_TEST_CHILD_MODE").as_deref() {
+            Ok("timeout") => thread::sleep(Duration::from_secs(5)),
+            Ok("output") => {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(&vec![b'x'; 64 * 1024]).unwrap();
+                stdout.flush().unwrap();
+                thread::sleep(Duration::from_secs(2));
+            }
+            _ => {}
+        }
+    }
+
+    fn child_test_command(mode: &str) -> Command {
+        let executable = env::current_exe().expect("current test executable");
+        let mut command = Command::new(executable);
+        command
+            .args(["--exact", "compiler_check::tests::process_runner_child_mode", "--nocapture"])
+            .env_clear()
+            .env("CRAI_COMPILER_TEST_CHILD_MODE", mode);
+        command
+    }
+
+    #[test]
+    fn process_runner_enforces_timeout() {
+        let output = run_bounded_command(
+            child_test_command("timeout"),
+            Duration::from_millis(300),
+            64 * 1024,
+            64 * 1024,
+        )
+        .expect("run timeout test child");
+        assert!(output.timed_out);
+        assert_eq!(output.status, "timed_out");
+    }
+
+    #[test]
+    fn process_runner_enforces_stdout_limit() {
+        let output = run_bounded_command(
+            child_test_command("output"),
+            Duration::from_secs(5),
+            1024,
+            1024,
+        )
+        .expect("run output-limit test child");
+        assert!(output.output_limited);
+        assert_eq!(output.stdout.len(), 1024);
+        assert_eq!(output.status, "output_limited");
+    }
+
+    #[tokio::test]
+    async fn denied_attempt_is_audited_in_its_own_temporary_database() {
+        let (_temp, pool) = test_pool().await;
+        append_audit(
+            &pool,
+            "test-project",
+            "compiler_check.denied",
+            Some("test-check"),
+            json!({ "reason": "permission_missing" }),
+        )
+        .await
+        .expect("persist denial audit");
+
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE project_id = 'test-project' AND event_type = 'compiler_check.denied'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let checks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM compiler_checks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(events, 1);
+        assert_eq!(checks, 0);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn result_and_completion_audit_roll_back_together_on_audit_failure() {
+        let (_temp, pool) = test_pool().await;
+        sqlx::query(
+            "CREATE TRIGGER reject_compiler_audit
+             BEFORE INSERT ON project_execution_audit
+             WHEN NEW.event_type = 'compiler_check.completed'
+             BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let output = ExecutionOutput {
+            status: "succeeded".to_string(),
+            exit_code: Some(0),
+            timed_out: false,
+            output_limited: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            error_code: None,
+        };
+        let parsed = parse_cargo_json_lines("");
+        let result = persist_check_result(
+            &pool,
+            "test-project",
+            "check-atomic",
+            &output,
+            &parsed,
+            1,
+            2,
+            1,
+        )
+        .await;
+        assert!(result.is_err());
+
+        let checks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM compiler_checks WHERE id = 'check-atomic'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE resource_id = 'check-atomic' AND event_type = 'compiler_check.completed'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(checks, 0, "check result must roll back when audit append fails");
+        assert_eq!(events, 0, "completion audit must not be partially committed");
+        pool.close().await;
+    }
+
+    #[test]
+    #[ignore = "executes the real cargo check command in the backend project"]
+    fn real_cargo_check_is_opt_in_only() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let output = run_bounded_command(
+            build_cargo_command(root),
+            CHECK_TIMEOUT,
+            STDOUT_LIMIT,
+            STDERR_LIMIT,
+        )
+        .expect("start real cargo check");
+        assert_ne!(output.status, "unavailable");
+    }
+}

@@ -5,6 +5,7 @@ mod cognitive_memory;
 mod domain_intelligence;
 mod completeness_validator;
 mod config;
+mod compiler_check;
 mod context_builder;
 mod database;
 mod embedding;
@@ -331,6 +332,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/projects/{project_id}/permission-grants/{grant_id}", axum::routing::delete(agent_control::revoke_grant))
         .route("/api/projects/{id}/execution-audit", get(agent_control::list_audit))
         .route("/api/projects/{id}/execution-audit/verify", get(agent_control::verify_audit))
+        .route("/api/projects/{id}/checks", get(compiler_check::list_checks).post(compiler_check::create_check))
+        .route("/api/projects/{id}/checks/{check_id}", get(compiler_check::get_check))
         .route("/api/domains/evaluation", get(domain_intelligence::evaluate_routing))
         .route("/api/domains", get(domain_intelligence::list_domains))
         .route("/api/domains/{id}", get(domain_intelligence::get_domain))

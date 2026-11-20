@@ -16,7 +16,13 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 fn valid_capability(value: &str) -> bool {
-    matches!(value, "workspace.read" | "workspace.write")
+    matches!(value, "workspace.read" | "workspace.write" | "process.execute")
+}
+
+const CODE_EXECUTION_WARNING: &str = "코드 실행 허용: cargo check는 프로젝트의 build.rs와 proc-macro 코드를 실행할 수 있습니다.";
+
+fn code_execution_acknowledged(capability: &str, acknowledged: Option<bool>) -> bool {
+    capability != "process.execute" || acknowledged == Some(true)
 }
 
 fn scope_matches(scope: &str, resource: &str) -> bool {
@@ -32,8 +38,12 @@ mod capability_tests {
     fn only_enforced_workspace_capabilities_can_be_granted() {
         assert!(valid_capability("workspace.read"));
         assert!(valid_capability("workspace.write"));
-        assert!(!valid_capability("process.execute"));
+        assert!(valid_capability("process.execute"));
         assert!(!valid_capability("knowledge.acquire"));
+        assert!(!code_execution_acknowledged("process.execute", None));
+        assert!(!code_execution_acknowledged("process.execute", Some(false)));
+        assert!(code_execution_acknowledged("process.execute", Some(true)));
+        assert!(code_execution_acknowledged("workspace.read", None));
         assert!(!valid_capability("unknown"));
     }
 
@@ -81,6 +91,7 @@ pub struct CreateGrant {
     pub resource_scope: Option<String>,
     pub expires_in_seconds: Option<i64>,
     pub one_time: Option<bool>,
+    pub code_execution_acknowledged: Option<bool>,
 }
 pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
@@ -98,6 +109,9 @@ pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): P
 }
 pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<CreateGrant>)->ApiResult{
     if !valid_capability(&p.capability){return Err(err(StatusCode::BAD_REQUEST,"Unsupported capability"));}
+    if !code_execution_acknowledged(&p.capability, p.code_execution_acknowledged) {
+        return Err(err(StatusCode::BAD_REQUEST, CODE_EXECUTION_WARNING));
+    }
     let scope=p.resource_scope.as_deref().unwrap_or("project").trim();
     if scope!="project" && (scope.is_empty() || scope.starts_with('/') || scope.contains('\\')
         || scope.as_bytes().get(1)==Some(&b':') || scope.len()>512
@@ -113,10 +127,10 @@ pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Pat
     sqlx::query("INSERT INTO project_permission_grants(id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix) VALUES(?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(&p.capability).bind(scope).bind(expires).bind(if p.one_time.unwrap_or(false){1}else{0}).bind(created)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    append_audit(&mut tx,&project_id,"permission.granted",Some(&id),json!({"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false)}))
+    append_audit(&mut tx,&project_id,"permission.granted",Some(&id),json!({"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"code_execution_acknowledged":p.code_execution_acknowledged.unwrap_or(false)}))
         .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false)})))
+    Ok(Json(json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"warning":if p.capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }})))
 }
 pub async fn revoke_grant(State(state):State<Arc<AppState>>,Path((project_id,grant_id)):Path<(String,String)>)->ApiResult{
     let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
