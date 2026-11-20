@@ -137,11 +137,30 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     let mut verification = Vec::new();
     let mut attention = Vec::new();
     let mut unknown_status = Vec::new();
+    let mut dependency_errors = Vec::new();
     let mut counts = BTreeMap::<&str, usize>::new();
+    let mut dependent_counts = BTreeMap::<&str, usize>::new();
+
+    // Count downstream tasks so the scheduler can prefer work that unlocks
+    // more of the project, without allowing that heuristic to outrank active work.
+    for task in tasks {
+        for dependency in task_dependencies(&task.details) {
+            *dependent_counts.entry(dependency.as_str()).or_default() += 1;
+        }
+    }
 
     for task in tasks {
         *counts.entry(task.status.as_str()).or_default() += 1;
         let dependencies = task_dependencies(&task.details);
+        let mut seen_dependencies = std::collections::BTreeSet::new();
+        let duplicate_dependencies: Vec<String> = dependencies.iter()
+            .filter(|dependency| !seen_dependencies.insert(dependency.as_str()))
+            .cloned()
+            .collect();
+        let missing_dependencies: Vec<String> = dependencies.iter()
+            .filter(|dependency| !states.contains_key(dependency.as_str()))
+            .cloned()
+            .collect();
         let blocked_by: Vec<String> = dependencies
             .iter()
             .filter(|dependency| {
@@ -150,12 +169,23 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
             .cloned()
             .collect();
 
+        if !missing_dependencies.is_empty() || !duplicate_dependencies.is_empty() {
+            dependency_errors.push(json!({
+                "task_id": task.id,
+                "missing_dependencies": missing_dependencies,
+                "duplicate_dependencies": duplicate_dependencies
+            }));
+        }
+
         let item = json!({
             "id": task.id,
             "title": task.title,
             "status": task.status,
             "priority": task_priority(&task.details),
-            "depends_on": dependencies
+            "depends_on": dependencies,
+            "unblocks_count": dependent_counts.get(task.id.as_str()).copied().unwrap_or(0),
+            "missing_dependencies": missing_dependencies,
+            "duplicate_dependencies": duplicate_dependencies
         });
 
         match task.status.as_str() {
@@ -202,8 +232,11 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     }
 
     ready.sort_by(|a, b| {
-        task_priority_from_json(a)
-            .cmp(&task_priority_from_json(b))
+        let a_in_progress = a["status"] == "in_progress";
+        let b_in_progress = b["status"] == "in_progress";
+        b_in_progress.cmp(&a_in_progress)
+            .then_with(|| task_priority_from_json(a).cmp(&task_priority_from_json(b)))
+            .then_with(|| b["unblocks_count"].as_u64().cmp(&a["unblocks_count"].as_u64()))
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
 
@@ -239,6 +272,7 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
             "cancelled_count": counts.get("cancelled").copied().unwrap_or(0),
             "unknown_status_count": unknown_status_count,
             "known_status_count": known_status_count,
+            "dependency_error_count": dependency_errors.len(),
             "status_counts": counts
         },
         "ready_tasks": ready,
@@ -247,6 +281,8 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
         "failed_tasks": failed,
         "verification_tasks": verification,
         "unknown_status_tasks": unknown_status,
+        "dependency_errors": dependency_errors,
+        "execution_queue": ready,
         "attention_tasks": attention
     })
 }
@@ -284,11 +320,27 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
     if summary["dependency_blocked_count"].as_u64().unwrap_or(0) > 0 {
         return json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"Unfinished tasks are waiting on dependencies that are not yet verified or completed"});
     }
+    if summary["dependency_error_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"prepare","action":"repair_task_dependencies","reason":"One or more tasks reference missing or duplicate dependencies; repair the task graph before scheduling work"});
+    }
     if summary["in_progress_count"].as_u64().unwrap_or(0) > 0 {
-        return json!({"stage":"implement","action":"continue_in_progress_task","reason":"An existing task is already in progress; continue it before starting additional planned work"});
+        let active = task_analysis["ready_tasks"].as_array()
+            .and_then(|items| items.iter().find(|item| item["status"] == "in_progress"));
+        return json!({
+            "stage":"implement",
+            "action":"continue_in_progress_task",
+            "reason":"An existing task is already in progress; continue it before starting additional planned work",
+            "task": active
+        });
     }
     if summary["ready_count"].as_u64().unwrap_or(0) > 0 {
-        return json!({"stage":"implement","action":"start_ready_task","reason":"Dependency-ready planned tasks are available"});
+        let selected = task_analysis["ready_tasks"].as_array().and_then(|items| items.first());
+        return json!({
+            "stage":"implement",
+            "action":"start_ready_task",
+            "reason":"Selected by lifecycle state, priority, and downstream unlock impact",
+            "task": selected
+        });
     }
     json!({"stage":"verify","action":"review_completion_evidence","reason":"No actionable tasks remain; review verification evidence and completion state before release"})
 }
@@ -533,6 +585,37 @@ mod tests {
             recommend_next(Some("/project"), Some(&scan), &analysis)["action"],
             "continue_in_progress_task"
         );
+    }
+
+    #[test]
+    fn scheduler_prefers_active_work_then_priority_then_unblock_impact() {
+        let analysis = analyze_tasks(&[
+            task("low-impact", "planned", &[], 1),
+            task("high-impact", "planned", &[], 3),
+            task("active", "in_progress", &[], 5),
+            task("downstream-a", "planned", &["high-impact"], 3),
+            task("downstream-b", "planned", &["high-impact"], 3),
+        ]);
+        let queue = analysis["execution_queue"].as_array().unwrap();
+        assert_eq!(queue[0]["id"], "active");
+        assert_eq!(queue[1]["id"], "high-impact");
+        assert_eq!(queue[1]["unblocks_count"], 2);
+        assert_eq!(queue[2]["id"], "low-impact");
+    }
+
+    #[test]
+    fn malformed_dependency_metadata_is_reported_not_silently_ignored() {
+        let analysis = analyze_tasks(&[
+            TaskRecord {
+                id: "task-a".to_string(),
+                title: "Task A".to_string(),
+                status: "planned".to_string(),
+                details: json!({"depends_on":["missing","missing"]}),
+            }
+        ]);
+        assert_eq!(analysis["summary"]["dependency_error_count"], 1);
+        assert_eq!(analysis["dependency_errors"][0]["missing_dependencies"][0], "missing");
+        assert_eq!(analysis["dependency_errors"][0]["duplicate_dependencies"].as_array().unwrap().len(), 1);
     }
 
     #[test]
