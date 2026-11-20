@@ -1155,8 +1155,13 @@ pub async fn process_chat_response(
 
 
 
-fn compiler_check_succeeded(status: &str) -> bool {
-    status == "succeeded"
+fn compiler_check_succeeded(
+    status: &str,
+    exit_code: Option<i64>,
+    timed_out: i64,
+    output_limited: i64,
+) -> bool {
+    status == "succeeded" && exit_code == Some(0) && timed_out == 0 && output_limited == 0
 }
 
 #[derive(Deserialize)]
@@ -1176,14 +1181,37 @@ pub async fn attach_verification(
     if payload.check_id.trim().is_empty() || payload.check_id.len() > 128 {
         return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
     }
-    let run = sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
-        .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let run = sqlx::query("SELECT status,result_json,error_text FROM agent_runs WHERE id=? AND project_id=?")
+        .bind(&run_id).bind(&project_id).fetch_optional(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
+    let existing_status: String = run.get("status");
+    if existing_status == "running" {
+        return Err(api_error(StatusCode::CONFLICT, "Cannot attach verification while the Agent Run is still running"));
+    }
+
+    let raw_results: String = run.get("result_json");
+    let mut results = serde_json::from_str::<Value>(&raw_results).unwrap_or(json!([]));
+    if !results.is_array() { results = json!([]); }
+    if results.as_array().is_some_and(|items| items.iter().any(|item| {
+        item.get("type").and_then(Value::as_str) == Some("controlled_verification")
+            && item.get("check_id").and_then(Value::as_str) == Some(payload.check_id.as_str())
+    })) {
+        let _ = tx.rollback().await;
+        return Ok(Json(json!({
+            "run_id":run_id,"check_id":payload.check_id,
+            "agent_run_status":existing_status,"task_verified":false,
+            "duplicate":true,"message":"This compiler check is already attached to the Agent Run"
+        })));
+    }
+
     let check = sqlx::query(
         "SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms
          FROM compiler_checks WHERE id=? AND project_id=?"
-    ).bind(&payload.check_id).bind(&project_id).fetch_optional(&state.agent_db).await
+    ).bind(&payload.check_id).fetch_optional(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Compiler check result is unavailable: {error}")))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found for this project"))?;
 
@@ -1201,49 +1229,62 @@ pub async fn attach_verification(
         "{command}: status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={}, output_limited={}, error={}",
         timed_out != 0, output_limited != 0, error_code.as_deref().unwrap_or("none")
     );
+    let succeeded = compiler_check_succeeded(&check_status, exit_code, timed_out, output_limited);
 
-    let raw_results: String = run.get("result_json");
-    let mut results = serde_json::from_str::<Value>(&raw_results).unwrap_or(json!([]));
-    if !results.is_array() { results = json!([]); }
     results.as_array_mut().expect("array initialized").push(json!({
-        "type": "controlled_verification",
-        "check_id": payload.check_id,
-        "command": command,
-        "status": check_status,
-        "exit_code": exit_code,
-        "timed_out": timed_out != 0,
-        "output_limited": output_limited != 0,
-        "diagnostics": diagnostics,
-        "duration_ms": duration_ms,
-        "summary": summary
+        "type":"controlled_verification",
+        "check_id":payload.check_id,
+        "command":command,
+        "status":check_status,
+        "exit_code":exit_code,
+        "timed_out":timed_out != 0,
+        "output_limited":output_limited != 0,
+        "diagnostics":diagnostics,
+        "duration_ms":duration_ms,
+        "summary":summary
     }));
-    let run_status = if compiler_check_succeeded(&check_status) { "awaiting_user_verification" } else { "failed" };
+
+    // A successful check must not erase an earlier failed action or a pending
+    // patch approval. It only advances a clean, completed run to user review.
+    let run_status = if !succeeded {
+        "failed"
+    } else if matches!(existing_status.as_str(), "failed" | "awaiting_approval") {
+        existing_status.as_str()
+    } else {
+        "awaiting_user_verification"
+    };
+    let existing_error: Option<String> = run.get("error_text");
+    let next_error = if succeeded { existing_error } else { Some(summary.clone()) };
     let now = now_unix();
-    sqlx::query("UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
-        .bind(run_status).bind(results.to_string())
-        .bind(if compiler_check_succeeded(&check_status) { None::<String> } else { Some(summary.clone()) })
+    sqlx::query("UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?) WHERE id=? AND project_id=?")
+        .bind(run_status).bind(results.to_string()).bind(next_error)
         .bind(now).bind(now).bind(&run_id).bind(&project_id)
-        .execute(&state.agent_db).await
+        .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let experience_id = Uuid::new_v4().to_string();
-    let confidence = if compiler_check_succeeded(&check_status) { 0.75_f64 } else { 0.85_f64 };
+    let confidence = if succeeded { 0.75_f64 } else { 0.85_f64 };
     sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,'controlled_verification',?,?,?,?)")
         .bind(experience_id).bind(&project_id).bind(&run_id).bind(&check_status)
         .bind(&summary).bind(confidence).bind(now)
-        .execute(&state.agent_db).await
+        .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    agent_control::record_event(&state, &project_id, "agent_run.verification_attached", Some(&run_id), json!({
-        "check_id": payload.check_id, "status": check_status, "exit_code": exit_code
+
+    agent_control::record_event_in_transaction(&mut *tx, &project_id, "agent_run.verification_attached", Some(&run_id), json!({
+        "check_id":payload.check_id,"status":check_status,"exit_code":exit_code,
+        "timed_out":timed_out != 0,"output_limited":output_limited != 0,
+        "agent_run_status":run_status
     })).await.map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Verification audit failed"))?;
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
-        "run_id": run_id,
-        "check_id": payload.check_id,
-        "check_status": check_status,
-        "agent_run_status": run_status,
-        "task_verified": false,
-        "summary": summary
+        "run_id":run_id,
+        "check_id":payload.check_id,
+        "check_status":check_status,
+        "agent_run_status":run_status,
+        "task_verified":false,
+        "duplicate":false,
+        "summary":summary
     })))
 }
 
@@ -1421,11 +1462,13 @@ mod tests {
     }
 
     #[test]
-    fn compiler_check_success_uses_the_runner_terminal_state() {
-        assert!(compiler_check_succeeded("succeeded"));
-        assert!(!compiler_check_succeeded("failed"));
-        assert!(!compiler_check_succeeded("timed_out"));
-        assert!(!compiler_check_succeeded("output_limited"));
+    fn compiler_check_success_requires_zero_exit_and_complete_output() {
+        assert!(compiler_check_succeeded("succeeded", Some(0), 0, 0));
+        assert!(!compiler_check_succeeded("succeeded", Some(1), 0, 0));
+        assert!(!compiler_check_succeeded("succeeded", None, 0, 0));
+        assert!(!compiler_check_succeeded("succeeded", Some(0), 1, 0));
+        assert!(!compiler_check_succeeded("succeeded", Some(0), 0, 1));
+        assert!(!compiler_check_succeeded("failed", Some(0), 0, 0));
     }
 
     #[test]
