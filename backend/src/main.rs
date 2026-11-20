@@ -351,7 +351,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/asset-agent/commands/next", get(asset::next_command))
         .route("/api/asset-agent/commands/{command_id}/complete", post(asset::complete_command))
         .route("/api/asset-agent/jobs/next", get(asset::next_job))
+        .route("/api/asset-agent/jobs/{job_id}/artifacts/{filename}", post(asset::upload_artifact).layer(DefaultBodyLimit::max(128 * 1024 * 1024)))
         .route("/api/asset-agent/jobs/{job_id}/result", post(asset::report_job_result))
+        .route("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}", get(asset::get_artifact))
         .route(
             "/api/projects",
             get(workspace::list_projects).post(workspace::create_project),

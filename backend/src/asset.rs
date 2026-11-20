@@ -1,14 +1,16 @@
 use crate::AppState;
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    body::{Body, Bytes},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::Response,
     Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{env, path::PathBuf, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
 
 fn now() -> i64 {
@@ -155,7 +157,22 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
 pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let rows=sqlx::query("SELECT id,title,brief,status,job_type,created_at_unix,updated_at_unix,result_json FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC LIMIT 100")
         .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),"status":r.get::<String,_>("status"),"job_type":r.get::<String,_>("job_type"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),"result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok())})).collect();
+    let mut items=Vec::with_capacity(rows.len());
+    for r in rows {
+        let job_id:String=r.get("id");
+        let artifacts=sqlx::query("SELECT filename,size_bytes,sha256 FROM asset_artifacts WHERE job_id=? ORDER BY filename")
+            .bind(&job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let artifact_values:Vec<Value>=artifacts.into_iter().map(|a|{
+            let filename:String=a.get("filename");
+            json!({"filename":filename,"size_bytes":a.get::<i64,_>("size_bytes"),"sha256":a.get::<String,_>("sha256"),
+                "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")})
+        }).collect();
+        items.push(json!({"id":job_id,"title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),
+            "status":r.get::<String,_>("status"),"job_type":r.get::<String,_>("job_type"),
+            "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),
+            "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok()),
+            "artifacts":artifact_values}));
+    }
     Ok(Json(json!({"items":items})))
 }
 pub async fn approve_job(State(state):State<Arc<AppState>>,Path((project_id,job_id)):Path<(String,String)>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
@@ -178,6 +195,57 @@ pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Resu
 }
 #[derive(Deserialize)]
 pub struct JobResult { success:bool, output_files:Vec<String>, blender_version:Option<String>, exit_code:Option<i32>, log_tail:Option<String>, error:Option<String> }
+pub async fn upload_artifact(
+    State(state):State<Arc<AppState>>,
+    Path((job_id,filename)):Path<(String,String)>,
+    headers:HeaderMap,
+    body:Bytes
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
+    if !matches!(filename.as_str(),"asset.glb"|"preview.png") { return Err(err(StatusCode::BAD_REQUEST,"Only asset.glb and preview.png artifacts are accepted")); }
+    if body.is_empty() || body.len()>128*1024*1024 { return Err(err(StatusCode::PAYLOAD_TOO_LARGE,"Artifact must be between 1 byte and 128 MiB")); }
+    let job=sqlx::query("SELECT id FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'")
+        .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Running job not found for this agent"))?;
+    let _=job;
+    let root=env::var("CRAI_ASSET_STORAGE").map(PathBuf::from).unwrap_or_else(|_|PathBuf::from("./data/assets"));
+    let directory=root.join(&project_id).join(&job_id);
+    tokio::fs::create_dir_all(&directory).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let path=directory.join(&filename);
+    let temporary=directory.join(format!("{filename}.uploading"));
+    tokio::fs::write(&temporary,&body).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tokio::fs::rename(&temporary,&path).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let digest=hex::encode(Sha256::digest(&body));
+    let content_type=if filename=="asset.glb"{"model/gltf-binary"}else{"image/png"};
+    sqlx::query("INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&job_id).bind(&filename).bind(content_type)
+        .bind(body.len() as i64).bind(&digest).bind(path.to_string_lossy().to_string()).bind(now())
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"job_id":job_id,"filename":filename,"size_bytes":body.len(),"sha256":digest,"url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}")})))
+}
+pub async fn get_artifact(
+    State(state):State<Arc<AppState>>,
+    Path((project_id,job_id,filename)):Path<(String,String,String)>
+)->Result<Response,(StatusCode,Json<Value>)>{
+    if !matches!(filename.as_str(),"asset.glb"|"preview.png") { return Err(err(StatusCode::NOT_FOUND,"Artifact not found")); }
+    let row=sqlx::query("SELECT content_type,storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
+        .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Artifact not found"))?;
+    let content_type:String=row.get("content_type");
+    let storage_path:String=row.get("storage_path");
+    let bytes=tokio::fs::read(&storage_path).await.map_err(|_|err(StatusCode::NOT_FOUND,"Artifact file is missing from storage"))?;
+    let mut response=Response::new(Body::from(bytes));
+    response.headers_mut().insert(header::CONTENT_TYPE,HeaderValue::from_str(&content_type).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    response.headers_mut().insert(header::CACHE_CONTROL,HeaderValue::from_static("private, max-age=60"));
+    if filename=="asset.glb" {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"asset.glb\""));
+    } else {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("inline; filename=\"preview.png\""));
+    }
+    Ok(response)
+}
 pub async fn report_job_result(State(state):State<Arc<AppState>>,Path(job_id):Path<String>,headers:HeaderMap,Json(p):Json<JobResult>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,_)=authenticate_agent(&state,&headers).await?;
     if p.output_files.len()>32 || p.log_tail.as_ref().is_some_and(|v|v.len()>16000){return Err(err(StatusCode::BAD_REQUEST,"Result payload exceeds limits"));}

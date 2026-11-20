@@ -137,6 +137,22 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE SET NULL
         );
         CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue ON asset_jobs(status, created_at_unix);
+        CREATE TABLE IF NOT EXISTS asset_artifacts (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            content_type TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            storage_path TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(job_id, filename),
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(job_id) REFERENCES asset_jobs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_artifacts_job ON asset_artifacts(job_id);
+
         CREATE TABLE IF NOT EXISTS projects (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
