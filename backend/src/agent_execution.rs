@@ -433,7 +433,7 @@ pub async fn attach_verification(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     agent_control::record_event(&state, &project_id, "agent_run.verification_attached", Some(&run_id), json!({
         "check_id": payload.check_id, "status": check_status, "exit_code": exit_code
-    })).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Verification audit failed: {error}")))?;
+    })).await.map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Verification audit failed"))?;
 
     Ok(Json(json!({
         "run_id": run_id,
