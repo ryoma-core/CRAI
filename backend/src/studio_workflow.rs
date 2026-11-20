@@ -98,6 +98,22 @@ fn task_lifecycle_catalog() -> Value {
     })
 }
 
+fn bounded_detail_value(details: &Value, key: &str, max_bytes: usize) -> Value {
+    let Some(value) = details.get(key) else {
+        return Value::Null;
+    };
+    let encoded = serde_json::to_vec(value).unwrap_or_default();
+    if encoded.len() <= max_bytes {
+        value.clone()
+    } else {
+        json!({
+            "omitted": true,
+            "reason": "field_exceeds_work_package_limit",
+            "serialized_bytes": encoded.len()
+        })
+    }
+}
+
 fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>) -> Value {
     let Some(task) = task else {
         return Value::Null;
@@ -119,14 +135,15 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
             "unblocks_count": task.get("unblocks_count")
         },
         "intent": intent,
-        "acceptance_criteria": details.get("acceptance_criteria").cloned().unwrap_or(Value::Null),
-        "constraints": details.get("constraints").cloned().unwrap_or_else(|| json!([])),
-        "plan_steps": details.get("plan_steps").cloned().unwrap_or_else(|| json!([])),
-        "related_files": details.get("related_files")
-            .or_else(|| details.get("file_paths"))
-            .cloned()
-            .unwrap_or_else(|| json!([])),
-        "test_plan": details.get("test_plan").cloned().unwrap_or(Value::Null),
+        "acceptance_criteria": bounded_detail_value(&details, "acceptance_criteria", 4096),
+        "constraints": bounded_detail_value(&details, "constraints", 4096),
+        "plan_steps": bounded_detail_value(&details, "plan_steps", 4096),
+        "related_files": bounded_detail_value(
+            &details,
+            if details.get("related_files").is_some() { "related_files" } else { "file_paths" },
+            4096
+        ),
+        "test_plan": bounded_detail_value(&details, "test_plan", 4096),
         "execution_policy": {
             "workspace_writes": "patch_batch_only",
             "approval_required": true,
@@ -606,6 +623,18 @@ mod tests {
         assert_eq!(value["task_lifecycle"]["transitions"]["completed"].as_array().unwrap().len(), 0);
         assert_eq!(value["gate_verdicts"].as_array().unwrap().len(), 4);
         assert!(value["gate_verdicts"].as_array().unwrap().iter().any(|v| v == "not_assessed"));
+    }
+
+    #[test]
+    fn work_package_bounds_large_task_context_fields() {
+        let task = json!({
+            "id":"large",
+            "title":"Large task",
+            "details":{"acceptance_criteria":"x".repeat(5000)}
+        });
+        let package = build_work_package("p", "Project", Some(&task));
+        assert_eq!(package["acceptance_criteria"]["omitted"], true);
+        assert_eq!(package["acceptance_criteria"]["reason"], "field_exceeds_work_package_limit");
     }
 
     #[test]
