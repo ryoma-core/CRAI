@@ -2061,6 +2061,20 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     let actions: Vec<Value> = raw_actions.iter().map(summarize_action_value).collect();
     let raw_results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
     let results = raw_results.as_array().map(|items|compact_action_results(items)).unwrap_or_default();
+    let patch_batch_rows = sqlx::query(
+        "SELECT b.id,b.title,b.status,b.file_count,b.total_bytes
+         FROM agent_run_patch_batches l
+         JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+         WHERE l.run_id=? AND l.project_id=? ORDER BY l.created_at_unix"
+    ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let patch_batches: Vec<Value> = patch_batch_rows.into_iter().map(|batch|json!({
+        "batch_id":batch.get::<String,_>("id"),
+        "title":batch.get::<String,_>("title"),
+        "status":batch.get::<String,_>("status"),
+        "file_count":batch.get::<i64,_>("file_count"),
+        "total_bytes":batch.get::<i64,_>("total_bytes")
+    })).collect();
     let round_rows = sqlx::query(
         "SELECT action_round,action_count,status,created_at_unix,updated_at_unix
          FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round"
@@ -2100,6 +2114,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "actions": actions,
         "results": results,
         "rounds": rounds,
+        "patch_batches": patch_batches,
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "error": row.get::<Option<String>,_>("error_text"),
