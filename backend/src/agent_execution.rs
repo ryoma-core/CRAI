@@ -2073,7 +2073,7 @@ pub async fn resume_run(
     }
 
     let mut deferred_actions = false;
-    let mut repair_turn_used = repair_attempted != 0;
+    let mut repair_turn_used = repair_attempted_state_is_used(repair_attempted);
     if round2.is_some() && tool_feedback.is_empty() {
         execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
     }
