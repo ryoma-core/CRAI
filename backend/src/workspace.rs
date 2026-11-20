@@ -164,12 +164,38 @@ pub async fn reject_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let result = sqlx::query("UPDATE project_patch_proposals SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status IN ('proposed', 'approved')")
-        .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
+        tx.rollback().await.ok();
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"));
     }
+    let batch_ids = sqlx::query(
+        "SELECT batch_id FROM project_patch_batch_items WHERE proposal_id=?"
+    ).bind(&patch_id).fetch_all(&mut *tx).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    for row in batch_ids {
+        let batch_id: String = row.get("batch_id");
+        sqlx::query(
+            "UPDATE project_patch_batches SET status='rejected',updated_at=CURRENT_TIMESTAMP
+             WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
+        ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        sqlx::query(
+            "UPDATE agent_runs SET status='failed',error_text='Patch proposal rejected by user',
+             updated_at_unix=CAST(strftime('%s','now') AS INTEGER),
+             finished_at_unix=CAST(strftime('%s','now') AS INTEGER)
+             WHERE project_id=? AND id IN (
+                 SELECT run_id FROM agent_run_patch_batches WHERE project_id=? AND batch_id=?
+             ) AND status IN ('awaiting_approval','completed')"
+        ).bind(&project_id).bind(&project_id).bind(&batch_id)
+            .execute(&mut *tx).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    }
+    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let audit_recorded = agent_control::record_event(&state, &project_id, "patch.rejected", Some(&patch_id), json!({})).await.is_ok();
     Ok(Json(json!({"id": patch_id, "status": "rejected", "audit_recorded":audit_recorded})))
 }
