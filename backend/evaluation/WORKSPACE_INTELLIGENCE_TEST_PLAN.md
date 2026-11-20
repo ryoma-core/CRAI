@@ -476,6 +476,7 @@ The following cases are required for the supervised project-coding path. They ar
 - The total action budget is 12, and an additional action envelope emitted during final synthesis is stripped and reported as deferred.
 - A patch proposal must include the SHA-256 returned by current file inspection; the Patch Batch API rechecks it before creating the proposal. For partial or large-file context, exact text edits require each expected_text to occur exactly once and are applied to the current UTF-8 source before the review diff is generated. The batch remains unapplied until the existing approval flow is used.
 - Symlinked targets resolving to .env, .git metadata, .ssh, .aws, .terraform state, service-account credentials, .npmrc, .netrc, private keys, certificates or other credential paths are rejected for inspection, context injection and patch proposal.
+- Each completed action is checkpointed with round/index, typed action and result; a stale running Agent Run is marked failed after 15 minutes while preserving completed checkpoints and without replaying actions.
 - Action failures and final synthesis failures remain visible in the Agent Run result history; no test is marked verified by the model.
 
 Recommended local validation commands after pulling master:
