@@ -174,7 +174,11 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let stdout_file=File::create(&stdout_path).map_err(|e|e.to_string())?;
     let stderr_file=File::create(&stderr_path).map_err(|e|e.to_string())?;
     let mut command=AsyncCommand::new(&blender);
-    command.arg("--background").arg("--factory-startup").arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
+    command.arg("--background");
+    // Static props are isolated from user preferences. MPFB jobs must load the
+    // user's enabled MPFB extension and its configured asset libraries.
+    if job.job_type == "static_prop" { command.arg("--factory-startup"); }
+    command.arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
         .current_dir(&work).stdout(Stdio::from(stdout_file)).stderr(Stdio::from(stderr_file)).kill_on_drop(true);
     let status=timeout(Duration::from_secs(900),command.status()).await
         .map_err(|_|"Blender job exceeded the 15-minute execution timeout".to_string())?

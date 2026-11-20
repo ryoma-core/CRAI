@@ -51,7 +51,7 @@ Supported initial jobs:\n- `static_prop`: `crate`, `pillar`, `sphere` pipeline s
 
 ## Safety notes
 
-- The agent accepts only the fixed `static_prop` job type and bundled reviewed script.
+- The agent accepts only the fixed `static_prop` and `humanoid_character` job types and their bundled reviewed scripts.
 - The agent requires HTTPS for non-localhost backend URLs.
 - The registered path is stored only on the workstation. The backend stores an opaque directory ID and display label.
 - Jobs are created as `awaiting_approval`; only explicit approval moves them to the queue.

@@ -49,7 +49,7 @@ pub async fn create_project(State(state): State<Arc<AppState>>, Json(p): Json<Cr
     Ok(Json(json!({"id":id,"name":name,"project_type":"asset","agent_status":"not_paired"})))
 }
 pub async fn list_projects(State(state):State<Arc<AppState>>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
-    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at, a.id AS agent_id,a.name AS agent_name,CASE WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
+    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at, a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
         .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let items:Vec<Value>=rows.into_iter().map(|r|json!({
         "id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),
