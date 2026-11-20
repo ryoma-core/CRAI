@@ -1,0 +1,91 @@
+schema_version: 1
+source_adaptation: "Donchitos/Claude-Code-Game-Studios"
+roadmap: "CRAI Phase 0-18 remains unchanged"
+profiles:
+  minimal:
+    description: "Brief, next task, focused implementation, smoke verification"
+    required: [project_discovery, acceptance_criteria, change_review, smoke_verification]
+    optional: [full_gdd, adr, cross_domain_review, performance_profile]
+  standard:
+    description: "Architecture-aware production workflow"
+    required: [project_discovery, acceptance_criteria, architecture_notes, dependency_plan, code_review, automated_tests, runtime_evidence]
+    optional: [cross_domain_review, performance_profile, security_review]
+  full:
+    description: "Cross-domain studio workflow with evidence and release gates"
+    required: [project_discovery, acceptance_criteria, architecture_notes, adr, dependency_plan, cross_domain_review, code_review, automated_tests, regression_evidence, runtime_evidence, release_review]
+    optional: []
+stages:
+  - id: discover
+    label: "Discover"
+    outputs: [project_manifest, repository_scan, constraints, open_questions]
+  - id: define
+    label: "Define"
+    outputs: [game_brief, systems_map, acceptance_criteria]
+  - id: architect
+    label: "Architect"
+    outputs: [architecture_notes, architecture_decisions, dependency_map]
+  - id: prepare
+    label: "Prepare"
+    outputs: [tasks, dependencies, test_plan, asset_specs]
+  - id: implement
+    label: "Implement"
+    outputs: [patch_proposals, code_review]
+  - id: verify
+    label: "Verify"
+    outputs: [test_results, runtime_evidence, regression_report]
+  - id: release
+    label: "Release"
+    outputs: [release_checklist, changelog, rollback_plan]
+gates:
+  - id: scope-readiness
+    stage: define
+    required_profiles: [standard, full]
+    reviewer: creative-director
+    pass_requires: [brief, acceptance_criteria, scope_constraints]
+  - id: architecture-readiness
+    stage: architect
+    required_profiles: [standard, full]
+    reviewer: technical-director
+    pass_requires: [system_boundaries, dependency_map, risk_register]
+  - id: story-readiness
+    stage: prepare
+    required_profiles: [standard, full]
+    reviewer: qa-lead
+    pass_requires: [observable_acceptance_criteria, testability, dependencies]
+  - id: implementation-review
+    stage: implement
+    required_profiles: [standard, full]
+    reviewer: lead-programmer
+    pass_requires: [diff_reviewed, scope_checked, permission_checked]
+  - id: verification
+    stage: verify
+    required_profiles: [minimal, standard, full]
+    reviewer: qa-lead
+    pass_requires: [test_output_or_explicit_not_run_reason]
+  - id: release-readiness
+    stage: release
+    required_profiles: [full]
+    reviewer: release-manager
+    pass_requires: [regression_evidence, known_issues, rollback_plan]
+gate_verdicts: [approved, concerns, rejected, not_assessed]
+rules:
+  - id: project-path-boundary
+    pattern: "**/*"
+    validation: static
+    severity: blocking
+    description: "All file operations must remain within the connected project root."
+  - id: explicit-patch-approval
+    pattern: "**/*"
+    validation: permission
+    severity: blocking
+    description: "Workspace changes use CRAI Patch Proposal approval and application."
+  - id: code-root-engine-aware
+    pattern: "**/*"
+    validation: manifest
+    severity: warning
+    description: "Resolve source roots from detected engine and manifests; do not assume src/."
+  - id: test-evidence-required
+    pattern: "tests/**/*"
+    validation: test
+    severity: blocking
+    description: "A test claim must reference actual test output or explicitly state not run."
