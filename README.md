@@ -30,7 +30,7 @@ cargo --version
 node --version
 npm --version
 & "$env:ProgramFiles\Blender Foundation\Blender 5.0\blender.exe" --version
-llama-server --version
+& "$env:CRAI_HOME\bin\llama.cpp\llama-server.exe" --version
 ```
 
 ## Local runtime layout
