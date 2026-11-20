@@ -122,6 +122,20 @@ pub fn validate_response(response: &mut Value, question: &str) {
         "finish_reason": finish_reason,
         "validation_scope": "numbered_section_headings"
     });
+
+    let completion_tokens = response
+        .pointer("/usage/completion_tokens")
+        .and_then(Value::as_u64);
+    let completion_status = match finish_reason {
+        "stop" => "complete",
+        "length" => "truncated",
+        _ => "unknown",
+    };
+    response["crai_completion"] = json!({
+        "status": completion_status,
+        "finish_reason": finish_reason,
+        "completion_tokens": completion_tokens,
+    });
 }
 
 #[cfg(test)]
@@ -198,6 +212,23 @@ mod tests {
         validate_response(&mut response, "1. Ownership\n2. Borrowing");
 
         assert_eq!(response["crai_completeness"]["status"], "truncated");
+    }
+
+    #[test]
+    fn reports_truncation_for_unstructured_answers() {
+        let mut response = json!({
+            "usage": { "completion_tokens": 1024 },
+            "choices": [{
+                "finish_reason": "length",
+                "message": { "content": "The answer stopped mid-sentence" }
+            }]
+        });
+
+        validate_response(&mut response, "Explain the architecture.");
+
+        assert_eq!(response["crai_completion"]["status"], "truncated");
+        assert_eq!(response["crai_completion"]["finish_reason"], "length");
+        assert_eq!(response["crai_completion"]["completion_tokens"], 1024);
     }
 
     #[test]

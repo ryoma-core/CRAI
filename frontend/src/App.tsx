@@ -12,6 +12,7 @@ type Message = {
   role: 'user' | 'assistant'
   content: string
   time: string
+  completionStatus?: 'truncated'
 }
 
 type WorkspaceView = 'general' | 'archives' | 'projects' | 'assets' | 'knowledge' | 'evaluation' | 'intelligence'
@@ -678,10 +679,12 @@ function App() {
   const createMessage = (
     role: Message['role'],
     content: string,
+    completionStatus?: Message['completionStatus'],
   ): Message => ({
     id: ++messageIdRef.current,
     role,
     content,
+    completionStatus,
     time: new Date().toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
@@ -763,6 +766,12 @@ ${fileContext}`
           request_id?: string
           candidates?: KnowledgeCandidate[]
         }
+        crai_completion?: {
+          status?: 'complete' | 'truncated' | 'unknown'
+          finish_reason?: string
+          completion_tokens?: number
+          max_tokens?: number
+        }
         choices?: { message?: { content?: string }; finish_reason?: string }[]
       }>(`${API_BASE}/chat`, {
         method: 'POST',
@@ -805,7 +814,12 @@ ${fileContext}`
         )
       }
 
-      const assistantMessage = createMessage('assistant', answer)
+      const truncated = data.crai_completion?.status === 'truncated' || finishReason === 'length'
+      const assistantMessage = createMessage(
+        'assistant',
+        answer,
+        truncated ? 'truncated' : undefined,
+      )
       const updatedMessages = [...messages, userMessage, assistantMessage]
 
       setMessages(updatedMessages)
@@ -2048,6 +2062,11 @@ ${fileContext}`
                     <div className="message-content">
                       {message.content}
                     </div>
+                    {message.completionStatus === 'truncated' && (
+                      <div className="message-warning" role="status">
+                        응답이 출력 토큰 한도에 도달해 중간에 종료됐어. 답변이 완성되지 않았으니 이어서 요청해 줘.
+                      </div>
+                    )}
                   </div>
                 </article>
               ))}

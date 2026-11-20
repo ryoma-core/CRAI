@@ -623,6 +623,18 @@ button:disabled {
   white-space: pre-wrap;
 }
 
+.message-warning {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid #C88A16;
+  border-radius: 8px;
+  background: #FFF4D6;
+  color: #76500B;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
 .generating-label {
   color: var(--lego-blue);
   font-size: 10px;

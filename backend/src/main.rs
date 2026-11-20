@@ -3542,6 +3542,7 @@ async fn chat(
     }
 
     completeness_validator::validate_response(&mut body, &question);
+    body["crai_completion"]["max_tokens"] = json!(effective_tokens);
     if let Some(report) = knowledge_gap_report {
         body["crai_knowledge_gap"] = report;
     }

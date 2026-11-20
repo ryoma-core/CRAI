@@ -40,6 +40,17 @@ impl ResponsePlan {
             "원리까지",
             "deep analysis",
             "internals",
+            "객관적으로 평가",
+            "객관적인 근거",
+            "비판적으로 평가",
+            "구체적으로 지적",
+            "코드 품질",
+            "코드 수준",
+            "설계 수준",
+            "기술 역량",
+            "시니어",
+            "code quality",
+            "senior engineer",
         ];
 
         let technical_keywords = [
@@ -119,6 +130,16 @@ mod tests {
             "다음을 분석해 줘.\n1. Ownership\n2. Borrowing\n3. Lifetime\n4. NLL",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
+    }
+
+    #[test]
+    fn objective_senior_engineer_assessment_uses_deep_analysis_budget() {
+        let plan = ResponsePlan::from_question(
+            "내 코드가 시니어 시스템 소프트웨어 엔지니어 수준인지 객관적인 근거로 평가하고 부족한 점을 구체적으로 지적해 줘.",
+        );
+        assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
+        assert_eq!(plan.max_tokens, 8192);
+        assert!(plan.require_completeness_check);
     }
 
     #[test]
