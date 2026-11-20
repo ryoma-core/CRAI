@@ -428,8 +428,8 @@ mod tests {
     fn project_evidence_does_not_drop_nested_ignored_source_files() {
         let root = test_root();
         fs::create_dir_all(root.join("src/nested")).unwrap();
-        fs::write(root.join("src/.gitignore"), "nested/\\n").unwrap();
-        fs::write(root.join("src/nested/actual.rs"), "fn actual_websocket_handler() {}\\n").unwrap();
+        fs::write(root.join("src/.gitignore"), "nested/\n").unwrap();
+        fs::write(root.join("src/nested/actual.rs"), "fn actual_websocket_handler() {}\n").unwrap();
 
         let report = collect(&root, "src/ 디렉터리 구조를 보여줘").unwrap();
 
@@ -447,7 +447,7 @@ mod tests {
             nested.push(format!("level_{index}"));
         }
         fs::create_dir_all(&nested).unwrap();
-        fs::write(nested.join("deep.rs"), "fn deep_websocket_handler() {}\\n").unwrap();
+        fs::write(nested.join("deep.rs"), "fn deep_websocket_handler() {}\n").unwrap();
 
         let report = collect(&root, "디렉터리 구조를 보여줘").unwrap();
         let expected = nested
@@ -455,7 +455,7 @@ mod tests {
             .unwrap()
             .join("deep.rs")
             .to_string_lossy()
-            .replace('\\\\', "/");
+            .replace('\\', "/");
 
         assert!(report.complete);
         assert!(report.tree_entries.contains(&expected));
