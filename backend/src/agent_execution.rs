@@ -777,6 +777,69 @@ pub async fn build_project_code_context(
     }
 }
 
+fn truncate_text(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
+fn compact_action_result(item: &Value) -> Value {
+    let mut compact = serde_json::Map::new();
+    for key in ["index","status","type"] {
+        if let Some(value) = item.get(key) { compact.insert(key.to_string(), value.clone()); }
+    }
+    if let Some(error) = item.get("error").and_then(Value::as_str) {
+        compact.insert("error".to_string(), json!(truncate_text(error, 1000)));
+    }
+    if let Some(result) = item.get("result").and_then(Value::as_object) {
+        let mut details = serde_json::Map::new();
+        for key in [
+            "path","bytes","sha256","batch_id","project_id","task_id","title","status",
+            "file_count","total_bytes","approval_required","applied","execution_started",
+            "reason","query","scanned_files","truncated","scan_id","source","summary",
+            "root_path","scanned_at_unix","total_files","total_bytes","hashed_files",
+            "skipped_hash_files","scan_errors","semantic_index","scan","resolution",
+            "impact","index","limitations","symbol","top_level_directories"
+        ] {
+            if let Some(value) = result.get(key) {
+                details.insert(key.to_string(), value.clone());
+            }
+        }
+        if let Some(content) = result.get("content").and_then(Value::as_str) {
+            details.insert("content".to_string(), json!(truncate_text(content, 1800)));
+        }
+        if let Some(items) = result.get("matches").and_then(Value::as_array) {
+            details.insert("matches".to_string(), json!(items.iter().take(5).map(|item| {
+                json!({
+                    "path":item.get("path"),"line":item.get("line"),
+                    "text":item.get("text").and_then(Value::as_str).map(|v|truncate_text(v,300))
+                })
+            }).collect::<Vec<_>>()));
+        }
+        for key in ["items","definitions","references","files"] {
+            if let Some(items) = result.get(key).and_then(Value::as_array) {
+                let values: Vec<Value> = items.iter().take(8).map(|item| {
+                    let mut summary = serde_json::Map::new();
+                    for field in ["path","language","name","qualified_name","kind","public","target",
+                        "source_module","relevance_score","patch_id","expected_sha256","proposed_sha256",
+                        "ordinal","status"] {
+                        if let Some(value) = item.get(field) { summary.insert(field.to_string(), value.clone()); }
+                    }
+                    Value::Object(summary)
+                }).collect();
+                details.insert(key.to_string(), Value::Array(values));
+            }
+        }
+        if let Some(files) = result.get("files").and_then(Value::as_array) {
+            details.insert("files".to_string(), json!(files.iter().take(8).map(|item|json!({
+                "path":item.get("path"),"patch_id":item.get("patch_id"),
+                "expected_sha256":item.get("expected_sha256"),
+                "proposed_sha256":item.get("proposed_sha256")
+            })).collect::<Vec<_>>()));
+        }
+        compact.insert("result".to_string(), Value::Object(details));
+    }
+    Value::Object(compact)
+}
+
 async fn run_tool_followup(
     state: &AppState,
     request_payload: &Value,
@@ -799,11 +862,8 @@ async fn run_tool_followup(
     } else {
         messages.insert(0, json!({"role":"system","content":followup_instruction}));
     }
-    let mut result_text = json!({"tool_results":action_results}).to_string();
-    if result_text.chars().count() > 24_000 {
-        result_text = result_text.chars().take(24_000).collect();
-        result_text.push_str("\n[Tool result payload truncated by CRAI]");
-    }
+    let compact_results: Vec<Value> = action_results.iter().map(compact_action_result).collect();
+    let result_text = json!({"tool_results":compact_results}).to_string();
     messages.push(json!({"role":"assistant","content":previous_answer}));
     messages.push(json!({
         "role":"user",
