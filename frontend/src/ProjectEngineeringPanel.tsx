@@ -373,7 +373,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <summary>프로젝트 작업 및 계획 · {tasks.length}</summary>
         <div className="project-engineering-task-create">
           <label>새 작업 제목<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={200} /></label>
-          <label>설명<textarea value={task설명} onChange={(event) => setTask설명(event.target.value)} rows={2} maxLength={4096} /></label>
+          <label>설명<textarea value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} rows={2} maxLength={4096} /></label>
           <button onClick={() => void createTask()} disabled={busy || !taskTitle.trim()}>작업 만들기</button>
         </div>
         <div className="project-engineering-task-create">
