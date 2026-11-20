@@ -1521,9 +1521,21 @@ pub async fn process_chat_response(
         }));
     }
 
-    let has_failure = results.iter().any(|item| item["status"] == "failed" || item["status"] == "rejected");
-    let awaiting_approval = results.iter().any(|item| item.pointer("/result/approval_required").and_then(Value::as_bool) == Some(true));
-    let awaiting_verification = results.iter().any(|item| item.pointer("/result/status").and_then(Value::as_str) == Some("awaiting_user_verification"));
+    let (has_patch_links,pending_patch,applied_patch,rejected_patch) =
+        match agent_run_patch_state(&state.agent_db,project_id,&run_id).await {
+            Ok(state) => state,
+            Err(error) => {
+                results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
+                (false,false,false,false)
+            }
+        };
+    let awaiting_approval = if has_patch_links { pending_patch } else {
+        results.iter().any(|item|item.pointer("/result/approval_required").and_then(Value::as_bool)==Some(true))
+    };
+    let awaiting_verification = applied_patch
+        || results.iter().any(|item|item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
+    let has_failure = rejected_patch
+        || results.iter().any(|item|item["status"]=="failed"||item["status"]=="rejected");
     let status = if has_failure { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification { "awaiting_user_verification" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
     let results_json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".into());
@@ -1709,6 +1721,29 @@ pub async fn attach_verification(
         "duplicate":false,
         "summary":summary
     })))
+}
+
+async fn agent_run_patch_state(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(bool,bool,bool,bool),String> {
+    let rows = sqlx::query(
+        "SELECT b.status FROM agent_run_patch_batches l
+         JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+         WHERE l.project_id=? AND l.run_id=?"
+    ).bind(project_id).bind(run_id).fetch_all(pool).await.map_err(|error|error.to_string())?;
+    let has_links = !rows.is_empty();
+    let mut pending = false;
+    let mut applied = false;
+    let mut rejected = false;
+    for row in rows {
+        let status: String = row.get("status");
+        pending |= matches!(status.as_str(),"proposed"|"approved");
+        applied |= status == "applied";
+        rejected |= status == "rejected";
+    }
+    Ok((has_links,pending,applied,rejected))
 }
 
 async fn execute_resumable_round(
@@ -1925,14 +1960,25 @@ pub async fn resume_run(
         "action_rounds":action_rounds,"additional_actions_deferred":deferred_actions
     }));
 
-    let awaiting_approval = results.iter().any(|item| item.pointer("/result/approval_required").and_then(Value::as_bool)==Some(true));
-    let has_failure = results.iter().any(|item| {
+    let (has_patch_links,pending_patch,applied_patch,rejected_patch) =
+        match agent_run_patch_state(&state.agent_db,&project_id,&run_id).await {
+            Ok(state) => state,
+            Err(error) => {
+                results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
+                (false,false,false,false)
+            }
+        };
+    let awaiting_approval = if has_patch_links { pending_patch } else {
+        results.iter().any(|item|item.pointer("/result/approval_required").and_then(Value::as_bool)==Some(true))
+    };
+    let has_failure = rejected_patch || results.iter().any(|item| {
         let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
         let historical_verification_failure = awaiting_approval
             && item.get("type").and_then(Value::as_str) == Some("controlled_verification");
         failed && !historical_verification_failure
     });
-    let awaiting_verification = results.iter().any(|item| item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
+    let awaiting_verification = applied_patch
+        || results.iter().any(|item|item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
     let status = if has_failure || execution_error.is_some() {
         "failed"
     } else if awaiting_approval {
