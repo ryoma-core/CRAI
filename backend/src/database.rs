@@ -1162,6 +1162,79 @@ mod tests {
         legacy.close().await;
     }
     #[tokio::test]
+    async fn prior_split_user_database_agent_runs_migrate_idempotently() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+
+        let old_user = open_pool(&user_path).await.expect("open prior User DB");
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE agent_runs (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, conversation_id TEXT,
+                status TEXT NOT NULL, request_text TEXT NOT NULL,
+                actions_json TEXT NOT NULL, result_json TEXT NOT NULL, error_text TEXT,
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                finished_at_unix INTEGER
+            );
+            CREATE TABLE agent_experiences (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
+                action_type TEXT NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL,
+                confidence REAL NOT NULL, created_at_unix INTEGER NOT NULL
+            );
+            INSERT INTO projects(id,name) VALUES ('prior-project','Prior Project');
+            INSERT INTO agent_runs(
+                id,project_id,status,request_text,actions_json,result_json,
+                started_at_unix,updated_at_unix,finished_at_unix
+            ) VALUES ('prior-run','prior-project','completed','prior request','[]','[]',1,2,2);
+            INSERT INTO agent_experiences(
+                id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix
+            ) VALUES ('prior-experience','prior-project','prior-run','search_project','completed','Prior observation',0.6,2);
+            "#
+        ).execute(&old_user).await.expect("seed previous split User DB");
+        old_user.close().await;
+
+        let old_agent = open_pool(&agent_path).await.expect("open prior Agent DB");
+        initialize_agent_schema(&old_agent).await.expect("initialize Agent schema");
+        sqlx::query("INSERT INTO projects(id,name) VALUES ('prior-project','Prior Project')")
+            .execute(&old_agent).await.expect("seed project in Agent DB");
+        old_agent.close().await;
+
+        let migrated = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        ).await.expect("migrate prior split database");
+        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='prior-run'")
+            .fetch_one(&migrated.agent).await.unwrap();
+        let experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='prior-experience'")
+            .fetch_one(&migrated.agent).await.unwrap();
+        let user_run_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('agent_runs','agent_experiences')"
+        ).fetch_one(&migrated.user).await.unwrap();
+        assert_eq!(runs, 1);
+        assert_eq!(experiences, 1);
+        assert_eq!(user_run_tables, 0);
+
+        migrated.user.close().await;
+        migrated.agent.close().await;
+        let reopened = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        ).await.expect("reopen migrated databases");
+        let repeated_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='prior-run'")
+            .fetch_one(&reopened.agent).await.unwrap();
+        let repeated_experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='prior-experience'")
+            .fetch_one(&reopened.agent).await.unwrap();
+        assert_eq!(repeated_runs, 1, "prior split migration must be idempotent");
+        assert_eq!(repeated_experiences, 1, "prior experience migration must be idempotent");
+        reopened.user.close().await;
+        reopened.agent.close().await;
+    }
+
+    #[tokio::test]
     async fn execution_audit_schema_is_agent_only_and_append_only() {
         let temp = TestDatabaseDir::new();
         let user_path = temp.0.join("crai_user.db");
