@@ -797,12 +797,11 @@ pub async fn create_check(
     let process_result = tokio::task::spawn_blocking(move || {
         run_bounded_command(command, CHECK_TIMEOUT, STDOUT_LIMIT, STDERR_LIMIT)
     })
-    .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler worker failed"))?;
+    .await;
 
     let output = match process_result {
-        Ok(output) => output,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => ExecutionOutput {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => ExecutionOutput {
             status: "unavailable".to_string(),
             exit_code: None,
             timed_out: false,
@@ -811,14 +810,23 @@ pub async fn create_check(
             stderr: "cargo executable was not found in the sanitized PATH".to_string(),
             error_code: Some("cargo_not_found".to_string()),
         },
+        Ok(Err(_)) => ExecutionOutput {
+            status: "failed".to_string(),
+            exit_code: None,
+            timed_out: false,
+            output_limited: false,
+            stdout: String::new(),
+            stderr: "cargo process could not be started or monitored".to_string(),
+            error_code: Some("process_start_failed".to_string()),
+        },
         Err(_) => ExecutionOutput {
             status: "failed".to_string(),
             exit_code: None,
             timed_out: false,
             output_limited: false,
             stdout: String::new(),
-            stderr: "cargo process could not be started".to_string(),
-            error_code: Some("process_start_failed".to_string()),
+            stderr: "compiler worker failed before returning a process result".to_string(),
+            error_code: Some("worker_failed".to_string()),
         },
     };
 
@@ -1173,7 +1181,7 @@ mod tests {
     fn process_runner_enforces_timeout() {
         let output = run_bounded_command(
             child_test_command("timeout"),
-            Duration::from_millis(300),
+            Duration::from_secs(1),
             64 * 1024,
             64 * 1024,
         )
