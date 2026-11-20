@@ -2560,6 +2560,46 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn finalization_observes_cancellation_atomically() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-finalize-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('finalize-project','Finalize')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('finalize-run','finalize-project','running','finalize',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+
+        assert!(request_agent_run_cancel(&databases.agent,"finalize-project","finalize-run",now+1).await.unwrap());
+        let mut results = Vec::new();
+        let mut error = None;
+        let mut answer = "partial result".to_string();
+        let (status,cancelled) = finalize_agent_run(
+            &databases.agent,"finalize-project","finalize-run","completed","[]",
+            &mut results,&mut error,&mut answer
+        ).await.unwrap();
+        assert_eq!(status,"failed");
+        assert!(cancelled);
+        assert_eq!(error.as_deref(),Some("Agent Run cancelled by user"));
+        assert!(answer.contains("cancelled by user"));
+        assert!(results.iter().any(|item|item.get("type").and_then(Value::as_str)==Some("agent_run_cancelled")));
+        let persisted: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='finalize-run'")
+            .fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(persisted,"failed");
+        assert!(!request_agent_run_cancel(&databases.agent,"finalize-project","finalize-run",now+2).await.unwrap());
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn cancellation_request_is_atomic_and_visible_to_running_agent() {
         let directory = std::env::temp_dir().join(format!("crai-agent-cancel-{}",Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
