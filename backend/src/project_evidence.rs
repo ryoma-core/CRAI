@@ -315,6 +315,100 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
 /// evidence attached to the request. This is deliberately limited to bracketed
 /// relative-path citations so ordinary Markdown links and numeric references
 /// are left untouched.
+
+/// Split answer prose conservatively. Newlines delimit Markdown blocks; terminal
+/// punctuation splits only when followed by whitespace and a plausible sentence
+/// start. Periods inside paths, URLs, decimals, and inline code are not boundaries.
+fn extract_claim_segments(content: &str) -> Vec<String> {
+    let mut claims = Vec::new();
+    let mut in_fence = false;
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+
+        let mut start = 0;
+        let mut in_inline_code = false;
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        for (index, (byte_index, character)) in chars.iter().enumerate() {
+            if *character == '`' {
+                in_inline_code = !in_inline_code;
+                continue;
+            }
+            if in_inline_code || !matches!(character, '.' | '?' | '!') {
+                continue;
+            }
+            let next_index = byte_index + character.len_utf8();
+            let Some((_, next_character)) = chars.get(index + 1) else {
+                continue;
+            };
+            if !next_character.is_whitespace() {
+                continue;
+            }
+            let next_non_whitespace = chars[index + 1..]
+                .iter()
+                .find(|(_, candidate)| !candidate.is_whitespace())
+                .map(|(position, candidate)| (*position, *candidate));
+            let Some((_, next_start)) = next_non_whitespace else {
+                continue;
+            };
+            if !next_start.is_uppercase() && !matches!(next_start, '"' | '\'' | '(') {
+                continue;
+            }
+            let segment = line[start..next_index].trim();
+            if !segment.is_empty() {
+                claims.push(segment.to_string());
+            }
+            start = next_index;
+        }
+        let remainder = line[start..].trim();
+        if !remainder.is_empty() {
+            claims.push(remainder.to_string());
+        }
+    }
+    claims
+}
+
+fn extract_project_citations(text: &str) -> Vec<String> {
+    let mut citations = Vec::new();
+    let mut prose = String::new();
+    let mut in_inline_code = false;
+    for character in text.chars() {
+        if character == '`' {
+            in_inline_code = !in_inline_code;
+            prose.push(' ');
+        } else if !in_inline_code {
+            prose.push(character);
+        }
+    }
+
+    let mut remaining = prose.as_str();
+    while let Some(open) = remaining.find('[') {
+        let tail = &remaining[open + 1..];
+        let Some(close) = tail.find(']') else { break };
+        let citation = &tail[..close];
+        if !tail[close + 1..].trim_start().starts_with('(') {
+            let normalized = citation.replace('\\\\', "/");
+            let has_line = citation.rsplit_once(':').map(|(path, line)| {
+                Path::new(path).extension().is_some() && line.parse::<usize>().is_ok()
+            }).unwrap_or(false);
+            let looks_like_path = (normalized.contains('/') && !normalized.contains("://"))
+                || has_line
+                || Path::new(&normalized).extension().is_some();
+            if looks_like_path {
+                citations.push(citation.to_string());
+            }
+        }
+        remaining = &tail[close + 1..];
+    }
+    citations
+}
+
 pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     let matches = evidence
         .get("matches")
@@ -354,49 +448,6 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
             else {
                 continue;
             };
-
-            // This is citation coverage, not semantic entailment: the backend
-            // records which answer sentences carry source references without
-            // claiming that a reference logically proves the sentence.
-            for sentence in content
-                .split(|character| matches!(character, '.' | '?' | '!' | '\\n'))
-                .map(str::trim)
-                .filter(|sentence| !sentence.is_empty())
-            {
-                let mut citations = Vec::new();
-                let mut remaining = sentence;
-                while let Some(open) = remaining.find('[') {
-                    let tail = &remaining[open + 1..];
-                    let Some(close) = tail.find(']') else { break };
-                    let citation = &tail[..close];
-                    if !tail[close + 1..].trim_start().starts_with('(') {
-                        let normalized = citation.replace('\\\\', "/");
-                        let looks_like_path = normalized.contains('/')
-                            || Path::new(&normalized).extension().is_some()
-                            || citation.rsplit_once(':').map(|(path, line)| {
-                                Path::new(path).extension().is_some() && line.parse::<usize>().is_ok()
-                            }).unwrap_or(false);
-                        if looks_like_path {
-                            citations.push(citation.to_string());
-                        }
-                    }
-                    remaining = &tail[close + 1..];
-                }
-                let status = if citations.is_empty() {
-                    "no_citation"
-                } else if citations.iter().any(|citation| invalid.contains(citation)) {
-                    "invalid_citation"
-                } else if citations.iter().all(|citation| checked.contains(citation)) {
-                    "citation_present_unverified_semantics"
-                } else {
-                    "citation_not_checked"
-                };
-                claim_grounding.push(json!({
-                    "claim": sentence.chars().take(280).collect::<String>(),
-                    "citations": citations,
-                    "status": status
-                }));
-            }
 
             let mut output = String::with_capacity(content.len());
             let mut rest = content.as_str();
@@ -463,6 +514,25 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
                 rest = &tail[close + 1..];
             }
             output.push_str(rest);
+            // Audit prose only after citation validation has populated checked/invalid.
+            // Code fences and inline code are excluded from claim coverage.
+            for sentence in extract_claim_segments(&content) {
+                let citations = extract_project_citations(&sentence);
+                let status = if citations.is_empty() {
+                    "no_citation"
+                } else if citations.iter().any(|citation| invalid.contains(citation)) {
+                    "invalid_citation"
+                } else if citations.iter().all(|citation| checked.contains(citation)) {
+                    "citation_present_unverified_semantics"
+                } else {
+                    "citation_not_checked"
+                };
+                claim_grounding.push(json!({
+                    "claim": sentence.chars().take(280).collect::<String>(),
+                    "citations": citations,
+                    "status": status
+                }));
+            }
             choice["message"]["content"] = json!(output);
         }
     }
@@ -826,6 +896,29 @@ mod tests {
 
         assert_eq!(response["crai_project_grounding"]["status"], "partial_evidence_validation");
         assert_eq!(response["crai_project_grounding"]["evidence_scan_complete"], false);
+    }
+
+    #[test]
+    fn claim_segmentation_does_not_split_paths_urls_decimals_or_inline_code() {
+        let claims = extract_claim_segments(
+            "Read [src/main.rs:2]. The URL is https://example.com/a.b. The ratio is 3.14. Use `foo.bar()`. Done!",
+        );
+        assert_eq!(claims.len(), 5);
+        assert!(claims[0].contains("[src/main.rs:2]"));
+        assert!(claims[1].contains("https://example.com/a.b"));
+        assert!(claims[2].contains("3.14"));
+        assert!(claims[3].contains("`foo.bar()`"));
+        assert_eq!(claims[4], "Done!");
+    }
+
+    #[test]
+    fn claim_segmentation_ignores_fenced_code_and_markdown_links() {
+        let claims = extract_claim_segments(
+            "Answer [README.md].\n\n```rust\nlet path = \"src/main.rs\";\n```\nSee [docs](https://example.com).",
+        );
+        assert_eq!(claims.len(), 2);
+        assert_eq!(extract_project_citations(&claims[0]), vec!["README.md"]);
+        assert!(extract_project_citations(&claims[1]).is_empty());
     }
 
     #[test]
