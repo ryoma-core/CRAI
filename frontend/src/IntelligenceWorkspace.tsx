@@ -40,7 +40,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
   const [auditLoadError, setAuditLoadError] = useState('')
-  const [grantCapability, setGrantCapability] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
+  const [grant권한 종류, setGrant권한 종류] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
   const [oneTime, setOneTime] = useState(false)
@@ -160,7 +160,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     setBusy(true); setError(''); setNotice('')
     try {
       await request('/projects/' + selectedProject + '/permission-grants', { method: 'POST', body: JSON.stringify({
-        capability: grantCapability, resource_scope: grantScope, expires_in_seconds: ttl, one_time: grantCapability === 'workspace.write' && oneTime,
+        capability: grant권한 종류, resource_scope: grantScope, expires_in_seconds: ttl, one_time: grant권한 종류 === 'workspace.write' && oneTime,
       }) })
       const refreshed = await loadProjectSecurity(selectedProject)
       setGrants(refreshed.grants)
@@ -168,7 +168,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       setAuditLoadError(refreshed.auditLoadError)
       setAuditCheck(null)
       setNow(Date.now())
-      setNotice(grantCapability + ' 권한 발급 완료')
+      setNotice(grant권한 종류 + ' 권한 발급 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Grant creation failed') }
     finally { setBusy(false) }
   }
@@ -214,54 +214,54 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   return (
     <section className="workspace-page intelligence-page">
       <div className="workspace-page-heading">
-        <div><span className="welcome-eyebrow">PERSONAL ENGINEERING AGENT</span><h1>Intelligence Core</h1><p>사고 기준, 경험 기록, 전문 분야 지침, Agent 권한을 관리해.</p></div>
-        <span className="workspace-count">{domains.length} DOMAIN PACKS</span>
+        <div><span className="welcome-eyebrow">개인 엔지니어링 에이전트</span><h1>인텔리전스 코어</h1><p>사고 기준, 경험 기록, 전문 분야 지침과 Agent 권한을 관리합니다.</p></div>
+        <span className="workspace-count">{domains.length} 전문 분야 팩</span>
       </div>
-      <div className="intelligence-tabs" role="tablist" aria-label="Intelligence sections">
-        <button className={tab === 'cognitive' ? 'active' : ''} onClick={() => setTab('cognitive')}>Cognitive Core</button>
-        <button className={tab === 'domains' ? 'active' : ''} onClick={() => setTab('domains')}>Domain Intelligence</button>
-        <button className={tab === 'security' ? 'active' : ''} onClick={() => setTab('security')}>Security & Agent Control</button>
+      <div className="intelligence-tabs" role="tablist" aria-label="인텔리전스 메뉴">
+        <button className={tab === 'cognitive' ? 'active' : ''} onClick={() => setTab('cognitive')}>인지 코어</button>
+        <button className={tab === 'domains' ? 'active' : ''} onClick={() => setTab('domains')}>전문 분야 지능</button>
+        <button className={tab === 'security' ? 'active' : ''} onClick={() => setTab('security')}>보안 및 에이전트 제어</button>
       </div>
       {notice && <div className="project-notice">{notice}</div>}
       {error && <div className="intelligence-error" role="alert">{error}</div>}
 
       {tab === 'cognitive' && <div className="intelligence-grid">
         <article className="intelligence-panel">
-          <div className="project-management-heading">COGNITIVE PROFILE</div>
+          <div className="project-management-heading">인지 프로필</div>
           <p className="intelligence-help">사용자가 직접 정의한 정보만 저장해. 대화 중 성격이나 가치관을 임의로 확정하지 않아. 아래 예시는 시작 템플릿이며, 저장하기 전 자유롭게 바꿔도 돼.</p>
           <button className="secondary-button" onClick={() => setProfileDraft({
             personality: pretty(emptyProfile.personality), philosophy: pretty(emptyProfile.philosophy),
             communication: pretty(emptyProfile.communication), boundaries: pretty(emptyProfile.boundaries),
-          })}>Insert Starter Profile</button>
+          })}>기본 프로필 불러오기</button>
           {(Object.keys(profileDraft) as (keyof Profile)[]).map((key) => <label className="intelligence-field" key={key}>
             <span>{key[0].toUpperCase() + key.slice(1)}</span>
             <textarea spellCheck={false} value={profileDraft[key]} onChange={(event) => setProfileDraft((current) => ({ ...current, [key]: event.target.value }))} rows={5} />
           </label>)}
-          <button className="new-chat-button" onClick={() => void saveProfile()} disabled={busy}>Save Cognitive Profile</button>
+          <button className="new-chat-button" onClick={() => void saveProfile()} disabled={busy}>인지 프로필 저장</button>
         </article>
         <article className="intelligence-panel">
-          <div className="project-management-heading">EXPERIENCE MEMORY · {experiences.length}</div>
+          <div className="project-management-heading">경험 메모리 · {experiences.length}</div>
           <p className="intelligence-help">실제 판단 사례를 상황·결정·근거·결과로 기록해. 질문과 관련된 사례 최대 3개가 답변 컨텍스트에 참고 자료로 들어가.</p>
           <div className="intelligence-form">
-            <label>Category<input value={experience.category} onChange={(e) => setExperience((v) => ({ ...v, category: e.target.value }))} maxLength={64} /></label>
-            <label>Situation<textarea value={experience.situation} onChange={(e) => setExperience((v) => ({ ...v, situation: e.target.value }))} rows={3} maxLength={4096} /></label>
-            <label>Decision<textarea value={experience.decision} onChange={(e) => setExperience((v) => ({ ...v, decision: e.target.value }))} rows={3} maxLength={4096} /></label>
-            <label>Rationale<textarea value={experience.rationale} onChange={(e) => setExperience((v) => ({ ...v, rationale: e.target.value }))} rows={2} maxLength={4096} /></label>
-            <label>Outcome<textarea value={experience.outcome} onChange={(e) => setExperience((v) => ({ ...v, outcome: e.target.value }))} rows={2} maxLength={4096} /></label>
-            <label>Tags<input value={experience.tags} onChange={(e) => setExperience((v) => ({ ...v, tags: e.target.value }))} placeholder="Rust, memory, design" /></label>
-            <label>Confidence (0.0 - 1.0)<input type="number" min={0} max={1} step={0.05} value={experience.confidence} onChange={(e) => setExperience((v) => ({ ...v, confidence: e.target.value }))} /></label>
-            <button className="new-chat-button" onClick={() => void createExperience()} disabled={busy}>Record Experience</button>
+            <label>분류<input value={experience.category} onChange={(e) => setExperience((v) => ({ ...v, category: e.target.value }))} maxLength={64} /></label>
+            <label>상황<textarea value={experience.situation} onChange={(e) => setExperience((v) => ({ ...v, situation: e.target.value }))} rows={3} maxLength={4096} /></label>
+            <label>판단<textarea value={experience.decision} onChange={(e) => setExperience((v) => ({ ...v, decision: e.target.value }))} rows={3} maxLength={4096} /></label>
+            <label>판단 근거<textarea value={experience.rationale} onChange={(e) => setExperience((v) => ({ ...v, rationale: e.target.value }))} rows={2} maxLength={4096} /></label>
+            <label>결과<textarea value={experience.outcome} onChange={(e) => setExperience((v) => ({ ...v, outcome: e.target.value }))} rows={2} maxLength={4096} /></label>
+            <label>태그<input value={experience.tags} onChange={(e) => setExperience((v) => ({ ...v, tags: e.target.value }))} placeholder="Rust, memory, design" /></label>
+            <label>신뢰도 (0.0 ~ 1.0)<input type="number" min={0} max={1} step={0.05} value={experience.confidence} onChange={(e) => setExperience((v) => ({ ...v, confidence: e.target.value }))} /></label>
+            <button className="new-chat-button" onClick={() => void createExperience()} disabled={busy}>경험 기록</button>
           </div>
           <div className="intelligence-record-list">{experiences.map((item) => <article key={item.id}>
-            <strong>{item.category}</strong><p>{item.situation}</p><span>Decision: {item.decision}</span>
-            {item.outcome && <span>Outcome: {item.outcome}</span>}<small>{new Date(item.created_at).toLocaleString()} · confidence {item.confidence}</small>
-          </article>)}{!experiences.length && <p className="intelligence-help">아직 기록된 경험이 없어.</p>}</div>
+            <strong>{item.category}</strong><p>{item.situation}</p><span>판단: {item.decision}</span>
+            {item.outcome && <span>결과: {item.outcome}</span>}<small>{new Date(item.created_at).toLocaleString()} · confidence {item.confidence}</small>
+          </article>)}{!experiences.length && <p className="intelligence-help">아직 기록된 경험이 없습니다.</p>}</div>
         </article>
       </div>}
 
       {tab === 'domains' && <div className="intelligence-grid domain-grid">
-        <article className="intelligence-panel"><div className="project-management-heading">AVAILABLE DOMAIN PACKS</div>
-          <button className="secondary-button" onClick={() => void evaluateDomainRouting()} disabled={busy}>Evaluate Domain Router</button>
+        <article className="intelligence-panel"><div className="project-management-heading">AVAILABLE 전문 분야 팩</div>
+          <button className="secondary-button" onClick={() => void evaluateDomainRouting()} disabled={busy}>전문 분야 라우터 평가</button>
           {domainEvaluation && <div className="intelligence-help">Router smoke: {domainEvaluation.passed}/{domainEvaluation.total} passed · {(domainEvaluation.accuracy * 100).toFixed(1)}%</div>}
           {domainEvaluation && <div className="intelligence-record-list">{domainEvaluation.results.map((item) => <article key={item.case}>
             <strong>{item.case} · {item.passed ? 'PASS' : 'FAIL'}</strong><span>Expected: {item.expected}</span><span>Actual: {item.actual}</span>
@@ -272,48 +272,48 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         </article>
         {activeDomain && <article className="intelligence-panel">
           <div className="project-management-heading">{activeDomain.name.toUpperCase()}</div><p>{activeDomain.description}</p>
-          <h3>Focus Areas</h3><ul>{activeDomain.focus.map((item) => <li key={item}>{item}</li>)}</ul>
-          <h3>Source Policy</h3><ul>{activeDomain.source_policy.map((item) => <li key={item}>{item}</li>)}</ul>
-          <h3>Evaluation Criteria</h3><ul>{activeDomain.evaluation.map((item) => <li key={item}>{item}</li>)}</ul>
+          <h3>중점 분야</h3><ul>{activeDomain.focus.map((item) => <li key={item}>{item}</li>)}</ul>
+          <h3>출처 정책</h3><ul>{activeDomain.source_policy.map((item) => <li key={item}>{item}</li>)}</ul>
+          <h3>평가 기준</h3><ul>{activeDomain.evaluation.map((item) => <li key={item}>{item}</li>)}</ul>
           <div className="domain-instructions">{activeDomain.instructions}</div>
         </article>}
       </div>}
 
       {tab === 'security' && <div className="intelligence-grid">
         <article className="intelligence-panel">
-          <div className="project-management-heading">PROJECT PERMISSIONS</div>
+          <div className="project-management-heading">프로젝트 권한</div>
           <label className="intelligence-field"><span>Project</span><select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}>
-            <option value="">Select a project</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            <option value="">프로젝트 선택</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select></label>
           {selectedProject ? <>
             <div className="intelligence-form">
-              <label>Capability<select value={grantCapability} onChange={(event) => setGrantCapability(event.target.value as 'workspace.read' | 'workspace.write')}>
+              <label>권한 종류<select value={grant권한 종류} onChange={(event) => setGrant권한 종류(event.target.value as 'workspace.read' | 'workspace.write')}>
                 <option value="workspace.read">workspace.read</option><option value="workspace.write">workspace.write</option>
               </select></label>
-              <label>Resource scope<input value={grantScope} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
-              <label>Expiry seconds<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
-              <label className="intelligence-checkbox"><input type="checkbox" checked={grantCapability === 'workspace.write' && oneTime} disabled={grantCapability === 'workspace.read'} onChange={(event) => setOneTime(event.target.checked)} /> One-time grant (write only)</label>
+              <label>리소스 범위<input value={grantScope} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
+              <label>만료 시간(초)<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
+              <label className="intelligence-checkbox"><input type="checkbox" checked={grant권한 종류 === 'workspace.write' && oneTime} disabled={grant권한 종류 === 'workspace.read'} onChange={(event) => setOneTime(event.target.checked)} /> 일회성 권한 (쓰기 전용)</label>
               <p className="intelligence-help">workspace.read는 화면 초기화 중 여러 API에서 사용되므로 재사용 Grant로 발급해. One-time은 workspace.write 작업에서만 사용할 수 있어.</p>
               <p className="intelligence-help">경로 범위 Grant는 직접 단일 파일 Read/Patch API에 적용돼. ProjectEngineeringPanel의 Patch Batch(파일 1개여도 Batch)는 project 범위 Read/Write가 필요해. Scan, Graph, Task, Audit와 Snapshot Restore도 project 범위 Grant가 필요해.</p>
-              <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy}>Issue Permission Grant</button>
+              <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy}>권한 발급</button>
             </div>
             <div className="intelligence-record-list">{grants.map((grant) => <article key={grant.id}>
               <strong>{grant.capability}</strong><span>Scope: {grant.resource_scope} · {grant.one_time ? 'one-time' : 'reusable'}</span>
-              <small>{grant.revoked_at_unix ? 'Revoked' : grant.consumed_at_unix ? 'Consumed' : grant.expires_at_unix && now > 0 && grant.expires_at_unix * 1000 < now ? 'Expired' : 'Active'}</small>
-              {!grant.revoked_at_unix && <button className="danger-action" onClick={() => void revokeGrant(grant.id)} disabled={busy}>Revoke</button>}
-            </article>)}{!grants.length && <p className="intelligence-help">발급된 권한이 없어. 기본 정책은 Deny야.</p>}</div>
+              <small>{grant.revoked_at_unix ? '권한 폐기d' : grant.consumed_at_unix ? 'Consumed' : grant.expires_at_unix && now > 0 && grant.expires_at_unix * 1000 < now ? 'Expired' : 'Active'}</small>
+              {!grant.revoked_at_unix && <button className="danger-action" onClick={() => void revokeGrant(grant.id)} disabled={busy}>권한 폐기</button>}
+            </article>)}{!grants.length && <p className="intelligence-help">발급된 권한이 없습니다. 기본 정책은 Deny입니다.</p>}</div>
           </> : <p className="intelligence-help">권한을 관리할 프로젝트를 선택해 줘.</p>}
         </article>
         <article className="intelligence-panel">
-          <div className="project-management-heading">EXECUTION AUDIT · {audit.length}</div>
+          <div className="project-management-heading">실행 감사 로그 · {audit.length}</div>
           {auditLoadError && <div className="intelligence-help">Audit is unavailable: {auditLoadError}. Issue a project-scope workspace.read grant to inspect it.</div>}
           <p className="intelligence-help">프로젝트 권한 소비와 Patch 변경 이벤트를 확인해. SHA-256 체인을 재계산해 무결성을 검증할 수 있어.</p>
-          <button className="secondary-button" onClick={() => void verifyAudit()} disabled={busy || !selectedProject}>Verify Audit Chain</button>
+          <button className="secondary-button" onClick={() => void verifyAudit()} disabled={busy || !selectedProject}>감사 체인 검증</button>
           {auditCheck && <div className={auditCheck.valid ? 'audit-status valid' : 'audit-status invalid'}>{auditCheck.valid ? 'Valid · ' + auditCheck.checked_events + ' events' : 'Invalid · ' + auditCheck.first_invalid_event_id}</div>}
           <div className="intelligence-record-list">{audit.map((event) => <article key={event.id}>
             <strong>{event.event_type}</strong><span>{event.resource_id || 'Project'} · {event.actor}</span>
             <small>{new Date(event.created_at_unix * 1000).toLocaleString()}</small><code>{event.event_hash}</code>
-          </article>)}{!audit.length && <p className="intelligence-help">아직 기록된 이벤트가 없어.</p>}</div>
+          </article>)}{!audit.length && <p className="intelligence-help">아직 기록된 이벤트가 없습니다.</p>}</div>
           <p className="intelligence-warning">process.execute는 아직 실행 API가 없어 권한 발급 UI에 노출하지 않아. 현재 Agent는 Shell 명령을 실행하지 않아.</p>
         </article>
       </div>}
