@@ -64,7 +64,11 @@ MPFB2 requires Blender 4.2 or newer. The current recommended installation method
 ### Blender Studio training
 
 - Training index: https://studio.blender.org/training/
-- Free Rigging Introduction (Blender 4.5): https://studio.blender.org/training/blender-fundamentals-45-lts/blender_4-5_lts_rigging_intro/
+- Free Rigging Introduction (Blender 4.5, includes CC-BY starter character): https://studio.blender.org/training/blender-fundamentals-45-lts/blender_4-5_lts_rigging_intro/
+- Creating a Skeleton (free, CC-BY starter .blend): https://studio.blender.org/training/blender-fundamentals-45-lts/blender_4-5_lts_rigging_skeleton/
+- Armatures (free, CC-BY lesson): https://studio.blender.org/training/blender-2-8-fundamentals/armatures/
+- Vertex Groups / Weight Painting (free, CC-BY lesson): https://studio.blender.org/training/blender-2-8-fundamentals/vertex-groups/
+- Rigify / CloudRig workflow introduction (free, CC-BY): https://studio.blender.org/training/blender-studio-rigging-tools/introduction/
 - Character Rigging (free, CC-BY): https://studio.blender.org/training/blender-2-8-fundamentals/character-rigging/
 - Toon Character Workflow: https://studio.blender.org/training/toon-character-workflow/
 - Stylized Character Workflow: https://studio.blender.org/training/stylized-character-workflow/

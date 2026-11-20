@@ -22,7 +22,7 @@ The first executable control-plane and local-worker slice is now present in the 
 
 **Test status:** GitLab CI jobs for the current implementation were blocked before execution by ci_quota_exceeded. This is not a compile/test pass and not a code failure. The Windows Agent, Blender, and MPFB runtime have not been executed in this environment. Home-PC validation is still required.
 
-The current agent runs as the signed-in Windows user and loads that account's Blender extension preferences. Per-job folders and timeouts are implemented, but they do not constitute a security sandbox. Use a dedicated Windows account for early tests and do not register a directory containing secrets or unrelated sensitive data. The credential file should be ACL-restricted with asset-agent/secure-agent-config.ps1.
+The current agent runs as the signed-in Windows user and loads that account's Blender extension preferences. Per-job folders and timeouts are implemented, but they do not constitute a security sandbox. Asset Project management endpoints currently inherit the existing CRAI API access boundary and do not add separate user authentication; keep them behind trusted access controls. Use a dedicated Windows account for early tests and do not register a directory containing secrets or unrelated sensitive data. The credential file should be ACL-restricted with asset-agent/secure-agent-config.ps1.
 
 ---
 

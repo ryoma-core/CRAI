@@ -51,6 +51,8 @@ Supported initial jobs:\n- `static_prop`: `crate`, `pillar`, `sphere` pipeline s
 
 ## Safety notes
 
+- Asset Project creation, pairing-code issuance, job creation, and approval currently follow CRAI's existing API access boundary. This slice does not add a separate user-authentication layer. Keep the CRAI API behind your trusted private access/reverse-proxy authentication boundary; do not expose these management routes to an untrusted public network.
+
 - The agent accepts only the fixed `static_prop` and `humanoid_character` job types and their bundled reviewed scripts.
 - The agent requires HTTPS for non-localhost backend URLs.
 - The registered path is stored only on the workstation. The backend stores an opaque directory ID and display label.
