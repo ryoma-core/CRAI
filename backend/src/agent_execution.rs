@@ -1250,11 +1250,14 @@ async fn persist_run_feedback(
     run_id: &str,
     tool_feedback: &str,
 ) -> Result<(),String> {
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
     ).bind(tool_feedback).bind(now_unix()).bind(run_id).bind(project_id)
         .execute(&state.agent_db).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting tool feedback".into());
+    }
     Ok(())
 }
 
