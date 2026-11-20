@@ -1944,11 +1944,11 @@ pub async fn attach_verification(
     let duration_ms: i64 = check.get("duration_ms");
     let diagnostics = serde_json::from_str::<Value>(&diagnostics_raw).unwrap_or(json!([]));
     let diagnostic_count = diagnostics.as_array().map(Vec::len).unwrap_or(0);
+    let succeeded = compiler_check_succeeded(&check_status, exit_code, timed_out, output_limited);
     let summary = format!(
-        "{command}: status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={}, output_limited={}, error={}",
+        "{command}: passed={succeeded}, status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={}, output_limited={}, error={}",
         timed_out != 0, output_limited != 0, error_code.as_deref().unwrap_or("none")
     );
-    let succeeded = compiler_check_succeeded(&check_status, exit_code, timed_out, output_limited);
 
     results.as_array_mut().expect("array initialized").push(json!({
         "type":"controlled_verification",
@@ -1979,7 +1979,7 @@ pub async fn attach_verification(
     let experience_id = Uuid::new_v4().to_string();
     let confidence = if succeeded { 0.75_f64 } else { 0.85_f64 };
     sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,'controlled_verification',?,?,?,?)")
-        .bind(experience_id).bind(&project_id).bind(&run_id).bind(&check_status)
+        .bind(experience_id).bind(&project_id).bind(&run_id).bind(if succeeded { "passed" } else { "failed" })
         .bind(&summary).bind(confidence).bind(now)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
