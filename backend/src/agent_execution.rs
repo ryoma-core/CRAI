@@ -1038,7 +1038,9 @@ async fn run_tool_followup(
                     "file_count":result.get("file_count"),"query":result.get("query"),
                     "offset":result.get("offset"),"next_offset":result.get("next_offset"),
                     "total_bytes":result.get("total_bytes"),"eof":result.get("eof"),
-                    "content_available_bytes":result.get("content_bytes")
+                    "content_available_bytes":result.get("content_bytes"),
+                    "content_truncated_by_feedback":result.get("content").is_some(),
+                    "content_resume_offset":result.get("offset")
                 }
             })
         }).collect();
