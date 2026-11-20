@@ -19,6 +19,7 @@ mod knowledge_extraction;
 mod knowledge_search;
 mod extractor;
 mod pipeline;
+mod project_evidence;
 mod patch_engine;
 mod workspace_evaluation;
 mod query_planner;
@@ -3194,6 +3195,7 @@ async fn chat(
 
     // Project conversations pass their project_id explicitly. Resolve the
     // registered root from the Agent DB and attach bounded project metadata.
+    let mut project_evidence_metadata: Option<Value> = None;
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
             .bind(project_id)
@@ -3238,8 +3240,46 @@ async fn chat(
                 ));
                 remaining -= take;
             }
+
+            // Project-specific implementation questions are never answered from
+            // generic model knowledge alone. Collect real filesystem evidence
+            // before the request is sent to llama.cpp.
+            if let Some(query) = user_query.as_deref() {
+                if project_evidence::requires_project_evidence(query) {
+                    let evidence_root = root.clone();
+                    let evidence_query = query.to_string();
+                    let evidence = tokio::task::spawn_blocking(move || {
+                        project_evidence::collect(&evidence_root, &evidence_query)
+                    })
+                    .await
+                    .map_err(|error| (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": "Project evidence collection task failed",
+                            "details": error.to_string()
+                        })),
+                    ))?
+                    .map_err(|error| (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": "Project evidence collection failed",
+                            "details": error
+                        })),
+                    ))?;
+
+                    project_context.push_str(&evidence.to_prompt());
+                    project_evidence_metadata = Some(evidence.to_metadata());
+                    println!(
+                        "Project Evidence: mode={}, files={}, matches={}, complete={}",
+                        evidence.mode,
+                        evidence.searched_files,
+                        evidence.matches.len(),
+                        evidence.complete
+                    );
+                }
+            }
         } else {
-            project_context.push_str("프로젝트 디렉터리가 아직 연결되지 않았습니다.\n");
+            project_context.push_str("프로젝트 디렉터리가 아직 연결되지 않았습니다. 프로젝트 구현 사실은 확인할 수 없습니다. 추측하지 마세요.\n");
         }
         if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
             .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
@@ -3496,6 +3536,10 @@ async fn chat(
 
     context_builder::validate_response(&mut body, &citation_sources);
     validate_acquisition_citations(&mut body, &acquisition_citations);
+
+    if let Some(evidence) = project_evidence_metadata {
+        body["crai_project_evidence"] = evidence;
+    }
 
     completeness_validator::validate_response(&mut body, &question);
     if let Some(report) = knowledge_gap_report {
