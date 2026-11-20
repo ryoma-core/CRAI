@@ -417,22 +417,10 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
     json!({"stage":"verify","action":"review_completion_evidence","reason":"No actionable tasks remain; review verification evidence and completion state before release"})
 }
 
-pub(crate) async fn build_agent_work_context(
+async fn load_task_records(
     db: &SqlitePool,
     project_id: &str,
-    project_name: &str,
-    root_path: Option<&str>,
-) -> Result<Value, sqlx::Error> {
-    let scan = sqlx::query(
-        "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
-         FROM workspace_scan_runs
-         WHERE project_id = ?
-         ORDER BY scanned_at_unix DESC, id DESC LIMIT 1"
-    )
-    .bind(project_id)
-    .fetch_optional(db)
-    .await?;
-
+) -> Result<Vec<TaskRecord>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, title, status, details_json FROM project_tasks
          WHERE project_id = ? ORDER BY updated_at DESC, id"
@@ -441,7 +429,7 @@ pub(crate) async fn build_agent_work_context(
     .fetch_all(db)
     .await?;
 
-    let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
+    Ok(rows.into_iter().map(|row| {
         let raw: Option<String> = row.get("details_json");
         let (details, details_parse_error) = match raw {
             Some(value) => match serde_json::from_str::<Value>(&value) {
@@ -457,20 +445,47 @@ pub(crate) async fn build_agent_work_context(
             details,
             details_parse_error,
         }
-    }).collect();
+    }).collect())
+}
 
-    let analysis = analyze_tasks(&tasks);
-    let scan_summary = scan.map(|row| {
+async fn load_latest_scan(
+    db: &SqlitePool,
+    project_id: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    let scan = sqlx::query(
+        "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
+         FROM workspace_scan_runs
+         WHERE project_id = ?
+         ORDER BY scanned_at_unix DESC, id DESC LIMIT 1"
+    )
+    .bind(project_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(scan.map(|row| {
         let errors: i64 = row.get("scan_errors");
         let truncated: i64 = row.get("truncated");
         json!({
             "scan_id": row.get::<String,_>("id"),
+            "scanned_at_unix": row.get::<i64,_>("scanned_at_unix"),
             "total_files": row.get::<i64,_>("total_files"),
+            "total_bytes": row.get::<i64,_>("total_bytes"),
             "scan_errors": errors,
             "truncated": truncated != 0,
             "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
         })
-    });
+    }))
+}
+
+pub(crate) async fn build_agent_work_context(
+    db: &SqlitePool,
+    project_id: &str,
+    project_name: &str,
+    root_path: Option<&str>,
+) -> Result<Value, sqlx::Error> {
+    let scan_summary = load_latest_scan(db, project_id).await?;
+    let tasks = load_task_records(db, project_id).await?;
+    let analysis = analyze_tasks(&tasks);
     let next = recommend_next(root_path, scan_summary.as_ref(), &analysis);
     let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
     let work_package = build_work_package(project_id, project_name, selected_task.as_ref());
@@ -519,60 +534,14 @@ pub async fn next_step(
     let name: String = project.get("name");
     let root_path: Option<String> = project.get("root_path");
 
-    // Keep this query aligned with the actual workspace_scan_runs schema.
-    // The table has no status column; completeness is derived from scan_errors/truncated.
-    let scan = sqlx::query(
-        "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
-         FROM workspace_scan_runs
-         WHERE project_id = ?
-         ORDER BY scanned_at_unix DESC, id DESC LIMIT 1"
-    )
-    .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let rows = sqlx::query(
-        "SELECT id, title, status, details_json FROM project_tasks
-         WHERE project_id = ? ORDER BY updated_at DESC, id"
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
-        let raw: Option<String> = row.get("details_json");
-        let (details, details_parse_error) = match raw {
-            Some(value) => match serde_json::from_str::<Value>(&value) {
-                Ok(details) => (details, false),
-                Err(_) => (json!({}), true),
-            },
-            None => (json!({}), false),
-        };
-        TaskRecord {
-            id: row.get("id"),
-            title: row.get("title"),
-            status: row.get("status"),
-            details,
-            details_parse_error,
-        }
-    }).collect();
-
+    // Both Studio and project Chat use the same DB parsing and scan schema helpers.
+    let tasks = load_task_records(&state.agent_db, &project_id)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let task_analysis = analyze_tasks(&tasks);
-    let scan_summary = scan.map(|row| {
-        let errors: i64 = row.get("scan_errors");
-        let truncated: i64 = row.get("truncated");
-        json!({
-            "scan_id": row.get::<String,_>("id"),
-            "scanned_at_unix": row.get::<i64,_>("scanned_at_unix"),
-            "total_files": row.get::<i64,_>("total_files"),
-            "total_bytes": row.get::<i64,_>("total_bytes"),
-            "scan_errors": errors,
-            "truncated": truncated != 0,
-            "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
-        })
-    });
+    let scan_summary = load_latest_scan(&state.agent_db, &project_id)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let next = recommend_next(root_path.as_deref(), scan_summary.as_ref(), &task_analysis);
 
