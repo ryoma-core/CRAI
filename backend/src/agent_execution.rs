@@ -1377,17 +1377,24 @@ pub async fn process_chat_response(
                             message.insert("content".to_string(), json!(analysis));
                         }
                     } else {
-                        action_rounds = 2;
                         let offset = actions.len();
-                        actions.extend(next_actions.iter().cloned());
-                        if let Err(error) = persist_round_plan(
-                            state,project_id,&run_id,2,&next_actions,&actions,Some(&analysis)
+                        let mut combined_actions = actions.clone();
+                        combined_actions.extend(next_actions.iter().cloned());
+                        let mut second_round_checkpoint_failed = false;
+                        match persist_round_plan(
+                            state,project_id,&run_id,2,&next_actions,&combined_actions,Some(&analysis)
                         ).await {
-                            checkpoint_failed = true;
-                            followup_status = "failed";
-                            results.push(json!({"type":"action_round_persistence","status":"failed","error":error}));
+                            Ok(()) => {
+                                actions = combined_actions;
+                                action_rounds = 2;
+                            }
+                            Err(error) => {
+                                checkpoint_failed = true;
+                                followup_status = "failed";
+                                second_round_checkpoint_failed = true;
+                                results.push(json!({"type":"action_round_persistence","status":"failed","error":error}));
+                            }
                         }
-                        let mut second_round_checkpoint_failed = checkpoint_failed;
                         if !second_round_checkpoint_failed {
                             for (index, action) in next_actions.iter().enumerate() {
                                 let action_key = format!("{run_id}:2:{index}");
@@ -1796,11 +1803,15 @@ pub async fn resume_run(
                 tool_feedback = analysis.clone();
                 if !next_actions.is_empty() && action_budget_allows(all_actions.len(),next_actions.len()) {
                     let offset = all_actions.len();
-                    all_actions.extend(next_actions.iter().cloned());
+                    let mut combined_actions = all_actions.clone();
+                    combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan(
-                        &state,&project_id,&run_id,2,&next_actions,&all_actions,Some(&analysis)
+                        &state,&project_id,&run_id,2,&next_actions,&combined_actions,Some(&analysis)
                     ).await {
-                        Ok(()) => round2 = Some(next_actions),
+                        Ok(()) => {
+                            all_actions = combined_actions;
+                            round2 = Some(next_actions);
+                        }
                         Err(error) => execution_error = Some(error),
                     }
                     if round2.is_some() {
