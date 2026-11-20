@@ -572,7 +572,12 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
     Ok(json!({ "query": query, "scanned_files": scanned.min(MAX_SEARCH_FILES), "scanned_bytes": scanned_bytes, "truncated": truncated, "matches": matches }))
 }
 
-async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &AgentAction) -> Result<Value, String> {
+async fn dispatch_action(
+    state: &Arc<AppState>,
+    project_id: &str,
+    action: &AgentAction,
+    idempotency_key: Option<&str>,
+) -> Result<Value, String> {
     validate_action(action)?;
     match action {
         AgentAction::InspectProjectFile { path, offset, max_bytes } => inspect_project_file(state, project_id, path, *offset, *max_bytes).await,
@@ -602,6 +607,7 @@ async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &Agent
                     proposed_content: file.proposed_content.clone(),
                     edits: file.edits.clone(),
                 }).collect(),
+                agent_action_key: idempotency_key.map(str::to_string),
             };
             let Json(value) = workspace::create_patch_batch(
                 State(state.clone()), Path(project_id.to_string()), Json(payload)
@@ -1217,7 +1223,8 @@ pub async fn process_chat_response(
             .execute(&state.agent_db).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist planned Agent actions: {error}")))?;
         for (index, action) in actions.iter().enumerate() {
-            let result = match dispatch_action(state, project_id, action).await {
+            let action_key = format!("{run_id}:1:{index}");
+            let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
                 Ok(value) => json!({ "index": index, "status": "completed", "result": value }),
                 Err(error) => json!({ "index": index, "status": "failed", "error": error }),
             };
@@ -1261,7 +1268,8 @@ pub async fn process_chat_response(
                         actions.extend(next_actions.iter().cloned());
                         let mut second_round_checkpoint_failed = false;
                         for (index, action) in next_actions.iter().enumerate() {
-                            let result = match dispatch_action(state, project_id, action).await {
+                            let action_key = format!("{run_id}:2:{index}");
+                            let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
                                 Ok(value) => json!({ "index": offset + index, "status": "completed", "result": value }),
                                 Err(error) => json!({ "index": offset + index, "status": "failed", "error": error }),
                             };
