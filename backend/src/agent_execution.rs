@@ -2737,6 +2737,20 @@ mod tests {
         let mut results = Vec::new();
         let mut error = None;
         let mut answer = "partial result".to_string();
+        sqlx::query(
+            "CREATE TRIGGER fail_finalize_audit BEFORE INSERT ON project_execution_audit
+             WHEN NEW.event_type='agent_run.finalized'
+             BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
+        ).execute(&databases.agent).await.unwrap();
+        assert!(finalize_agent_run(
+            &databases.agent,"finalize-project","finalize-run","completed","[]",
+            &mut results,&mut error,&mut answer
+        ).await.is_err());
+        let before_retry: String = sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE id='finalize-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(before_retry,"running");
+        sqlx::query("DROP TRIGGER fail_finalize_audit").execute(&databases.agent).await.unwrap();
         let (status,cancelled) = finalize_agent_run(
             &databases.agent,"finalize-project","finalize-run","completed","[]",
             &mut results,&mut error,&mut answer
