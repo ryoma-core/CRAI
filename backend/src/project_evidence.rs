@@ -105,6 +105,20 @@ fn is_source_file(path: &Path) -> bool {
     }
 }
 
+fn requested_file_path(question: &str) -> Option<String> {
+    question
+        .split_whitespace()
+        .map(|part| part.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | ';')
+        }))
+        .map(|part| part.trim_start_matches("./").replace('\\', "/"))
+        .find(|part| {
+            part.contains('/')
+                && part.rsplit('/').next().map(|name| name.contains('.')).unwrap_or(false)
+                && !part.starts_with('/')
+        })
+}
+
 fn is_src_path(relative: &str) -> bool {
     relative == "src"
         || relative.starts_with("src/")
@@ -121,8 +135,18 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     }
 
     let tree_query = is_tree_query(question);
-    let terms = query_terms(question);
-    let mode = if tree_query { "directory_and_source_search" } else { "source_search" };
+    let requested_path = requested_file_path(question);
+    let mut terms = query_terms(question);
+    if let Some(path) = requested_path.as_ref() {
+        terms.retain(|term| term != path);
+    }
+    let mode = if requested_path.is_some() {
+        "file_read_and_source_search"
+    } else if tree_query {
+        "directory_and_source_search"
+    } else {
+        "source_search"
+    };
     let mut report = ProjectEvidence {
         mode,
         searched_files: 0,
@@ -136,13 +160,20 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     let mut visited_entries = 0usize;
     let mut walker = WalkBuilder::new(&canonical_root);
     walker
-        .hidden(false)
+        .hidden(true)
         .git_ignore(true)
         .git_exclude(true)
         .parents(true)
         .ignore(true)
         .follow_links(false)
-        .max_depth(Some(32));
+        .max_depth(Some(32))
+        .filter_entry(|entry| {
+            !matches!(
+                entry.file_name().to_str().unwrap_or(""),
+                ".git" | "target" | "node_modules" | "dist" | "build"
+                    | ".venv" | "venv" | ".next" | ".turbo" | "vendor"
+            )
+        });
 
     for entry in walker.build() {
         let entry = match entry {
@@ -180,7 +211,11 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
             continue;
         }
-        if terms.is_empty() || !is_source_file(path) {
+        let is_requested_file = requested_path
+            .as_deref()
+            .map(|requested| relative_text == requested)
+            .unwrap_or(false);
+        if (!is_requested_file && terms.is_empty()) || !is_source_file(path) {
             continue;
         }
         if report.searched_files >= MAX_FILES_READ {
@@ -226,10 +261,12 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
 
         for (index, line) in content.lines().enumerate() {
             let lowered = line.to_lowercase();
-            if !terms.iter().any(|term| lowered.contains(term)) {
+            if !is_requested_file && !terms.iter().any(|term| lowered.contains(term)) {
                 continue;
             }
-            if report.matches.len() >= MAX_MATCHES || evidence_chars >= MAX_EVIDENCE_CHARS {
+            if report.matches.len() >= if is_requested_file { 500 } else { MAX_MATCHES }
+                || evidence_chars >= MAX_EVIDENCE_CHARS
+            {
                 report.complete = false;
                 break;
             }
