@@ -474,10 +474,23 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   return <li key={String(item.id)}><strong>{String(item.label)}</strong><small>{String(item.id)}</small></li>
                 })}
               </ol>
-              {Array.isArray(studioNext.ready_tasks) && studioNext.ready_tasks.length > 0 && (
+              {Array.isArray(studioNext.execution_queue) && studioNext.execution_queue.length > 0 && (
                 <div className="studio-workflow-task-list">
-                  {(studioNext.ready_tasks as Record<string, unknown>[]).slice(0, 5).map((task) => (
-                    <div key={String(task.id)}><strong>{String(task.title)}</strong><small>{String(task.status)} · priority {String(task.priority)}</small></div>
+                  {(studioNext.execution_queue as Record<string, unknown>[]).slice(0, 8).map((task, index) => (
+                    <div key={String(task.id)}>
+                      <strong>{index + 1}. {String(task.title)}</strong>
+                      <small>{String(task.status)} · priority {String(task.priority)} · unlocks {String(task.unblocks_count ?? 0)}</small>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {Array.isArray(studioNext.dependency_errors) && studioNext.dependency_errors.length > 0 && (
+                <div className="studio-workflow-task-list">
+                  {(studioNext.dependency_errors as Record<string, unknown>[]).slice(0, 5).map((issue) => (
+                    <div key={String(issue.task_id)}>
+                      <strong>Dependency metadata issue</strong>
+                      <small>{String(issue.task_id)} · missing {Array.isArray(issue.missing_dependencies) ? issue.missing_dependencies.length : 0} · duplicate {Array.isArray(issue.duplicate_dependencies) ? issue.duplicate_dependencies.length : 0}</small>
+                    </div>
                   ))}
                 </div>
               )}

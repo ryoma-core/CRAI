@@ -143,8 +143,10 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     // Count downstream tasks so the scheduler can prefer work that unlocks
     // more of the project, without allowing that heuristic to outrank active work.
     for task in tasks {
-        for dependency in task_dependencies(&task.details) {
-            *dependent_counts.entry(dependency.as_str()).or_default() += 1;
+        let unique_dependencies: std::collections::BTreeSet<String> =
+            task_dependencies(&task.details).into_iter().collect();
+        for dependency in unique_dependencies {
+            *dependent_counts.entry(dependency).or_default() += 1;
         }
     }
 
