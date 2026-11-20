@@ -2707,6 +2707,7 @@ mod tests {
 
         assert!(!agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         assert!(request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+1).await.unwrap());
+        assert!(!claim_repair_attempt(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         assert!(!request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+2).await.unwrap());
         assert!(agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         let status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='cancel-run'")
