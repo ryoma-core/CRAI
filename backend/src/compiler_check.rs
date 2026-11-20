@@ -650,6 +650,7 @@ fn run_bounded_command(
     let stderr = stderr_reader
         .join()
         .map_err(|_| io::Error::other("stderr reader thread panicked"))??;
+    output_limited |= output_exceeded.load(Ordering::Acquire);
 
     let exit_code = status.code();
     let status_name = if timed_out {
