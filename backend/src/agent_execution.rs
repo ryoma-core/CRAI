@@ -1972,6 +1972,20 @@ async fn agent_run_patch_summaries(
     })).collect())
 }
 
+async fn request_agent_run_cancel(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    requested_at_unix: i64,
+) -> Result<bool,String> {
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL"
+    ).bind(requested_at_unix).bind(requested_at_unix).bind(run_id).bind(project_id)
+        .execute(pool).await.map_err(|error|error.to_string())?;
+    Ok(updated.rows_affected() == 1)
+}
+
 async fn agent_run_cancel_requested(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -2041,13 +2055,9 @@ pub async fn cancel_run(
 ) -> ApiResult {
     agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
     let now = now_unix();
-    let updated = sqlx::query(
-        "UPDATE agent_runs SET cancel_requested_at_unix=COALESCE(cancel_requested_at_unix,?),
-         updated_at_unix=? WHERE id=? AND project_id=? AND status='running'"
-    ).bind(now).bind(now).bind(&run_id).bind(&project_id)
-        .execute(&state.agent_db).await
+    let updated = request_agent_run_cancel(&state.agent_db,&project_id,&run_id,now).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if updated.rows_affected() == 1 {
+    if updated {
         return Ok(Json(json!({"run_id":run_id,"status":"running","cancel_requested":true})));
     }
     let row = sqlx::query(
@@ -2398,7 +2408,7 @@ pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Pat
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
+    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted,r.cancel_requested_at_unix FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
         .bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows.into_iter().map(|row| json!({
@@ -2411,7 +2421,8 @@ pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Pat
         "checkpoint_count": row.get::<i64,_>("checkpoint_count"),
         "round_count": row.get::<i64,_>("round_count"),
         "resume_available": row.get::<bool,_>("resume_available"),
-        "repair_attempted": row.get::<i64,_>("repair_attempted") != 0
+        "repair_attempted": row.get::<i64,_>("repair_attempted") != 0,
+        "cancel_requested": row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some()
     })).collect();
     Ok(Json(json!({ "items": items })))
 }
@@ -2420,7 +2431,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,repair_attempted,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,repair_attempted,cancel_requested_at_unix,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
@@ -2490,6 +2501,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "repair_attempted": row.get::<i64,_>("repair_attempted") != 0,
+        "cancel_requested": row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
         "error": row.get::<Option<String>,_>("error_text"),
         "initial_answer": truncate_text(&initial_answer,12000),
         "tool_feedback": truncate_text(&tool_feedback,12000),
@@ -2503,6 +2515,35 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_request_is_atomic_and_visible_to_running_agent() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-cancel-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('cancel-project','Cancel')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('cancel-run','cancel-project','running','cancel',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+
+        assert!(request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+1).await.unwrap());
+        assert!(!request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+2).await.unwrap());
+        assert!(agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
+        let status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='cancel-run'")
+            .fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(status,"running");
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[tokio::test]
     async fn repair_attempt_claim_is_atomic_and_single_use() {
