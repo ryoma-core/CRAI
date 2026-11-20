@@ -766,13 +766,10 @@ pub async fn build_project_code_context(
             "source_excerpt":excerpt
         }).to_string();
         let record = format!("\n{record}\n");
-        let mut take = record.len().min(remaining);
-        while !record.is_char_boundary(take) { take -= 1; }
-        if take == 0 { break; }
-        output.push_str(&record[..take]);
-        remaining -= take;
+        if record.len() > remaining { break; }
+        output.push_str(&record);
+        remaining -= record.len();
         included += 1;
-        if take < record.len() { break; }
     }
     if included == 0 { String::new() } else {
         output.push_str("\nUse the file path and line numbers as evidence. The index can be stale if files changed after the scan; inspect current source before proposing edits.\n");
