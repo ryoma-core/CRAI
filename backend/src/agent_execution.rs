@@ -1599,6 +1599,8 @@ pub async fn process_chat_response(
     let resume_available = resumable_payload.is_some();
     let request_payload_json = resumable_payload.unwrap_or_else(|| "{}".into());
     let initial_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
+    let mut run_tx = state.agent_db.begin().await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     sqlx::query(
         "INSERT INTO agent_runs(
             id,project_id,conversation_id,status,request_text,request_payload_json,initial_answer,
@@ -1607,8 +1609,21 @@ pub async fn process_chat_response(
     )
         .bind(&run_id).bind(project_id).bind(conversation_id).bind(truncate_text(user_request,8192))
         .bind(&request_payload_json).bind(&clean_content).bind(&initial_actions_json)
-        .bind(now).bind(now).execute(&state.agent_db).await
+        .bind(now).bind(now).execute(&mut *run_tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
+    if let Err(error) = agent_control::record_event_in_transaction(
+        &mut *run_tx,project_id,"agent_run.started",Some(&run_id),
+        json!({
+            "run_id":run_id,"conversation_id":conversation_id,
+            "request_bytes":user_request.len(),"resume_available":resume_available,
+            "planned_action_count":actions.len()
+        })
+    ).await {
+        let _ = run_tx.rollback().await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not audit Agent Run start: {error}")));
+    }
+    run_tx.commit().await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let mut results = Vec::new();
     let mut checkpoint_failed = false;
