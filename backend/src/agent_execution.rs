@@ -1084,7 +1084,10 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
 
 fn compact_action_results(items: &[Value]) -> Vec<Value> {
     let mut budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
-    items.iter().map(|item| compact_action_result(item,&mut budget)).collect()
+    let mut compacted: Vec<Value> = items.iter().rev()
+        .map(|item|compact_action_result(item,&mut budget)).collect();
+    compacted.reverse();
+    compacted
 }
 
 fn summarize_action_value(action: &Value) -> Value {
@@ -3130,6 +3133,18 @@ mod tests {
         let mut patch_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
         let compact_patch = compact_action_result(&patch_state,&mut patch_budget);
         assert_eq!(compact_patch.pointer("/result/batches/0/status").and_then(Value::as_str),Some("rejected"));
+    }
+
+    #[test]
+    fn compact_action_results_prioritize_recent_content_within_the_budget() {
+        let items = (0..4).map(|index|json!({
+            "index":index,"status":"completed",
+            "result":{"content":format!("{}","x".repeat(MAX_TOOL_CONTENT_PER_RESULT_BYTES))}
+        })).collect::<Vec<_>>();
+        let compacted = compact_action_results(&items);
+        assert_eq!(compacted.len(),4);
+        assert_eq!(compacted[0].pointer("/result/content_truncated_by_feedback").and_then(Value::as_bool),Some(true));
+        assert_eq!(compacted[3].pointer("/result/content_truncated_by_feedback").and_then(Value::as_bool),Some(false));
     }
 
     #[test]
