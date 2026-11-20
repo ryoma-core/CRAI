@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::{collections::BTreeMap, path::{Component, PathBuf}, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}, path::{Component, PathBuf}, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
 
 use crate::{agent_control, workspace, AppState};
@@ -17,6 +17,9 @@ const MAX_SEARCH_FILES: usize = 500;
 const MAX_SEARCH_RESULTS: usize = 20;
 const MAX_READ_BYTES: u64 = 64 * 1024;
 const MAX_SEARCH_FILE_BYTES: u64 = 128 * 1024;
+const MAX_SEARCH_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SEMANTIC_SCAN_ROWS: usize = 2048;
+const MAX_ANALYSIS_JSON_BYTES: usize = 32 * 1024;
 const ACTION_OPEN: &str = "<crai_actions>";
 const ACTION_CLOSE: &str = "</crai_actions>";
 
@@ -151,10 +154,12 @@ async fn search_project_symbols(
     let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(analysis_json) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
     let terms = query_terms(query);
-    let mut matches = Vec::<(usize,String,String,Value)>::new();
+    let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
+    let mut total_matches = 0usize;
+    let mut candidate_sequence = 0usize;
     let mut malformed = 0usize;
     for row in rows {
         let path: String = row.get("path");
@@ -169,22 +174,30 @@ async fn search_project_symbols(
                 let searchable = format!("{name} {qualified}");
                 let score = lexical_score(&searchable, &terms);
                 if score > 0 || name.eq_ignore_ascii_case(query.trim()) || qualified.eq_ignore_ascii_case(query.trim()) {
-                    matches.push((score,path.clone(),language.clone(),json!({
+                    total_matches = total_matches.saturating_add(1);
+                    let key = (score, Reverse(path.clone()), candidate_sequence);
+                    candidate_sequence = candidate_sequence.saturating_add(1);
+                    let item = json!({
                         "path":path.clone(),"language":language.clone(),"name":name,"qualified_name":qualified,
                         "kind":symbol.get("kind"),"public":symbol.get("public")
-                    })));
+                    });
+                    if top_matches.len() < limit {
+                        top_matches.insert(key, item);
+                    } else if top_matches.first_key_value().is_some_and(|(worst, _)| &key > worst) {
+                        top_matches.pop_first();
+                        top_matches.insert(key, item);
+                    }
                 }
             }
         }
     }
-    matches.sort_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let total = matches.len();
-    let items: Vec<Value> = matches.into_iter().take(limit)
-        .map(|(score,_,_,mut item)| { item["relevance_score"] = json!(score); item }).collect();
+    let items: Vec<Value> = top_matches.into_iter().rev()
+        .map(|((score, _, _), mut item)| { item["relevance_score"] = json!(score); item })
+        .collect();
     let returned = items.len();
     Ok(json!({
         "scan_id":scan_id,"query":query,"items":items,
-        "summary":{"matches":total,"returned":returned,"malformed_files":malformed},
+        "summary":{"matches":total_matches,"returned":returned,"truncated":total_matches > returned,"scanned_files":rows.len(),"malformed_files":malformed},
         "source":"workspace_semantic_files",
         "freshness":"snapshot_based",
         "note":"Inspect current source and capture its SHA-256 before proposing a patch."
@@ -200,7 +213,7 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
         .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? ORDER BY path LIMIT 5000"
+         WHERE scan_id=? AND (analysis_json IS NULL OR length(analysis_json) <= 32768) ORDER BY path LIMIT 2048"
     ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
     let mut languages = std::collections::BTreeMap::<String,usize>::new();
     let mut top_directories = std::collections::BTreeMap::<String,usize>::new();
@@ -220,15 +233,15 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
         let Some(raw) = raw else { continue; };
         let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { malformed += 1; continue; };
         if let Some(items) = analysis.get("symbols").and_then(Value::as_array) {
-            symbols += items.len();
-            for item in items {
+            symbols += items.len().min(1000);
+            for item in items.iter().take(1000) {
                 let kind = item.get("kind").and_then(Value::as_str).unwrap_or("unknown");
                 *symbol_kinds.entry(kind.to_string()).or_default() += 1;
             }
         }
         if let Some(items) = analysis.get("dependencies").and_then(Value::as_array) {
-            dependencies += items.len();
-            for item in items {
+            dependencies += items.len().min(1000);
+            for item in items.iter().take(1000) {
                 let kind = item.get("dependency_kind").and_then(Value::as_str).unwrap_or("unknown");
                 *dependency_kinds.entry(kind.to_string()).or_default() += 1;
             }
@@ -253,7 +266,7 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
             "semantic_files":rows.len(),"languages":languages,
             "symbol_count":symbols,"symbol_kinds":symbol_kinds,
             "dependency_count":dependencies,"dependency_kinds":dependency_kinds,
-            "malformed_records":malformed,"record_limit":5000
+            "malformed_records":malformed,"record_limit":2048,"analysis_record_byte_limit":32768
         },
         "top_level_directories":directories.into_iter().map(|(path,count)|json!({"path":path,"files":count})).collect::<Vec<_>>(),
         "limitations":["Architecture is derived from the latest static scan, not a build-system or compiler-resolved graph.",
@@ -270,7 +283,7 @@ async fn analyze_symbol_impact(
     let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(analysis_json) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
     let needle = symbol.trim();
     let matches_symbol = |candidate: &str| {
@@ -279,7 +292,9 @@ async fn analyze_symbol_impact(
     };
     let mut definitions = Vec::new();
     let mut references = Vec::new();
-    let mut impacted = std::collections::BTreeSet::<String>::new();
+    let mut definition_count = 0usize;
+    let mut reference_count = 0usize;
+    let mut impacted = BTreeSet::<String>::new();
     let mut malformed = 0usize;
     for row in rows {
         let path: String = row.get("path");
@@ -292,10 +307,11 @@ async fn analyze_symbol_impact(
                 let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
                 let qualified = item.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
                 if matches_symbol(name) || matches_symbol(qualified) {
-                    definitions.push(json!({
+                    definition_count = definition_count.saturating_add(1);
+                    if definitions.len() < limit { definitions.push(json!({
                         "path":path.clone(),"language":language.clone(),"name":name,"qualified_name":qualified,
                         "kind":item.get("kind"),"public":item.get("public")
-                    }));
+                    })); }
                 }
             }
         }
@@ -303,27 +319,25 @@ async fn analyze_symbol_impact(
             for dependency in dependencies {
                 let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
                 if matches_symbol(target) {
-                    references.push(json!({
+                    reference_count = reference_count.saturating_add(1);
+                    if references.len() < limit { references.push(json!({
                         "path":path.clone(),"target":target,
                         "kind":dependency.get("dependency_kind"),
                         "source_module":dependency.get("source_module")
-                    }));
+                    })); }
                     impacted.insert(path.clone());
                 }
             }
         }
     }
-    let definition_count = definitions.len();
-    let reference_count = references.len();
-    definitions.truncate(limit);
-    references.truncate(limit);
+    let impacted_count = impacted.len();
     let impacted_files: Vec<String> = impacted.into_iter().take(limit).collect();
     Ok(json!({
         "scan_id":scan_id,"symbol":needle,
         "resolution":{"status":if definition_count==1 {"unique"} else if definition_count>1 {"ambiguous"} else {"unresolved"},
-            "definition_count":definition_count,"definitions":definitions},
-        "impact":{"reference_count":reference_count,"files":impacted_files,"references":references},
-        "index":{"malformed_files":malformed,"semantic_file_limit":5000,"freshness":"snapshot_based"},
+            "definition_count":definition_count,"definitions":definitions,"truncated":definition_count > limit},
+        "impact":{"reference_count":reference_count,"files":impacted_files,"references":references,"truncated":reference_count > limit || impacted_count > limit},
+        "index":{"malformed_files":malformed,"semantic_file_limit":2048,"analysis_record_byte_limit":32768,"freshness":"snapshot_based"},
         "note":"Use inspect_project_file to confirm current source and SHA-256 before editing.",
         "limitations":["Static syntax-derived references are not compiler-grade name resolution.",
             "Dynamic dispatch, macro expansion and conditional compilation may be incomplete."]
@@ -608,8 +622,8 @@ pub async fn build_project_code_context(
         "SELECT s.path,s.language,s.analysis_json,w.sha256,w.size_bytes
          FROM workspace_semantic_files s
          LEFT JOIN workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
-         WHERE s.scan_id=? AND s.analysis_json IS NOT NULL
-         ORDER BY s.path LIMIT 5000"
+         WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(s.analysis_json) <= 32768
+         ORDER BY s.path LIMIT 2048"
     ).bind(&scan_id).fetch_all(pool).await {
         Ok(rows) => rows,
         Err(_) => return String::new(),
@@ -1269,7 +1283,7 @@ mod tests {
 
     #[test]
     fn rejects_multiple_action_envelopes_in_one_response() {
-        let input = "<crai_actions>{\\\"version\\\":1,\\\"actions\\\":[]}</crai_actions> text <crai_actions>{\\\"version\\\":1,\\\"actions\\\":[]}</crai_actions>";
+        let input = r#"<crai_actions>{"version":1,"actions":[]}</crai_actions> text <crai_actions>{"version":1,"actions":[]}</crai_actions>"#;
         assert!(parse_action_envelope(input).is_err());
     }
 
@@ -1331,8 +1345,8 @@ mod tests {
 
     #[test]
     fn sensitive_path_detection_normalizes_windows_separators() {
-        assert!(sensitive_project_path(".aws\\\\credentials"));
-        assert!(sensitive_project_path("keys\\\\id_ed25519"));
+        assert!(sensitive_project_path(r".aws\credentials"));
+        assert!(sensitive_project_path(r"keys\id_ed25519"));
         assert!(!sensitive_project_path("src\\\\main.rs"));
     }
 
