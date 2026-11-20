@@ -1826,6 +1826,25 @@ mod tests {
     };
 
 
+    #[test]
+    fn exact_text_edits_require_unique_matches_and_preserve_unmodified_content() {
+        let current = "fn old() {\\n    keep();\\n}\\n";
+        let edits = vec![super::CreatePatchBatchEdit {
+            expected_text:"old".into(),replacement:"new".into()
+        }];
+        assert_eq!(super::apply_exact_text_edits(current,&edits).unwrap(),"fn new() {\\n    keep();\\n}\\n");
+
+        let ambiguous = vec![super::CreatePatchBatchEdit {
+            expected_text:"keep".into(),replacement:"changed".into()
+        }];
+        assert!(super::apply_exact_text_edits("keep(); keep();",&ambiguous).is_err());
+
+        let missing = vec![super::CreatePatchBatchEdit {
+            expected_text:"missing".into(),replacement:"changed".into()
+        }];
+        assert!(super::apply_exact_text_edits(current,&missing).is_err());
+    }
+
     #[tokio::test]
     async fn atomic_patch_replace_and_hash_guard_restore_files() {
         let directory = std::env::temp_dir().join(format!("crai-patch-test-{}", Uuid::new_v4()));
@@ -2359,7 +2378,43 @@ pub struct CreatePatchBatchItem {
     pub path: String,
     #[serde(default)]
     pub expected_sha256: Option<String>,
-    pub proposed_content: String,
+    #[serde(default)]
+    pub proposed_content: Option<String>,
+    #[serde(default)]
+    pub edits: Option<Vec<CreatePatchBatchEdit>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreatePatchBatchEdit {
+    pub expected_text: String,
+    pub replacement: String,
+}
+
+fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Result<String,String> {
+    if edits.is_empty() || edits.len() > 50 {
+        return Err("A text-edit patch requires 1-50 exact replacements".into());
+    }
+    let mut proposed = current.to_string();
+    for (index, edit) in edits.iter().enumerate() {
+        if edit.expected_text.is_empty() || edit.expected_text.len() > 64 * 1024
+            || edit.replacement.len() > 64 * 1024
+        {
+            return Err(format!("Text edit {} has an empty or oversized match/replacement", index + 1));
+        }
+        let mut matches = proposed.match_indices(&edit.expected_text);
+        let Some((start, matched)) = matches.next() else {
+            return Err(format!("Text edit {} could not find its exact expected_text", index + 1));
+        };
+        if matches.next().is_some() {
+            return Err(format!("Text edit {} is ambiguous because expected_text occurs more than once", index + 1));
+        }
+        proposed.replace_range(start..start + matched.len(), &edit.replacement);
+        if proposed.len() > patch_engine::MAX_PATCH_BYTES {
+            return Err("Edited file exceeds the 1 MiB patch limit".into());
+        }
+    }
+    Ok(proposed)
 }
 
 #[derive(Deserialize)]
@@ -2384,16 +2439,35 @@ pub async fn create_patch_batch(
         return Err(api_error(StatusCode::BAD_REQUEST, "A title and 1-20 patch files are required"));
     }
     let mut seen = std::collections::BTreeSet::new();
-    let mut total_bytes = 0usize;
+    let mut input_bytes = 0usize;
     for item in &payload.files {
         if !patch_engine::valid_patch_path(&item.path) || !seen.insert(item.path.clone()) {
             return Err(api_error(StatusCode::BAD_REQUEST, "Patch paths must be normalized, unique project-relative paths"));
         }
-        total_bytes = total_bytes.saturating_add(item.proposed_content.len());
-        if item.proposed_content.len() > patch_engine::MAX_PATCH_BYTES
-            || total_bytes > 5 * 1024 * 1024
-        {
-            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch exceeds per-file or 5 MiB total limit"));
+        if item.proposed_content.is_some() == item.edits.is_some() {
+            return Err(api_error(StatusCode::BAD_REQUEST, "Each patch file must contain exactly one of proposed_content or edits"));
+        }
+        if let Some(content) = item.proposed_content.as_ref() {
+            if content.len() > patch_engine::MAX_PATCH_BYTES {
+                return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "A proposed file exceeds the 1 MiB limit"));
+            }
+            input_bytes = input_bytes.saturating_add(content.len());
+        }
+        if let Some(edits) = item.edits.as_ref() {
+            if edits.is_empty() || edits.len() > 50 {
+                return Err(api_error(StatusCode::BAD_REQUEST, "A text-edit patch requires 1-50 exact replacements"));
+            }
+            for edit in edits {
+                if edit.expected_text.is_empty() || edit.expected_text.len() > 64 * 1024
+                    || edit.replacement.len() > 64 * 1024
+                {
+                    return Err(api_error(StatusCode::BAD_REQUEST, "Text edit match/replacement exceeds the 64 KiB limit"));
+                }
+                input_bytes = input_bytes.saturating_add(edit.expected_text.len()).saturating_add(edit.replacement.len());
+            }
+        }
+        if input_bytes > 5 * 1024 * 1024 {
+            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch input exceeds the 5 MiB total limit"));
         }
     }
 
@@ -2418,7 +2492,7 @@ pub async fn create_patch_batch(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query("INSERT INTO project_patch_batches (id, project_id, task_id, title, status, file_count, total_bytes) VALUES (?, ?, ?, ?, 'proposed', ?, ?)")
         .bind(&batch_id).bind(&project_id).bind(&payload.task_id).bind(title)
-        .bind(payload.files.len() as i64).bind(total_bytes as i64)
+        .bind(payload.files.len() as i64).bind(0_i64)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -2436,7 +2510,21 @@ pub async fn create_patch_batch(
                 )));
             }
         }
-        let proposal = patch_engine::create_proposal(&item.path, &current, item.proposed_content.as_bytes())
+        let proposed_content = match (&item.proposed_content, &item.edits) {
+            (Some(content), None) => content.clone(),
+            (None, Some(edits)) => {
+                let current_text = std::str::from_utf8(&current)
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "Text edits cannot target a binary or non-UTF-8 file"))?;
+                apply_exact_text_edits(current_text, edits)
+                    .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?
+            }
+            _ => return Err(api_error(StatusCode::BAD_REQUEST, "Each patch file must contain exactly one patch representation")),
+        };
+        total_bytes = total_bytes.saturating_add(proposed_content.len());
+        if total_bytes > 5 * 1024 * 1024 {
+            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch proposed content exceeds the 5 MiB total limit"));
+        }
+        let proposal = patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
             .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
         let patch_id = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
@@ -2456,6 +2544,10 @@ pub async fn create_patch_batch(
             "unified_diff": proposal.unified_diff
         }));
     }
+    sqlx::query("UPDATE project_patch_batches SET total_bytes=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?")
+        .bind(total_bytes as i64).bind(&batch_id).bind(&project_id)
+        .execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let audit_recorded = agent_control::record_event(&state, &project_id, "patch_batch.proposed", Some(&batch_id), json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes})).await.is_ok();
     Ok(Json(json!({
