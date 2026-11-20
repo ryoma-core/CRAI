@@ -474,7 +474,7 @@ The following cases are required for the supervised project-coding path. They ar
 - First-round inspect/search results are sent to a bounded follow-up completion; the model may request one additional action round, after which a final synthesis is required.
 - File inspection returns 8 KiB UTF-8 chunks with a full-file SHA-256, byte offsets and EOF metadata; the follow-up context includes at most 16 KiB of source content and marks omitted chunks explicitly.
 - The total action budget is 12, and an additional action envelope emitted during final synthesis is stripped and reported as deferred.
-- A patch proposal must include the SHA-256 returned by current file inspection; the Patch Batch API rechecks it before creating the proposal. The batch remains unapplied until the existing approval flow is used.
+- A patch proposal must include the SHA-256 returned by current file inspection; the Patch Batch API rechecks it before creating the proposal. For partial or large-file context, exact text edits require each expected_text to occur exactly once and are applied to the current UTF-8 source before the review diff is generated. The batch remains unapplied until the existing approval flow is used.
 - Symlinked targets resolving to .env, .git metadata, .ssh, .aws, .terraform state, service-account credentials, .npmrc, .netrc, private keys, certificates or other credential paths are rejected for inspection, context injection and patch proposal.
 - Action failures and final synthesis failures remain visible in the Agent Run result history; no test is marked verified by the model.
 

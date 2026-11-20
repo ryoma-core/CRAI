@@ -126,7 +126,10 @@ enum AgentAction {
 struct PatchFile {
     path: String,
     expected_sha256: String,
-    proposed_content: String,
+    #[serde(default)]
+    proposed_content: Option<String>,
+    #[serde(default)]
+    edits: Option<Vec<workspace::CreatePatchBatchEdit>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -430,10 +433,28 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 if file.expected_sha256.len() != 64 || !file.expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                     return Err("Patch files require a 64-character SHA-256 from current file inspection".into());
                 }
-                if file.proposed_content.len() > 1024 * 1024 {
-                    return Err("A proposed file exceeds the 1 MiB per-file limit".into());
+                if file.proposed_content.is_some() == file.edits.is_some() {
+                    return Err("Each patch file must contain exactly one of proposed_content or edits".into());
                 }
-                total = total.saturating_add(file.proposed_content.len());
+                if let Some(content) = file.proposed_content.as_ref() {
+                    if content.len() > 1024 * 1024 {
+                        return Err("A proposed file exceeds the 1 MiB per-file limit".into());
+                    }
+                    total = total.saturating_add(content.len());
+                }
+                if let Some(edits) = file.edits.as_ref() {
+                    if edits.is_empty() || edits.len() > 50 {
+                        return Err("A text-edit patch requires 1-50 exact replacements".into());
+                    }
+                    for edit in edits {
+                        if edit.expected_text.is_empty() || edit.expected_text.len() > 64 * 1024
+                            || edit.replacement.len() > 64 * 1024
+                        {
+                            return Err("Text edit match/replacement exceeds the 64 KiB limit".into());
+                        }
+                        total = total.saturating_add(edit.expected_text.len()).saturating_add(edit.replacement.len());
+                    }
+                }
                 if total > 5 * 1024 * 1024 {
                     return Err("Patch proposal exceeds the 5 MiB total limit".into());
                 }
@@ -579,6 +600,7 @@ async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &Agent
                     path: file.path.clone(),
                     expected_sha256: Some(file.expected_sha256.clone()),
                     proposed_content: file.proposed_content.clone(),
+                    edits: file.edits.clone(),
                 }).collect(),
             };
             let Json(value) = workspace::create_patch_batch(
@@ -1466,8 +1488,8 @@ mod tests {
         let action = AgentAction::ProposePatchBatch {
             title: "patch".into(), task_id: None,
             files: vec![
-                PatchFile { path: "src/lib.rs".into(), expected_sha256: "a".repeat(64), proposed_content: "a".into() },
-                PatchFile { path: "src/lib.rs".into(), expected_sha256: "b".repeat(64), proposed_content: "b".into() },
+                PatchFile { path: "src/lib.rs".into(), expected_sha256: "a".repeat(64), proposed_content: Some("a".into()), edits: None },
+                PatchFile { path: "src/lib.rs".into(), expected_sha256: "b".repeat(64), proposed_content: Some("b".into()), edits: None },
             ],
         };
         assert!(validate_action(&action).is_err());
@@ -1479,7 +1501,7 @@ mod tests {
             title: "stale-safe patch".into(), task_id: None,
             files: vec![PatchFile {
                 path: "src/lib.rs".into(), expected_sha256: "not-a-hash".into(),
-                proposed_content: "pub fn changed() {}".into()
+                proposed_content: Some("pub fn changed() {}".into()), edits: None
             }],
         };
         assert!(validate_action(&invalid).is_err());
@@ -1487,10 +1509,27 @@ mod tests {
             title: "stale-safe patch".into(), task_id: None,
             files: vec![PatchFile {
                 path: "src/lib.rs".into(), expected_sha256: "a".repeat(64),
-                proposed_content: "pub fn changed() {}".into()
+                proposed_content: Some("pub fn changed() {}".into()), edits: None
             }],
         };
         assert!(validate_action(&valid).is_ok());
+    }
+
+    #[test]
+    fn agent_patch_accepts_bounded_exact_text_edits_without_full_file_content() {
+        let action = AgentAction::ProposePatchBatch {
+            title:"targeted edit".into(),task_id:None,
+            files:vec![PatchFile {
+                path:"src/large.rs".into(),
+                expected_sha256:"a".repeat(64),
+                proposed_content:None,
+                edits:Some(vec![workspace::CreatePatchBatchEdit {
+                    expected_text:"fn old_name()".into(),
+                    replacement:"fn new_name()".into()
+                }])
+            }]
+        };
+        assert!(validate_action(&action).is_ok());
     }
 
     #[test]
