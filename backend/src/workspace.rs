@@ -54,6 +54,11 @@ async fn project_patch_file(root: &str, relative: &str) -> Result<std::path::Pat
     if !file.starts_with(&root) {
         return Err(api_error(StatusCode::FORBIDDEN, "Patch target resolves outside project root"));
     }
+    let resolved_relative = file.strip_prefix(&root)
+        .map_err(|_| api_error(StatusCode::FORBIDDEN, "Patch target resolves outside project root"))?;
+    if crate::agent_execution::sensitive_project_path(&resolved_relative.to_string_lossy()) {
+        return Err(api_error(StatusCode::FORBIDDEN, "Patch target resolves to a sensitive credential file"));
+    }
     let metadata = tokio::fs::metadata(&file).await
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     if !metadata.is_file() || metadata.len() > patch_engine::MAX_PATCH_BYTES as u64 {

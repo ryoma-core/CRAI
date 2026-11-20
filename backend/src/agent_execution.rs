@@ -38,7 +38,7 @@ fn valid_relative_path(value: &str) -> bool {
         && path.to_string_lossy().replace('\\', "/") == value
 }
 
-fn sensitive_project_path(value: &str) -> bool {
+pub(crate) fn sensitive_project_path(value: &str) -> bool {
     let normalized = value.replace('\\', "/").to_ascii_lowercase();
     let components: Vec<&str> = normalized.split('/').collect();
     let filename = components.last().copied().unwrap_or_default();
@@ -47,14 +47,17 @@ fn sensitive_project_path(value: &str) -> bool {
     )) {
         return true;
     }
-    if matches!(filename, ".netrc" | ".npmrc" | ".pypirc" | "config.json")
-        && components.iter().any(|part| matches!(*part, ".docker" | ".config" | ".npm" | ".pypirc")) {
+    if matches!(filename, ".netrc" | ".npmrc" | ".pypirc" | ".git-credentials" | ".envrc") {
+        return true;
+    }
+    if filename == "config.json"
+        && components.iter().any(|part| matches!(*part, ".docker" | ".config" | ".npm")) {
         return true;
     }
     if filename == ".env" || (filename.starts_with(".env.") && !matches!(filename, ".env.example" | ".env.sample" | ".env.template")) {
         return true;
     }
-    if matches!(filename, "id_rsa" | "id_ed25519" | "known_hosts" | "credentials.json" | "secrets.json") {
+    if matches!(filename, "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "known_hosts" | "credentials.json" | "secrets.json") {
         return true;
     }
     [".key", ".pem", ".p12", ".pfx", ".keystore", ".secret", ".token", ".credentials"].iter().any(|suffix| filename.ends_with(suffix))
@@ -1098,6 +1101,9 @@ mod tests {
 
     #[test]
     fn sensitive_project_files_are_excluded_from_agent_actions() {
+        assert!(sensitive_project_path(".npmrc"));
+        assert!(sensitive_project_path(".netrc"));
+        assert!(sensitive_project_path(".git-credentials"));
         assert!(sensitive_project_path(".aws/credentials"));
         assert!(sensitive_project_path(".docker/config.json"));
         assert!(sensitive_project_path("config/app.secret"));
