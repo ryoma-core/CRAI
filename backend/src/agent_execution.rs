@@ -1484,6 +1484,17 @@ async fn finalize_agent_run(
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting finalization".into());
     }
+    if let Err(error) = agent_control::record_event_in_transaction(
+        &mut *tx,project_id,"agent_run.finalized",Some(run_id),
+        json!({
+            "run_id":run_id,"status":status,"cancelled":cancelled,
+            "action_count":serde_json::from_str::<Value>(actions_json).ok().and_then(|value|value.as_array().map(Vec::len)).unwrap_or(0),
+            "result_count":results.len()
+        })
+    ).await {
+        let _ = tx.rollback().await;
+        return Err(format!("Could not audit Agent Run finalization: {error}"));
+    }
     tx.commit().await.map_err(|error|error.to_string())?;
     Ok((status,cancelled))
 }
@@ -2726,6 +2737,10 @@ mod tests {
         let persisted: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='finalize-run'")
             .fetch_one(&databases.agent).await.unwrap();
         assert_eq!(persisted,"failed");
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit WHERE project_id='finalize-project' AND event_type='agent_run.finalized'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(audit_count,1);
         assert!(!request_agent_run_cancel(&databases.agent,"finalize-project","finalize-run",now+2).await.unwrap());
 
         databases.user.close().await;
