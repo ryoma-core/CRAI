@@ -47,7 +47,9 @@ Keep the process running while CRAI requests a directory registration or runs an
 5. Approve the job. The agent writes outputs under `<registered-root>\.crai\jobs\<job-id>\`.
 6. Inspect `asset.blend` and `asset.glb` locally.
 
-Supported initial jobs:\n- `static_prop`: `crate`, `pillar`, `sphere` pipeline smoke-test props.\n- `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It does not yet create final hair/clothing, facial rig, authored animation clips, or a polished art-directed character.
+Supported initial jobs:
+- `static_prop`: `crate`, `pillar`, `sphere` pipeline smoke-test props.
+- `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It does not yet create final hair/clothing, facial rig, authored animation clips, or a polished art-directed character.
 
 ## Safety notes
 
@@ -62,7 +64,11 @@ Supported initial jobs:\n- `static_prop`: `crate`, `pillar`, `sphere` pipeline s
 - The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
 - Cancellation, OS-level resource quotas, full sandboxing, revision branching/promotion, and automated Bevy re-import are subsequent slices.
 
-## Artifact storage\n\nThe agent uploads `asset.glb` and `preview.png` after a successful Blender run. The backend stores them under `CRAI_ASSET_STORAGE` (default `./data/assets/<asset-project-id>/<job-id>/`). Set this to a persistent volume path in the backend environment before production use. The upload API accepts up to 128 MiB per artifact; configure any reverse proxy's request-body limit accordingly.\n\n## MPFB humanoid job
+## Artifact storage
+
+The agent uploads `asset.glb` and `preview.png` after a successful Blender run. The backend stores them under `CRAI_ASSET_STORAGE` (default `./data/assets/<asset-project-id>/<job-id>/`). Set this to a persistent volume path in the backend environment before production use. The upload API accepts up to 128 MiB per artifact; configure any reverse proxy's request-body limit accordingly.
+
+## MPFB humanoid job
 
 1. Install Blender 4.2+.
 2. In Blender, open Edit > Preferences > Get Extensions, search for **MPFB**, and install/enable it.
