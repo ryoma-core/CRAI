@@ -1606,7 +1606,7 @@ pub async fn process_chat_response(
         || results.iter().any(|item|item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
     let has_failure = rejected_patch
         || results.iter().any(|item|item["status"]=="failed"||item["status"]=="rejected");
-    let status = if has_failure { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification { "awaiting_user_verification" } else { "completed" };
+    let status = if awaiting_approval { "awaiting_approval" } else if has_failure { "failed" } else if awaiting_verification { "awaiting_user_verification" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
     let results_json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".into());
     let error_text = parse_error.clone().or_else(|| results.iter().find_map(|item| {
@@ -2133,10 +2133,10 @@ pub async fn resume_run(
     });
     let awaiting_verification = applied_patch
         || results.iter().any(|item|item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
-    let status = if has_failure || execution_error.is_some() {
-        "failed"
-    } else if awaiting_approval {
+    let status = if awaiting_approval {
         "awaiting_approval"
+    } else if has_failure || execution_error.is_some() {
+        "failed"
     } else if awaiting_verification {
         "awaiting_user_verification"
     } else {
