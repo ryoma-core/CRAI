@@ -362,6 +362,18 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
                     continue;
                 };
                 let citation = &tail[..close];
+                let after_citation = &tail[close + 1..];
+
+                // Markdown link labels are prose, not source citations. Preserve
+                // them even when the label happens to look like a file path.
+                if after_citation.trim_start().starts_with('(') {
+                    output.push('[');
+                    output.push_str(citation);
+                    output.push(']');
+                    rest = after_citation;
+                    continue;
+                }
+
                 let has_line_citation = citation
                     .rsplit_once(':')
                     .map(|(path, line)| {
@@ -370,25 +382,27 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
                             && Path::new(path).extension().is_some()
                     })
                     .unwrap_or(false);
-                let has_path_shape = (citation.contains('/')
-                    && !citation.contains("://")
-                    && !citation.starts_with('/'))
-                    || has_line_citation;
+                let normalized_path = citation.replace('\\\\', "/");
+                let has_path_shape = (normalized_path.contains('/')
+                    && !normalized_path.contains("://")
+                    && !normalized_path.starts_with('/'))
+                    || has_line_citation
+                    || Path::new(&normalized_path).extension().is_some();
                 if !has_path_shape {
                     output.push('[');
                     output.push_str(citation);
                     output.push(']');
-                    rest = &tail[close + 1..];
+                    rest = after_citation;
                     continue;
                 }
 
                 let valid = if let Some((path, line)) = citation.rsplit_once(':') {
                     line.parse::<usize>()
                         .ok()
-                        .map(|line| valid_lines.contains(&(path.to_string(), line)))
+                        .map(|line| valid_lines.contains(&(path.replace('\\\\', "/"), line)))
                         .unwrap_or(false)
                 } else {
-                    valid_paths.contains(citation)
+                    valid_paths.contains(&normalized_path)
                 };
                 checked.push(citation.to_string());
                 if valid {
@@ -406,10 +420,22 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
         }
     }
 
+    let scan_complete = evidence.get("status").and_then(Value::as_str) == Some("complete");
+    let grounding_status = if !invalid.is_empty() {
+        "invalid_references_found"
+    } else if !scan_complete {
+        "partial_evidence_validation"
+    } else if checked.is_empty() {
+        "no_project_citations"
+    } else {
+        "references_validated"
+    };
     response["crai_project_grounding"] = json!({
-        "status": if invalid.is_empty() { "references_validated" } else { "invalid_references_found" },
+        "status": grounding_status,
+        "evidence_scan_complete": scan_complete,
         "checked_citations": checked,
-        "invalid_citations": invalid
+        "invalid_citations": invalid,
+        "validation_scope": "citation_path_and_line_presence_only"
     });
 }
 
@@ -680,6 +706,87 @@ mod tests {
             "See [the docs](https://example.com) and [1]."
         );
         assert_eq!(response["crai_project_grounding"]["invalid_citations"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn preserves_markdown_links_whose_labels_look_like_source_paths() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "Open [src/main.rs](https://example.com/src/main.rs) and verify [src/main.rs:2]."
+                }
+            }]
+        });
+        let evidence = json!({
+            "status": "complete",
+            "matches": [{"path":"src/main.rs","line":2}],
+            "tree_entries": ["src/main.rs"]
+        });
+
+        validate_response_citations(&mut response, &evidence);
+
+        assert_eq!(
+            response["choices"][0]["message"]["content"],
+            "Open [src/main.rs](https://example.com/src/main.rs) and verify [src/main.rs:2]."
+        );
+        assert_eq!(response["crai_project_grounding"]["checked_citations"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn validates_root_level_path_only_citations() {
+        let mut response = json!({
+            "choices": [{
+                "message": { "content": "See [README.md] and [missing.md]." }
+            }]
+        });
+        let evidence = json!({
+            "status": "complete",
+            "matches": [],
+            "tree_entries": ["README.md"]
+        });
+
+        validate_response_citations(&mut response, &evidence);
+
+        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(content.contains("[README.md]"));
+        assert!(content.contains("[UNVERIFIED PROJECT CITATION: missing.md]"));
+    }
+
+    #[test]
+    fn marks_grounding_partial_when_filesystem_scan_was_incomplete() {
+        let mut response = json!({
+            "choices": [{
+                "message": { "content": "No source citation was emitted." }
+            }]
+        });
+        let evidence = json!({
+            "status": "partial",
+            "matches": [],
+            "tree_entries": []
+        });
+
+        validate_response_citations(&mut response, &evidence);
+
+        assert_eq!(response["crai_project_grounding"]["status"], "partial_evidence_validation");
+        assert_eq!(response["crai_project_grounding"]["evidence_scan_complete"], false);
+    }
+
+    #[test]
+    fn reports_when_no_project_citations_were_emitted() {
+        let mut response = json!({
+            "choices": [{
+                "message": { "content": "General answer without a project citation." }
+            }]
+        });
+        let evidence = json!({
+            "status": "complete",
+            "matches": [],
+            "tree_entries": []
+        });
+
+        validate_response_citations(&mut response, &evidence);
+
+        assert_eq!(response["crai_project_grounding"]["status"], "no_project_citations");
     }
 
     #[test]
