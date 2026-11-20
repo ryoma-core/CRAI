@@ -2120,10 +2120,13 @@ async fn request_agent_run_cancel(
     ).bind(requested_at_unix).bind(requested_at_unix).bind(run_id).bind(project_id)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() == 1 {
-        agent_control::record_event_in_transaction(
+        if let Err(error) = agent_control::record_event_in_transaction(
             &mut *tx,project_id,"agent_run.cancel_requested",Some(run_id),
             json!({"run_id":run_id,"requested_at_unix":requested_at_unix})
-        ).await.map_err(|error|format!("Could not audit Agent Run cancellation: {error}"))?;
+        ).await {
+            let _ = tx.rollback().await;
+            return Err(format!("Could not audit Agent Run cancellation: {error}"));
+        }
         tx.commit().await.map_err(|error|error.to_string())?;
         return Ok(true);
     }
