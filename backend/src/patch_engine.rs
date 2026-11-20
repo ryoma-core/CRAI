@@ -270,9 +270,9 @@ fn unified_diff(path: &str, before: &str, after: &str) -> String {
 
         for op in hunk {
             let (prefix, line) = match *op {
-                DiffOp::Equal { old, .. } => (' ', old[old]),
-                DiffOp::Delete { old, .. } => ('-', old[old]),
-                DiffOp::Insert { new, .. } => ('+', new[new]),
+                DiffOp::Equal { old: old_index, .. } => (' ', old[old_index]),
+                DiffOp::Delete { old: old_index, .. } => ('-', old[old_index]),
+                DiffOp::Insert { new: new_index, .. } => ('+', new[new_index]),
             };
             out.push(prefix);
             out.push_str(line);
