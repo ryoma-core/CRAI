@@ -85,13 +85,9 @@ fi
 # from the locally cached registry when Cargo.toml has changed.
 run_step "Backend Cargo Check (offline)" cargo check --offline --manifest-path backend/Cargo.toml
 
-# The HTTP lifecycle contract test requires a provisioned database
-# (including project_execution_audit), which is not available on this server.
-# Keep the test in the source tree and skip only this test in this environment.
-DB_DEPENDENT_TEST="workspace_patch_batch_http_tests::patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle"
-record_skip "Backend DB-dependent test: $DB_DEPENDENT_TEST" "database table project_execution_audit is not provisioned on this server"
-
-run_step "Backend Cargo Test (offline; DB-dependent test excluded)" cargo test --offline --manifest-path backend/Cargo.toml -- --skip "$DB_DEPENDENT_TEST"
+# The HTTP lifecycle contract test provisions its own disposable User/Agent databases.
+# Keep the complete Rust test suite enabled so API and audit schema regressions are caught.
+run_step "Backend Cargo Test (offline)" cargo test --offline --manifest-path backend/Cargo.toml
 
 if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
     LOCKFILE_SHA_AFTER="$(sha256sum "$LOCKFILE" | awk '{print $1}')"
