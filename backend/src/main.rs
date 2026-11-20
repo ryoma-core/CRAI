@@ -3283,12 +3283,11 @@ async fn chat(
             // generic model knowledge alone. Collect real filesystem evidence
             // before the request is sent to llama.cpp.
             if let Some(query) = user_query.as_deref() {
+                let semantic_context = agent_execution::build_project_code_context(
+                    &state.agent_db, project_id, &root, query
+                ).await;
+                project_context.push_str(&semantic_context);
                 if project_evidence::requires_project_evidence(query) {
-                    let semantic_context = agent_execution::build_project_code_context(
-                        &state.agent_db, project_id, &root, query
-                    ).await;
-                    project_context.push_str(&semantic_context);
-
                     let evidence_root = root.clone();
                     let evidence_query = query.to_string();
                     let evidence = tokio::task::spawn_blocking(move || {
