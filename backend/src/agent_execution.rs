@@ -1937,6 +1937,17 @@ pub async fn attach_verification(
             "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
         ));
     }
+    let has_pending_patch: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM agent_run_patch_batches l
+            JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+            WHERE l.project_id=? AND l.run_id=? AND b.status IN ('proposed','approved')
+        )"
+    ).bind(&project_id).bind(&run_id).fetch_one(&mut *tx).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if has_pending_patch {
+        return Err(api_error(StatusCode::CONFLICT,"Resolve every linked Patch Batch approval before attaching Compiler Check evidence"));
+    }
 
     let raw_results: String = run.get("result_json");
     let mut results = serde_json::from_str::<Value>(&raw_results).unwrap_or(json!([]));
