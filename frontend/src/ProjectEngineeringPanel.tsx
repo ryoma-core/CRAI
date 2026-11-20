@@ -35,7 +35,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
 type ProjectTask = { id: string; title: string; status: string; allowed_transitions: string[]; details?: Record<string, unknown> | null; updated_at: string }
-type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null }
+type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number }
 
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
@@ -571,7 +571,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <summary>Agent 실행 기록 · {agentRuns.length}</summary>
         <div className="project-engineering-batch-list">
           {agentRuns.map((run) => <button key={run.run_id} onClick={() => void inspectAgentRun(run.run_id)}>
-            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · {run.run_id}</small>
+            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · checkpoints {run.checkpoint_count ?? 0} · {run.run_id}</small>
           </button>)}
           {!agentRuns.length && <small>아직 저장된 Agent 실행 기록이 없습니다.</small>}
         </div>
