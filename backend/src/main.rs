@@ -341,6 +341,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/projects/{id}/checks/{check_id}", get(compiler_check::get_check))
         .route("/api/projects/{id}/agent-runs", get(agent_execution::list_runs))
         .route("/api/projects/{project_id}/agent-runs/{run_id}", get(agent_execution::get_run))
+        .route("/api/projects/{project_id}/agent-runs/{run_id}/verification", post(agent_execution::attach_verification))
         .route("/api/domains/evaluation", get(domain_intelligence::evaluate_routing))
         .route("/api/domains", get(domain_intelligence::list_domains))
         .route("/api/domains/{id}", get(domain_intelligence::get_domain))

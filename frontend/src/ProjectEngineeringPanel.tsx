@@ -57,6 +57,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [batches, setBatches] = useState<BatchSummary[]>([])
   const [agentRuns, setAgentRuns] = useState<AgentRunSummary[]>([])
   const [selectedAgentRun, setSelectedAgentRun] = useState<Record<string, unknown> | null>(null)
+  const [checkResult, setCheckResult] = useState<Record<string, unknown> | null>(null)
   const [tasks, setTasks] = useState<ProjectTask[]>([])
   const [taskTitle, setTaskTitle] = useState('')
   const [taskDescription, setTaskDescription] = useState('')
@@ -133,6 +134,39 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     if (!data || !Array.isArray(data.items)) throw new Error('Backend Agent Run 응답 형식이 올바르지 않습니다.')
     return data.items
   }, [projectPath])
+
+  const runCargoCheck = async () => {
+    const requestProjectId = projectId
+    setBusy(true); setError(''); setCheckResult(null)
+    try {
+      const result = await api<Record<string, unknown>>('/api/projects/' + encodeURIComponent(requestProjectId) + '/checks', { method: 'POST' })
+      if (isCurrentProject(requestProjectId)) setCheckResult(result)
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '허용된 cargo check 실행에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
+  }
+
+  const attachCheckToRun = async () => {
+    const runId = typeof selectedAgentRun?.run_id === 'string' ? selectedAgentRun.run_id : ''
+    const checkId = typeof checkResult?.check_id === 'string' ? checkResult.check_id : ''
+    if (!runId || !checkId) { setError('Agent Run과 Compiler Check를 먼저 선택해 줘.'); return }
+    const requestProjectId = projectId
+    setBusy(true); setError('')
+    try {
+      await api('/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-runs/' + encodeURIComponent(runId) + '/verification', {
+        method: 'POST', body: JSON.stringify({ check_id: checkId }),
+      })
+      if (!isCurrentProject(requestProjectId)) return
+      await inspectAgentRun(runId)
+      setAgentRuns(await loadAgentRuns())
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '검증 결과 연결에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
+  }
 
   const inspectAgentRun = async (runId: string) => {
     const requestProjectId = projectId
@@ -543,6 +577,11 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         </div>
         {selectedAgentRun && <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>}
         <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
+        <div className="project-engineering-actions">
+          <button onClick={() => void runCargoCheck()} disabled={busy}>허용된 cargo check 실행</button>
+          <button onClick={() => void attachCheckToRun()} disabled={busy || !selectedAgentRun || !checkResult?.check_id}>검증 결과를 선택한 Run에 연결</button>
+        </div>
+        {checkResult && <pre className="project-engineering-result">{JSON.stringify(checkResult, null, 2)}</pre>}
       </details>
       <details className="project-engineering-patch" open>
         <summary>프로젝트 작업 및 계획 · {tasks.length}</summary>

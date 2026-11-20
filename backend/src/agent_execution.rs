@@ -355,6 +355,96 @@ pub async fn process_chat_response(
     Ok(())
 }
 
+
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachVerificationRequest {
+    check_id: String,
+}
+
+/// Associates an already executed, audited compiler check with an Agent Run.
+/// This endpoint never starts a process and never marks a task verified.
+pub async fn attach_verification(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, run_id)): Path<(String,String)>,
+    Json(payload): Json<AttachVerificationRequest>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if payload.check_id.trim().is_empty() || payload.check_id.len() > 128 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
+    }
+    let run = sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
+        .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
+    let check = sqlx::query(
+        "SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms
+         FROM compiler_checks WHERE id=? AND project_id=?"
+    ).bind(&payload.check_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Compiler check result is unavailable: {error}")))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found for this project"))?;
+
+    let check_status: String = check.get("status");
+    let command: String = check.get("command");
+    let exit_code: Option<i64> = check.get("exit_code");
+    let timed_out: i64 = check.get("timed_out");
+    let output_limited: i64 = check.get("output_limited");
+    let diagnostics_raw: String = check.get("diagnostics_json");
+    let error_code: Option<String> = check.get("error_code");
+    let duration_ms: i64 = check.get("duration_ms");
+    let diagnostics = serde_json::from_str::<Value>(&diagnostics_raw).unwrap_or(json!([]));
+    let diagnostic_count = diagnostics.as_array().map(Vec::len).unwrap_or(0);
+    let summary = format!(
+        "{command}: status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={}, output_limited={}, error={}",
+        timed_out != 0, output_limited != 0, error_code.as_deref().unwrap_or("none")
+    );
+
+    let raw_results: String = run.get("result_json");
+    let mut results = serde_json::from_str::<Value>(&raw_results).unwrap_or(json!([]));
+    if !results.is_array() { results = json!([]); }
+    results.as_array_mut().expect("array initialized").push(json!({
+        "type": "controlled_verification",
+        "check_id": payload.check_id,
+        "command": command,
+        "status": check_status,
+        "exit_code": exit_code,
+        "timed_out": timed_out != 0,
+        "output_limited": output_limited != 0,
+        "diagnostics": diagnostics,
+        "duration_ms": duration_ms,
+        "summary": summary
+    }));
+    let run_status = if check_status == "passed" { "awaiting_user_verification" } else { "failed" };
+    let now = now_unix();
+    sqlx::query("UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
+        .bind(run_status).bind(results.to_string())
+        .bind(if check_status == "passed" { None::<String> } else { Some(summary.clone()) })
+        .bind(now).bind(now).bind(&run_id).bind(&project_id)
+        .execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let experience_id = Uuid::new_v4().to_string();
+    let confidence = if check_status == "passed" { 0.75_f64 } else { 0.85_f64 };
+    sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,'controlled_verification',?,?,?,?)")
+        .bind(experience_id).bind(&project_id).bind(&run_id).bind(&check_status)
+        .bind(&summary).bind(confidence).bind(now)
+        .execute(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    agent_control::record_event(&state, &project_id, "agent_run.verification_attached", Some(&run_id), json!({
+        "check_id": payload.check_id, "status": check_status, "exit_code": exit_code
+    })).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Verification audit failed: {error}")))?;
+
+    Ok(Json(json!({
+        "run_id": run_id,
+        "check_id": payload.check_id,
+        "check_status": check_status,
+        "agent_run_status": run_status,
+        "task_verified": false,
+        "summary": summary
+    })))
+}
+
 pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query("SELECT id,status,request_text,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE project_id=? ORDER BY started_at_unix DESC,id DESC LIMIT 50")
