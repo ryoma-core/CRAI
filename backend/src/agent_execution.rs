@@ -1,5 +1,5 @@
 use axum::{extract::{Path, State}, http::StatusCode, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::{path::{Component, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
@@ -36,7 +36,7 @@ fn valid_relative_path(value: &str) -> bool {
         && path.to_string_lossy().replace('\\', "/") == value
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AgentAction {
     InspectProjectFile { path: String },
@@ -49,7 +49,7 @@ enum AgentAction {
     RequestVerification { reason: String },
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PatchFile {
     path: String,
