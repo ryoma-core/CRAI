@@ -578,6 +578,9 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
 async fn dispatch_action(
     state: &Arc<AppState>,
     project_id: &str,
+    run_id: &str,
+    action_round: usize,
+    action_index: usize,
     action: &AgentAction,
     idempotency_key: Option<&str>,
 ) -> Result<Value, String> {
@@ -613,8 +616,21 @@ async fn dispatch_action(
                 agent_action_key: idempotency_key.map(str::to_string),
             };
             let Json(value) = workspace::create_patch_batch(
-                State(state.clone()), Path(project_id.to_string()), Json(payload)
-            ).await.map_err(|(_, Json(error))| error.get("error").and_then(Value::as_str).unwrap_or("Patch proposal failed").to_string())?;
+                State(state.clone()),Path(project_id.to_string()),Json(payload)
+            ).await.map_err(|(_,Json(error))|
+                error.get("error").and_then(Value::as_str).unwrap_or("Patch proposal failed").to_string()
+            )?;
+            let batch_id = value.get("batch_id").and_then(Value::as_str)
+                .ok_or_else(||"Patch Batch response did not contain batch_id".to_string())?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO agent_run_patch_batches
+                 (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
+                 VALUES(?,?,?,?,?,?)"
+            ).bind(run_id).bind(project_id).bind(batch_id).bind(action_round as i64)
+                .bind(action_index as i64).bind(now_unix())
+                .execute(&state.agent_db).await.map_err(|error|
+                    format!("Patch Batch exists but Agent Run linkage could not be persisted: {error}")
+                )?;
             Ok(value)
         }
         AgentAction::RequestVerification { reason } => Ok(json!({
@@ -1378,7 +1394,7 @@ pub async fn process_chat_response(
         }
         for (index, action) in actions.iter().enumerate() {
             let action_key = format!("{run_id}:1:{index}");
-            let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
+            let result = match dispatch_action(state, project_id, &run_id, 1, index, action, Some(&action_key)).await {
                 Ok(value) => json!({ "index": index, "status": "completed", "result": value }),
                 Err(error) => json!({ "index": index, "status": "failed", "error": error }),
             };
@@ -1442,7 +1458,7 @@ pub async fn process_chat_response(
                         if !second_round_checkpoint_failed {
                             for (index, action) in next_actions.iter().enumerate() {
                                 let action_key = format!("{run_id}:2:{index}");
-                                let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
+                                let result = match dispatch_action(state, project_id, &run_id, 2, index, action, Some(&action_key)).await {
                                     Ok(value) => json!({ "index": offset + index, "status": "completed", "result": value }),
                                     Err(error) => json!({ "index": offset + index, "status": "failed", "error": error }),
                                 };
@@ -1724,7 +1740,7 @@ async fn execute_resumable_round(
             }
         }
         let action_key = format!("{run_id}:{action_round}:{index}");
-        let result = match dispatch_action(state,project_id,action,Some(&action_key)).await {
+        let result = match dispatch_action(state,project_id,run_id,action_round,index,action,Some(&action_key)).await {
             Ok(value) => json!({"index":global_index,"status":"completed","result":value}),
             Err(error) => json!({"index":global_index,"status":"failed","error":error})
         };
