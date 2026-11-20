@@ -50,7 +50,7 @@ pub(crate) fn sensitive_project_path(value: &str) -> bool {
     let components: Vec<&str> = normalized.split('/').collect();
     let filename = components.last().copied().unwrap_or_default();
     if components.iter().any(|part| matches!(*part,
-        ".ssh" | ".aws" | ".azure" | ".kube" | ".gnupg" | "secrets" | "credentials"
+        ".git" | ".ssh" | ".aws" | ".azure" | ".kube" | ".gnupg" | ".terraform" | "secrets" | "credentials"
     )) {
         return true;
     }
@@ -64,10 +64,15 @@ pub(crate) fn sensitive_project_path(value: &str) -> bool {
     if filename == ".env" || (filename.starts_with(".env.") && !matches!(filename, ".env.example" | ".env.sample" | ".env.template")) {
         return true;
     }
-    if matches!(filename, "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "known_hosts" | "credentials.json" | "secrets.json") {
+    if matches!(filename,
+        "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "known_hosts" |
+        "credentials.json" | "secrets.json" | "service-account.json" |
+        "service_account.json" | "application_default_credentials.json" |
+        "master.key" | "server.key" | "terraform.tfstate"
+    ) || filename.ends_with(".tfstate") || filename.ends_with(".tfvars") {
         return true;
     }
-    [".key", ".pem", ".p12", ".pfx", ".keystore", ".secret", ".token", ".credentials"].iter().any(|suffix| filename.ends_with(suffix))
+    [".key", ".pem", ".p12", ".pfx", ".p8", ".ppk", ".crt", ".cer", ".der", ".jks", ".keystore", ".secret", ".token", ".credentials", ".asc", ".gpg", ".pgp", ".mobileprovision", ".ovpn"].iter().any(|suffix| filename.ends_with(suffix))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1410,6 +1415,11 @@ mod tests {
         assert!(sensitive_project_path("keys/signing.p8"));
         assert!(sensitive_project_path("keys/release.ppk"));
         assert!(sensitive_project_path(".ssh/id_ed25519"));
+        assert!(sensitive_project_path(".git/config"));
+        assert!(sensitive_project_path(".terraform/terraform.tfstate"));
+        assert!(sensitive_project_path("infra/terraform.tfvars"));
+        assert!(sensitive_project_path("credentials/service-account.json"));
+        assert!(sensitive_project_path("certs/signing.p8"));
         assert!(!sensitive_project_path(".env.example"));
         assert!(!sensitive_project_path("src/main.rs"));
     }
