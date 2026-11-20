@@ -1761,7 +1761,7 @@ pub async fn resume_run(
     }
 
     let updated = sqlx::query(
-        "UPDATE agent_runs SET status='running',error_text=NULL,updated_at_unix=?
+        "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='failed'"
     ).bind(now_unix()).bind(&run_id).bind(&project_id)
         .execute(&state.agent_db).await
