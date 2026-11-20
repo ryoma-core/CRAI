@@ -34,11 +34,13 @@ pub fn requires_project_evidence(question: &str) -> bool {
     let q = question.to_lowercase();
     [
         "src/", "src\\", "디렉터리", "디렉토리", "폴더 구조", "파일 구조",
+        "모듈", "module", "modules", "어떤 파일", "무슨 파일", "구성 요소",
         "파일 목록", "디렉터리 구조", "디렉토리 구조", "프로젝트 구조",
         "라우트", "route", "endpoint", "엔드포인트", "api/", "함수",
         "function", "메서드", "method", "심볼", "symbol", "구현", "코드",
         "websocket", "웹소켓", "클래스", "class", "모듈", "module",
         "어디에", "어디서", "실제 파일", "파일 내용", "코드 내용",
+        "웹소켓",
     ]
     .iter()
     .any(|needle| q.contains(needle))
@@ -82,6 +84,9 @@ fn query_terms(question: &str) -> Vec<String> {
             terms.push(term.to_string());
         }
     }
+    if normalized.contains("웹소켓") && seen.insert("websocket".to_string()) {
+        terms.push("websocket".to_string());
+    }
     terms
 }
 
@@ -123,6 +128,8 @@ fn is_src_path(relative: &str) -> bool {
     relative == "src"
         || relative.starts_with("src/")
         || relative.starts_with("src\\")
+        || relative.ends_with("/src")
+        || relative.ends_with("\\src")
         || relative.contains("/src/")
         || relative.contains("\\src\\")
 }
