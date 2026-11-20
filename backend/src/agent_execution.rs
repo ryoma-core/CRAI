@@ -2577,14 +2577,16 @@ mod tests {
                 {"file":"src/lib.rs","line":12,"column":4,"code":"E0308","message":"mismatched types"}
             ]
         });
-        let compact = compact_action_result(&verification,&mut MAX_TOOL_CONTENT_BUDGET_BYTES.clone());
+        let mut verification_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+        let compact = compact_action_result(&verification,&mut verification_budget);
         assert_eq!(compact.get("check_id").and_then(Value::as_str),Some("check-1"));
         assert_eq!(compact.pointer("/diagnostics/0/code").and_then(Value::as_str),Some("E0308"));
         let patch_state = json!({
             "type":"patch_lifecycle","status":"current_state",
             "result":{"batches":[{"batch_id":"batch-1","title":"repair","status":"rejected","file_count":2}]}
         });
-        let compact_patch = compact_action_result(&patch_state,&mut MAX_TOOL_CONTENT_BUDGET_BYTES.clone());
+        let mut patch_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+        let compact_patch = compact_action_result(&patch_state,&mut patch_budget);
         assert_eq!(compact_patch.pointer("/result/batches/0/status").and_then(Value::as_str),Some("rejected"));
     }
 
