@@ -1553,6 +1553,44 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn stale_agent_runs_are_failed_without_replaying_or_deleting_checkpoints() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-recovery-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('recovery-project','Recovery')")
+            .execute(&databases.agent).await.unwrap();
+        let stale_time = now_unix() - 901;
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,actions_json,result_json,started_at_unix,updated_at_unix)
+             VALUES('stale-run','recovery-project','running','recover','[]','[]',?,?)"
+        ).bind(stale_time).bind(stale_time).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_checkpoints(id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
+             VALUES('checkpoint-1','stale-run','recovery-project',1,0,'inspect_project_file','{}','{}',?)"
+        ).bind(stale_time).execute(&databases.agent).await.unwrap();
+
+        assert_eq!(recover_stale_agent_runs(&databases.agent,"recovery-project").await.unwrap(),1);
+        let status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='stale-run'")
+            .fetch_one(&databases.agent).await.unwrap();
+        let error: String = sqlx::query_scalar("SELECT error_text FROM agent_runs WHERE id='stale-run'")
+            .fetch_one(&databases.agent).await.unwrap();
+        let checkpoints: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_run_checkpoints WHERE run_id='stale-run'")
+            .fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(status,"failed");
+        assert!(error.contains("No action was automatically replayed"));
+        assert_eq!(checkpoints,1);
+        assert_eq!(recover_stale_agent_runs(&databases.agent,"recovery-project").await.unwrap(),0);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     #[test]
     fn parses_versioned_action_envelope_and_removes_protocol_block() {
         let input = "Inspecting now.\n<crai_actions>{\"version\":1,\"actions\":[{\"type\":\"inspect_project_file\",\"path\":\"src/main.rs\"}]}</crai_actions>";
