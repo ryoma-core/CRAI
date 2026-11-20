@@ -217,6 +217,22 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_rounds_project
             ON agent_run_rounds(project_id,run_id,action_round);
 
+        CREATE TABLE IF NOT EXISTS agent_run_patch_batches (
+            run_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            batch_id TEXT NOT NULL,
+            action_round INTEGER NOT NULL CHECK(action_round IN (1,2)),
+            action_index INTEGER NOT NULL CHECK(action_index >= 0),
+            created_at_unix INTEGER NOT NULL,
+            PRIMARY KEY(run_id,batch_id),
+            UNIQUE(batch_id),
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(batch_id) REFERENCES project_patch_batches(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_patch_batches_run
+            ON agent_run_patch_batches(project_id,run_id);
+
         CREATE TABLE IF NOT EXISTS agent_experiences (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -1037,6 +1053,15 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_project_patch_batches_agent_action_key'"
         ).fetch_one(&databases.agent).await.expect("query patch idempotency index");
         assert_eq!(action_key_index,1,"Agent DB must enforce unique action idempotency keys");
+
+        let patch_link_agent_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_patch_batches'"
+        ).fetch_one(&databases.agent).await.expect("query Agent Run Patch Batch link table");
+        let patch_link_user_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_patch_batches'"
+        ).fetch_one(&databases.user).await.expect("query User Run Patch Batch link table");
+        assert_eq!(patch_link_agent_count,1);
+        assert_eq!(patch_link_user_count,0);
 
         let checkpoint_agent_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_checkpoints'"
