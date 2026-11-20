@@ -1287,6 +1287,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn existing_patch_batch_schema_adds_agent_idempotency_columns() {
+        let temp = TestDatabaseDir::new();
+        let agent_path = temp.0.join("old_agent.db");
+        let agent = open_pool(&agent_path).await.expect("open prior Agent DB");
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT,root_path TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE project_patch_batches (
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT,title TEXT NOT NULL,
+                status TEXT NOT NULL,file_count INTEGER NOT NULL,total_bytes INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            "#
+        ).execute(&agent).await.expect("create prior Patch Batch schema");
+        initialize_agent_schema(&agent).await.expect("upgrade Agent schema");
+
+        for column in ["agent_action_key","agent_action_hash"] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('project_patch_batches') WHERE name=?"
+            ).bind(column).fetch_one(&agent).await.unwrap();
+            assert_eq!(exists,1,"missing migrated Patch Batch column {column}");
+        }
+        let index_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_project_patch_batches_agent_action_key'"
+        ).fetch_one(&agent).await.unwrap();
+        assert_eq!(index_exists,1);
+        agent.close().await;
+    }
+
+    #[tokio::test]
     async fn execution_audit_schema_is_agent_only_and_append_only() {
         let temp = TestDatabaseDir::new();
         let user_path = temp.0.join("crai_user.db");
