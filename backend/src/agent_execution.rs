@@ -1742,6 +1742,12 @@ pub async fn resume_run(
         if number == 1 { round1 = Some(parsed); }
         if number == 2 { round2 = Some(parsed); }
     }
+    let mut plan_actions = Vec::new();
+    if let Some(actions) = round1.as_ref() { plan_actions.extend(actions.iter().cloned()); }
+    if let Some(actions) = round2.as_ref() { plan_actions.extend(actions.iter().cloned()); }
+    if all_actions.len() < plan_actions.len() {
+        all_actions = plan_actions;
+    }
 
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,updated_at_unix=?
