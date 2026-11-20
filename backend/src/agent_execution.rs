@@ -1114,6 +1114,59 @@ pub async fn build_project_experience_context(
     }
 }
 
+async fn persist_action_checkpoint(
+    state: &AppState,
+    project_id: &str,
+    run_id: &str,
+    action_round: usize,
+    action_index: usize,
+    action: &AgentAction,
+    actions: &[AgentAction],
+    results: &[Value],
+) -> Result<(),String> {
+    let action_json = serde_json::to_string(action).map_err(|error| error.to_string())?;
+    let actions_json = serde_json::to_string(actions).map_err(|error| error.to_string())?;
+    let results_json = serde_json::to_string(results).map_err(|error| error.to_string())?;
+    let result_json = results.last().map(Value::to_string).unwrap_or_else(|| "null".to_string());
+    let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_checkpoints
+         (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
+         VALUES(?,?,?,?,?,?,?,?,?)"
+    )
+    .bind(Uuid::new_v4().to_string()).bind(run_id).bind(project_id)
+    .bind(action_round as i64).bind(action_index as i64).bind(action_name(action))
+    .bind(action_json).bind(result_json).bind(now_unix())
+    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET actions_json=?,result_json=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'"
+    )
+    .bind(actions_json).bind(results_json).bind(now_unix())
+    .bind(run_id).bind(project_id)
+    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting checkpoints before the action result was persisted".into());
+    }
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
+async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id: &str) -> Result<u64,sqlx::Error> {
+    const STALE_AFTER_SECONDS: i64 = 15 * 60;
+    let now = now_unix();
+    let cutoff = now.saturating_sub(STALE_AFTER_SECONDS);
+    let message = "Agent Run was left running for more than 15 minutes. The backend may have stopped; completed action checkpoints were preserved. No action was automatically replayed.";
+    let result = sqlx::query(
+        "UPDATE agent_runs SET status='failed',
+         error_text=CASE WHEN error_text IS NULL OR error_text='' THEN ? ELSE error_text || char(10) || ? END,
+         updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?)
+         WHERE project_id=? AND status='running' AND updated_at_unix < ?"
+    )
+    .bind(message).bind(message).bind(now).bind(now).bind(project_id).bind(cutoff)
+    .execute(pool).await?;
+    Ok(result.rows_affected())
+}
+
 pub async fn process_chat_response(
     state: &Arc<AppState>,
     project_id: &str,
@@ -1145,23 +1198,40 @@ pub async fn process_chat_response(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
 
     let mut results = Vec::new();
+    let mut checkpoint_failed = false;
     if let Some(error) = parse_error.as_ref() {
         results.push(json!({ "status": "rejected", "error": error }));
     } else {
+        let planned_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
+        sqlx::query("UPDATE agent_runs SET actions_json=?,updated_at_unix=? WHERE id=? AND project_id=?")
+            .bind(planned_actions_json).bind(now_unix()).bind(&run_id).bind(project_id)
+            .execute(&state.agent_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist planned Agent actions: {error}")))?;
         for (index, action) in actions.iter().enumerate() {
             let result = match dispatch_action(state, project_id, action).await {
                 Ok(value) => json!({ "index": index, "status": "completed", "result": value }),
                 Err(error) => json!({ "index": index, "status": "failed", "error": error }),
             };
             results.push(result);
+            if let Err(error) = persist_action_checkpoint(
+                state, project_id, &run_id, 1, index, action, &actions, &results
+            ).await {
+                checkpoint_failed = true;
+                results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
+                break;
+            }
         }
     }
 
-    let mut followup_status = "not_needed";
+    let mut followup_status = if checkpoint_failed { "failed" } else { "not_needed" };
     let mut deferred_actions = false;
-    let mut action_rounds = 0usize;
-    if !actions.is_empty() && parse_error.is_none() {
-        action_rounds = 1;
+    let mut action_rounds = if actions.is_empty() { 0usize } else { 1usize };
+    if checkpoint_failed {
+        results.push(json!({
+            "type":"llm_tool_followup","status":"skipped",
+            "reason":"Action checkpoint persistence failed; no additional actions were dispatched"
+        }));
+    } else if !actions.is_empty() && parse_error.is_none() {
         match run_tool_followup(state, request_payload, &clean_content, &results, true).await {
             Ok((analysis, next_actions, deferred)) => {
                 deferred_actions |= deferred;
@@ -1178,29 +1248,47 @@ pub async fn process_chat_response(
                         }
                     } else {
                         action_rounds = 2;
-                        let mut second_round_results = Vec::new();
                         let offset = actions.len();
+                        actions.extend(next_actions.iter().cloned());
+                        let mut second_round_checkpoint_failed = false;
                         for (index, action) in next_actions.iter().enumerate() {
                             let result = match dispatch_action(state, project_id, action).await {
                                 Ok(value) => json!({ "index": offset + index, "status": "completed", "result": value }),
                                 Err(error) => json!({ "index": offset + index, "status": "failed", "error": error }),
                             };
-                            second_round_results.push(result);
-                        }
-                        actions.extend(next_actions);
-                        results.extend(second_round_results);
-                        match run_tool_followup(state, request_payload, &analysis, &results, false).await {
-                            Ok((final_answer, _, deferred)) => {
-                                deferred_actions |= deferred;
-                                if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
-                                    message.insert("content".to_string(), json!(final_answer));
-                                }
+                            results.push(result);
+                            if let Err(error) = persist_action_checkpoint(
+                                state, project_id, &run_id, 2, index, action, &actions, &results
+                            ).await {
+                                second_round_checkpoint_failed = true;
+                                results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
+                                break;
                             }
-                            Err(error) => {
-                                followup_status = "failed";
-                                results.push(json!({"type":"llm_final_synthesis","status":"failed","error":error}));
-                                if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
-                                    message.insert("content".to_string(), json!(analysis));
+                        }
+                        if second_round_checkpoint_failed {
+                            followup_status = "failed";
+                            deferred_actions = true;
+                            results.push(json!({
+                                "type":"llm_final_synthesis","status":"skipped",
+                                "reason":"Action checkpoint persistence failed; no final completion was requested"
+                            }));
+                            if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+                                message.insert("content".to_string(), json!(analysis));
+                            }
+                        } else {
+                            match run_tool_followup(state, request_payload, &analysis, &results, false).await {
+                                Ok((final_answer, _, deferred)) => {
+                                    deferred_actions |= deferred;
+                                    if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+                                        message.insert("content".to_string(), json!(final_answer));
+                                    }
+                                }
+                                Err(error) => {
+                                    followup_status = "failed";
+                                    results.push(json!({"type":"llm_final_synthesis","status":"failed","error":error}));
+                                    if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+                                        message.insert("content".to_string(), json!(analysis));
+                                    }
                                 }
                             }
                         }
@@ -1385,7 +1473,9 @@ pub async fn attach_verification(
 
 pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query("SELECT id,status,request_text,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE project_id=? ORDER BY started_at_unix DESC,id DESC LIMIT 50")
+    recover_stale_agent_runs(&state.agent_db, &project_id).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
         .bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows.into_iter().map(|row| json!({
@@ -1394,19 +1484,36 @@ pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Pat
         "request": row.get::<String,_>("request_text"),
         "started_at_unix": row.get::<i64,_>("started_at_unix"),
         "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
-        "finished_at_unix": row.get::<Option<i64>,_>("finished_at_unix")
+        "finished_at_unix": row.get::<Option<i64>,_>("finished_at_unix"),
+        "checkpoint_count": row.get::<i64,_>("checkpoint_count")
     })).collect();
     Ok(Json(json!({ "items": items })))
 }
 
 pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_id)): Path<(String,String)>) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    recover_stale_agent_runs(&state.agent_db, &project_id).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query("SELECT id,status,request_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     let actions_raw: String = row.get("actions_json");
     let results_raw: String = row.get("result_json");
+    let checkpoint_rows = sqlx::query(
+        "SELECT action_round,action_index,action_type,action_json,result_json,created_at_unix
+         FROM agent_run_checkpoints WHERE run_id=? AND project_id=?
+         ORDER BY action_round,action_index"
+    ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let checkpoints: Vec<Value> = checkpoint_rows.into_iter().map(|checkpoint| json!({
+        "action_round":checkpoint.get::<i64,_>("action_round"),
+        "action_index":checkpoint.get::<i64,_>("action_index"),
+        "action_type":checkpoint.get::<String,_>("action_type"),
+        "action":serde_json::from_str::<Value>(&checkpoint.get::<String,_>("action_json")).unwrap_or(Value::Null),
+        "result":serde_json::from_str::<Value>(&checkpoint.get::<String,_>("result_json")).unwrap_or(Value::Null),
+        "created_at_unix":checkpoint.get::<i64,_>("created_at_unix")
+    })).collect();
     Ok(Json(json!({
         "run_id": row.get::<String,_>("id"),
         "project_id": project_id,
@@ -1414,6 +1521,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "request": row.get::<String,_>("request_text"),
         "actions": serde_json::from_str::<Value>(&actions_raw).unwrap_or(json!([])),
         "results": serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([])),
+        "checkpoints": checkpoints,
         "error": row.get::<Option<String>,_>("error_text"),
         "started_at_unix": row.get::<i64,_>("started_at_unix"),
         "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
