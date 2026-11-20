@@ -1539,6 +1539,7 @@ pub async fn process_chat_response(
 
     let mut results = Vec::new();
     let mut checkpoint_failed = false;
+    let mut cancellation_requested = false;
     if let Some(error) = parse_error.as_ref() {
         results.push(json!({ "type":"action_envelope_parse", "status": "rejected", "error": error }));
     } else {
@@ -1547,6 +1548,11 @@ pub async fn process_chat_response(
                 .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent action plan: {error}")))?;
         }
         for (index, action) in actions.iter().enumerate() {
+            if agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
+                cancellation_requested = true;
+                break;
+            }
             let action_key = format!("{run_id}:1:{index}");
             let result = match dispatch_action(state, project_id, &run_id, 1, index, action, Some(&action_key)).await {
                 Ok(value) => json!({ "index": index, "status": "completed", "result": value }),
@@ -1566,7 +1572,11 @@ pub async fn process_chat_response(
     let mut followup_status = if checkpoint_failed { "failed" } else { "not_needed" };
     let mut deferred_actions = false;
     let mut action_rounds = if actions.is_empty() { 0usize } else { 1usize };
-    if checkpoint_failed {
+    cancellation_requested |= agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if cancellation_requested {
+        results.push(json!({"type":"agent_run_cancelled","status":"cancelled","reason":"Cancellation requested by user; no further actions will be dispatched"}));
+    } else if checkpoint_failed {
         results.push(json!({
             "type":"llm_tool_followup","status":"skipped",
             "reason":"Action checkpoint persistence failed; no additional actions were dispatched"
@@ -1611,6 +1621,11 @@ pub async fn process_chat_response(
                         }
                         if !second_round_checkpoint_failed {
                             for (index, action) in next_actions.iter().enumerate() {
+                                if agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+                                    .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
+                                    cancellation_requested = true;
+                                    break;
+                                }
                                 let action_key = format!("{run_id}:2:{index}");
                                 let result = match dispatch_action(state, project_id, &run_id, 2, index, action, Some(&action_key)).await {
                                     Ok(value) => json!({ "index": offset + index, "status": "completed", "result": value }),
@@ -1626,8 +1641,10 @@ pub async fn process_chat_response(
                                 }
                             }
                         }
-                        if second_round_checkpoint_failed {
-                            followup_status = "failed";
+                        cancellation_requested |= agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+                            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+                        if second_round_checkpoint_failed || cancellation_requested {
+                            followup_status = if cancellation_requested { "cancelled" } else { "failed" };
                             deferred_actions = true;
                             results.push(json!({
                                 "type":"llm_final_synthesis","status":"skipped",
@@ -1686,20 +1703,29 @@ pub async fn process_chat_response(
     let awaiting_approval = if has_patch_links { pending_patch } else {
         results.iter().any(|item|item.pointer("/result/approval_required").and_then(Value::as_bool)==Some(true))
     };
+    cancellation_requested |= agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if cancellation_requested && !results.iter().any(|item|item.get("type").and_then(Value::as_str)==Some("agent_run_cancelled")) {
+        results.push(json!({"type":"agent_run_cancelled","status":"cancelled","reason":"Cancellation requested by user; completed checkpoints were preserved"}));
+    }
     let awaiting_verification = applied_patch
         || results.iter().any(|item|item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
     let has_failure = (rejected_patch && !pending_patch && !applied_patch)
         || results.iter().any(|item|item["status"]=="failed"||item["status"]=="rejected");
-    let status = if awaiting_approval { "awaiting_approval" } else if awaiting_verification && !has_failure { "awaiting_user_verification" } else if has_failure { "failed" } else { "completed" };
+    let status = if cancellation_requested { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification && !has_failure { "awaiting_user_verification" } else if has_failure { "failed" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
     let results_json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".into());
-    let error_text = parse_error.clone().or_else(|| results.iter().find_map(|item| {
+    let error_text = if cancellation_requested {
+        Some("Agent Run cancelled by user".to_string())
+    } else { parse_error.clone().or_else(|| results.iter().find_map(|item| {
         if matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected")) {
             item.get("error").and_then(Value::as_str).map(str::to_string)
         } else { None }
-    }));
-    let final_answer = response.pointer("/choices/0/message/content").and_then(Value::as_str)
-        .unwrap_or(&clean_content).to_string();
+    })) };
+    let final_answer = if cancellation_requested {
+        "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string()
+    } else { response.pointer("/choices/0/message/content").and_then(Value::as_str)
+        .unwrap_or(&clean_content).to_string() };
     sqlx::query("UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
         .bind(status).bind(actions_json).bind(results_json).bind(error_text).bind(&final_answer)
         .bind(now_unix()).bind(now_unix()).bind(&run_id).bind(project_id).execute(&state.agent_db).await
@@ -1717,7 +1743,8 @@ pub async fn process_chat_response(
         "followup_status": followup_status,
         "action_rounds": action_rounds,
         "max_action_rounds": 2,
-        "additional_actions_deferred": deferred_actions
+        "additional_actions_deferred": deferred_actions,
+        "cancelled": cancellation_requested
     });
     Ok(())
 }
