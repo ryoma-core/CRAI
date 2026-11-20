@@ -185,7 +185,21 @@ pub async fn reject_patch_proposal(
         ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         sqlx::query(
-            "UPDATE agent_runs SET status='failed',error_text='Patch proposal rejected by user',
+            "UPDATE agent_runs
+             SET status=CASE
+                 WHEN EXISTS(
+                     SELECT 1 FROM agent_run_patch_batches l
+                     JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status IN ('proposed','approved')
+                 ) THEN 'awaiting_approval'
+                 WHEN EXISTS(
+                     SELECT 1 FROM agent_run_patch_batches l
+                     JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status='applied'
+                 ) THEN 'awaiting_user_verification'
+                 ELSE 'failed'
+             END,
+             error_text='Patch proposal rejected by user',
              updated_at_unix=CAST(strftime('%s','now') AS INTEGER),
              finished_at_unix=CAST(strftime('%s','now') AS INTEGER)
              WHERE project_id=? AND id IN (
@@ -3098,14 +3112,14 @@ pub async fn apply_patch_batch(
                  WHEN EXISTS(
                      SELECT 1 FROM agent_run_patch_batches l
                      JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status='rejected'
-                 ) THEN 'failed'
+                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status IN ('proposed','approved')
+                 ) THEN 'awaiting_approval'
                  WHEN EXISTS(
                      SELECT 1 FROM agent_run_patch_batches l
                      JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status IN ('proposed','approved')
-                 ) THEN 'awaiting_approval'
-                 ELSE 'awaiting_user_verification'
+                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status='applied'
+                 ) THEN 'awaiting_user_verification'
+                 ELSE 'failed'
              END,
              updated_at_unix=CAST(strftime('%s','now') AS INTEGER),
              finished_at_unix=CAST(strftime('%s','now') AS INTEGER)
