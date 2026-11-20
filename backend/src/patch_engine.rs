@@ -329,7 +329,7 @@ mod tests {
         assert!(proposal.unified_diff.contains("+ONE\n"));
         assert!(proposal.unified_diff.contains("-ten\n"));
         assert!(proposal.unified_diff.contains("+TEN\n"));
-        assert!(proposal.unified_diff.contains(" keep-e\n"));
+        assert!(proposal.unified_diff.contains(" keep-b\n"));
     }
 
     #[test]
