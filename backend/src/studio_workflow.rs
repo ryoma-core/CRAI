@@ -171,9 +171,10 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
             .cloned()
             .collect();
 
-        if !missing_dependencies.is_empty() || !duplicate_dependencies.is_empty() {
+        if task.details_parse_error || !missing_dependencies.is_empty() || !duplicate_dependencies.is_empty() {
             dependency_errors.push(json!({
                 "task_id": task.id,
+                "invalid_task_details": task.details_parse_error,
                 "missing_dependencies": missing_dependencies,
                 "duplicate_dependencies": duplicate_dependencies
             }));
@@ -618,6 +619,8 @@ mod tests {
             }
         ]);
         assert_eq!(analysis["summary"]["ready_count"], 0);
+        assert_eq!(analysis["summary"]["dependency_error_count"], 1);
+        assert_eq!(analysis["dependency_errors"][0]["invalid_task_details"], true);
         assert_eq!(analysis["attention_tasks"][0]["attention_reason"], "invalid_task_details");
         assert_eq!(analysis["execution_queue"].as_array().unwrap().len(), 0);
     }
