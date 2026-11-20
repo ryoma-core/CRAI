@@ -4,7 +4,26 @@
 
 Add a production-oriented, user-supervised asset creation capability to CRAI. The goal is not merely to generate pictures or primitive meshes. The target is polished, game-usable 3D assets, especially stylized humanoid characters with usable topology, UVs, materials, skeletons, skin weights, and animation clips.
 
-This document is an architecture and implementation baseline. It does not claim that any model provider, Blender worker, rigging workflow, or asset-generation API is already implemented.
+This document is the architecture baseline and tracks the partial implementation status below. Specialist model providers and the full production character workflow remain future work.
+
+## Implementation status (2026-11-20)
+
+The first executable control-plane and local-worker slice is now present in the repository:
+
+- Backend SQLite schema and API: Asset Project creation/listing, one-time pairing codes, agent enrollment/heartbeat/revocation, local-directory selection commands, approval-gated jobs, and job result reporting.
+- Frontend: Asset Studio view for Asset Project creation, Agent pairing, directory registration requests, static-prop/MPFB-humanoid job creation, approval, and status display.
+- Windows agent: Rust console process, outbound HTTPS polling, native folder picker, local-only canonical directory storage, Blender discovery, fixed embedded scripts, per-job output folders, 15-minute process timeout, and bounded log-tail reporting.
+- Static prop worker: fixed Blender script for crate/pillar/orb generation and .blend/.glb export.
+- MPFB humanoid worker: requires Blender 4.2+ with MPFB2 enabled; creates an MPFB base human, applies a bounded phenotype selection, adds MPFB's game_engine standard rig, and exports .blend/.glb.
+- Knowledge sources and a PowerShell downloader are listed in docs/ASSET_KNOWLEDGE_SOURCES.md and scripts/Download-AssetKnowledge.ps1.
+
+**Not implemented yet:** conversational Asset Project archive/chat, preview upload/render gallery, cloud artifact transfer/download, revision branching and promotion, full low-privilege Windows sandboxing, OS-level CPU/memory/process quotas, Blender crash recovery, detailed mesh/UV/weight/animation QA, hair/clothing/facial rig generation, authored Idle/Walk/Run/Interact clips, and automated Bevy re-import validation.
+
+**Test status:** GitLab CI jobs for the current implementation were blocked before execution by ci_quota_exceeded. This is not a compile/test pass and not a code failure. The Windows Agent, Blender, and MPFB runtime have not been executed in this environment. Home-PC validation is still required.
+
+The current agent runs as the signed-in Windows user. Per-job folders and timeouts are implemented, but they do not constitute a security sandbox. Use a dedicated Windows account for early tests and do not register a directory containing secrets or unrelated sensitive data. The credential file should be ACL-restricted with asset-agent/secure-agent-config.ps1.
+
+---
 
 ## Product boundary
 
