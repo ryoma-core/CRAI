@@ -1414,6 +1414,46 @@ async fn claim_repair_attempt(
     Ok(claimed.rows_affected() == 1)
 }
 
+async fn finalize_agent_run(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    requested_status: &str,
+    actions_json: &str,
+    results: &mut Vec<Value>,
+    error_text: &mut Option<String>,
+    final_answer: &mut String,
+) -> Result<(String,bool),String> {
+    let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
+    let cancel_requested: Option<i64> = sqlx::query_scalar::<_,Option<i64>>(
+        "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=? AND status='running'"
+    ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await
+        .map_err(|error|error.to_string())?
+        .ok_or_else(||"Agent Run stopped before finalization".to_string())?;
+    let cancelled = cancel_requested.is_some();
+    let status = if cancelled { "failed" } else { requested_status }.to_string();
+    if cancelled {
+        if !results.iter().any(|item|item.get("type").and_then(Value::as_str)==Some("agent_run_cancelled")) {
+            results.push(json!({"type":"agent_run_cancelled","status":"cancelled","reason":"Cancellation requested by user; completed checkpoints were preserved"}));
+        }
+        *error_text = Some("Agent Run cancelled by user".to_string());
+        *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
+    }
+    let now = now_unix();
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,
+         updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=? AND status='running'"
+    ).bind(&status).bind(actions_json).bind(Value::Array(results.clone()).to_string())
+        .bind(error_text.as_deref()).bind(final_answer.as_str())
+        .bind(now).bind(now).bind(run_id).bind(project_id)
+        .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting finalization".into());
+    }
+    tx.commit().await.map_err(|error|error.to_string())?;
+    Ok((status,cancelled))
+}
+
 async fn persist_run_feedback(
     state: &AppState,
     project_id: &str,
@@ -1730,10 +1770,10 @@ pub async fn process_chat_response(
         "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string()
     } else { response.pointer("/choices/0/message/content").and_then(Value::as_str)
         .unwrap_or(&clean_content).to_string() };
-    sqlx::query("UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
-        .bind(status).bind(actions_json).bind(results_json).bind(error_text).bind(&final_answer)
-        .bind(now_unix()).bind(now_unix()).bind(&run_id).bind(project_id).execute(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not finalize Agent Run: {error}")))?;
+    let (status,cancelled) = finalize_agent_run(
+        &state.agent_db,project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not finalize Agent Run: {error}")))?;
+    response["choices"][0]["message"]["content"] = json!(final_answer);
 
     persist_action_experiences(state, project_id, &run_id, &actions, &results).await;
 
@@ -1748,7 +1788,7 @@ pub async fn process_chat_response(
         "action_rounds": action_rounds,
         "max_action_rounds": 2,
         "additional_actions_deferred": deferred_actions,
-        "cancelled": cancellation_requested
+        "cancelled": cancelled
     });
     Ok(())
 }
@@ -2391,22 +2431,17 @@ pub async fn resume_run(
         } else { None }
     )) };
     persist_action_experiences(&state,&project_id,&run_id,&all_actions,&results).await;
-    let now = now_unix();
-    sqlx::query(
-        "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,
-         updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?"
-    ).bind(status).bind(serde_json::to_string(&all_actions).unwrap_or_else(|_|"[]".into()))
-        .bind(Value::Array(results.clone()).to_string()).bind(error_text).bind(&final_answer)
-        .bind(now).bind(now).bind(&run_id).bind(&project_id)
-        .execute(&state.agent_db).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let actions_json = serde_json::to_string(&all_actions).unwrap_or_else(|_|"[]".into());
+    let (status,cancelled) = finalize_agent_run(
+        &state.agent_db,&project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     Ok(Json(json!({
         "run_id":run_id,"status":status,"resumed":true,
         "assistant_message":final_answer,
         "action_rounds":action_rounds,
         "additional_actions_deferred":deferred_actions,
-        "cancelled":cancellation_requested,
+        "cancelled":cancelled,
         "actions":summarize_agent_actions(&all_actions),
         "results":compact_action_results(&results)
     })))
