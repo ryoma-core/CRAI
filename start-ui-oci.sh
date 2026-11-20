@@ -24,7 +24,8 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     exit 1
 fi
 
-docker compose -f "$COMPOSE_FILE" up -d --no-build "$SERVICE"
+echo "[INFO] Recreating the OCI frontend container..."
+docker compose -f "$COMPOSE_FILE" up -d --no-build --force-recreate "$SERVICE"
 
 echo ""
 echo "[READY] CRAI OCI frontend UI preview is running."
