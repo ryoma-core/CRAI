@@ -1871,6 +1871,26 @@ async fn agent_run_patch_state(
     Ok((has_links,pending,applied,rejected))
 }
 
+async fn agent_run_patch_summaries(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<Value>,String> {
+    let rows = sqlx::query(
+        "SELECT b.id,b.title,b.status,b.file_count,b.total_bytes
+         FROM agent_run_patch_batches l
+         JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+         WHERE l.project_id=? AND l.run_id=? ORDER BY l.created_at_unix"
+    ).bind(project_id).bind(run_id).fetch_all(pool).await.map_err(|error|error.to_string())?;
+    Ok(rows.into_iter().map(|row|json!({
+        "batch_id":row.get::<String,_>("id"),
+        "title":row.get::<String,_>("title"),
+        "status":row.get::<String,_>("status"),
+        "file_count":row.get::<i64,_>("file_count"),
+        "total_bytes":row.get::<i64,_>("total_bytes")
+    })).collect())
+}
+
 async fn execute_resumable_round(
     state: &Arc<AppState>,
     project_id: &str,
@@ -1956,6 +1976,14 @@ pub async fn resume_run(
     let mut results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
     if !results.is_array() { results = json!([]); }
     let mut results = results.as_array().cloned().unwrap_or_default();
+    let patch_summaries = agent_run_patch_summaries(&state.agent_db,&project_id,&run_id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if !patch_summaries.is_empty() {
+        results.push(json!({
+            "type":"patch_lifecycle","status":"current_state",
+            "result":{"batches":patch_summaries}
+        }));
+    }
 
     let round_rows = sqlx::query(
         "SELECT action_round,actions_json,action_count
