@@ -678,7 +678,7 @@ fn describe_action(action: &AgentAction) -> String {
 }
 
 async fn persist_action_experiences(
-    state: &AppState,
+    pool: &sqlx::SqlitePool,
     project_id: &str,
     run_id: &str,
     actions: &[AgentAction],
@@ -694,6 +694,8 @@ async fn persist_action_experiences(
             let error = result.get("error").and_then(Value::as_str)
                 .unwrap_or("Action failed without a diagnostic");
             format!("{detail} failed: {}", error.chars().take(600).collect::<String>())
+        } else if outcome == "recovered" {
+            format!("{detail}; a previous failure was recovered during Agent Run resume")
         } else {
             match action {
                 AgentAction::ProposePatchBatch { .. } => {
@@ -705,10 +707,15 @@ async fn persist_action_experiences(
             }
         };
         let id = format!("{run_id}:action:{index}");
-        let confidence = if outcome == "completed" { 0.65_f64 } else if outcome == "failed" { 0.85_f64 } else { 0.5_f64 };
-        let _ = sqlx::query("INSERT OR IGNORE INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,?,?,?,?,?)")
-            .bind(id).bind(project_id).bind(run_id).bind(action_name(action)).bind(outcome)
-            .bind(summary).bind(confidence).bind(now_unix()).execute(&state.agent_db).await;
+        let confidence = if outcome == "completed" || outcome == "recovered" { 0.65_f64 } else if outcome == "failed" { 0.85_f64 } else { 0.5_f64 };
+        let _ = sqlx::query(
+            "INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+             VALUES(?,?,?,?,?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET
+                action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
+                confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
+        ).bind(id).bind(project_id).bind(run_id).bind(action_name(action)).bind(outcome)
+            .bind(summary).bind(confidence).bind(now_unix()).execute(pool).await;
     }
 }
 
@@ -1797,7 +1804,7 @@ pub async fn process_chat_response(
     if cancelled { followup_status = "cancelled"; }
     response["choices"][0]["message"]["content"] = json!(final_answer);
 
-    persist_action_experiences(state, project_id, &run_id, &actions, &results).await;
+    persist_action_experiences(&state.agent_db, project_id, &run_id, &actions, &results).await;
 
     response["crai_agent"] = json!({
         "run_id": run_id,
@@ -2452,7 +2459,7 @@ pub async fn resume_run(
             item.get("error").and_then(Value::as_str).map(str::to_string)
         } else { None }
     )) };
-    persist_action_experiences(&state,&project_id,&run_id,&all_actions,&results).await;
+    persist_action_experiences(&state.agent_db,&project_id,&run_id,&all_actions,&results).await;
     let actions_json = serde_json::to_string(&all_actions).unwrap_or_else(|_|"[]".into());
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,&project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
@@ -2580,6 +2587,38 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn action_experience_upsert_replaces_stale_failed_outcome_after_recovery() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-experience-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('experience-project','Experience')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('experience-run','experience-project','running','experience',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        let actions = vec![AgentAction::InspectProjectArchitecture {}];
+        let failed = vec![json!({"index":0,"status":"failed","error":"temporary database lock"})];
+        persist_action_experiences(&databases.agent,"experience-project","experience-run",&actions,&failed).await;
+        let recovered = vec![json!({"index":0,"status":"recovered","recovered_on_resume":true})];
+        persist_action_experiences(&databases.agent,"experience-project","experience-run",&actions,&recovered).await;
+
+        let row = sqlx::query("SELECT outcome,summary FROM agent_experiences WHERE id='experience-run:action:0'")
+            .fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(row.get::<String,_>("outcome"),"recovered");
+        assert!(row.get::<String,_>("summary").contains("recovered during Agent Run resume"));
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[tokio::test]
     async fn agent_run_control_helpers_are_project_scoped() {
