@@ -1445,6 +1445,19 @@ pub async fn process_chat_response(
 
 
 
+fn mark_recovered_failures(results: &mut [Value], action_types: &[&str]) {
+    for item in results {
+        let action_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        let status = item.get("status").and_then(Value::as_str).unwrap_or_default();
+        if status == "failed" && action_types.contains(&action_type) {
+            if let Some(object) = item.as_object_mut() {
+                object.insert("status".into(),json!("recovered"));
+                object.insert("recovered_on_resume".into(),json!(true));
+            }
+        }
+    }
+}
+
 fn verification_run_status(existing_status: &str, check_succeeded: bool) -> &'static str {
     match existing_status {
         "failed" => "failed",
@@ -1710,9 +1723,10 @@ pub async fn resume_run(
     }
 
     let mut deferred_actions = false;
-    if execution_error.is_none() && tool_feedback.is_empty() && round1.is_some() {
+    if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some()) {
         match run_tool_followup(&state,&request_payload,&initial_answer,&results,true).await {
             Ok((analysis,next_actions,deferred)) => {
+                mark_recovered_failures(&mut results,&["llm_tool_followup","tool_feedback_persistence","action_round_persistence","checkpoint_persistence","resume_execution"]);
                 deferred_actions |= deferred;
                 tool_feedback = analysis.clone();
                 if !next_actions.is_empty() && action_budget_allows(all_actions.len(),next_actions.len()) {
@@ -1743,6 +1757,9 @@ pub async fn resume_run(
             Err(error) => execution_error = Some(error),
         }
     } else if execution_error.is_none() {
+        if round2.is_some() && tool_feedback.is_empty() {
+            execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
+        }
         if let Some(actions) = round2.as_ref() {
             action_rounds = 2;
             let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
@@ -1758,6 +1775,7 @@ pub async fn resume_run(
     if execution_error.is_none() && round2.is_some() {
         match run_tool_followup(&state,&request_payload,&tool_feedback,&results,false).await {
             Ok((answer,_,deferred)) => {
+                mark_recovered_failures(&mut results,&["llm_final_synthesis","checkpoint_persistence","resume_execution"]);
                 deferred_actions |= deferred;
                 final_answer = answer;
             }
@@ -1787,7 +1805,9 @@ pub async fn resume_run(
         "completed"
     };
     let error_text = execution_error.clone().or_else(|| results.iter().find_map(|item|
-        item.get("error").and_then(Value::as_str).map(str::to_string)
+        if item.get("status").and_then(Value::as_str) == Some("failed") {
+            item.get("error").and_then(Value::as_str).map(str::to_string)
+        } else { None }
     ));
     persist_action_experiences(&state,&project_id,&run_id,&all_actions,&results).await;
     let now = now_unix();
