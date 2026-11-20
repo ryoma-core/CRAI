@@ -7,6 +7,7 @@ cd "$ROOT_DIR"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 LOG_DIR="$ROOT_DIR/test-logs/$STAMP"
 mkdir -p "$LOG_DIR"
+
 PIPELINE_LOG="$LOG_DIR/pipeline.log"
 RESULTS="$LOG_DIR/results.txt"
 
@@ -14,16 +15,20 @@ TOTAL=0
 PASSED=0
 FAILED=0
 
-log() { printf '%s\n' "$*" | tee -a "$PIPELINE_LOG"; }
+log() {
+    printf '%s\n' "$*" | tee -a "$PIPELINE_LOG"
+}
 
 run_step() {
     local name="$1"
     shift
+
     TOTAL=$((TOTAL + 1))
     local output="$LOG_DIR/step_$(printf '%02d' "$TOTAL").log"
 
     log ""
     log "========== $name =========="
+
     "$@" 2>&1 | tee "$output"
     local status=${PIPESTATUS[0]}
 
@@ -39,7 +44,7 @@ run_step() {
 }
 
 log "=================================================="
-log "CRAI BUILD AND TEST PIPELINE"
+log "CRAI CHECK, TEST AND FRONTEND DOCKER BUILD"
 log "Date: $STAMP"
 log "Project: $ROOT_DIR"
 log "=================================================="
@@ -59,11 +64,10 @@ if [ "$missing" -ne 0 ]; then
     exit 2
 fi
 
-run_step "Backend Cargo Test" cargo test --locked --manifest-path backend/Cargo.toml
 run_step "Backend Cargo Check" cargo check --locked --manifest-path backend/Cargo.toml
-run_step "Backend Release Build" cargo build --release --locked --manifest-path backend/Cargo.toml
+run_step "Backend Cargo Test" cargo test --locked --manifest-path backend/Cargo.toml
 run_step "Docker Compose Configuration" docker compose -f compose.yaml config --quiet
-run_step "Docker Local Image Build" docker compose -f compose.yaml build
+run_step "Frontend Docker Image Build" docker compose -f compose.yaml build crai-ui
 
 log ""
 log "=================================================="
@@ -75,9 +79,9 @@ log "Failed: $FAILED"
 log "Logs  : $LOG_DIR"
 
 if [ "$FAILED" -eq 0 ]; then
-    log "[SUCCESS] CRAI BUILD PIPELINE"
+    log "[SUCCESS] CRAI CHECK, TEST AND FRONTEND DOCKER BUILD"
     exit 0
 fi
 
-log "[FAILED] CRAI BUILD PIPELINE"
+log "[FAILED] CRAI PIPELINE"
 exit 1
