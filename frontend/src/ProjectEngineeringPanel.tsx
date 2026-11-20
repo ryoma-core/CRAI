@@ -124,11 +124,14 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   // A mutation may already be committed when its follow-up list request fails.
   // Keep that distinction visible instead of reporting the whole action failed.
-  const refreshTasksSafely = async () => {
+  const refreshTasksSafely = async (requestProjectId: string = projectId) => {
     try {
-      setTasks(await loadTasks())
+      const latestTasks = await loadTasks()
+      if (isCurrentProject(requestProjectId)) setTasks(latestTasks)
     } catch (refreshError) {
-      setError(`작업은 서버에 반영됐지만 Task 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      if (isCurrentProject(requestProjectId)) {
+        setError(`작업은 서버에 반영됐지만 Task 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+      }
     }
   }
 
@@ -152,6 +155,15 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     setBatchStatus('')
     setRollbackStatus(null)
     setSelectedTaskId('')
+    setPatchPath('')
+    setPatchFileLoaded(false)
+    setProposedContent('')
+    setFilesJson(sampleFiles)
+    setTaskTitle('')
+    setTaskDescription('')
+    setPlanGoal('')
+    setPlanSteps('')
+    setSymbol('')
     setBatches([])
     setTasks([])
     void Promise.all([loadBatches(), loadTasks()])
@@ -167,13 +179,18 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   }, [projectId, loadBatches, loadTasks])
 
   const inspect = async (name: string, path: string) => {
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const data = await api<unknown>('/api/projects/' + projectPath + path)
+      const data = await api<unknown>('/api/projects/' + requestProjectPath + path)
+      if (!isCurrentProject(requestProjectId)) return
       setResult(JSON.stringify({ operation: name, data }, null, 2))
     } catch (err) {
-      setError(err instanceof Error ? err.message : name + ' failed')
-    } finally { setBusy(false) }
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : name + ' failed')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
   }
 
   const inspectImpact = async () => {
@@ -183,30 +200,42 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   const createTask = async () => {
     if (!taskTitle.trim()) { setError('Task title을 입력해 줘.'); return }
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      await api('/api/projects/' + projectPath + '/tasks', {
+      await api('/api/projects/' + requestProjectPath + '/tasks', {
         method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: taskDescription } }),
       })
+      if (!isCurrentProject(requestProjectId)) return
       setTaskTitle(''); setTaskDescription('')
-      await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : '작업 생성에 실패했습니다.') }
-    finally { setBusy(false) }
+      await refreshTasksSafely(requestProjectId)
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '작업 생성에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
   }
 
   const createPlan = async () => {
     const steps = planSteps.split('\n').map((step) => step.trim()).filter(Boolean)
     if (!planGoal.trim() || !steps.length) { setError('계획 목표와 1개 이상의 단계를 입력해 줘.'); return }
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const result = await api<unknown>('/api/projects/' + projectPath + '/plan', {
+      const result = await api<unknown>('/api/projects/' + requestProjectPath + '/plan', {
         method: 'POST', body: JSON.stringify({ goal: planGoal, steps }),
       })
+      if (!isCurrentProject(requestProjectId)) return
       setResult(JSON.stringify(result, null, 2))
       setPlanGoal(''); setPlanSteps('')
-      await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : '작업 계획 생성에 실패했습니다.') }
-    finally { setBusy(false) }
+      await refreshTasksSafely(requestProjectId)
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '작업 계획 생성에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
   }
 
   const updateTask = async (task: ProjectTask, status: string) => {
@@ -216,14 +245,20 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       if (!evidence?.trim()) return
       verification_evidence = evidence
     }
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      await api('/api/projects/' + projectPath + '/tasks/' + encodeURIComponent(task.id), {
+      await api('/api/projects/' + requestProjectPath + '/tasks/' + encodeURIComponent(task.id), {
         method: 'PUT', body: JSON.stringify({ status, verification_evidence }),
       })
-      await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : '작업 상태 변경에 실패했습니다.') }
-    finally { setBusy(false) }
+      if (!isCurrentProject(requestProjectId)) return
+      await refreshTasksSafely(requestProjectId)
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '작업 상태 변경에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
   }
 
   const scheduleTask = async (task: ProjectTask, priority: number) => {
@@ -231,26 +266,39 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     const dependencies = Array.isArray(rawDependencies)
       ? rawDependencies.filter((value): value is string => typeof value === 'string')
       : []
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      await api('/api/projects/' + projectPath + '/tasks/' + encodeURIComponent(task.id) + '/schedule', {
+      await api('/api/projects/' + requestProjectPath + '/tasks/' + encodeURIComponent(task.id) + '/schedule', {
         method: 'PUT', body: JSON.stringify({ priority, depends_on: dependencies }),
       })
-      await refreshTasksSafely()
-    } catch (err) { setError(err instanceof Error ? err.message : '작업 일정 변경에 실패했습니다.') }
-    finally { setBusy(false) }
+      if (!isCurrentProject(requestProjectId)) return
+      await refreshTasksSafely(requestProjectId)
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '작업 일정 변경에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
   }
 
   const loadPatchFile = async () => {
     if (!patchPath.trim()) { setError('프로젝트 기준 파일 경로를 입력해 줘.'); return }
+    const requestProjectId = projectId
+    const requestProjectPath = encodeURIComponent(requestProjectId)
+    const requestFilePath = patchPath.trim()
     setBusy(true); setError('')
     try {
-      const data = await api<{ content: string }>('/api/projects/' + projectPath + '/file?path=' + encodeURIComponent(patchPath.trim()))
+      const data = await api<{ content: string }>('/api/projects/' + requestProjectPath + '/file?path=' + encodeURIComponent(requestFilePath))
+      if (!isCurrentProject(requestProjectId)) return
       setProposedContent(data.content)
       setPatchFileLoaded(true)
       setResult('현재 파일을 읽었어. 수정할 내용을 편집한 뒤 Proposal을 생성해.')
-    } catch (err) { setError(err instanceof Error ? err.message : '파일을 읽지 못했습니다.') }
-    finally { setBusy(false) }
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '파일을 읽지 못했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
   }
 
   const createSingleFileBatch = async () => {
