@@ -1581,6 +1581,235 @@ pub async fn attach_verification(
     })))
 }
 
+async fn execute_resumable_round(
+    state: &Arc<AppState>,
+    project_id: &str,
+    run_id: &str,
+    action_round: usize,
+    offset: usize,
+    round_actions: &[AgentAction],
+    all_actions: &[AgentAction],
+    results: &mut Vec<Value>,
+) -> Result<(),String> {
+    let rows = sqlx::query(
+        "SELECT action_index FROM agent_run_checkpoints
+         WHERE run_id=? AND project_id=? AND action_round=?"
+    ).bind(run_id).bind(project_id).bind(action_round as i64)
+        .fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    let completed: BTreeSet<usize> = rows.into_iter()
+        .map(|row| row.get::<i64,_>("action_index") as usize).collect();
+    for (index,action) in round_actions.iter().enumerate() {
+        if completed.contains(&index) { continue; }
+        let global_index = offset + index;
+        let action_key = format!("{run_id}:{action_round}:{index}");
+        let result = match dispatch_action(state,project_id,action,Some(&action_key)).await {
+            Ok(value) => json!({"index":global_index,"status":"completed","result":value}),
+            Err(error) => json!({"index":global_index,"status":"failed","error":error})
+        };
+        results.push(result);
+        persist_action_checkpoint(
+            state,project_id,run_id,action_round,index,round_actions.len(),
+            action,all_actions,results
+        ).await?;
+    }
+    sqlx::query(
+        "UPDATE agent_run_rounds SET status='completed',updated_at_unix=?
+         WHERE run_id=? AND project_id=? AND action_round=?"
+    ).bind(now_unix()).bind(run_id).bind(project_id).bind(action_round as i64)
+        .execute(&state.agent_db).await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub async fn resume_run(
+    State(state): State<Arc<AppState>>,
+    Path((project_id,run_id)): Path<(String,String)>,
+) -> ApiResult {
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    recover_stale_agent_runs(&state.agent_db,&project_id).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+
+    let row = sqlx::query(
+        "SELECT status,request_payload_json,initial_answer,tool_feedback_text,
+                actions_json,result_json,error_text
+         FROM agent_runs WHERE id=? AND project_id=?"
+    ).bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+    let current_status: String = row.get("status");
+    if current_status != "failed" {
+        return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs can be resumed"));
+    }
+    let request_payload_raw: String = row.get("request_payload_json");
+    if request_payload_raw == "{}" {
+        return Err(api_error(StatusCode::CONFLICT,"This Agent Run does not have a bounded resumable model context"));
+    }
+    let request_payload = serde_json::from_str::<Value>(&request_payload_raw)
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored Agent Run context is invalid: {error}")))?;
+    if request_payload.get("messages").and_then(Value::as_array).is_none() {
+        return Err(api_error(StatusCode::CONFLICT,"Stored Agent Run context has no message history"));
+    }
+    let initial_answer: String = row.get("initial_answer");
+    let mut tool_feedback: String = row.get("tool_feedback_text");
+    let actions_raw: String = row.get("actions_json");
+    let mut all_actions = serde_json::from_str::<Vec<AgentAction>>(&actions_raw)
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored Agent actions are invalid: {error}")))?;
+    let results_raw: String = row.get("result_json");
+    let mut results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
+    if !results.is_array() { results = json!([]); }
+    let mut results = results.as_array().cloned().unwrap_or_default();
+
+    let round_rows = sqlx::query(
+        "SELECT action_round,actions_json,action_count
+         FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round"
+    ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let mut round1: Option<Vec<AgentAction>> = None;
+    let mut round2: Option<Vec<AgentAction>> = None;
+    for round in round_rows {
+        let number: i64 = round.get("action_round");
+        let raw: String = round.get("actions_json");
+        let parsed = serde_json::from_str::<Vec<AgentAction>>(&raw)
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored action round is invalid: {error}")))?;
+        let expected_count: i64 = round.get("action_count");
+        if parsed.len() as i64 != expected_count {
+            return Err(api_error(StatusCode::CONFLICT,"Stored Agent action round count does not match its plan"));
+        }
+        if number == 1 { round1 = Some(parsed); }
+        if number == 2 { round2 = Some(parsed); }
+    }
+
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET status='running',error_text=NULL,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='failed'"
+    ).bind(now_unix()).bind(&run_id).bind(&project_id)
+        .execute(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if updated.rows_affected() != 1 {
+        return Err(api_error(StatusCode::CONFLICT,"Agent Run was resumed by another request"));
+    }
+
+    let mut execution_error: Option<String> = None;
+    if round1.is_none() && !all_actions.is_empty() {
+        let planned = all_actions.clone();
+        if let Err(error) = persist_round_plan(
+            &state,&project_id,&run_id,1,&planned,&all_actions,None
+        ).await {
+            execution_error = Some(error);
+        } else {
+            round1 = Some(planned);
+        }
+    }
+    let mut action_rounds = 0usize;
+    if let Some(actions) = round1.as_ref() {
+        action_rounds = 1;
+        if let Err(error) = execute_resumable_round(
+            &state,&project_id,&run_id,1,0,actions,&all_actions,&mut results
+        ).await {
+            execution_error = Some(error);
+        }
+    }
+
+    let mut deferred_actions = false;
+    if execution_error.is_none() && tool_feedback.is_empty() && round1.is_some() {
+        match run_tool_followup(&state,&request_payload,&initial_answer,&results,true).await {
+            Ok((analysis,next_actions,deferred)) => {
+                deferred_actions |= deferred;
+                tool_feedback = analysis.clone();
+                if !next_actions.is_empty() && action_budget_allows(all_actions.len(),next_actions.len()) {
+                    let offset = all_actions.len();
+                    all_actions.extend(next_actions.iter().cloned());
+                    match persist_round_plan(
+                        &state,&project_id,&run_id,2,&next_actions,&all_actions,Some(&analysis)
+                    ).await {
+                        Ok(()) => round2 = Some(next_actions),
+                        Err(error) => execution_error = Some(error),
+                    }
+                    if round2.is_some() {
+                        action_rounds = 2;
+                        if let Err(error) = execute_resumable_round(
+                            &state,&project_id,&run_id,2,offset,round2.as_ref().unwrap(),
+                            &all_actions,&mut results
+                        ).await {
+                            execution_error = Some(error);
+                        }
+                    }
+                } else {
+                    if !next_actions.is_empty() { deferred_actions = true; }
+                    if let Err(error) = persist_run_feedback(&state,&project_id,&run_id,&analysis).await {
+                        execution_error = Some(error);
+                    }
+                }
+            }
+            Err(error) => execution_error = Some(error),
+        }
+    } else if execution_error.is_none() {
+        if let Some(actions) = round2.as_ref() {
+            action_rounds = 2;
+            let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
+            if let Err(error) = execute_resumable_round(
+                &state,&project_id,&run_id,2,offset,actions,&all_actions,&mut results
+            ).await {
+                execution_error = Some(error);
+            }
+        }
+    }
+
+    let mut final_answer = if tool_feedback.is_empty() { initial_answer.clone() } else { tool_feedback.clone() };
+    if execution_error.is_none() && round2.is_some() {
+        match run_tool_followup(&state,&request_payload,&tool_feedback,&results,false).await {
+            Ok((answer,_,deferred)) => {
+                deferred_actions |= deferred;
+                final_answer = answer;
+            }
+            Err(error) => execution_error = Some(error),
+        }
+    }
+    if let Some(error) = execution_error.as_ref() {
+        results.push(json!({"type":"resume_execution","status":"failed","error":error}));
+    }
+    results.push(json!({
+        "type":"agent_run_resume","status":if execution_error.is_some() {"failed"} else {"completed"},
+        "action_rounds":action_rounds,"additional_actions_deferred":deferred_actions
+    }));
+
+    let has_failure = results.iter().any(|item| {
+        matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
+    });
+    let awaiting_approval = results.iter().any(|item| item.pointer("/result/approval_required").and_then(Value::as_bool)==Some(true));
+    let awaiting_verification = results.iter().any(|item| item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
+    let status = if has_failure || execution_error.is_some() {
+        "failed"
+    } else if awaiting_approval {
+        "awaiting_approval"
+    } else if awaiting_verification {
+        "awaiting_user_verification"
+    } else {
+        "completed"
+    };
+    let error_text = execution_error.clone().or_else(|| results.iter().find_map(|item|
+        item.get("error").and_then(Value::as_str).map(str::to_string)
+    ));
+    persist_action_experiences(&state,&project_id,&run_id,&all_actions,&results).await;
+    let now = now_unix();
+    sqlx::query(
+        "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,
+         updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?"
+    ).bind(status).bind(serde_json::to_string(&all_actions).unwrap_or_else(|_|"[]".into()))
+        .bind(Value::Array(results.clone()).to_string()).bind(error_text)
+        .bind(now).bind(now).bind(&run_id).bind(&project_id)
+        .execute(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+
+    Ok(Json(json!({
+        "run_id":run_id,"status":status,"resumed":true,
+        "assistant_message":final_answer,
+        "action_rounds":action_rounds,
+        "additional_actions_deferred":deferred_actions,
+        "actions":all_actions,
+        "results":results
+    })))
+}
+
 pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
