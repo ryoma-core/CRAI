@@ -1,0 +1,145 @@
+import { useCallback, useEffect, useState } from 'react'
+import './AssetWorkspace.css'
+
+const API = '/api'
+type AssetAgent = { id: string; name: string; status: string; blender_version: string | null; last_seen_unix: number | null }
+type AssetProject = { id: string; name: string; description: string | null; target_project_id: string | null; created_at: string; agent: AssetAgent | null }
+type AssetJob = { id: string; title: string; brief: string; status: string; job_type: string; created_at_unix: number; result: { output_files?: string[]; error?: string | null; blender_version?: string | null } | null }
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API}${path}`, {
+    ...init,
+    headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
+  })
+  const raw = await response.text()
+  let body: unknown = null
+  try { body = raw ? JSON.parse(raw) : null } catch { body = raw }
+  if (!response.ok) {
+    const message = body && typeof body === 'object' && 'error' in body ? String((body as { error: unknown }).error) : `HTTP ${response.status}`
+    throw new Error(message)
+  }
+  return body as T
+}
+
+export default function AssetWorkspace() {
+  const [projects, setProjects] = useState<AssetProject[]>([])
+  const [jobs, setJobs] = useState<Record<string, AssetJob[]>>({})
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [briefs, setBriefs] = useState<Record<string, string>>({})
+  const [shape, setShape] = useState('crate')
+  const [pairingCodes, setPairingCodes] = useState<Record<string, string>>({})
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    const response = await request<{ items: AssetProject[] }>('/asset-projects')
+    setProjects(response.items ?? [])
+    const jobResults = await Promise.all((response.items ?? []).map(async (project) => {
+      const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
+      return [project.id, result.items ?? []] as const
+    }))
+    setJobs(Object.fromEntries(jobResults))
+  }, [])
+
+  useEffect(() => { void load().catch((error) => setNotice(error instanceof Error ? error.message : 'Asset Project load failed')) }, [load])
+
+  const createProject = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!name.trim() || busy) return
+    setBusy(true); setNotice('')
+    try {
+      await request('/asset-projects', { method: 'POST', body: JSON.stringify({ name: name.trim(), description: description.trim() || null }) })
+      setName(''); setDescription('')
+      await load()
+      setNotice('Asset Project를 생성했습니다.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Asset Project creation failed') }
+    finally { setBusy(false) }
+  }
+
+  const pair = async (project: AssetProject) => {
+    setBusy(true); setNotice('')
+    try {
+      const result = await request<{ pairing_code: string; expires_in_seconds: number }>(`/asset-projects/${encodeURIComponent(project.id)}/pairing-code`, { method: 'POST' })
+      setPairingCodes((current) => ({ ...current, [project.id]: result.pairing_code }))
+      setNotice(`Pairing code generated. Run the Windows agent and enter this code within ${result.expires_in_seconds} seconds.`)
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Pairing failed') }
+    finally { setBusy(false) }
+  }
+
+  const registerDirectory = async (project: AssetProject) => {
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-projects/${encodeURIComponent(project.id)}/directory-registration`, { method: 'POST' })
+      setNotice('폴더 선택 명령을 Agent에 전달했습니다. 집 PC에서 실행 중인 Agent에 폴더 선택 창이 표시됩니다.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Directory registration failed') }
+    finally { setBusy(false) }
+  }
+
+  const createJob = async (project: AssetProject) => {
+    const brief = (briefs[project.id] ?? '').trim()
+    if (!brief || busy) return
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-projects/${encodeURIComponent(project.id)}/jobs`, {
+        method: 'POST',
+        body: JSON.stringify({ title: brief.slice(0, 80), brief, parameters: { shape, scale: 1.0 } }),
+      })
+      setBriefs((current) => ({ ...current, [project.id]: '' }))
+      await load()
+      setNotice('작업을 승인 대기 상태로 등록했습니다. 계획을 확인한 뒤 Approve를 눌러야 Agent가 실행합니다.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Job creation failed') }
+    finally { setBusy(false) }
+  }
+
+  const approve = async (project: AssetProject, job: AssetJob) => {
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-projects/${encodeURIComponent(project.id)}/jobs/${encodeURIComponent(job.id)}/approve`, { method: 'POST' })
+      await load()
+      setNotice('작업을 승인했습니다. Agent가 실행 대기열에서 가져갑니다.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Job approval failed') }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <section className="workspace-page asset-workspace">
+      <div className="workspace-page-heading">
+        <div><span className="welcome-eyebrow">LOCAL DCC PRODUCTION</span><h1>Asset Studio</h1><p>Blender 기반 3D Asset 작업 공간. 실행은 페어링된 Windows Agent가 담당합니다.</p></div>
+      </div>
+      {notice && <div className="project-notice" role="status">{notice}</div>}
+      <form className="asset-create-form" onSubmit={(event) => void createProject(event)}>
+        <h2>새 Asset Project</h2>
+        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="프로젝트 이름 (예: TEA TIME Characters)" maxLength={120} required />
+        <input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="설명 (선택)" maxLength={2000} />
+        <button className="new-chat-button" disabled={busy || !name.trim()}>{busy ? '처리 중…' : 'Asset Project 생성'}</button>
+      </form>
+      {projects.length === 0 ? <div className="workspace-empty"><h2>Asset Project가 없습니다</h2><p>먼저 Asset Project를 만들고 Windows Agent를 연결하세요.</p></div> : (
+        <div className="asset-project-list">
+          {projects.map((project) => (
+            <article className="asset-project-card" key={project.id}>
+              <div className="asset-project-header"><div><span className="welcome-eyebrow">ASSET PROJECT</span><h2>{project.name}</h2><p>{project.description || '설명 없음'}</p></div><span className={`asset-status ${project.agent?.status === 'online' ? 'online' : ''}`}>{project.agent?.status ?? 'Agent 미연결'}</span></div>
+              {project.agent && <p className="asset-agent-meta">Device: {project.agent.name} · Blender: {project.agent.blender_version || '버전 미확인'} · Last seen: {project.agent.last_seen_unix ? new Date(project.agent.last_seen_unix * 1000).toLocaleString() : 'N/A'}</p>}
+              <div className="asset-actions">
+                <button className="secondary-button" disabled={busy} onClick={() => void pair(project)}>Pair Windows Agent</button>
+                <button className="secondary-button" disabled={busy || !project.agent} onClick={() => void registerDirectory(project)}>Register local directory</button>
+              </div>
+              {pairingCodes[project.id] && <div className="asset-pairing-code"><strong>Pairing code</strong><code>{pairingCodes[project.id]}</code><small>10분 후 만료 · Windows Agent의 pair 명령에서 입력</small></div>}
+              <div className="asset-job-create">
+                <h3>Static Prop Job</h3>
+                <textarea rows={3} value={briefs[project.id] ?? ''} onChange={(event) => setBriefs((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="예: TEA TIME의 오래된 찻집 나무 상자. 게임용 low-poly prop." />
+                <div className="asset-job-controls"><label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label><button className="new-chat-button" disabled={busy || !briefs[project.id]?.trim() || !project.agent}>작업 계획 생성</button></div>
+                <p>현재 실행 가능한 첫 vertical slice는 고정 Blender 스크립트 기반의 crate / pillar / orb 생성입니다. 캐릭터 자동 생성은 아직 연결되지 않았습니다.</p>
+              </div>
+              <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
+                {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
+                  <div className="asset-job-row" key={job.id}><div><strong>{job.title}</strong><small>{job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}</div>{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}</div>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}

@@ -172,7 +172,7 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     Ok(())
 }
 async fn run()->Result<(),String>{
-    let config=load_config()?;
+    let mut config=load_config()?;
     let client=Client::builder().timeout(Duration::from_secs(60)).build().map_err(|e|e.to_string())?;
     println!("CRAI Local Asset Agent {} | device {}",AGENT_VERSION,config.device_id);
     loop {
@@ -185,7 +185,7 @@ async fn run()->Result<(),String>{
             Ok(r) if r.status().is_success()=>if let Ok(envelope)=r.json::<CommandEnvelope>().await {
                 if let Some(command)=envelope.command {
                     let command_id=command.id.clone();
-                    if let Err(e)=handle_command(&client,&mut {let mut c=config.clone();c},command).await {
+                    if let Err(e)=handle_command(&client,&mut config,command).await {
                         eprintln!("Directory command failed: {e}");
                         let _=post_json(&client,&config,&format!("/api/asset-agent/commands/{command_id}/complete"),json!({"success":false,"error":e})).await;
                     }

@@ -5,6 +5,7 @@ import EvaluationWorkspace from './EvaluationWorkspace'
 import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
 import ProjectEngineeringPanel from './ProjectEngineeringPanel'
+import AssetWorkspace from './AssetWorkspace'
 
 type Message = {
   id: number
@@ -13,7 +14,7 @@ type Message = {
   time: string
 }
 
-type WorkspaceView = 'general' | 'archives' | 'projects' | 'knowledge' | 'evaluation' | 'intelligence'
+type WorkspaceView = 'general' | 'archives' | 'projects' | 'assets' | 'knowledge' | 'evaluation' | 'intelligence'
 
 type ArchivedChat = {
   id: string
@@ -341,7 +342,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? '프로젝트 권한 관리' : '새 대화'
+  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'assets' ? 'Asset Studio' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? '프로젝트 권한 관리' : '새 대화'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -1568,6 +1569,8 @@ ${fileContext}`
             </button>
           </div>
         </header>
+
+        {activeView === 'assets' && <AssetWorkspace />}
 
         {activeView === 'evaluation' && (
           <EvaluationWorkspace />
