@@ -211,7 +211,7 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
-        "success":success,"output_files":[rel_blend,rel_glb].into_iter().flatten().collect::<Vec<_>>(),
+        "success":success,"output_files":([rel_blend,rel_glb].into_iter().flatten().collect::<Vec<_>>()),
         "blender_version":blender_version(),"exit_code":status.code(),
         "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
         "error":if success{Value::Null}else{json!(artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string()))}
