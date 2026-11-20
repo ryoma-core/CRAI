@@ -119,8 +119,12 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
         return Value::Null;
     };
     let details = task.get("details").cloned().unwrap_or(Value::Null);
-    let intent_key = if details.get("goal").is_some() { "goal" } else { "description" };
-    let intent = if details.get(intent_key).is_some() {
+    let intent_key = if details.get("goal").is_some_and(|value| !value.is_null()) {
+        "goal"
+    } else {
+        "description"
+    };
+    let intent = if details.get(intent_key).is_some_and(|value| !value.is_null()) {
         bounded_detail_value(&details, intent_key, 4096)
     } else {
         task.get("title").cloned().unwrap_or(Value::Null)
@@ -142,7 +146,11 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
         "plan_steps": bounded_detail_value(&details, "plan_steps", 4096),
         "related_files": bounded_detail_value(
             &details,
-            if details.get("related_files").is_some() { "related_files" } else { "file_paths" },
+            if details.get("related_files").is_some_and(|value| !value.is_null()) {
+                "related_files"
+            } else {
+                "file_paths"
+            },
             4096
         ),
         "test_plan": bounded_detail_value(&details, "test_plan", 4096),
