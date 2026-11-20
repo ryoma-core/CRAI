@@ -13,10 +13,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
   })
   const raw = await response.text()
-  let body: unknown = null
-  try { body = raw ? JSON.parse(raw) : null } catch { body = { error: raw } }
+  let body: unknown
+  try {
+    body = raw ? JSON.parse(raw) : null
+  } catch {
+    if (!response.ok) throw new Error(raw.trim() ? raw.slice(0, 500) : `HTTP ${response.status}`)
+    throw new Error('Backend가 유효하지 않은 JSON 응답을 반환했습니다.')
+  }
   if (!response.ok) {
-    const message = body && typeof body === 'object' && 'error' in body ? String((body as { error: unknown }).error) : `HTTP ${response.status}`
+    const message = body && typeof body === 'object' && 'error' in body
+      ? String((body as { error: unknown }).error)
+      : `HTTP ${response.status}`
     throw new Error(message)
   }
   return body as T
