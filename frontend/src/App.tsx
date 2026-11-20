@@ -2104,8 +2104,22 @@ ${fileContext}`
                           </p>
                         )}
                         {message.projectGrounding && (
-                          <p className={message.projectGrounding.invalid_citations?.length ? 'project-grounding-warning' : 'project-grounding-ok'}>
-                            출처 검증: {message.projectGrounding.invalid_citations?.length ? '확인되지 않은 인용 ' + message.projectGrounding.invalid_citations.length + '개' : '검증된 인용 ' + (message.projectGrounding.checked_citations?.length ?? 0) + '개'}
+                          <p className={
+                            message.projectGrounding.invalid_citations?.length || message.projectGrounding.status === 'partial_evidence_validation'
+                              ? 'project-grounding-warning'
+                              : message.projectGrounding.status === 'references_validated'
+                                ? 'project-grounding-ok'
+                                : ''
+                          }>
+                            출처 검증: {
+                              message.projectGrounding.status === 'partial_evidence_validation'
+                                ? '프로젝트 스캔이 불완전하여 검증 범위 제한'
+                                : message.projectGrounding.status === 'no_project_citations'
+                                  ? '프로젝트 출처 인용 없음'
+                                  : message.projectGrounding.invalid_citations?.length
+                                    ? '확인되지 않은 인용 ' + message.projectGrounding.invalid_citations.length + '개'
+                                    : '검증된 인용 ' + (message.projectGrounding.checked_citations?.length ?? 0) + '개'
+                            }
                           </p>
                         )}
                         {!!message.projectEvidence.matches?.length && (
