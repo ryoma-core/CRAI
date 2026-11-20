@@ -619,7 +619,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <summary>Agent 실행 기록 · {agentRuns.length}</summary>
         <div className="project-engineering-batch-list">
           {agentRuns.map((run) => <button key={run.run_id} onClick={() => void inspectAgentRun(run.run_id)}>
-            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · rounds {run.round_count ?? 0} / checkpoints {run.checkpoint_count ?? 0} · {run.status === 'failed' && run.resume_available ? 'resume ready' : run.resume_available ? 'context saved' : 'resume unavailable'} · repair {run.repair_attempted ? 'used' : run.status === 'failed' && !run.cancel_requested ? 'available' : 'not used'} · {run.cancel_requested ? run.status === 'running' ? 'cancel requested' : 'cancelled' : run.status === 'running' ? 'running' : 'not cancelled'} · {run.run_id}</small>
+            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · rounds {run.round_count ?? 0} / checkpoints {run.checkpoint_count ?? 0} · {run.status === 'failed' && run.resume_available && !run.cancel_requested ? 'resume ready' : run.resume_available ? 'context saved' : 'resume unavailable'} · repair {run.repair_attempted ? 'used' : run.status === 'failed' && !run.cancel_requested ? 'available' : 'not used'} · {run.cancel_requested ? run.status === 'running' ? 'cancel requested' : 'cancelled' : run.status === 'running' ? 'running' : 'not cancelled'} · {run.run_id}</small>
           </button>)}
           {!agentRuns.length && <small>아직 저장된 Agent 실행 기록이 없습니다.</small>}
         </div>
