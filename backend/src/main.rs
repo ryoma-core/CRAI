@@ -3214,9 +3214,36 @@ async fn chat(
             ))?;
         let project_name: String = sqlx::Row::get(&project, "name");
         let root_path: Option<String> = sqlx::Row::get(&project, "root_path");
+
+        // Project conversations receive the same task lifecycle and work-package
+        // context as the Studio Workflow API. Reading task metadata is covered by
+        // the existing project-scoped workspace.read grant.
+        agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+        let agent_work_context = studio_workflow::build_agent_work_context(
+            &state.agent_db,
+            project_id,
+            &project_name,
+            root_path.as_deref(),
+        )
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Project task context assembly failed",
+                "details": error.to_string()
+            })),
+        ))?;
+
         let mut project_context = format!(
             "\n\n[활성 프로젝트]\n프로젝트: {project_name}\n"
         );
+        project_context.push_str(
+            "\n[CRAI Task Workflow Context]\n아래 Task 상태, 의존성, 추천 작업과 검증 정책을 우선적으로 따르세요. 실제 저장소 증거가 Task 설명과 충돌하면 저장소 증거를 우선하고 차이를 보고하세요.\n"
+        );
+        project_context.push_str(
+            &serde_json::to_string(&agent_work_context).unwrap_or_else(|_| "{}".to_string())
+        );
+        project_context.push('\n');
         if let Some(root) = root_path {
             let root = tokio::fs::canonicalize(&root).await.map_err(|error| (
                 StatusCode::CONFLICT,
