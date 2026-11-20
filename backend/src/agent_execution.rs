@@ -1346,19 +1346,21 @@ pub async fn process_chat_response(
                             results.push(json!({"type":"action_round_persistence","status":"failed","error":error}));
                         }
                         let mut second_round_checkpoint_failed = checkpoint_failed;
-                        for (index, action) in next_actions.iter().enumerate() {
-                            let action_key = format!("{run_id}:2:{index}");
-                            let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
-                                Ok(value) => json!({ "index": offset + index, "status": "completed", "result": value }),
-                                Err(error) => json!({ "index": offset + index, "status": "failed", "error": error }),
-                            };
-                            results.push(result);
-                            if let Err(error) = persist_action_checkpoint(
-                                state, project_id, &run_id, 2, index, next_actions.len(), action, &actions, &results
-                            ).await {
-                                second_round_checkpoint_failed = true;
-                                results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
-                                break;
+                        if !second_round_checkpoint_failed {
+                            for (index, action) in next_actions.iter().enumerate() {
+                                let action_key = format!("{run_id}:2:{index}");
+                                let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
+                                    Ok(value) => json!({ "index": offset + index, "status": "completed", "result": value }),
+                                    Err(error) => json!({ "index": offset + index, "status": "failed", "error": error }),
+                                };
+                                results.push(result);
+                                if let Err(error) = persist_action_checkpoint(
+                                    state, project_id, &run_id, 2, index, next_actions.len(), action, &actions, &results
+                                ).await {
+                                    second_round_checkpoint_failed = true;
+                                    results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
+                                    break;
+                                }
                             }
                         }
                         if second_round_checkpoint_failed {
