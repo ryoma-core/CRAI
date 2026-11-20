@@ -109,30 +109,6 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
     Ok(Some((envelope, clean)))
 }
 
-fn validate_action(action: &AgentAction) -> Result<(), String> {
-    match action {
-        AgentAction::InspectProjectFile { path } => {
-            if !valid_relative_path(path) || sensitive_project_path(path) {
-                return Err("inspect_project_file requires a normalized, non-sensitive project-relative path".into());
-            }
-        }
-        AgentAction::SearchProject { query, limit } => {
-            if query.trim().is_empty() || query.len() > 256 || limit.unwrap_or(10) == 0 || limit.unwrap_or(10) > MAX_SEARCH_RESULTS {
-                return Err("search_project query or result limit is outside allowed bounds".into());
-            }
-        }
-        AgentAction::SearchProjectSymbols { query, limit } => {
-            if query.trim().is_empty() || query.len() > 256 || limit.unwrap_or(20) == 0 || limit.unwrap_or(20) > 100 {
-                return Err("search_project_symbols query or result limit is outside allowed bounds".into());
-            }
-        }
-        AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
-            if symbol.trim().is_empty() || symbol.len() > 256 || limit.unwrap_or(100) == 0 || limit.unwrap_or(100) > 200 {
-                return Err("analyze_symbol_impact symbol or result limit is outside allowed bounds".into());
-            }
-        }
-
-
 async fn latest_semantic_scan_id(pool: &sqlx::SqlitePool, project_id: &str) -> Result<String,String> {
     sqlx::query_scalar(
         "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
@@ -169,7 +145,7 @@ async fn search_project_symbols(
                 let score = lexical_score(&searchable, &terms);
                 if score > 0 || name.eq_ignore_ascii_case(query.trim()) || qualified.eq_ignore_ascii_case(query.trim()) {
                     matches.push((score,path.clone(),language.clone(),json!({
-                        "path":path,"language":language,"name":name,"qualified_name":qualified,
+                        "path":path.clone(),"language":language.clone(),"name":name,"qualified_name":qualified,
                         "kind":symbol.get("kind"),"public":symbol.get("public")
                     })));
                 }
@@ -180,9 +156,10 @@ async fn search_project_symbols(
     let total = matches.len();
     let items: Vec<Value> = matches.into_iter().take(limit)
         .map(|(score,_,_,mut item)| { item["relevance_score"] = json!(score); item }).collect();
+    let returned = items.len();
     Ok(json!({
         "scan_id":scan_id,"query":query,"items":items,
-        "summary":{"matches":total,"returned":items.len(),"malformed_files":malformed},
+        "summary":{"matches":total,"returned":returned,"malformed_files":malformed},
         "source":"workspace_semantic_files"
     }))
 }
@@ -219,7 +196,7 @@ async fn analyze_symbol_impact(
                 let qualified = item.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
                 if matches_symbol(name) || matches_symbol(qualified) {
                     definitions.push(json!({
-                        "path":path,"language":language,"name":name,"qualified_name":qualified,
+                        "path":path.clone(),"language":language.clone(),"name":name,"qualified_name":qualified,
                         "kind":item.get("kind"),"public":item.get("public")
                     }));
                 }
@@ -230,7 +207,7 @@ async fn analyze_symbol_impact(
                 let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
                 if matches_symbol(target) {
                     references.push(json!({
-                        "path":path,"target":target,
+                        "path":path.clone(),"target":target,
                         "kind":dependency.get("dependency_kind"),
                         "source_module":dependency.get("source_module")
                     }));
@@ -254,6 +231,32 @@ async fn analyze_symbol_impact(
             "Dynamic dispatch, macro expansion and conditional compilation may be incomplete."]
     }))
 }
+
+
+fn validate_action(action: &AgentAction) -> Result<(), String> {
+    match action {
+        AgentAction::InspectProjectFile { path } => {
+            if !valid_relative_path(path) || sensitive_project_path(path) {
+                return Err("inspect_project_file requires a normalized, non-sensitive project-relative path".into());
+            }
+        }
+        AgentAction::SearchProject { query, limit } => {
+            if query.trim().is_empty() || query.len() > 256 || limit.unwrap_or(10) == 0 || limit.unwrap_or(10) > MAX_SEARCH_RESULTS {
+                return Err("search_project query or result limit is outside allowed bounds".into());
+            }
+        }
+        AgentAction::SearchProjectSymbols { query, limit } => {
+            if query.trim().is_empty() || query.len() > 256 || limit.unwrap_or(20) == 0 || limit.unwrap_or(20) > 100 {
+                return Err("search_project_symbols query or result limit is outside allowed bounds".into());
+            }
+        }
+        AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
+            if symbol.trim().is_empty() || symbol.len() > 256 || limit.unwrap_or(100) == 0 || limit.unwrap_or(100) > 200 {
+                return Err("analyze_symbol_impact symbol or result limit is outside allowed bounds".into());
+            }
+        }
+
+
 
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             if title.trim().is_empty() || title.chars().count() > 160 || files.is_empty() || files.len() > 20 {
