@@ -796,12 +796,37 @@ fn compact_action_result(item: &Value) -> Value {
             "file_count","total_bytes","approval_required","applied","execution_started",
             "reason","query","scanned_files","truncated","scan_id","source","summary",
             "root_path","scanned_at_unix","total_files","total_bytes","hashed_files",
-            "skipped_hash_files","scan_errors","semantic_index","scan","resolution",
-            "impact","index","limitations","symbol","top_level_directories"
+            "skipped_hash_files","scan_errors","semantic_index","scan",
+            "index","limitations","symbol","top_level_directories"
         ] {
             if let Some(value) = result.get(key) {
                 details.insert(key.to_string(), value.clone());
             }
+        }
+        if let Some(resolution) = result.get("resolution").and_then(Value::as_object) {
+            let definitions = resolution.get("definitions").and_then(Value::as_array)
+                .map(|items| items.iter().take(8).map(|item|json!({
+                    "path":item.get("path"),"language":item.get("language"),
+                    "name":item.get("name"),"qualified_name":item.get("qualified_name"),
+                    "kind":item.get("kind"),"public":item.get("public")
+                })).collect::<Vec<_>>()).unwrap_or_default();
+            details.insert("resolution".to_string(), json!({
+                "status":resolution.get("status"),
+                "definition_count":resolution.get("definition_count"),
+                "definitions":definitions
+            }));
+        }
+        if let Some(impact) = result.get("impact").and_then(Value::as_object) {
+            let references = impact.get("references").and_then(Value::as_array)
+                .map(|items| items.iter().take(8).map(|item|json!({
+                    "path":item.get("path"),"target":item.get("target"),
+                    "kind":item.get("kind"),"source_module":item.get("source_module")
+                })).collect::<Vec<_>>()).unwrap_or_default();
+            let files = impact.get("files").and_then(Value::as_array)
+                .map(|items|items.iter().take(8).cloned().collect::<Vec<_>>()).unwrap_or_default();
+            details.insert("impact".to_string(), json!({
+                "reference_count":impact.get("reference_count"),"files":files,"references":references
+            }));
         }
         if let Some(content) = result.get("content").and_then(Value::as_str) {
             details.insert("content".to_string(), json!(truncate_text(content, 1800)));
