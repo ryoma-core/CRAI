@@ -233,6 +233,7 @@ dependencies = [
  "syn 2.0.119",
  "tokio",
  "toml",
+ "tower",
  "tower-http",
  "uuid",
  "walkdir",

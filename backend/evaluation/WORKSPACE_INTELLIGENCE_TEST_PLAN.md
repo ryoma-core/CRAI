@@ -421,3 +421,18 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 
 - Verify task creation, status transitions, scheduling, project-memory writes and plan creation produce audit events with resource identifiers and bounded metadata.
 - Verify audit_recorded accurately reports audit append failure without misreporting the already-committed task/memory operation.
+
+
+## Patch Batch hardening regression tests (2026-11-20)
+
+Automated tests added on branch `fix/workspace-engineering-hardening`:
+
+- Path traversal: existing Rust path validation tests cover parent traversal, absolute paths, drive-qualified paths, backslashes, and non-normalized segments.
+- Symlink escape: `project_patch_rejects_symlink_escape` creates a project file symlink that resolves outside the project root and verifies it is rejected without modifying the external target (Unix only).
+- Stale hash: `stale_hash_is_rejected_before_patch_bytes_are_produced` verifies an externally changed file cannot pass the approved patch hash check.
+- All-or-none apply preflight: `batch_apply_preflight_is_all_or_none_when_later_file_is_stale` verifies every member's current/original/proposed hashes are checked as a set before the apply handler begins its first write.
+- Rollback hash validation: `batch_rollback_refuses_changed_file_or_tampered_stored_hashes` verifies changed file bytes and tampered stored content hashes are rejected.
+- Lock contention: `patch_lock_contention_allows_exactly_one_owner` concurrently attempts to acquire the same database-backed patch lock and expects exactly one winner.
+- HTTP response contract: `patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle` exercises the actual Axum handlers through HTTP requests for create, list, detail, approve, apply, rollback, task list, and the fields consumed by the frontend (`batches`, `items`, `batch_id`, `status`, `rollback_status`, `audit_recorded`, `file_count`, `allowed_transitions`).
+
+**Execution status: NOT RUN / NOT VERIFIED.** The branch push created GitLab pipeline 465, but both verify jobs were rejected before starting with `ci_quota_exceeded` and no runner was assigned. No Cargo formatter, Rust test/build, or npm build output has been produced for this branch. Do not merge to `master` until the required checks actually execute and pass.
