@@ -1827,6 +1827,22 @@ mod tests {
 
 
     #[test]
+    fn patch_batch_idempotency_hash_is_stable_and_payload_sensitive() {
+        let first = vec![super::CreatePatchBatchItem {
+            path:"src/lib.rs".into(),expected_sha256:Some("a".repeat(64)),
+            proposed_content:Some("fn one() {}".into()),edits:None
+        }];
+        let same = first.clone();
+        let changed = vec![super::CreatePatchBatchItem {
+            path:"src/lib.rs".into(),expected_sha256:Some("a".repeat(64)),
+            proposed_content:Some("fn two() {}".into()),edits:None
+        }];
+        let first_hash = super::patch_batch_idempotency_hash("patch",None,&first).unwrap();
+        assert_eq!(first_hash,super::patch_batch_idempotency_hash("patch",None,&same).unwrap());
+        assert_ne!(first_hash,super::patch_batch_idempotency_hash("patch",None,&changed).unwrap());
+    }
+
+    #[test]
     fn exact_text_edits_require_unique_matches_and_preserve_unmodified_content() {
         let current = "fn old() {\n    keep();\n}\n";
         let edits = vec![super::CreatePatchBatchEdit {
@@ -2417,6 +2433,15 @@ fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Resu
     Ok(proposed)
 }
 
+fn patch_batch_idempotency_hash(
+    title: &str,
+    task_id: Option<&str>,
+    files: &[CreatePatchBatchItem],
+) -> Result<String,String> {
+    let canonical = serde_json::to_vec(&(title,task_id,files)).map_err(|error| error.to_string())?;
+    Ok(patch_engine::sha256_hex(&canonical))
+}
+
 async fn existing_agent_patch_batch_response(
     state: &AppState,
     project_id: &str,
@@ -2495,9 +2520,8 @@ pub async fn create_patch_batch(
         }
     }
     let idempotency_hash = if payload.agent_action_key.is_some() {
-        let canonical = serde_json::to_vec(&(title, payload.task_id.as_deref(), &payload.files))
-            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
-        Some(patch_engine::sha256_hex(&canonical))
+        Some(patch_batch_idempotency_hash(title, payload.task_id.as_deref(), &payload.files)
+            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?)
     } else { None };
 
     if let (Some(key),Some(expected_hash)) = (payload.agent_action_key.as_deref(), idempotency_hash.as_deref()) {
