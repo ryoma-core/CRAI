@@ -888,7 +888,23 @@ async fn run_tool_followup(
         messages.insert(0, json!({"role":"system","content":followup_instruction}));
     }
     let compact_results: Vec<Value> = action_results.iter().map(compact_action_result).collect();
-    let result_text = json!({"tool_results":compact_results}).to_string();
+    let mut result_text = json!({"tool_results":compact_results}).to_string();
+    if result_text.len() > 24_000 {
+        let minimal_results: Vec<Value> = action_results.iter().map(|item| {
+            let result = item.get("result").unwrap_or(&Value::Null);
+            json!({
+                "index":item.get("index"),"status":item.get("status"),"type":item.get("type"),
+                "error":item.get("error").and_then(Value::as_str).map(|value|truncate_text(value,500)),
+                "result":{
+                    "path":result.get("path"),"batch_id":result.get("batch_id"),
+                    "status":result.get("status"),"approval_required":result.get("approval_required"),
+                    "sha256":result.get("sha256"),"summary":result.get("summary"),
+                    "file_count":result.get("file_count"),"query":result.get("query")
+                }
+            })
+        }).collect();
+        result_text = json!({"tool_results":minimal_results,"truncated":true}).to_string();
+    }
     messages.push(json!({"role":"assistant","content":previous_answer}));
     messages.push(json!({
         "role":"user",
