@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn cargo_command_uses_only_fixed_program_arguments_and_sanitized_environment() {
         let command = build_cargo_command(Path::new("."));
-        assert_eq!(command.get_program(), "cargo");
+        assert_eq!(command.get_program(), std::ffi::OsStr::new("cargo"));
         let args: Vec<String> = command
             .get_args()
             .map(|value| value.to_string_lossy().into_owned())
@@ -1136,8 +1136,8 @@ mod tests {
             let key = key.to_string_lossy();
             assert!(allowed.contains(&key.as_ref()), "unexpected environment key: {key}");
         }
-        assert!(!command.get_envs().any(|(key, _)| key == "OPENAI_API_KEY"));
-        assert!(!command.get_envs().any(|(key, _)| key == "CRAI_EMBEDDING_API_KEY"));
+        assert!(!command.get_envs().any(|(key, _)| key == std::ffi::OsStr::new("OPENAI_API_KEY")));
+        assert!(!command.get_envs().any(|(key, _)| key == std::ffi::OsStr::new("CRAI_EMBEDDING_API_KEY")));
     }
 
     #[test]
