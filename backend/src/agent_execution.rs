@@ -86,6 +86,7 @@ enum AgentAction {
 #[serde(deny_unknown_fields)]
 struct PatchFile {
     path: String,
+    expected_sha256: String,
     proposed_content: String,
 }
 
@@ -366,6 +367,9 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 if !valid_relative_path(&file.path) || sensitive_project_path(&file.path) || !seen.insert(&file.path) {
                     return Err("Patch paths must be normalized and unique".into());
                 }
+                if file.expected_sha256.len() != 64 || !file.expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err("Patch files require a 64-character SHA-256 from current file inspection".into());
+                }
                 if file.proposed_content.len() > 1024 * 1024 {
                     return Err("A proposed file exceeds the 1 MiB per-file limit".into());
                 }
@@ -413,8 +417,9 @@ async fn inspect_project_file(state: &AppState, project_id: &str, relative: &str
         return Err("Only regular files up to 64 KiB can be inspected by this action".into());
     }
     let bytes = tokio::fs::read(&path).await.map_err(|error| error.to_string())?;
+    let sha256 = hex::encode(Sha256::digest(&bytes));
     let content = String::from_utf8(bytes).map_err(|_| "Binary or non-UTF-8 files are not supported".to_string())?;
-    Ok(json!({ "path": relative, "bytes": content.len(), "content": content }))
+    Ok(json!({ "path": relative, "bytes": content.len(), "sha256": sha256, "content": content }))
 }
 
 fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result<Value, String> {
@@ -474,6 +479,7 @@ async fn dispatch_action(state: &Arc<AppState>, project_id: &str, action: &Agent
                 task_id: task_id.clone(),
                 files: files.iter().map(|file| workspace::CreatePatchBatchItem {
                     path: file.path.clone(),
+                    expected_sha256: Some(file.expected_sha256.clone()),
                     proposed_content: file.proposed_content.clone(),
                 }).collect(),
             };
@@ -1176,8 +1182,8 @@ mod tests {
         let action = AgentAction::ProposePatchBatch {
             title: "patch".into(), task_id: None,
             files: vec![
-                PatchFile { path: "src/lib.rs".into(), proposed_content: "a".into() },
-                PatchFile { path: "src/lib.rs".into(), proposed_content: "b".into() },
+                PatchFile { path: "src/lib.rs".into(), expected_sha256: "a".repeat(64), proposed_content: "a".into() },
+                PatchFile { path: "src/lib.rs".into(), expected_sha256: "b".repeat(64), proposed_content: "b".into() },
             ],
         };
         assert!(validate_action(&action).is_err());

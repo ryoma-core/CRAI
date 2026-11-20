@@ -2357,6 +2357,8 @@ pub async fn recover_patch_lock(
 #[derive(Deserialize)]
 pub struct CreatePatchBatchItem {
     pub path: String,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
     pub proposed_content: String,
 }
 
@@ -2425,6 +2427,15 @@ pub async fn create_patch_batch(
         let file = project_patch_file(&root, &item.path).await?;
         let current = tokio::fs::read(&file).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if let Some(expected_sha256) = item.expected_sha256.as_deref() {
+            let actual_sha256 = patch_engine::sha256_hex(&current);
+            if !expected_sha256.eq_ignore_ascii_case(&actual_sha256) {
+                return Err(api_error(StatusCode::CONFLICT, format!(
+                    "Patch target changed after inspection: {} (expected {}, current {})",
+                    item.path, expected_sha256, actual_sha256
+                )));
+            }
+        }
         let proposal = patch_engine::create_proposal(&item.path, &current, item.proposed_content.as_bytes())
             .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
         let patch_id = Uuid::new_v4().to_string();
