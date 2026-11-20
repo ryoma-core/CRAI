@@ -1509,7 +1509,7 @@ pub async fn save_conversation(
         .bind(&id)
         .bind(&payload.project_id)
         .bind(title)
-        .bind(payload.is_archived.unwrap_or(false))
+        .bind(is_archived)
         .execute(&mut *tx)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
