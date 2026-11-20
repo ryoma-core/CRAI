@@ -87,10 +87,13 @@ pub fn validate_response(response: &mut Value, question: &str) {
 
     let answered = extract_numbered_items(answer);
 
+    // Own the value before mutating the response below. A borrowed &str
+    // into response would conflict with the mutable JSON writes.
     let finish_reason = response
         .pointer("/choices/0/finish_reason")
         .and_then(Value::as_str)
-        .unwrap_or("unknown");
+        .unwrap_or("unknown")
+        .to_owned();
 
     let matched: Vec<String> = requested
         .iter()
@@ -126,7 +129,7 @@ pub fn validate_response(response: &mut Value, question: &str) {
     let completion_tokens = response
         .pointer("/usage/completion_tokens")
         .and_then(Value::as_u64);
-    let completion_status = match finish_reason {
+    let completion_status = match finish_reason.as_str() {
         "stop" => "complete",
         "length" => "truncated",
         _ => "unknown",
@@ -229,6 +232,22 @@ mod tests {
         assert_eq!(response["crai_completion"]["status"], "truncated");
         assert_eq!(response["crai_completion"]["finish_reason"], "length");
         assert_eq!(response["crai_completion"]["completion_tokens"], 1024);
+    }
+
+    #[test]
+    fn owns_finish_reason_before_mutating_response_metadata() {
+        let mut response = json!({
+            "usage": { "completion_tokens": 64 },
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "A complete answer." }
+            }]
+        });
+
+        validate_response(&mut response, "Explain the architecture.");
+
+        assert_eq!(response["crai_completeness"]["finish_reason"], "stop");
+        assert_eq!(response["crai_completion"]["status"], "complete");
     }
 
     #[test]
