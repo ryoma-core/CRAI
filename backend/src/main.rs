@@ -3791,3 +3791,151 @@ mod refresh_schedule_tests {
         assert!(validate_refresh_interval(0).is_err());
     }
 }
+
+
+#[cfg(test)]
+mod workspace_patch_batch_http_tests {
+    use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        routing::get,
+    };
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    async fn send_json(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        let request_body = if let Some(value) = body {
+            builder = builder.header("content-type", "application/json");
+            Body::from(value.to_string())
+        } else {
+            Body::empty()
+        };
+        let response = app.clone().oneshot(builder.body(request_body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle() {
+        let root = std::env::temp_dir().join(format!("crai-http-contract-{}", Uuid::new_v4()));
+        let project_root = root.join("workspace");
+        std::fs::create_dir_all(project_root.join("src")).unwrap();
+        std::fs::write(project_root.join("src/lib.rs"), "original\n").unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let user_db_path = root.join("user.db");
+        let agent_db_path = root.join("agent.db");
+        let pools = database::initialize_split(
+            user_db_path.to_str().unwrap(),
+            agent_db_path.to_str().unwrap(),
+            None,
+        ).await.unwrap();
+
+        sqlx::query("INSERT INTO projects (id, name, root_path) VALUES ('contract-project', 'Contract Project', ?)")
+            .bind(project_root.to_string_lossy().to_string())
+            .execute(&pools.agent).await.unwrap();
+        for (id, capability) in [("read-grant", "workspace.read"), ("write-grant", "workspace.write")] {
+            sqlx::query("INSERT INTO project_permission_grants (id, project_id, capability, resource_scope, expires_at_unix, one_time, created_at_unix) VALUES (?, 'contract-project', ?, 'project', NULL, 0, 1)")
+                .bind(id).bind(capability).execute(&pools.agent).await.unwrap();
+        }
+
+        let state = Arc::new(AppState {
+            client: Client::new(),
+            runtime_url: "http://127.0.0.1:1".to_string(),
+            system_prompt: String::new(),
+            retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(retriever::Retriever::new()))),
+            user_db: pools.user,
+            agent_db: pools.agent,
+            pipeline_lock: tokio::sync::Mutex::new(()),
+            snapshot_storage_lock: tokio::sync::Mutex::new(()),
+            project_lifecycle_lock: tokio::sync::Mutex::new(()),
+        });
+        let app = Router::new()
+            .route("/api/projects/{id}/patch-batches", get(workspace::list_patch_batches).post(workspace::create_patch_batch))
+            .route("/api/projects/{project_id}/patch-batches/{batch_id}", get(workspace::get_patch_batch))
+            .route("/api/projects/{project_id}/patch-batches/{batch_id}/approve", axum::routing::post(workspace::approve_patch_batch))
+            .route("/api/projects/{project_id}/patch-batches/{batch_id}/apply", axum::routing::post(workspace::apply_patch_batch))
+            .route("/api/projects/{project_id}/patch-batches/{batch_id}/rollback", axum::routing::post(workspace::rollback_patch_batch))
+            .route("/api/projects/{id}/tasks", get(workspace::list_project_tasks))
+            .with_state(state.clone());
+
+        let (status, created) = send_json(&app, "POST", "/api/projects/contract-project/patch-batches", Some(json!({
+            "title": "HTTP contract fixture",
+            "task_id": null,
+            "files": [{"path": "src/lib.rs", "proposed_content": "updated\n"}]
+        }))).await;
+        assert_eq!(status, StatusCode::OK);
+        let batch_id = created["batch_id"].as_str().expect("batch_id string").to_string();
+        assert_eq!(created["status"], "proposed");
+        assert_eq!(created["file_count"], 1);
+        assert!(created["audit_recorded"].is_boolean());
+        assert!(created["files"].is_array());
+        assert!(created["files"][0]["patch_id"].is_string());
+
+        let (status, task_list) = send_json(&app, "GET", "/api/projects/contract-project/tasks", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(task_list["items"].is_array());
+
+        let (status, list) = send_json(&app, "GET", "/api/projects/contract-project/patch-batches", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(list["batches"].is_array());
+        assert_eq!(list["batches"][0]["batch_id"], batch_id);
+        assert!(list["batches"][0]["status"].is_string());
+        assert!(list["batches"][0]["rollback_status"].is_null());
+        assert_eq!(list["batches"][0]["file_count"], 1);
+
+        let detail_uri = format!("/api/projects/contract-project/patch-batches/{batch_id}");
+        let (status, detail) = send_json(&app, "GET", &detail_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        for field in ["batch_id", "status", "file_count", "rollback_status", "files"] {
+            assert!(!detail.get(field).is_none(), "missing detail field: {field}");
+        }
+        assert_eq!(detail["files"][0]["status"], "proposed");
+
+        let approve_uri = format!("{detail_uri}/approve");
+        let (status, approved) = send_json(&app, "POST", &approve_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(approved["batch_id"], batch_id);
+        assert_eq!(approved["status"], "approved");
+        assert_eq!(approved["file_count"], 1);
+        assert!(approved["audit_recorded"].is_boolean());
+
+        let apply_uri = format!("{detail_uri}/apply");
+        let (status, applied) = send_json(&app, "POST", &apply_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(applied["batch_id"], batch_id);
+        assert_eq!(applied["status"], "applied");
+        assert_eq!(applied["file_count"], 1);
+        assert!(applied["audit_recorded"].is_boolean());
+        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "updated\n");
+
+        let (status, applied_detail) = send_json(&app, "GET", &detail_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(applied_detail["status"], "applied");
+        assert_eq!(applied_detail["files"][0]["status"], "applied");
+
+        let rollback_uri = format!("{detail_uri}/rollback");
+        let (status, rolled_back) = send_json(&app, "POST", &rollback_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rolled_back["batch_id"], batch_id);
+        assert_eq!(rolled_back["status"], "rolled_back");
+        assert_eq!(rolled_back["file_count"], 1);
+        assert!(rolled_back["audit_recorded"].is_boolean());
+        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\n");
+
+        let (status, final_detail) = send_json(&app, "GET", &detail_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(final_detail["status"], "applied", "historical batch status is retained");
+        assert_eq!(final_detail["rollback_status"], "rolled_back");
+        assert_eq!(final_detail["files"][0]["status"], "rolled_back");
+
+        state.agent_db.close().await;
+        state.user_db.close().await;
+        drop(app);
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
