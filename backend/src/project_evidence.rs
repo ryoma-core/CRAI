@@ -344,6 +344,7 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
 
     let mut checked = Vec::new();
     let mut invalid = Vec::new();
+    let mut claim_grounding = Vec::new();
     if let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) {
         for choice in choices {
             let Some(content) = choice
@@ -353,6 +354,49 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
             else {
                 continue;
             };
+
+            // This is citation coverage, not semantic entailment: the backend
+            // records which answer sentences carry source references without
+            // claiming that a reference logically proves the sentence.
+            for sentence in content
+                .split(|character| matches!(character, '.' | '?' | '!' | '\\n'))
+                .map(str::trim)
+                .filter(|sentence| !sentence.is_empty())
+            {
+                let mut citations = Vec::new();
+                let mut remaining = sentence;
+                while let Some(open) = remaining.find('[') {
+                    let tail = &remaining[open + 1..];
+                    let Some(close) = tail.find(']') else { break };
+                    let citation = &tail[..close];
+                    if !tail[close + 1..].trim_start().starts_with('(') {
+                        let normalized = citation.replace('\\\\', "/");
+                        let looks_like_path = normalized.contains('/')
+                            || Path::new(&normalized).extension().is_some()
+                            || citation.rsplit_once(':').map(|(path, line)| {
+                                Path::new(path).extension().is_some() && line.parse::<usize>().is_ok()
+                            }).unwrap_or(false);
+                        if looks_like_path {
+                            citations.push(citation.to_string());
+                        }
+                    }
+                    remaining = &tail[close + 1..];
+                }
+                let status = if citations.is_empty() {
+                    "no_citation"
+                } else if citations.iter().any(|citation| invalid.contains(citation)) {
+                    "invalid_citation"
+                } else if citations.iter().all(|citation| checked.contains(citation)) {
+                    "citation_present_unverified_semantics"
+                } else {
+                    "citation_not_checked"
+                };
+                claim_grounding.push(json!({
+                    "claim": sentence.chars().take(280).collect::<String>(),
+                    "citations": citations,
+                    "status": status
+                }));
+            }
 
             let mut output = String::with_capacity(content.len());
             let mut rest = content.as_str();
@@ -433,12 +477,22 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     } else {
         "references_validated"
     };
+    let claims_with_citations = claim_grounding.iter()
+        .filter(|claim| claim["citations"].as_array().map(|items| !items.is_empty()).unwrap_or(false))
+        .count();
+    let claim_count = claim_grounding.len();
+    let citation_coverage = if claim_count == 0 { 0.0 } else { claims_with_citations as f64 / claim_count as f64 };
     response["crai_project_grounding"] = json!({
         "status": grounding_status,
         "evidence_scan_complete": scan_complete,
         "checked_citations": checked,
         "invalid_citations": invalid,
-        "validation_scope": "citation_path_and_line_presence_only"
+        "claim_count": claim_count,
+        "claims_with_citations": claims_with_citations,
+        "claims_without_citations": claim_count.saturating_sub(claims_with_citations),
+        "citation_coverage": citation_coverage,
+        "claims": claim_grounding,
+        "validation_scope": "citation_presence_and_path_line_existence_not_semantic_entailment"
     });
 }
 
@@ -772,6 +826,36 @@ mod tests {
 
         assert_eq!(response["crai_project_grounding"]["status"], "partial_evidence_validation");
         assert_eq!(response["crai_project_grounding"]["evidence_scan_complete"], false);
+    }
+
+    #[test]
+    fn reports_sentence_level_citation_coverage_without_claiming_entailment() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "The route is defined here [src/main.rs:2]. The server uses TLS."
+                }
+            }]
+        });
+        let evidence = json!({
+            "status": "complete",
+            "matches": [{"path":"src/main.rs","line":2}],
+            "tree_entries": ["src/main.rs"]
+        });
+
+        validate_response_citations(&mut response, &evidence);
+
+        let grounding = &response["crai_project_grounding"];
+        assert_eq!(grounding["claim_count"], 2);
+        assert_eq!(grounding["claims_with_citations"], 1);
+        assert_eq!(grounding["claims_without_citations"], 1);
+        assert_eq!(grounding["citation_coverage"], 0.5);
+        assert_eq!(grounding["claims"][0]["status"], "citation_present_unverified_semantics");
+        assert_eq!(grounding["claims"][1]["status"], "no_citation");
+        assert_eq!(
+            grounding["validation_scope"],
+            "citation_presence_and_path_line_existence_not_semantic_entailment"
+        );
     }
 
     #[test]
