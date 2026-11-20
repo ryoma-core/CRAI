@@ -63,6 +63,26 @@ The process execution capability is reserved and no shell or command execution e
 
 **Trust boundary:** grant-management endpoints do not yet have user authentication or identity binding. They must only be exposed behind a trusted local/private access boundary. The audit chain is tamper-evident for modifications that do not recompute the entire chain; it is not immutable against an administrator with direct SQLite file access.
 
+## Supervised Agent Runs
+
+Project Chat can create a persisted Agent Run with typed actions, bounded request context, per-action checkpoints, round plans, tool feedback and final outcome. The following endpoints require the project's workspace.read grant:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | /api/projects/{id}/agent-runs | List project-scoped Agent Run history and checkpoint counts |
+| GET | /api/projects/{project_id}/agent-runs/{run_id} | Read one run, action results, checkpoints and linked Patch Batch states |
+| POST | /api/projects/{project_id}/agent-runs/{run_id}/resume | Explicitly resume a failed run from durable checkpoints |
+| POST | /api/projects/{project_id}/agent-runs/{run_id}/cancel | Request cooperative cancellation of a running Agent Run |
+| POST | /api/projects/{project_id}/agent-runs/{run_id}/verification | Attach a project Compiler Check result to the run |
+
+Resume stores only the generation settings required for follow-up and a sanitized conversation history bounded to 96 KiB and 30 messages. A failed run without a resumable context cannot be resumed. Completed checkpoints are not replayed; uncheckpointed Patch Batch actions reuse their per-run action key. A run permits one persisted repair follow-up. Exact repeated file fingerprints from rejected Patch Batches in the same run are rejected.
+
+Cancellation is cooperative: action loops and follow-up stages check the persisted request before dispatching more work. An already in-flight model request or action may finish and checkpoint. The finalization transaction serializes against cancellation, preserves completed checkpoints, and records the cancellation event. A cancelled run cannot be resumed, although separately user-approved Patch Batch operations remain governed by their own lifecycle.
+
+Compiler Check attachment is rejected while any linked Patch Batch is awaiting approval. The check must start strictly after the latest Agent Run/Patch Batch update; same-second timestamps are treated as ambiguous. Passing requires a succeeded status, zero exit code, no timeout and complete output. Attaching a check never marks a Task verified.
+
+Agent Run start, resume, cancellation, finalization and verification attachment are appended to the project's SHA-256 audit chain in the same transaction as their state changes.
+
 ## Domain Intelligence
 
 | Method | Endpoint | Purpose |
