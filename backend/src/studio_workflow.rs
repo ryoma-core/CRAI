@@ -100,6 +100,7 @@ struct TaskRecord {
     title: String,
     status: String,
     details: Value,
+    details_parse_error: bool,
 }
 
 fn task_dependencies(details: &Value) -> Vec<String> {
@@ -184,6 +185,8 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
             "status": task.status,
             "priority": task_priority(&task.details),
             "depends_on": dependencies,
+            "details": task.details,
+            "details_parse_error": task.details_parse_error,
             "unblocks_count": dependent_counts.get(task.id.as_str()).copied().unwrap_or(0),
             "missing_dependencies": missing_dependencies,
             "duplicate_dependencies": duplicate_dependencies
@@ -191,7 +194,11 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
 
         match task.status.as_str() {
             "planned" | "in_progress" => {
-                if blocked_by.is_empty() {
+                if task.details_parse_error {
+                    let mut attention_item = item;
+                    attention_item["attention_reason"] = json!("invalid_task_details");
+                    attention.push(attention_item);
+                } else if blocked_by.is_empty() {
                     ready.push(item);
                 } else {
                     dependency_blocked.push(json!({
@@ -386,12 +393,19 @@ pub async fn next_step(
 
     let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
         let raw: Option<String> = row.get("details_json");
+        let (details, details_parse_error) = match raw {
+            Some(value) => match serde_json::from_str::<Value>(&value) {
+                Ok(details) => (details, false),
+                Err(_) => (json!({}), true),
+            },
+            None => (json!({}), false),
+        };
         TaskRecord {
             id: row.get("id"),
             title: row.get("title"),
             status: row.get("status"),
-            details: raw.and_then(|value| serde_json::from_str::<Value>(&value).ok())
-                .unwrap_or_else(|| json!({})),
+            details,
+            details_parse_error,
         }
     }).collect();
 
@@ -444,6 +458,7 @@ mod tests {
             title: format!("Task {id}"),
             status: status.to_string(),
             details: json!({"depends_on":depends_on,"priority":priority}),
+            details_parse_error: false,
         }
     }
 
@@ -589,6 +604,22 @@ mod tests {
             recommend_next(Some("/project"), Some(&scan), &analysis)["action"],
             "continue_in_progress_task"
         );
+    }
+
+    #[test]
+    fn malformed_task_details_never_enter_the_execution_queue() {
+        let analysis = analyze_tasks(&[
+            TaskRecord {
+                id: "broken".to_string(),
+                title: "Broken task metadata".to_string(),
+                status: "planned".to_string(),
+                details: json!({}),
+                details_parse_error: true,
+            }
+        ]);
+        assert_eq!(analysis["summary"]["ready_count"], 0);
+        assert_eq!(analysis["attention_tasks"][0]["attention_reason"], "invalid_task_details");
+        assert_eq!(analysis["execution_queue"].as_array().unwrap().len(), 0);
     }
 
     #[test]
