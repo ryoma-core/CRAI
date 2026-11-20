@@ -151,6 +151,18 @@ fn safe_job_dir(root:&Path,job_id:&str)->Result<PathBuf,String>{
     if !canonical_work.starts_with(&canonical_root){return Err("Job work directory escaped registered root".into());}
     Ok(canonical_work)
 }
+async fn upload_artifact(client:&Client,config:&Config,job_id:&str,path:&Path,filename:&str,content_type:&str)->Result<(),String>{
+    let metadata=fs::metadata(path).map_err(|e|e.to_string())?;
+    if metadata.len()==0 || metadata.len()>128*1024*1024{return Err(format!("Artifact size outside allowed range: {}",path.display()));}
+    let bytes=tokio::fs::read(path).await.map_err(|e|e.to_string())?;
+    let response=client.post(format!("{}/api/asset-agent/jobs/{job_id}/artifacts/{filename}",config.backend_url))
+        .header("x-crai-agent-token",&config.token).header("content-type",content_type).body(bytes)
+        .send().await.map_err(|e|format!("Artifact upload failed: {e}"))?;
+    let status=response.status();
+    let body=response.json::<Value>().await.map_err(|e|e.to_string())?;
+    if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Artifact upload rejected").to_string());}
+    Ok(())
+}
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     if job.job_type!="static_prop" && job.job_type!="humanoid_character" {return Err(format!("Unsupported job type: {}",job.job_type));}
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
@@ -167,7 +179,8 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let manifest=work.join("manifest.json");
     let output_blend=work.join("asset.blend");
     let output_glb=work.join("asset.glb");
-    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb});
+    let output_preview=work.join("preview.png");
+    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview});
     fs::write(&manifest,serde_json::to_vec_pretty(&payload).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     let stdout_path=work.join("blender.stdout.log");
     let stderr_path=work.join("blender.stderr.log");
@@ -185,14 +198,27 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
         .map_err(|e|format!("Launch Blender: {e}"))?;
     let mut log=read_tail(&stdout_path,6000);
     log.push_str(&read_tail(&stderr_path,6000));
-    let success=status.success()&&output_blend.is_file()&&output_glb.is_file();
+    let blender_success=status.success()&&output_blend.is_file()&&output_glb.is_file()&&output_preview.is_file();
+    let mut artifact_error=None;
+    if blender_success {
+        for (path,name,content_type) in [
+            (&output_glb,"asset.glb","model/gltf-binary"),
+            (&output_preview,"preview.png","image/png"),
+        ] {
+            if let Err(error)=upload_artifact(client,config,&job.id,path,name,content_type).await {
+                artifact_error=Some(error);
+                break;
+            }
+        }
+    }
+    let success=blender_success&&artifact_error.is_none();
     let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
         "success":success,"output_files":[rel_blend,rel_glb].into_iter().flatten().collect::<Vec<_>>(),
         "blender_version":blender_version(),"exit_code":status.code(),
         "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
-        "error":if success{Value::Null}else{json!("Blender failed or expected output files were not created")}
+        "error":if success{Value::Null}else{json!(artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string()))}
     })).await?;
     if success {
         println!("Asset job {} completed. GLB: {}",job.id,output_glb.display());

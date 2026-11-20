@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import bpy
+from mathutils import Vector
 
 ALLOWED = {
     "gender": {"neutral", "male", "female"},
@@ -20,6 +21,37 @@ def arguments():
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", required=True)
     return parser.parse_args(argv)
+
+from mathutils import Vector
+
+def render_preview(output_path, target):
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_EEVEE_NEXT"
+    scene.render.resolution_x = 512
+    scene.render.resolution_y = 512
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = os.path.abspath(output_path)
+    camera_data = bpy.data.cameras.new("CRAI_Preview_Camera")
+    camera = bpy.data.objects.new("CRAI_Preview_Camera", camera_data)
+    scene.collection.objects.link(camera)
+    camera.location = (4.2, -6.0, target[2] + 2.2)
+    direction = Vector(target) - Vector(camera.location)
+    camera.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    camera.data.lens = 52
+    scene.camera = camera
+    light_data = bpy.data.lights.new("CRAI_Preview_Key", type="AREA")
+    light = bpy.data.objects.new("CRAI_Preview_Key", light_data)
+    scene.collection.objects.link(light)
+    light.location = (1.5, -3.0, target[2] + 4.0)
+    light.data.energy = 850
+    light.data.shape = "DISK"
+    light.data.size = 5
+    bpy.context.view_layer.update()
+    bpy.ops.render.render(write_still=True)
+    scene.camera = None
+    bpy.data.objects.remove(camera, do_unlink=True)
+    bpy.data.objects.remove(light, do_unlink=True)
 
 def main():
     if bpy.app.version < (4, 2, 0):
@@ -95,6 +127,7 @@ def main():
 
     output_blend = os.path.abspath(manifest["output_blend"])
     output_glb = os.path.abspath(manifest["output_glb"])
+    render_preview(manifest["output_preview"], (0, 0, 0.85))
     bpy.ops.wm.save_as_mainfile(filepath=output_blend)
     if not hasattr(bpy.ops.export_scene, "gltf"):
         raise RuntimeError("Blender glTF exporter is unavailable")
@@ -105,6 +138,8 @@ def main():
         export_animations=True,
         export_yup=True,
         export_apply=False,
+        export_cameras=False,
+        export_lights=False,
     )
     print("CRAI_CHARACTER_RESULT " + json.dumps({
         "blend": output_blend,

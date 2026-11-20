@@ -4,7 +4,8 @@ import './AssetWorkspace.css'
 const API = '/api'
 type AssetAgent = { id: string; name: string; status: string; blender_version: string | null; last_seen_unix: number | null }
 type AssetProject = { id: string; name: string; description: string | null; target_project_id: string | null; created_at: string; agent: AssetAgent | null }
-type AssetJob = { id: string; title: string; brief: string; status: string; job_type: string; created_at_unix: number; result: { output_files?: string[]; error?: string | null; blender_version?: string | null } | null }
+type AssetArtifact = { filename: string; size_bytes: number; sha256: string; url: string }
+type AssetJob = { id: string; title: string; brief: string; status: string; job_type: string; created_at_unix: number; result: { output_files?: string[]; error?: string | null; blender_version?: string | null } | null; artifacts?: AssetArtifact[] }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, {
@@ -158,7 +159,7 @@ export default function AssetWorkspace() {
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
-                  <div className="asset-job-row" key={job.id}><div><strong>{job.title}</strong><small>{job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}</div>{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}</div>
+                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}</div>{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}</div>
                 ))}
               </div>
             </article>
