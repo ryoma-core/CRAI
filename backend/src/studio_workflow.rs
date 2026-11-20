@@ -627,6 +627,66 @@ mod tests {
         assert!(value["gate_verdicts"].as_array().unwrap().iter().any(|v| v == "not_assessed"));
     }
 
+    #[tokio::test]
+    async fn agent_context_uses_real_scan_and_task_sqlite_schema() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "CREATE TABLE workspace_scan_runs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                scanned_at_unix INTEGER NOT NULL,
+                total_files INTEGER NOT NULL,
+                total_bytes INTEGER NOT NULL,
+                scan_errors INTEGER NOT NULL,
+                truncated INTEGER NOT NULL
+            )"
+        ).execute(&db).await.unwrap();
+
+        sqlx::query(
+            "CREATE TABLE project_tasks (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                details_json TEXT,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )"
+        ).execute(&db).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO workspace_scan_runs
+             (id, project_id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated)
+             VALUES ('scan-1', 'project-1', 100, 12, 4096, 0, 0)"
+        ).execute(&db).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO project_tasks (id, project_id, title, status, details_json)
+             VALUES ('task-1', 'project-1', 'Implement save system', 'planned',
+                     '{\"goal\":\"Persist player progress\",\"acceptance_criteria\":[\"Save survives restart\"],\"priority\":2}')"
+        ).execute(&db).await.unwrap();
+
+        let context = build_agent_work_context(
+            &db,
+            "project-1",
+            "Example Game",
+            Some("/project"),
+        ).await.unwrap();
+
+        assert_eq!(context["next"]["action"], "start_ready_task");
+        assert_eq!(context["work_package"]["task"]["id"], "task-1");
+        assert_eq!(context["work_package"]["intent"], "Persist player progress");
+        assert_eq!(context["work_package"]["acceptance_criteria"][0], "Save survives restart");
+        assert_eq!(context["execution_queue"][0]["id"], "task-1");
+        assert_eq!(context["latest_scan"]["coverage_status"], "complete");
+    }
+
     #[test]
     fn work_package_bounds_large_task_context_fields() {
         let task = json!({
