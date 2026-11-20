@@ -207,10 +207,15 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     // Count downstream tasks so the scheduler can prefer work that unlocks
     // more of the project, without allowing that heuristic to outrank active work.
     for task in tasks {
+        if task.details_parse_error || !matches!(task.status.as_str(), "planned" | "in_progress") {
+            continue;
+        }
         let unique_dependencies: std::collections::BTreeSet<String> =
             task_dependencies(&task.details).into_iter().collect();
         for dependency in unique_dependencies {
-            *dependent_counts.entry(dependency).or_default() += 1;
+            if !is_dependency_satisfied(states.get(dependency.as_str()).copied()) {
+                *dependent_counts.entry(dependency).or_default() += 1;
+            }
         }
     }
 
@@ -855,6 +860,20 @@ mod tests {
         assert_eq!(queue[1]["id"], "high-impact");
         assert_eq!(queue[1]["unblocks_count"], 2);
         assert_eq!(queue[2]["id"], "low-impact");
+    }
+
+    #[test]
+    fn downstream_impact_ignores_terminal_and_non_runnable_dependents() {
+        let analysis = analyze_tasks(&[
+            task("candidate", "planned", &[], 3),
+            task("active-dependent", "planned", &["candidate"], 3),
+            task("finished-dependent", "completed", &["candidate"], 3),
+            task("blocked-dependent", "blocked", &["candidate"], 3),
+            task("failed-dependent", "failed", &["candidate"], 3),
+        ]);
+        let candidate = analysis["execution_queue"].as_array().unwrap().iter()
+            .find(|item| item["id"] == "candidate").unwrap();
+        assert_eq!(candidate["unblocks_count"], 1);
     }
 
     #[test]
