@@ -1908,10 +1908,12 @@ mod tests {
     #[tokio::test]
     async fn patch_lock_contention_allows_exactly_one_owner() {
         let path = std::env::temp_dir().join(format!("crai-lock-test-{}.db", Uuid::new_v4()));
-        let url = format!("sqlite://{}", path.to_string_lossy());
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(5)
-            .connect(&url)
+            .connect_with(options)
             .await
             .unwrap();
         sqlx::query("CREATE TABLE project_patch_proposals (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL)")

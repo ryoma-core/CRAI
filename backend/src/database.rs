@@ -54,42 +54,6 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
         CREATE INDEX IF NOT EXISTS idx_conversations_archived ON conversations(is_archived);
         CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
-        CREATE TABLE IF NOT EXISTS project_permission_grants (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            capability TEXT NOT NULL CHECK(capability IN ('workspace.read','workspace.write','process.execute','knowledge.acquire')),
-            resource_scope TEXT NOT NULL DEFAULT 'project',
-            expires_at_unix INTEGER,
-            one_time INTEGER NOT NULL DEFAULT 0 CHECK(one_time IN (0,1)),
-            consumed_at_unix INTEGER,
-            revoked_at_unix INTEGER,
-            created_at_unix INTEGER NOT NULL,
-            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_project_permission_grants_active
-            ON project_permission_grants(project_id, capability, revoked_at_unix, expires_at_unix);
-        CREATE TABLE IF NOT EXISTS project_execution_audit (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            resource_id TEXT,
-            actor TEXT NOT NULL,
-            details_json TEXT NOT NULL,
-            previous_hash TEXT,
-            event_hash TEXT NOT NULL,
-            created_at_unix INTEGER NOT NULL,
-            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_project_execution_audit_project
-            ON project_execution_audit(project_id, created_at_unix DESC);
-        CREATE TRIGGER IF NOT EXISTS trg_project_execution_audit_no_update
-        BEFORE UPDATE ON project_execution_audit BEGIN
-            SELECT RAISE(ABORT, 'execution audit is append-only');
-        END;
-        CREATE TRIGGER IF NOT EXISTS trg_project_execution_audit_no_delete
-        BEFORE DELETE ON project_execution_audit BEGIN
-            SELECT RAISE(ABORT, 'execution audit is append-only');
-        END;
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -654,13 +618,6 @@ pub async fn initialize_split(
 
     initialize_user_schema(&user).await?;
     initialize_agent_schema(&agent).await?;
-    // Backfill a stable archive entry for projects created before project-chat support.
-    sqlx::query(
-        "INSERT OR IGNORE INTO conversations (id, project_id, title, is_archived)
-         SELECT 'project-' || id, id, name || ' 프로젝트', 1 FROM projects",
-    )
-    .execute(&user)
-    .await?;
     if let Some(legacy) = legacy_path {
         let legacy_file = PathBuf::from(legacy);
         if legacy_file.is_file() {
@@ -677,6 +634,26 @@ pub async fn initialize_split(
             import_legacy_agent(&agent, &legacy_file).await?;
         }
     }
+
+    // Projects live in the Agent DB; project conversation archive entries live in the User DB.
+    // Read and write through their respective pools because the databases are intentionally separate.
+    let projects = sqlx::query("SELECT id, name FROM projects")
+        .fetch_all(&agent)
+        .await?;
+    for project in projects {
+        let project_id: String = project.try_get("id")?;
+        let project_name: String = project.try_get("name")?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO conversations (id, project_id, title, is_archived)
+             VALUES (?, ?, ?, 1)",
+        )
+        .bind(format!("project-{project_id}"))
+        .bind(&project_id)
+        .bind(format!("{project_name} 프로젝트"))
+        .execute(&user)
+        .await?;
+    }
+
     Ok(DatabasePools { user, agent })
 }
 
