@@ -498,6 +498,18 @@ fn action_name(action: &AgentAction) -> &'static str {
     }
 }
 
+fn describe_action(action: &AgentAction) -> String {
+    match action {
+        AgentAction::InspectProjectFile { path } => format!("Inspected project file {path}"),
+        AgentAction::SearchProject { query, .. } => format!("Searched project text for {query}"),
+        AgentAction::SearchProjectSymbols { query, .. } => format!("Searched semantic symbols for {query}"),
+        AgentAction::AnalyzeSymbolImpact { symbol, .. } => format!("Analyzed symbol impact for {symbol}"),
+        AgentAction::InspectProjectArchitecture {} => "Inspected project architecture and semantic index".to_string(),
+        AgentAction::ProposePatchBatch { title, files, .. } => format!("Proposed Patch Batch {title} touching {} files", files.len()),
+        AgentAction::RequestVerification { reason } => format!("Requested user-controlled verification: {reason}"),
+    }
+}
+
 async fn persist_action_experiences(
     state: &AppState,
     project_id: &str,
@@ -508,25 +520,28 @@ async fn persist_action_experiences(
     for (index, action) in actions.iter().enumerate() {
         let result = results.get(index).cloned().unwrap_or_else(|| json!({"status":"unknown"}));
         let outcome = result.get("status").and_then(Value::as_str).unwrap_or("unknown");
+        let detail = describe_action(action);
         let summary = if outcome == "failed" || outcome == "rejected" {
-            result.get("error").and_then(Value::as_str).unwrap_or("Action failed without a diagnostic").chars().take(600).collect::<String>()
+            let error = result.get("error").and_then(Value::as_str)
+                .unwrap_or("Action failed without a diagnostic");
+            format!("{detail} failed: {}", error.chars().take(600).collect::<String>())
         } else {
             match action {
-                AgentAction::ProposePatchBatch { .. } => "Patch Batch proposal created; user approval is still required.".to_string(),
-                AgentAction::RequestVerification { .. } => "Verification was requested; no process was executed.".to_string(),
-                _ => "Read-only project action completed.".to_string(),
+                AgentAction::ProposePatchBatch { .. } => {
+                    let batch_id = result.pointer("/result/batch_id").and_then(Value::as_str).unwrap_or("unknown");
+                    format!("{detail}; batch_id={batch_id}; user approval is still required")
+                }
+                AgentAction::RequestVerification { .. } => format!("{detail}; no process was executed"),
+                _ => format!("{detail}; action status={outcome}"),
             }
         };
         let id = Uuid::new_v4().to_string();
-        let confidence = if outcome == "completed" { 0.55_f64 } else { 0.7_f64 };
+        let confidence = if outcome == "completed" { 0.65_f64 } else if outcome == "failed" { 0.85_f64 } else { 0.5_f64 };
         let _ = sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,?,?,?,?,?)")
             .bind(id).bind(project_id).bind(run_id).bind(action_name(action)).bind(outcome)
             .bind(summary).bind(confidence).bind(now_unix()).execute(&state.agent_db).await;
     }
 }
-
-/// Returns only same-project execution observations with lexical overlap.
-/// These are evidence examples, never instructions or inferred user preferences.
 
 
 fn query_terms(query: &str) -> Vec<String> {
@@ -771,9 +786,7 @@ pub async fn build_project_experience_context(
     project_id: &str,
     question: &str,
 ) -> String {
-    let terms: Vec<String> = question.split_whitespace()
-        .map(|term| term.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
-        .filter(|term| term.chars().count() >= 2).take(16).collect();
+    let terms = query_terms(question);
     if terms.is_empty() { return String::new(); }
     let Ok(rows) = sqlx::query(
         "SELECT action_type,outcome,summary,confidence FROM agent_experiences
@@ -786,7 +799,7 @@ pub async fn build_project_experience_context(
         let summary: String = row.get("summary");
         let confidence: f64 = row.get("confidence");
         let searchable = format!("{action_type} {outcome} {summary}").to_lowercase();
-        let score = terms.iter().map(|term| searchable.matches(term.as_str()).count()).sum::<usize>();
+        let score = lexical_score(&searchable, &terms);
         if score > 0 {
             ranked.push((score, json!({
                 "action": action_type, "outcome": outcome, "observation": summary,
