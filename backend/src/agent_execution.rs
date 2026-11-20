@@ -1225,13 +1225,22 @@ async fn persist_round_plan(
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting a new action round".into());
     }
-    sqlx::query(
-        "INSERT OR IGNORE INTO agent_run_rounds
-         (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
-         VALUES(?,?,?,?,?,'planned',?,?)"
-    ).bind(run_id).bind(project_id).bind(action_round as i64).bind(round_json)
-        .bind(round_actions.len() as i64).bind(now_unix()).bind(now_unix())
-        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    let existing_plan = sqlx::query_scalar::<_,String>(
+        "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=?"
+    ).bind(run_id).bind(project_id).bind(action_round as i64)
+        .fetch_optional(&mut *tx).await.map_err(|error|error.to_string())?;
+    if existing_plan.as_deref().is_some_and(|existing| existing != round_json) {
+        return Err("Agent action round already has a different persisted plan".into());
+    }
+    if existing_plan.is_none() {
+        sqlx::query(
+            "INSERT INTO agent_run_rounds
+             (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
+             VALUES(?,?,?,?,?,'planned',?,?)"
+        ).bind(run_id).bind(project_id).bind(action_round as i64).bind(round_json)
+            .bind(round_actions.len() as i64).bind(now_unix()).bind(now_unix())
+            .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    }
     tx.commit().await.map_err(|error| error.to_string())
 }
 
