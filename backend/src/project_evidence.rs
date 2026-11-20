@@ -362,9 +362,18 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
                     continue;
                 };
                 let citation = &tail[..close];
-                let has_path_shape = citation.contains('/')
+                let has_line_citation = citation
+                    .rsplit_once(':')
+                    .map(|(path, line)| {
+                        !path.is_empty()
+                            && line.parse::<usize>().is_ok()
+                            && Path::new(path).extension().is_some()
+                    })
+                    .unwrap_or(false);
+                let has_path_shape = (citation.contains('/')
                     && !citation.contains("://")
-                    && !citation.starts_with('/');
+                    && !citation.starts_with('/'))
+                    || has_line_citation;
                 if !has_path_shape {
                     output.push('[');
                     output.push_str(citation);
@@ -630,6 +639,27 @@ mod tests {
         assert!(content.contains("[src/main.rs:2]"));
         assert!(content.contains("[UNVERIFIED PROJECT CITATION: src/missing.rs:9]"));
         assert_eq!(response["crai_project_grounding"]["invalid_citations"][0], "src/missing.rs:9");
+    }
+
+    #[test]
+    fn validates_root_level_file_citations() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "Root evidence [README.md:1], invented [missing.rs:7]."
+                }
+            }]
+        });
+        let evidence = json!({
+            "matches": [{"path":"README.md","line":1}],
+            "tree_entries": ["README.md"]
+        });
+
+        validate_response_citations(&mut response, &evidence);
+
+        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(content.contains("[README.md:1]"));
+        assert!(content.contains("[UNVERIFIED PROJECT CITATION: missing.rs:7]"));
     }
 
     #[test]
