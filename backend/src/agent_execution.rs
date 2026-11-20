@@ -1460,7 +1460,11 @@ pub async fn process_chat_response(
     let status = if has_failure { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification { "awaiting_user_verification" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
     let results_json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".into());
-    let error_text = parse_error.clone();
+    let error_text = parse_error.clone().or_else(|| results.iter().find_map(|item| {
+        if matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected")) {
+            item.get("error").and_then(Value::as_str).map(str::to_string)
+        } else { None }
+    }));
     sqlx::query("UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=?")
         .bind(status).bind(actions_json).bind(results_json).bind(error_text).bind(now_unix()).bind(now_unix())
         .bind(&run_id).bind(project_id).execute(&state.agent_db).await
