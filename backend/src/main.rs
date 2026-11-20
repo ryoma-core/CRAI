@@ -3311,10 +3311,19 @@ async fn chat(
         } else {
             project_context.push_str("프로젝트 디렉터리가 아직 연결되지 않았습니다. 프로젝트 구현 사실은 확인할 수 없습니다. 추측하지 마세요.\n");
         }
-        if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
-            .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
-            let existing = system_message["content"].as_str().unwrap_or_default().to_string();
-            system_message["content"] = json!(format!("{existing}{project_context}"));
+        if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+            if let Some(system_message) = messages
+                .iter_mut()
+                .find(|message| message["role"].as_str() == Some("system"))
+            {
+                let existing = system_message["content"].as_str().unwrap_or_default().to_string();
+                system_message["content"] = json!(format!("{existing}{project_context}"));
+            } else {
+                messages.insert(0, json!({
+                    "role": "system",
+                    "content": project_context
+                }));
+            }
         }
     }
 
