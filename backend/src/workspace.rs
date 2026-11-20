@@ -1828,11 +1828,11 @@ mod tests {
 
     #[test]
     fn exact_text_edits_require_unique_matches_and_preserve_unmodified_content() {
-        let current = "fn old() {\\n    keep();\\n}\\n";
+        let current = "fn old() {\n    keep();\n}\n";
         let edits = vec![super::CreatePatchBatchEdit {
             expected_text:"old".into(),replacement:"new".into()
         }];
-        assert_eq!(super::apply_exact_text_edits(current,&edits).unwrap(),"fn new() {\\n    keep();\\n}\\n");
+        assert_eq!(super::apply_exact_text_edits(current,&edits).unwrap(),"fn new() {\n    keep();\n}\n");
 
         let ambiguous = vec![super::CreatePatchBatchEdit {
             expected_text:"keep".into(),replacement:"changed".into()
@@ -2487,6 +2487,7 @@ pub async fn create_patch_batch(
         }
     }
 
+    let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
     let mut tx = state.agent_db.begin().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
