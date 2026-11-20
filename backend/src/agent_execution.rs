@@ -1430,7 +1430,8 @@ async fn claim_repair_attempt(
 ) -> Result<bool,String> {
     let claimed = sqlx::query(
         "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
-         WHERE id=? AND project_id=? AND status='running' AND repair_attempted=0"
+         WHERE id=? AND project_id=? AND status='running'
+           AND repair_attempted=0 AND cancel_requested_at_unix IS NULL"
     ).bind(now_unix()).bind(run_id).bind(project_id)
         .execute(pool).await.map_err(|error|error.to_string())?;
     Ok(claimed.rows_affected() == 1)
