@@ -580,10 +580,10 @@ pub async fn next_step(
     object.insert("project_name".to_string(), json!(name));
     object.insert("profile".to_string(), json!("standard"));
     object.insert("roadmap_phase_policy".to_string(), json!("Existing CRAI Phase 0-18 numbering is unchanged."));
-    object.insert("next".to_string(), next);
-    object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
     let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
     let work_package = build_work_package(&project_id, &name, selected_task.as_ref());
+    object.insert("next".to_string(), next);
+    object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
     object.insert("task_lifecycle".to_string(), task_lifecycle_catalog());
     object.insert("work_package".to_string(), work_package);
     object.insert("workflow_stages".to_string(), json!(STAGES));
