@@ -1340,6 +1340,15 @@ pub async fn process_chat_response(
 
 
 
+fn verification_run_status(existing_status: &str, check_succeeded: bool) -> &'static str {
+    match existing_status {
+        "failed" => "failed",
+        "awaiting_approval" => "awaiting_approval",
+        _ if check_succeeded => "awaiting_user_verification",
+        _ => "failed",
+    }
+}
+
 fn compiler_check_succeeded(
     status: &str,
     exit_code: Option<i64>,
@@ -1431,13 +1440,7 @@ pub async fn attach_verification(
 
     // A successful check must not erase an earlier failed action or a pending
     // patch approval. It only advances a clean, completed run to user review.
-    let run_status = if !succeeded {
-        "failed"
-    } else if matches!(existing_status.as_str(), "failed" | "awaiting_approval") {
-        existing_status.as_str()
-    } else {
-        "awaiting_user_verification"
-    };
+    let run_status = verification_run_status(&existing_status, succeeded);
     let existing_error: Option<String> = run.get("error_text");
     let next_error = if succeeded { existing_error } else { Some(summary.clone()) };
     let now = now_unix();
@@ -1714,6 +1717,15 @@ mod tests {
         assert!(terms.contains(&"mixer".to_string()));
         assert!(lexical_score("pub struct Mixer { }", &terms) > 0);
         assert_eq!(lexical_score("unrelated network socket", &terms), 0);
+    }
+
+    #[test]
+    fn verification_does_not_erase_failed_or_pending_approval_run_states() {
+        assert_eq!(verification_run_status("failed", true), "failed");
+        assert_eq!(verification_run_status("awaiting_approval", false), "awaiting_approval");
+        assert_eq!(verification_run_status("awaiting_approval", true), "awaiting_approval");
+        assert_eq!(verification_run_status("completed", false), "failed");
+        assert_eq!(verification_run_status("completed", true), "awaiting_user_verification");
     }
 
     #[test]
