@@ -85,3 +85,97 @@ Failure and cancellation states must preserve logs and intermediate artifacts. A
 6. Evaluation fixtures for mesh quality, deformation, animation, export integrity, and reproducibility.
 
 Start with a static prop to validate the pipeline, then move to a humanoid. Character rigging and animation should not be the first end-to-end integration because they introduce several coupled quality constraints.
+
+
+## Asset Project workspace and local production agent
+
+### Product workflow
+
+Asset production is a first-class project type in the CRAI UI. It is separate from ordinary code workspaces and conversation archives, while still allowing an Asset Project to be associated with a game/code project.
+
+1. The user creates an Asset Project in the UI and gives it a name, target game project (optional), art direction, and output policy.
+2. The user selects **Register local directory**. The paired CRAI Local Asset Agent opens a native Windows folder picker and registers the selected directory. The browser must not attempt to browse arbitrary local paths or launch Blender itself.
+3. The UI shows the registered directory label, agent connection/health, Blender version, available disk space, and project status. The agent retains the canonical filesystem path locally; the cloud backend stores an opaque directory registration ID and user-visible label, not a path that the OCI host could mistakenly treat as a server path.
+4. The user writes a production brief or a follow-up change request in the Asset Project conversation.
+5. CRAI creates a structured asset job, plan, expected outputs, and acceptance criteria. The user reviews and approves the job before execution.
+6. The backend queues the approved job. The paired local agent receives it through an authenticated outbound connection, creates a per-job working copy, and invokes the configured local Blender executable in a separate process.
+7. The agent streams structured progress, logs, and preview renders to CRAI. The UI presents job state, previews, generated files, QA findings, and revision history.
+8. The user reviews the result and can approve it or submit additional instructions. A revision must branch from the selected prior .blend checkpoint and preserve the previous approved revision.
+9. Only after user approval may the agent promote outputs into the Asset Project's approved/final directory or copy an approved asset into a linked game project's asset directory.
+
+### Deployment topology: OCI control plane and Windows execution plane
+
+The deployed CRAI web UI and backend may run in OCI/Docker, but Blender and the target asset directory are on the user's Windows workstation. A remote OCI process cannot directly open a Windows path or launch a local Blender process. Browser JavaScript also cannot safely access arbitrary paths or start desktop applications.
+
+Introduce a separately installed **CRAI Local Asset Agent** on Windows:
+
+- The agent is a small Rust desktop/tray process with a native directory picker, local configuration, Blender discovery, and a supervised job runner.
+- The agent establishes an authenticated outbound TLS connection to the CRAI backend (WebSocket or a bounded polling protocol). Do not expose an inbound listener on the user's workstation as the default deployment.
+- Pairing uses a short-lived, one-time code or equivalent device enrollment flow. Persist revocable device identity and rotate credentials; never embed a shared static secret in the frontend.
+- A UI directory-registration request is delivered to the paired agent. The agent opens the native folder picker and returns an opaque directory ID plus a display label and capability metadata. The canonical path remains on the workstation.
+- Jobs reference the opaque directory ID, relative paths, and immutable job input snapshots. The backend must never send an arbitrary absolute path to the agent.
+- The agent validates every relative path against the registered root, rejects traversal/reparse-point escapes, and writes only into CRAI-managed working/output subdirectories.
+- The agent reports Blender executable/version, agent version, OS, available resources, and job status. It must not upload unrelated directory contents.
+
+### Asset Project UI
+
+The Asset Project workspace should include:
+
+- Project creation and type selection: Code Project, Knowledge Project, or Asset Project (do not overload an ordinary code workspace with asset-only controls).
+- Local directory registration and agent pairing status, including disconnected, paired, busy, and needs-attention states.
+- Blender installation/version status and a preflight check before a job can be queued.
+- Asset brief editor: asset type, visual references, art direction, dimensions/scale, target engine, polygon/texture budgets, rig profile, animation list, collision policy, and output formats.
+- Production conversation scoped to the Asset Project. Follow-up messages create a new revision of the selected asset/job rather than an unrelated fresh generation.
+- Job timeline with plan approval, execution progress, cancellation, logs, QA results, and failure diagnostics.
+- Preview area for rendered turntables/images and a 3D preview when a supported viewer is available. A preview is not a substitute for opening the native .blend file.
+- Revision browser showing source .blend checkpoint, generated GLB, textures, script/provider versions, and differences between revisions.
+- Explicit actions: Approve Plan, Start Production, Cancel Job, Request Revision, Approve Asset, and Promote to Game Project.
+- Clear separation between draft, working, review, approved, and exported assets. Never overwrite an approved revision during a new attempt.
+
+### Local agent execution and safety
+
+Blender Python is arbitrary code execution. The local agent must not execute unrestricted model-generated Python merely because a job was approved.
+
+- The initial implementation should use versioned, reviewed Blender automation scripts with validated JSON parameters. The model may select operations and provide bounded parameters; it must not provide arbitrary executable source as the default path.
+- Run Blender as a child process outside the CRAI backend, under a dedicated low-privilege Windows identity where practical.
+- Use per-job working directories, explicit input/output allowlists, process timeouts, memory/disk limits, cancellation, and process-tree termination.
+- Do not pass user secrets or the full user environment to Blender. Network access should be disabled for the worker where practical.
+- Require explicit approval of the job plan before execution. Any future arbitrary-script mode requires a separate warning, approval, and stronger OS-level isolation; it must not reuse the Compiler Feedback executor or broaden its Cargo-only allowlist.
+- Record requester, device identity, approval, job manifest hash, script package revision, Blender binary/version, input hashes, output hashes, exit code, logs, and timestamps in an auditable job record.
+- Do not delete source files, modify unrelated files, or replace approved outputs automatically. Promote/copy operations must be explicit and hash-guarded.
+- Disconnects must not corrupt jobs: the agent persists job state locally and reconciles it with the backend on reconnect. Duplicate job delivery must be idempotent.
+
+### Initial data and API contracts (planned, not implemented)
+
+The first implementation should define durable contracts before adding UI actions:
+
+- Asset Project metadata: project type, target game project ID, local agent device ID, opaque directory registration ID, display label, output layout, and settings version.
+- Asset job manifest: job ID, project ID, parent revision ID, user brief, normalized plan, validated parameters, expected artifacts, approval state, provider/script versions, and resource limits.
+- Job event: monotonic event sequence, state, progress, message, timestamp, and optional log/artifact reference.
+- Artifact record: artifact ID, job/revision ID, relative path, media/type, size, SHA-256, preview reference, approval state, and provenance.
+- Revision record: parent revision, source checkpoint, changed instructions, generated artifacts, QA report, and user decision.
+
+Suggested API families (names are provisional until implementation and API conventions are reviewed):
+
+- `/api/asset-projects`: create/list/update Asset Projects.
+- `/api/asset-projects/{id}/agent-pairing`: begin, complete, inspect, and revoke local-agent pairing.
+- `/api/asset-projects/{id}/directory-registration`: request native folder selection and inspect registered directory metadata.
+- `/api/asset-projects/{id}/jobs`: create, list, approve, cancel, and request a revision.
+- `/api/asset-jobs/{job_id}/events`: retrieve job events and progress.
+- `/api/asset-jobs/{job_id}/artifacts`: list and retrieve generated artifacts/previews.
+- `/api/asset-revisions/{revision_id}/approve`: approve a revision.
+- `/api/asset-revisions/{revision_id}/promote`: explicitly promote approved outputs to a linked game project.
+
+These routes are design proposals, not existing endpoints. API authentication, authorization, device pairing, artifact transfer limits, and audit semantics must be designed before implementation.
+
+### Delivery slices
+
+1. **Contracts and persistence:** Asset Project type, job/revision/artifact schemas, lifecycle transitions, and migration tests.
+2. **Windows Local Asset Agent skeleton:** pairing, native folder picker, local path registry, Blender discovery, health reporting, and outbound connection. No script execution yet.
+3. **UI Asset Project workspace:** create/select Asset Project, register directory through the paired agent, show agent/Blender status, and maintain project-scoped production conversations.
+4. **Safe Blender worker:** fixed script package, validated parameters, per-job work directory, process lifecycle, logs, cancellation, and artifact return.
+5. **Review and revision loop:** preview, QA report, revision-from-checkpoint, user approval, and immutable approved revisions.
+6. **First end-to-end vertical slice:** create a simple static prop, inspect it in Blender, export GLB, and verify it in the target Bevy project.
+7. **Humanoid character pipeline:** mesh/UV/material, skeleton/weights, Idle/Walk/Run, collision/ragdoll setup, GLB export, and Bevy playback validation.
+
+The first milestone is not autonomous high-end character generation. It is a reliable UI-to-local-agent-to-Blender round trip with safe directory registration, reviewable outputs, and repeatable revisions.

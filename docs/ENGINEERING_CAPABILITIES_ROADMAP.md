@@ -313,3 +313,16 @@ These are candidates, not selected dependencies or verified production integrati
 - Bevy can load the asset using the project's pinned engine version, and the user has visually approved the result.
 - Every artifact records its source/provider/license and the exact generation/Blender script versions.
 - No asset task is marked verified solely because a model returned a file or Blender exited successfully.
+
+
+## Asset Project workspace and Windows Local Asset Agent (planned)
+
+- The Asset Generation Engine is to be exposed as a dedicated Asset Project type in the CRAI UI, separate from ordinary code workspaces and conversation archives.
+- An Asset Project can be linked to a game/code project but owns its own production brief, jobs, revisions, artifacts, previews, QA results, and approval history.
+- The user registers a local output directory through a paired Windows Local Asset Agent. The agent opens the native folder picker and retains the canonical path locally; the OCI backend stores an opaque directory registration ID and display label.
+- The Windows agent discovers Blender, reports its version/health, and receives approved jobs over an authenticated outbound connection. OCI must not attempt to launch Blender or access a Windows workstation path.
+- The UI provides project-scoped production conversations, plan approval, job progress/logs, preview and artifact review, revision requests based on an existing .blend checkpoint, asset approval, and explicit promotion to a linked game project's asset directory.
+- Blender automation runs as a separate local child process using versioned reviewed scripts and validated parameters. Arbitrary model-generated Python is not the default execution mode. The existing Cargo-only Compiler Feedback executor and its allowlist remain unchanged.
+- Proposed contracts and endpoint families are documented in `docs/ASSET_GENERATION_ENGINE.md`; they are design proposals, not implemented APIs.
+- Implementation order: persistence/contracts -> Windows agent pairing and folder registration -> Asset Project UI -> safe Blender worker -> review/revision workflow -> static-prop vertical slice -> humanoid character pipeline.
+- No Asset Project, local-agent, Blender execution, or asset-review feature is considered implemented until code, integration tests, and a user-run Windows/Blender verification pass are recorded.
