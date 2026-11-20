@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path as AxumPath, State},
     http::StatusCode,
     Json,
 };
@@ -92,7 +92,7 @@ fn requested_command_is_allowed(command: Option<&str>) -> bool {
     command.is_none() || command == Some(COMMAND_DISPLAY)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct GrantCandidate {
     id: String,
     resource_scope: String,
@@ -270,8 +270,8 @@ async fn authorize_and_record_start(
     };
 
     let canonical_root = match tokio::fs::canonicalize(&root_path).await {
-        Ok(path) if tokio::fs::metadata(&path).await.is_ok_and(|metadata| metadata.is_dir()) => path,
-        _ => {
+        Ok(path) => path,
+        Err(_) => {
             append_audit_in_transaction(
                 &mut tx,
                 project_id,
@@ -290,6 +290,25 @@ async fn authorize_and_record_start(
             ));
         }
     };
+    let root_metadata = tokio::fs::metadata(&canonical_root).await;
+    if !root_metadata.is_ok_and(|metadata| metadata.is_dir()) {
+        append_audit_in_transaction(
+            &mut tx,
+            project_id,
+            "compiler_check.denied",
+            Some(check_id),
+            json!({ "reason": "project_root_not_directory", "command": COMMAND_DISPLAY }),
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
+        tx.commit()
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Connected project root is not a directory",
+        ));
+    }
 
     let rows = sqlx::query(
         "SELECT id, resource_scope, expires_at_unix, one_time, consumed_at_unix, revoked_at_unix
@@ -730,7 +749,7 @@ fn check_summary(row: &sqlx::sqlite::SqliteRow) -> Value {
 
 pub async fn create_check(
     State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
+    AxumPath(project_id): AxumPath<String>,
     payload: Option<Json<CreateCheckRequest>>,
 ) -> ApiResult {
     ensure_schema(&state.agent_db)
@@ -890,7 +909,7 @@ pub async fn list_checks(
 
 pub async fn get_check(
     State(state): State<Arc<AppState>>,
-    Path((project_id, check_id)): Path<(String, String)>,
+    AxumPath((project_id, check_id)): AxumPath<(String, String)>,
 ) -> ApiResult {
     ensure_schema(&state.agent_db)
         .await
@@ -1130,6 +1149,12 @@ mod tests {
                 stdout.flush().unwrap();
                 thread::sleep(Duration::from_secs(2));
             }
+            Ok("stderr") => {
+                let mut stderr = io::stderr().lock();
+                stderr.write_all(&vec![b'x'; 64 * 1024]).unwrap();
+                stderr.flush().unwrap();
+                thread::sleep(Duration::from_secs(2));
+            }
             _ => {}
         }
     }
@@ -1168,6 +1193,21 @@ mod tests {
         .expect("run output-limit test child");
         assert!(output.output_limited);
         assert_eq!(output.stdout.len(), 1024);
+        assert_eq!(output.status, "output_limited");
+    }
+
+
+    #[test]
+    fn process_runner_enforces_stderr_limit() {
+        let output = run_bounded_command(
+            child_test_command("stderr"),
+            Duration::from_secs(5),
+            64 * 1024,
+            1024,
+        )
+        .expect("run stderr-limit test child");
+        assert!(output.output_limited);
+        assert_eq!(output.stderr.len(), 1024);
         assert_eq!(output.status, "output_limited");
     }
 
