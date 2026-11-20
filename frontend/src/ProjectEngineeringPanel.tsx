@@ -353,9 +353,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     const requestProjectPath = encodeURIComponent(requestProjectId)
     setBusy(true); setError('')
     try {
-      const data = await api<unknown>(`/api/projects/${requestProjectPath}/patch-batches/${encodeURIComponent(requestBatchId)}/apply`, { method: 'POST' })
+      const data = await api<{ status: string; file_count: number; audit_recorded: boolean }>(`/api/projects/${requestProjectPath}/patch-batches/${encodeURIComponent(requestBatchId)}/apply`, { method: 'POST' })
       if (!isCurrentProject(requestProjectId)) return
-      setBatchStatus('applied')
+      setBatchStatus(data.status)
       setResult(JSON.stringify(data, null, 2))
       await refreshBatchesSafely()
     } catch (err) {
