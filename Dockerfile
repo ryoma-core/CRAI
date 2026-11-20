@@ -12,6 +12,7 @@ FROM rust:1.88-bookworm AS backend-build
 WORKDIR /app
 COPY backend/Cargo.toml backend/Cargo.lock ./
 COPY backend/src ./src
+COPY backend/evaluation ./evaluation
 RUN cargo test --locked
 RUN cargo check --locked
 RUN cargo build --release --locked
