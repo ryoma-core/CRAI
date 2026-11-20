@@ -81,15 +81,29 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       const detail = await api<{ batch_id: string; status: string; rollback_status?: string | null }>(
         `/api/projects/${requestPath}/patch-batches/${encodeURIComponent(requestBatchId)}`,
       )
-      const latestBatches = await api<{ batches: BatchSummary[] }>(`/api/projects/${requestPath}/patch-batches`)
       if (!isCurrentProject(requestProjectId)) return
-      if (!detail || detail.batch_id !== requestBatchId || !Array.isArray(latestBatches.batches)) throw new Error('서버가 Patch Batch 상태를 예상한 형식으로 반환하지 않았습니다.')
+      if (!detail || detail.batch_id !== requestBatchId || typeof detail.status !== 'string') {
+        throw new Error('서버가 Patch Batch 상세 상태를 예상한 형식으로 반환하지 않았습니다.')
+      }
       setBatchId(detail.batch_id)
       setBatchStatus(detail.status)
       setRollbackStatus(detail.rollback_status ?? null)
-      setBatches(latestBatches.batches)
       setResult(JSON.stringify(detail, null, 2))
-      setError(`${operation} 응답을 받지 못했지만 서버의 실제 상태를 다시 조회했습니다. 현재 상태: ${detail.status}${detail.rollback_status ? ` / rollback: ${detail.rollback_status}` : ''}. 원래 요청 오류: ${originalError instanceof Error ? originalError.message : String(originalError)}`)
+
+      let listWarning = ''
+      try {
+        const latestBatches = await api<{ batches: BatchSummary[] }>(`/api/projects/${requestPath}/patch-batches`)
+        if (isCurrentProject(requestProjectId) && Array.isArray(latestBatches.batches)) {
+          setBatches(latestBatches.batches)
+        } else if (isCurrentProject(requestProjectId)) {
+          listWarning = ' Patch Batch 목록 응답 형식이 올바르지 않습니다.'
+        }
+      } catch (listError) {
+        if (!isCurrentProject(requestProjectId)) return
+        listWarning = ` Patch Batch 목록 갱신은 실패했습니다: ${listError instanceof Error ? listError.message : String(listError)}.`
+      }
+      if (!isCurrentProject(requestProjectId)) return
+      setError(`${operation} 응답을 받지 못해 상세 상태를 다시 조회했습니다. 현재 상태: ${detail.status}${detail.rollback_status ? ` / rollback: ${detail.rollback_status}` : ''}.${listWarning} 원래 요청 오류: ${originalError instanceof Error ? originalError.message : String(originalError)}`)
     } catch (reconcileError) {
       if (!isCurrentProject(requestProjectId)) return
       setError(`${operation} 응답이 불명확하고 Patch Batch 재조회도 실패했습니다. 서버 상태를 확인한 뒤 다시 시도해 주세요. 원래 오류: ${originalError instanceof Error ? originalError.message : String(originalError)}. 재조회 오류: ${reconcileError instanceof Error ? reconcileError.message : String(reconcileError)}`)
