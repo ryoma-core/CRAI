@@ -41,7 +41,13 @@ fn sensitive_project_path(value: &str) -> bool {
     let normalized = value.replace('\\', "/").to_ascii_lowercase();
     let components: Vec<&str> = normalized.split('/').collect();
     let filename = components.last().copied().unwrap_or_default();
-    if components.iter().any(|part| matches!(*part, ".ssh" | "secrets" | "credentials")) {
+    if components.iter().any(|part| matches!(*part,
+        ".ssh" | ".aws" | ".azure" | ".kube" | ".gnupg" | "secrets" | "credentials"
+    )) {
+        return true;
+    }
+    if matches!(filename, ".netrc" | ".npmrc" | ".pypirc" | "config.json")
+        && components.iter().any(|part| matches!(*part, ".docker" | ".config" | ".npm" | ".pypirc")) {
         return true;
     }
     if filename == ".env" || (filename.starts_with(".env.") && !matches!(filename, ".env.example" | ".env.sample" | ".env.template")) {
@@ -50,7 +56,7 @@ fn sensitive_project_path(value: &str) -> bool {
     if matches!(filename, "id_rsa" | "id_ed25519" | "known_hosts" | "credentials.json" | "secrets.json") {
         return true;
     }
-    [".key", ".pem", ".p12", ".pfx", ".keystore"].iter().any(|suffix| filename.ends_with(suffix))
+    [".key", ".pem", ".p12", ".pfx", ".keystore", ".secret", ".token", ".credentials"].iter().any(|suffix| filename.ends_with(suffix))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -162,6 +168,10 @@ async fn inspect_project_file(state: &AppState, project_id: &str, relative: &str
     let path = tokio::fs::canonicalize(&candidate).await.map_err(|error| error.to_string())?;
     if !path.starts_with(&root) {
         return Err("Resolved path escapes the registered project root".into());
+    }
+    let resolved_relative = path.strip_prefix(&root).map_err(|_| "Resolved path escapes the registered project root".to_string())?;
+    if sensitive_project_path(&resolved_relative.to_string_lossy()) {
+        return Err("Resolved target is a sensitive project file".into());
     }
     let metadata = tokio::fs::metadata(&path).await.map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() > MAX_READ_BYTES {
@@ -368,6 +378,8 @@ pub async fn build_project_code_context(
         let candidate = canonical_root.join(&path);
         let Ok(canonical) = tokio::fs::canonicalize(&candidate).await else { continue; };
         if !canonical.starts_with(canonical_root) { continue; }
+        let Ok(resolved_relative) = canonical.strip_prefix(canonical_root) else { continue; };
+        if sensitive_project_path(&resolved_relative.to_string_lossy()) { continue; }
         let Ok(metadata) = tokio::fs::metadata(&canonical).await else { continue; };
         if !metadata.is_file() || metadata.len() > 256 * 1024 { continue; }
         let Ok(bytes) = tokio::fs::read(&canonical).await else { continue; };
@@ -448,7 +460,7 @@ async fn run_tool_followup(
     };
     if let Some(system) = messages.iter_mut().find(|message| message["role"].as_str() == Some("system")) {
         let existing = system["content"].as_str().unwrap_or_default();
-        system["content"] = json!(format!("{existing}\\n\\n{followup_instruction}"));
+        system["content"] = json!(format!("{existing}\n\n{followup_instruction}"));
     } else {
         messages.insert(0, json!({"role":"system","content":followup_instruction}));
     }
@@ -826,6 +838,10 @@ mod tests {
 
     #[test]
     fn sensitive_project_files_are_excluded_from_agent_actions() {
+        assert!(sensitive_project_path(".aws/credentials"));
+        assert!(sensitive_project_path(".docker/config.json"));
+        assert!(sensitive_project_path("config/app.secret"));
+        assert!(sensitive_project_path("keys/client.token"));
         assert!(sensitive_project_path(".env"));
         assert!(sensitive_project_path("config/production.pem"));
         assert!(sensitive_project_path(".ssh/id_ed25519"));
