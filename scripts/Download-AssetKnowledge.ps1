@@ -47,7 +47,12 @@ Get-Repository 'https://github.com/makehumancommunity/mpfb2.git' (Join-Path $Cha
 $BlenderApiVersion = '5.0'
 $BlenderApiVersionPath = $BlenderApiVersion.Replace('.', '_')
 $ApiZipUrl = "https://docs.blender.org/api/$BlenderApiVersion/blender_python_reference_$BlenderApiVersionPath.zip"
-Get-Download $ApiZipUrl (Join-Path $BlenderDir "Blender-Python-API-$BlenderApiVersion.zip")
+$ApiZipPath = Join-Path $BlenderDir "Blender-Python-API-$BlenderApiVersion.zip"
+$ApiExtractDir = Join-Path $BlenderDir "PythonAPI-$BlenderApiVersion"
+Get-Download $ApiZipUrl $ApiZipPath
+if (-not (Test-Path $ApiExtractDir)) {
+    Expand-Archive -LiteralPath $ApiZipPath -DestinationPath $ApiExtractDir
+}
 
 # Official MakeHuman/MPFB asset packs. These selected packs are listed as CC0
 # by the publisher; retain each pack's own license metadata when ingesting.

@@ -45,7 +45,7 @@ The script does not overwrite existing Git checkouts. Review the downloaded mate
 | Rigify manual | https://docs.blender.org/manual/en/latest/addons/rigify/index.html | Meta-rig, rig generation, bones, controls |
 | Rigify developer docs | https://developer.blender.org/docs/features/animation/rigify/ | Rigify extension and custom rig implementation |
 
-The download script retrieves the generated offline HTML ZIP for Blender 5.0. If the installed Blender version changes, update `$BlenderApiVersion` in the script. The API reference is version-sensitive, so do not index latest docs as if they describe Blender 5.0.
+The download script retrieves and extracts the generated offline HTML ZIP for Blender 5.0. If the installed Blender version changes, update `$BlenderApiVersion` in the script. The API reference is version-sensitive, so do not index latest docs as if they describe Blender 5.0.
 
 ## Character creation and rigging
 
