@@ -60,6 +60,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [planGoal, setPlanGoal] = useState('')
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
+  const [studioNext, setStudioNext] = useState<Record<string, unknown> | null>(null)
+  const [studioBusy, setStudioBusy] = useState(false)
+  const [studioError, setStudioError] = useState('')
   const activeProjectId = useRef(projectId)
   useLayoutEffect(() => { activeProjectId.current = projectId }, [projectId])
 
@@ -145,6 +148,17 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       }
     }
   }
+
+  useEffect(() => {
+    let cancelled = false
+    setStudioBusy(true)
+    setStudioError('')
+    void api<Record<string, unknown>>('/api/projects/' + projectPath + '/studio/next-step')
+      .then((data) => { if (!cancelled) setStudioNext(data) })
+      .catch((err) => { if (!cancelled) setStudioError(err instanceof Error ? err.message : 'Studio Workflow 상태를 불러오지 못했습니다.') })
+      .finally(() => { if (!cancelled) setStudioBusy(false) })
+    return () => { cancelled = true }
+  }, [projectId, projectPath])
 
   useEffect(() => {
     let cancelled = false
@@ -398,6 +412,48 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   return (
     <section className="project-engineering-panel">
       <div className="project-management-heading">엔지니어링 에이전트 · 코드 분석</div>
+      <section className="studio-workflow-card" aria-label="Game Studio workflow">
+        <div className="studio-workflow-heading">
+          <strong>STUDIO WORKFLOW</strong>
+          <span>{studioBusy ? 'CHECKING' : 'PROJECT GUIDANCE'}</span>
+        </div>
+        {studioError && <p className="studio-workflow-error">{studioError}</p>}
+        {studioNext && (
+          <>
+            <div className="studio-workflow-next">
+              <div>
+                <small>NEXT RECOMMENDED ACTION</small>
+                <strong>{String((studioNext.next as Record<string, unknown> | undefined)?.action ?? 'review_project')}</strong>
+                <p>{String((studioNext.next as Record<string, unknown> | undefined)?.reason ?? '')}</p>
+              </div>
+              <span>{String((studioNext.next as Record<string, unknown> | undefined)?.stage ?? 'discover').toUpperCase()}</span>
+            </div>
+            <div className="studio-workflow-stats">
+              <span>READY <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.ready_count ?? 0)}</b></span>
+              <span>BLOCKED <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.blocked_count ?? 0)}</b></span>
+              <span>COMPLETED <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.completed_count ?? 0)}</b></span>
+            </div>
+            <details className="studio-workflow-details">
+              <summary>Workflow stages and ready tasks</summary>
+              <ol>
+                {Array.isArray(studioNext.workflow_stages) && studioNext.workflow_stages.map((stage) => {
+                  const item = stage as Record<string, unknown>
+                  return <li key={String(item.id)}><strong>{String(item.label)}</strong><small>{String(item.id)}</small></li>
+                })}
+              </ol>
+              {Array.isArray(studioNext.ready_tasks) && studioNext.ready_tasks.length > 0 && (
+                <div className="studio-workflow-task-list">
+                  {(studioNext.ready_tasks as Record<string, unknown>[]).slice(0, 5).map((task) => (
+                    <div key={String(task.id)}><strong>{String(task.title)}</strong><small>{String(task.status)} · priority {String(task.priority)}</small></div>
+                  ))}
+                </div>
+              )}
+            </details>
+          </>
+        )}
+        {!studioNext && !studioBusy && !studioError && <p>Studio Workflow 데이터를 사용할 수 없습니다.</p>}
+        <small className="studio-workflow-disclaimer">추천 전용 · 명령 실행이나 파일 변경은 하지 않습니다. CRAI Phase 0-18은 유지됩니다.</small>
+      </section>
       <p className="project-engineering-help">Workspace 분석 결과를 확인하고, 다중 파일 Patch를 제안·검토·승인·적용해. 분석과 Patch 제안에는 workspace.read, Patch 승인·적용·롤백과 Task 생성·상태 변경에는 workspace.write가 필요해. Plan은 read/write 모두 필요해.</p>
       <details className="project-engineering-patch" open>
         <summary>프로젝트 작업 및 계획 · {tasks.length}</summary>
