@@ -2073,13 +2073,17 @@ pub async fn resume_run(
 
     let row = sqlx::query(
         "SELECT status,request_payload_json,initial_answer,tool_feedback_text,
-                actions_json,result_json,error_text,repair_attempted
+                actions_json,result_json,error_text,repair_attempted,cancel_requested_at_unix
          FROM agent_runs WHERE id=? AND project_id=?"
     ).bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
     let current_status: String = row.get("status");
     let repair_attempted: i64 = row.get("repair_attempted");
+    let cancel_requested_at: Option<i64> = row.get("cancel_requested_at_unix");
+    if cancel_requested_at.is_some() {
+        return Err(api_error(StatusCode::CONFLICT,"A cancelled Agent Run cannot be resumed"));
+    }
     if current_status != "failed" {
         return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs can be resumed"));
     }
@@ -2138,7 +2142,7 @@ pub async fn resume_run(
 
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
-         WHERE id=? AND project_id=? AND status='failed'"
+         WHERE id=? AND project_id=? AND status='failed' AND cancel_requested_at_unix IS NULL"
     ).bind(now_unix()).bind(&run_id).bind(&project_id)
         .execute(&state.agent_db).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
@@ -2303,8 +2307,10 @@ pub async fn resume_run(
         }
     }
 
+    let mut cancellation_requested = agent_run_cancel_requested(&state.agent_db,&project_id,&run_id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let mut final_answer = if tool_feedback.is_empty() { initial_answer.clone() } else { tool_feedback.clone() };
-    if execution_error.is_none() && round2.is_some() {
+    if execution_error.is_none() && !cancellation_requested && round2.is_some() {
         match run_tool_followup(&state,&request_payload,&tool_feedback,&results,all_actions.len(),false).await {
             Ok((answer,_,deferred)) => {
                 mark_recovered_failures(&mut results,&["llm_final_synthesis","checkpoint_persistence","resume_execution"]);
@@ -2313,6 +2319,12 @@ pub async fn resume_run(
             }
             Err(error) => execution_error = Some(error),
         }
+    }
+    cancellation_requested |= agent_run_cancel_requested(&state.agent_db,&project_id,&run_id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if cancellation_requested && !results.iter().any(|item|item.get("type").and_then(Value::as_str)==Some("agent_run_cancelled")) {
+        results.push(json!({"type":"agent_run_cancelled","status":"cancelled","reason":"Cancellation requested by user; completed checkpoints were preserved"}));
+        final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".into();
     }
     if let Some(error) = execution_error.as_ref() {
         results.push(json!({"type":"resume_execution","status":"failed","error":error}));
@@ -2342,7 +2354,9 @@ pub async fn resume_run(
             let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
             failed && kind != "controlled_verification"
         });
-    let status = if awaiting_approval {
+    let status = if cancellation_requested {
+        "failed"
+    } else if awaiting_approval {
         "awaiting_approval"
     } else if awaiting_verification && !has_failure && execution_error.is_none() {
         "awaiting_user_verification"
@@ -2351,11 +2365,13 @@ pub async fn resume_run(
     } else {
         "completed"
     };
-    let error_text = execution_error.clone().or_else(|| results.iter().find_map(|item|
+    let error_text = if cancellation_requested {
+        Some("Agent Run cancelled by user".to_string())
+    } else { execution_error.clone().or_else(|| results.iter().find_map(|item|
         if item.get("status").and_then(Value::as_str) == Some("failed") {
             item.get("error").and_then(Value::as_str).map(str::to_string)
         } else { None }
-    ));
+    )) };
     persist_action_experiences(&state,&project_id,&run_id,&all_actions,&results).await;
     let now = now_unix();
     sqlx::query(
@@ -2372,6 +2388,7 @@ pub async fn resume_run(
         "assistant_message":final_answer,
         "action_rounds":action_rounds,
         "additional_actions_deferred":deferred_actions,
+        "cancelled":cancellation_requested,
         "actions":summarize_agent_actions(&all_actions),
         "results":compact_action_results(&results)
     })))
