@@ -35,7 +35,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
 type ProjectTask = { id: string; title: string; status: string; allowed_transitions: string[]; details?: Record<string, unknown> | null; updated_at: string }
-type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number; round_count?: number; resume_available?: boolean; repair_attempted?: boolean }
+type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number; round_count?: number; resume_available?: boolean; repair_attempted?: boolean; cancel_requested?: boolean }
 
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
@@ -170,7 +170,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   const resumeAgentRun = async () => {
     const runId = typeof selectedAgentRun?.run_id === 'string' ? selectedAgentRun.run_id : ''
-    if (!runId || selectedAgentRun?.status !== 'failed' || selectedAgentRun?.resume_available !== true) {
+    if (!runId || selectedAgentRun?.status !== 'failed' || selectedAgentRun?.resume_available !== true || selectedAgentRun?.cancel_requested === true) {
       setError('이어 실행할 수 있는 실패 상태의 Agent Run을 선택해 줘.')
       return
     }
@@ -187,6 +187,30 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setAgentRuns(await loadAgentRuns())
     } catch (err) {
       if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'Agent Run 재개에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
+  }
+
+  const cancelAgentRun = async () => {
+    const runId = typeof selectedAgentRun?.run_id === 'string' ? selectedAgentRun.run_id : ''
+    if (!runId || selectedAgentRun?.status !== 'running' || selectedAgentRun?.cancel_requested === true) {
+      setError('취소 요청을 보낼 수 있는 실행 중 Agent Run을 선택해 줘.')
+      return
+    }
+    const requestProjectId = projectId
+    setBusy(true); setError('')
+    try {
+      const result = await api<Record<string, unknown>>(
+        '/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-runs/' + encodeURIComponent(runId) + '/cancel',
+        { method: 'POST' },
+      )
+      if (!isCurrentProject(requestProjectId)) return
+      setResult(JSON.stringify(result, null, 2))
+      await inspectAgentRun(runId)
+      setAgentRuns(await loadAgentRuns())
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'Agent Run 취소 요청에 실패했습니다.')
     } finally {
       if (isCurrentProject(requestProjectId)) setBusy(false)
     }
@@ -595,12 +619,14 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <summary>Agent 실행 기록 · {agentRuns.length}</summary>
         <div className="project-engineering-batch-list">
           {agentRuns.map((run) => <button key={run.run_id} onClick={() => void inspectAgentRun(run.run_id)}>
-            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · rounds {run.round_count ?? 0} / checkpoints {run.checkpoint_count ?? 0} · {run.status === 'failed' && run.resume_available ? 'resume ready' : run.resume_available ? 'context saved' : 'resume unavailable'} · repair {run.repair_attempted ? 'used' : run.status === 'failed' ? 'available' : 'not used'} · {run.run_id}</small>
+            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · rounds {run.round_count ?? 0} / checkpoints {run.checkpoint_count ?? 0} · {run.status === 'failed' && run.resume_available ? 'resume ready' : run.resume_available ? 'context saved' : 'resume unavailable'} · repair {run.repair_attempted ? 'used' : run.status === 'failed' && !run.cancel_requested ? 'available' : 'not used'} · {run.cancel_requested ? 'cancel requested' : 'active'} · {run.run_id}</small>
           </button>)}
           {!agentRuns.length && <small>아직 저장된 Agent 실행 기록이 없습니다.</small>}
         </div>
         {selectedAgentRun && <>
-          {selectedAgentRun.status === 'failed' && selectedAgentRun.resume_available === true &&
+          {selectedAgentRun.status === 'running' && selectedAgentRun.cancel_requested !== true &&
+            <button onClick={() => void cancelAgentRun()} disabled={busy}>실행 중단 요청</button>}
+          {selectedAgentRun.status === 'failed' && selectedAgentRun.resume_available === true && selectedAgentRun.cancel_requested !== true &&
             <button onClick={() => void resumeAgentRun()} disabled={busy}>중단된 Agent Run 이어서 실행</button>}
           <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>
         </>}
