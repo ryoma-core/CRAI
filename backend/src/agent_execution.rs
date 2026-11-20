@@ -185,7 +185,9 @@ async fn search_project_symbols(
     Ok(json!({
         "scan_id":scan_id,"query":query,"items":items,
         "summary":{"matches":total,"returned":returned,"malformed_files":malformed},
-        "source":"workspace_semantic_files"
+        "source":"workspace_semantic_files",
+        "freshness":"snapshot_based",
+        "note":"Inspect current source and capture its SHA-256 before proposing a patch."
     }))
 }
 
@@ -321,7 +323,8 @@ async fn analyze_symbol_impact(
         "resolution":{"status":if definition_count==1 {"unique"} else if definition_count>1 {"ambiguous"} else {"unresolved"},
             "definition_count":definition_count,"definitions":definitions},
         "impact":{"reference_count":reference_count,"files":impacted_files,"references":references},
-        "index":{"malformed_files":malformed,"semantic_file_limit":5000},
+        "index":{"malformed_files":malformed,"semantic_file_limit":5000,"freshness":"snapshot_based"},
+        "note":"Use inspect_project_file to confirm current source and SHA-256 before editing.",
         "limitations":["Static syntax-derived references are not compiler-grade name resolution.",
             "Dynamic dispatch, macro expansion and conditional compilation may be incomplete."]
     }))
