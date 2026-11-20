@@ -48,6 +48,11 @@ pub struct WorkspaceScanReport {
     hashed_files: usize,
     skipped_hash_files: usize,
     scan_errors: usize,
+    scan_error_samples: Vec<String>,
+    directories_visited: usize,
+    max_depth: usize,
+    excluded_directories: usize,
+    scan_status: String,
     truncated: bool,
     files: Vec<WorkspaceFile>,
     semantic_analyzed_files: usize,
@@ -144,20 +149,33 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
 
     let root_string = root.to_string_lossy().to_string();
 
+    // Do not silently omit project source files because of nested ignore files.
+    // Generated and dependency directories are filtered explicitly by should_visit.
+    let excluded_directory_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let excluded_directory_counter = Arc::clone(&excluded_directory_count);
     let mut builder = WalkBuilder::new(&root);
     builder
         .hidden(false)
-        .git_ignore(true)
+        .git_ignore(false)
         .git_global(false)
         .git_exclude(false)
         .parents(false)
-        .ignore(true)
+        .ignore(false)
         .follow_links(false)
-        .filter_entry(should_visit);
+        .filter_entry(move |entry| {
+            let visit = should_visit(entry);
+            if !visit {
+                excluded_directory_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            visit
+        });
 
     let walker = builder.build();
 
     let mut files = Vec::new();
+    let mut directories_visited = 0usize;
+    let mut max_depth = 0usize;
+    let mut scan_error_samples = Vec::new();
     let mut total_bytes = 0u64;
     let mut hashed_files = 0usize;
     let mut skipped_hash_files = 0usize;
@@ -174,13 +192,18 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
     for result in walker {
         let entry = match result {
             Ok(entry) => entry,
-            Err(_) => {
+            Err(error) => {
                 scan_errors += 1;
+                if scan_error_samples.len() < 20 {
+                    scan_error_samples.push(error.to_string());
+                }
                 continue;
             }
         };
 
-        if entry.depth() == 0 {
+        max_depth = max_depth.max(entry.depth());
+        if entry.file_type().is_some_and(|file_type| file_type.is_dir()) {
+            directories_visited += 1;
             continue;
         }
 
@@ -188,6 +211,12 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             Some(file_type) => file_type,
             None => {
                 scan_errors += 1;
+                if scan_error_samples.len() < 20 {
+                    scan_error_samples.push(format!(
+                        "Unable to determine file type: {}",
+                        entry.path().display()
+                    ));
+                }
                 continue;
             }
         };
@@ -203,16 +232,28 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
 
         let metadata = match fs::metadata(entry.path()) {
             Ok(metadata) => metadata,
-            Err(_) => {
+            Err(error) => {
                 scan_errors += 1;
+                if scan_error_samples.len() < 20 {
+                    scan_error_samples.push(format!(
+                        "Unable to read metadata for {}: {error}",
+                        entry.path().display()
+                    ));
+                }
                 continue;
             }
         };
 
         let relative_path = match entry.path().strip_prefix(&root) {
             Ok(path) => path.to_string_lossy().replace('\\', "/"),
-            Err(_) => {
+            Err(error) => {
                 scan_errors += 1;
+                if scan_error_samples.len() < 20 {
+                    scan_error_samples.push(format!(
+                        "Unable to resolve relative path for {}: {error}",
+                        entry.path().display()
+                    ));
+                }
                 continue;
             }
         };
@@ -242,8 +283,14 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                     total_hashed_bytes = total_hashed_bytes.saturating_add(size_bytes);
                     (Some(hash), false)
                 }
-                Err(_) => {
+                Err(error) => {
                     scan_errors += 1;
+                    if scan_error_samples.len() < 20 {
+                        scan_error_samples.push(format!(
+                            "Unable to hash {}: {error}",
+                            entry.path().display()
+                        ));
+                    }
                     skipped_hash_files += 1;
                     (None, true)
                 }
@@ -316,6 +363,17 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
         });
     }
 
+    let total_files = files.len();
+    let scan_status = if scan_errors > 0 {
+        "partial"
+    } else if truncated {
+        "truncated"
+    } else if total_files == 0 {
+        "empty"
+    } else {
+        "complete"
+    };
+
     Ok(WorkspaceScanReport {
         scan_id,
         root_path: root_string,
@@ -323,11 +381,16 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
-        total_files: files.len(),
+        total_files,
         total_bytes,
         hashed_files,
         skipped_hash_files,
         scan_errors,
+        scan_error_samples,
+        directories_visited,
+        max_depth,
+        excluded_directories: excluded_directory_count.load(std::sync::atomic::Ordering::Relaxed),
+        scan_status: scan_status.to_string(),
         truncated,
         files,
         semantic_analyzed_files,
@@ -487,6 +550,11 @@ async fn persist_scan_report(
         "total_bytes": report.total_bytes,
         "hashed_files": report.hashed_files,
         "scan_errors": report.scan_errors,
+        "scan_error_samples": report.scan_error_samples,
+        "directories_visited": report.directories_visited,
+        "max_depth": report.max_depth,
+        "excluded_directories": report.excluded_directories,
+        "scan_status": report.scan_status,
         "truncated": report.truncated,
         "semantic": { "analyzed": report.semantic_analyzed_files, "errors": report.semantic_error_files, "skipped": report.semantic_skipped_files },
         "delta": { "added": added, "modified": modified, "unchanged": unchanged, "unverified": unverified }
@@ -999,6 +1067,54 @@ mod tests {
                 "language detection for {path}"
             );
         }
+    }
+
+    #[test]
+    fn scanner_recurses_through_deep_directories_and_reports_depth() {
+        let workspace = TestWorkspace::new();
+        let deep_path = (1..=12)
+            .map(|level| format!("level-{level}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        workspace.write(&format!("{deep_path}/src/deep.rs"), b"pub fn deeply_nested() {}\n");
+
+        let report = scan_workspace(workspace.path.clone(), "scan-deep".to_string())
+            .expect("scan deeply nested workspace");
+
+        assert_eq!(report.scan_status, "complete");
+        assert_eq!(report.total_files, 1);
+        assert!(report.directories_visited >= 13);
+        assert!(report.max_depth >= 13);
+        assert_eq!(report.files[0].path, format!("{deep_path}/src/deep.rs"));
+    }
+
+    #[test]
+    fn scanner_does_not_silently_drop_files_from_nested_ignore_rules() {
+        let workspace = TestWorkspace::new();
+        workspace.write("module/.gitignore", b"src/\n");
+        workspace.write("module/src/important.rs", b"pub fn important() {}\n");
+
+        let report = scan_workspace(workspace.path.clone(), "scan-ignore".to_string())
+            .expect("scan workspace with nested gitignore");
+
+        assert_eq!(report.total_files, 2);
+        assert!(report.files.iter().any(|file| file.path == "module/src/important.rs"));
+        assert_eq!(report.scan_status, "complete");
+    }
+
+    #[test]
+    fn scanner_reports_empty_and_excluded_workspace_states_explicitly() {
+        let workspace = TestWorkspace::new();
+        fs::create_dir_all(workspace.path.join("target/debug")).expect("create excluded tree");
+        fs::write(workspace.path.join("target/debug/generated.rs"), "fn generated() {}")
+            .expect("write excluded source");
+
+        let report = scan_workspace(workspace.path.clone(), "scan-empty".to_string())
+            .expect("scan empty effective workspace");
+
+        assert_eq!(report.total_files, 0);
+        assert_eq!(report.scan_status, "empty");
+        assert_eq!(report.excluded_directories, 1);
     }
 
     #[test]
