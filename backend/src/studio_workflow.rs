@@ -219,6 +219,10 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     let failed_count = failed.len();
     let verification_count = verification.len();
     let unknown_status_count = unknown_status.len();
+    let known_status_count: usize = TASK_STATUSES
+        .iter()
+        .map(|status| counts.get(status).copied().unwrap_or(0))
+        .sum();
 
     json!({
         "summary": {
@@ -238,6 +242,7 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
             "failed_count": failed_count,
             "cancelled_count": counts.get("cancelled").copied().unwrap_or(0),
             "unknown_status_count": unknown_status_count,
+            "known_status_count": known_status_count,
             "status_counts": counts
         },
         "ready_tasks": ready,
@@ -473,4 +478,81 @@ mod tests {
         assert_eq!(analysis["summary"]["ready_count"], 0);
         assert_eq!(analysis["summary"]["blocked_count"], 1);
     }
+    #[test]
+    fn all_nine_task_lifecycle_states_are_counted_without_loss() {
+        let tasks = vec![
+            task("planned", "planned", &[], 3),
+            task("progress", "in_progress", &[], 3),
+            task("blocked", "blocked", &[], 3),
+            task("failed", "failed", &[], 3),
+            task("implemented", "implemented", &[], 3),
+            task("awaiting", "awaiting_user_verification", &[], 3),
+            task("verified", "verified", &[], 3),
+            task("completed", "completed", &[], 3),
+            task("cancelled", "cancelled", &[], 3),
+        ];
+        let analysis = analyze_tasks(&tasks);
+        assert_eq!(TASK_STATUSES.len(), 9);
+        assert_eq!(analysis["summary"]["known_status_count"], 9);
+        assert_eq!(analysis["summary"]["task_count"], 9);
+        assert_eq!(analysis["summary"]["unknown_status_count"], 0);
+        assert_eq!(analysis["summary"]["in_progress_count"], 1);
+        assert_eq!(analysis["summary"]["blocked_status_count"], 1);
+        assert_eq!(analysis["summary"]["verification_count"], 2);
+    }
+
+    #[test]
+    fn blocked_count_includes_explicit_and_dependency_blocked_tasks() {
+        let analysis = analyze_tasks(&[
+            task("explicit", "blocked", &[], 2),
+            task("waiting", "planned", &["missing"], 2),
+        ]);
+        assert_eq!(analysis["summary"]["blocked_count"], 2);
+        assert_eq!(analysis["summary"]["blocked_status_count"], 1);
+        assert_eq!(analysis["summary"]["dependency_blocked_count"], 1);
+        assert_eq!(analysis["summary"]["attention_count"], 2);
+    }
+
+    #[test]
+    fn unknown_task_status_is_visible_and_prevents_false_completion() {
+        let analysis = analyze_tasks(&[task("future", "queued_for_review", &[], 3)]);
+        assert_eq!(analysis["summary"]["unknown_status_count"], 1);
+        assert_eq!(analysis["summary"]["known_status_count"], 0);
+        assert_eq!(analysis["unknown_status_tasks"][0]["status"], "queued_for_review");
+        let scan = json!({"scan_errors":0,"truncated":false});
+        assert_eq!(
+            recommend_next(Some("/project"), Some(&scan), &analysis)["action"],
+            "review_unknown_task_statuses"
+        );
+    }
+
+    #[test]
+    fn existing_in_progress_task_is_recommended_before_new_planned_work() {
+        let analysis = analyze_tasks(&[
+            task("new", "planned", &[], 1),
+            task("active", "in_progress", &[], 5),
+        ]);
+        let scan = json!({"scan_errors":0,"truncated":false});
+        assert_eq!(
+            recommend_next(Some("/project"), Some(&scan), &analysis)["action"],
+            "continue_in_progress_task"
+        );
+    }
+
+    #[test]
+    fn only_verified_or_completed_dependencies_unlock_tasks() {
+        let analysis = analyze_tasks(&[
+            task("implemented", "implemented", &[], 3),
+            task("awaiting", "awaiting_user_verification", &[], 3),
+            task("verified", "verified", &[], 3),
+            task("completed", "completed", &[], 3),
+            task("wait-implemented", "planned", &["implemented"], 3),
+            task("wait-awaiting", "planned", &["awaiting"], 3),
+            task("wait-verified", "planned", &["verified"], 3),
+            task("wait-completed", "planned", &["completed"], 3),
+        ]);
+        assert_eq!(analysis["summary"]["ready_count"], 2);
+        assert_eq!(analysis["summary"]["dependency_blocked_count"], 2);
+    }
+
 }
