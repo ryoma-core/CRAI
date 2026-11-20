@@ -1867,6 +1867,22 @@ mod tests {
 
 
     #[test]
+    fn rejected_patch_fingerprint_blocks_identical_or_subset_retries_only() {
+        let mut rejected = std::collections::BTreeSet::new();
+        rejected.insert(("src/a.rs".into(),"a".repeat(64),"b".repeat(64)));
+        rejected.insert(("src/b.rs".into(),"c".repeat(64),"d".repeat(64)));
+        let identical = vec![("src/a.rs".into(),"a".repeat(64),"b".repeat(64))];
+        assert!(rejected_patch_fingerprint_matches(&identical,&rejected));
+        let changed = vec![("src/a.rs".into(),"a".repeat(64),"e".repeat(64))];
+        assert!(!rejected_patch_fingerprint_matches(&changed,&rejected));
+        let mixed = vec![
+            ("src/a.rs".into(),"a".repeat(64),"b".repeat(64)),
+            ("src/new.rs".into(),"f".repeat(64),"g".repeat(64))
+        ];
+        assert!(!rejected_patch_fingerprint_matches(&mixed,&rejected));
+    }
+
+    #[test]
     fn patch_batch_idempotency_hash_is_stable_and_payload_sensitive() {
         let first = vec![super::CreatePatchBatchItem {
             path:"src/lib.rs".into(),expected_sha256:Some("a".repeat(64)),
@@ -2478,6 +2494,13 @@ fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Resu
     Ok(proposed)
 }
 
+fn rejected_patch_fingerprint_matches(
+    current: &[(String,String,String)],
+    rejected: &std::collections::BTreeSet<(String,String,String)>,
+) -> bool {
+    !current.is_empty() && current.iter().all(|entry|rejected.contains(entry))
+}
+
 fn patch_batch_idempotency_hash(
     title: &str,
     task_id: Option<&str>,
@@ -2646,6 +2669,7 @@ pub async fn create_patch_batch(
     }
 
     let mut previews = Vec::new();
+    let mut current_fingerprint: Vec<(String,String,String)> = Vec::new();
     for (ordinal, item) in payload.files.iter().enumerate() {
         let file = project_patch_file(&root, &item.path).await?;
         let current = tokio::fs::read(&file).await
@@ -2675,6 +2699,9 @@ pub async fn create_patch_batch(
         }
         let proposal = patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
             .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        current_fingerprint.push((
+            proposal.path.clone(),proposal.expected_sha256.clone(),proposal.proposed_sha256.clone()
+        ));
         let patch_id = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
             .bind(&patch_id).bind(&project_id).bind(&proposal.path)
@@ -2693,6 +2720,33 @@ pub async fn create_patch_batch(
             "unified_diff": proposal.unified_diff
         }));
     }
+    if let Some(action_key) = payload.agent_action_key.as_deref() {
+        if let Some((run_id,_)) = action_key.split_once(':') {
+            let previous_rows = sqlx::query(
+                "SELECT p.path,p.expected_sha256,p.proposed_sha256
+                 FROM agent_run_patch_batches l
+                 JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                 JOIN project_patch_batch_items i ON i.batch_id=b.id
+                 JOIN project_patch_proposals p ON p.id=i.proposal_id AND p.project_id=l.project_id
+                 WHERE l.run_id=? AND l.project_id=? AND b.status='rejected'"
+            ).bind(run_id).bind(&project_id).fetch_all(&mut *tx).await
+                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            let rejected_fingerprints: std::collections::BTreeSet<(String,String,String)> =
+                previous_rows.into_iter().map(|row|(
+                    row.get::<String,_>("path"),
+                    row.get::<String,_>("expected_sha256"),
+                    row.get::<String,_>("proposed_sha256")
+                )).collect();
+            if rejected_patch_fingerprint_matches(&current_fingerprint,&rejected_fingerprints) {
+                tx.rollback().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "This Agent Run already proposed and had these exact file changes rejected. Inspect the rejection and propose materially different content."
+                ));
+            }
+        }
+    }
+
     sqlx::query("UPDATE project_patch_batches SET total_bytes=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?")
         .bind(total_bytes as i64).bind(&batch_id).bind(&project_id)
         .execute(&mut *tx).await
