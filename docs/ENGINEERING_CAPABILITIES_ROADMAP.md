@@ -166,6 +166,25 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 - These are implementation changes only; runtime/build validation remains pending.
 
 
+## Supervised Coding Agent execution loop (next implementation gate)
+
+The project Chat context bridge and work-package contract are implemented. The next milestone is the controlled action loop; do not describe CRAI as an autonomous coding agent until this loop is implemented and verified.
+
+1. The model receives one selected Task work package, repository evidence, lifecycle transitions, dependency state, and explicit constraints.
+2. The model proposes typed actions: inspect a bounded project-relative file, request additional evidence, or submit a structured multi-file patch proposal.
+3. The backend validates every path against the canonical project root, enforces file/byte limits, checks the active Task and project identity, and records an audit event.
+4. Code changes are persisted only as Patch Batch proposals. The user reviews and approves the batch before workspace.write can apply it.
+5. Verification uses a separate allowlisted execution capability with command, working directory, timeout, output-size, and environment constraints. No arbitrary shell or model-generated script execution.
+6. The agent receives exact stdout/stderr, exit status, changed-file hashes, and test metadata; it diagnoses failures and proposes a revised patch.
+7. Only user-provided verification evidence can move a Task to verified. The agent may recommend the transition but cannot self-certify success.
+
+Acceptance gate:
+- Every action is schema-validated and permission-checked server-side.
+- Invalid paths, stale file hashes, denied grants, oversized output, timeout, and interrupted execution have deterministic outcomes.
+- Every proposal, approval, apply, execution result, retry, and verification event is auditable.
+- A failed test never advances a Task to verified or completed.
+- A full end-to-end task can be resumed after a chat reload without losing its execution history.
+
 ## Follow-up: security enforcement and audit integrity
 
 - Workspace file reads, scans, semantic/symbol graph views, impact analysis, dependency analysis and call-graph reads now require an explicit `workspace.read` grant.
