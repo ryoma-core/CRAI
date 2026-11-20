@@ -30,7 +30,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 const STDOUT_LIMIT: usize = 1024 * 1024;
 const STDERR_LIMIT: usize = 256 * 1024;
 const CODE_EXECUTION_WARNING: &str =
-    "코드 실행 허용: cargo check는 프로젝트의 build.rs와 proc-macro 코드를 실행할 수 있습니다.";
+    "코드 실행 허용: cargo check는 서버 계정 권한으로 프로젝트의 build.rs, proc-macro 및 Cargo 설정에 지정된 빌드 도구를 실행할 수 있습니다.";
 
 type ApiError = (StatusCode, Json<Value>);
 type ApiResult = Result<Json<Value>, ApiError>;
