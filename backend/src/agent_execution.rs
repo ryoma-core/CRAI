@@ -1437,6 +1437,13 @@ async fn finalize_agent_run(
         if !results.iter().any(|item|item.get("type").and_then(Value::as_str)==Some("agent_run_cancelled")) {
             results.push(json!({"type":"agent_run_cancelled","status":"cancelled","reason":"Cancellation requested by user; completed checkpoints were preserved"}));
         }
+        for item in results.iter_mut().filter(|item|
+            item.get("type").and_then(Value::as_str)==Some("agent_run_resume")
+        ) {
+            if let Some(object) = item.as_object_mut() {
+                object.insert("status".into(),json!("cancelled"));
+            }
+        }
         *error_text = Some("Agent Run cancelled by user".to_string());
         *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
     }
@@ -1773,6 +1780,7 @@ pub async fn process_chat_response(
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not finalize Agent Run: {error}")))?;
+    if cancelled { followup_status = "cancelled"; }
     response["choices"][0]["message"]["content"] = json!(final_answer);
 
     persist_action_experiences(state, project_id, &run_id, &actions, &results).await;
