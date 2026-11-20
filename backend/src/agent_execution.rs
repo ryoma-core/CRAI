@@ -199,7 +199,7 @@ async fn search_project_symbols(
     let returned = items.len();
     Ok(json!({
         "scan_id":scan_id,"query":query,"items":items,
-        "summary":{"matches":total_matches,"returned":returned,"truncated":total_matches > returned,"scanned_files":scanned_files,"malformed_files":malformed},
+        "summary":{"matches":total_matches,"returned":returned,"truncated":total_matches > returned,"scanned_files":scanned_files,"scan_truncated":scanned_files == MAX_SEMANTIC_SCAN_ROWS,"malformed_files":malformed},
         "source":"workspace_semantic_files",
         "freshness":"snapshot_based",
         "note":"Inspect current source and capture its SHA-256 before proposing a patch."
@@ -268,7 +268,7 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
             "semantic_files":rows.len(),"languages":languages,
             "symbol_count":symbols,"symbol_kinds":symbol_kinds,
             "dependency_count":dependencies,"dependency_kinds":dependency_kinds,
-            "malformed_records":malformed,"record_limit":2048,"analysis_record_byte_limit":32768
+            "malformed_records":malformed,"record_limit":MAX_SEMANTIC_SCAN_ROWS,"analysis_record_byte_limit":MAX_ANALYSIS_JSON_BYTES,"scan_truncated":rows.len() == MAX_SEMANTIC_SCAN_ROWS
         },
         "top_level_directories":directories.into_iter().map(|(path,count)|json!({"path":path,"files":count})).collect::<Vec<_>>(),
         "limitations":["Architecture is derived from the latest static scan, not a build-system or compiler-resolved graph.",
@@ -339,7 +339,7 @@ async fn analyze_symbol_impact(
         "resolution":{"status":if definition_count==1 {"unique"} else if definition_count>1 {"ambiguous"} else {"unresolved"},
             "definition_count":definition_count,"definitions":definitions,"truncated":definition_count > limit},
         "impact":{"reference_count":reference_count,"files":impacted_files,"references":references,"truncated":reference_count > limit || impacted_count > limit},
-        "index":{"malformed_files":malformed,"semantic_file_limit":2048,"analysis_record_byte_limit":32768,"freshness":"snapshot_based"},
+        "index":{"malformed_files":malformed,"semantic_file_limit":MAX_SEMANTIC_SCAN_ROWS,"analysis_record_byte_limit":MAX_ANALYSIS_JSON_BYTES,"scan_truncated":rows.len() == MAX_SEMANTIC_SCAN_ROWS,"freshness":"snapshot_based"},
         "note":"Use inspect_project_file to confirm current source and SHA-256 before editing.",
         "limitations":["Static syntax-derived references are not compiler-grade name resolution.",
             "Dynamic dispatch, macro expansion and conditional compilation may be incomplete."]
