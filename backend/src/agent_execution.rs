@@ -1425,10 +1425,11 @@ async fn finalize_agent_run(
     final_answer: &mut String,
 ) -> Result<(String,bool),String> {
     let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
-    let cancel_requested: Option<i64> = sqlx::query_scalar::<_,Option<i64>>(
+    let cancel_requested: Option<Option<i64>> = sqlx::query_scalar::<_,Option<i64>>(
         "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=? AND status='running'"
     ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await
-        .map_err(|error|error.to_string())?
+        .map_err(|error|error.to_string())?;
+    let cancel_requested = cancel_requested
         .ok_or_else(||"Agent Run stopped before finalization".to_string())?;
     let cancelled = cancel_requested.is_some();
     let status = if cancelled { "failed" } else { requested_status }.to_string();
@@ -1758,8 +1759,7 @@ pub async fn process_chat_response(
         || results.iter().any(|item|item["status"]=="failed"||item["status"]=="rejected");
     let status = if cancellation_requested { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification && !has_failure { "awaiting_user_verification" } else if has_failure { "failed" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
-    let results_json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".into());
-    let error_text = if cancellation_requested {
+    let mut error_text = if cancellation_requested {
         Some("Agent Run cancelled by user".to_string())
     } else { parse_error.clone().or_else(|| results.iter().find_map(|item| {
         if matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected")) {
@@ -2423,7 +2423,7 @@ pub async fn resume_run(
     } else {
         "completed"
     };
-    let error_text = if cancellation_requested {
+    let mut error_text = if cancellation_requested {
         Some("Agent Run cancelled by user".to_string())
     } else { execution_error.clone().or_else(|| results.iter().find_map(|item|
         if item.get("status").and_then(Value::as_str) == Some("failed") {
