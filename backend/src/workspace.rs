@@ -1854,6 +1854,10 @@ mod tests {
             expected_text:"keep".into(),replacement:"changed".into()
         }];
         assert!(super::apply_exact_text_edits("keep(); keep();",&ambiguous).is_err());
+        let overlapping = vec![super::CreatePatchBatchEdit {
+            expected_text:"aa".into(),replacement:"b".into()
+        }];
+        assert!(super::apply_exact_text_edits("aaa",&overlapping).is_err());
 
         let missing = vec![super::CreatePatchBatchEdit {
             expected_text:"missing".into(),replacement:"changed".into()
@@ -2418,14 +2422,15 @@ fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Resu
         {
             return Err(format!("Text edit {} has an empty or oversized match/replacement", index + 1));
         }
-        let mut matches = proposed.match_indices(&edit.expected_text);
-        let Some((start, matched)) = matches.next() else {
+        let Some(start) = proposed.find(&edit.expected_text) else {
             return Err(format!("Text edit {} could not find its exact expected_text", index + 1));
         };
-        if matches.next().is_some() {
+        let next_character = proposed[start..].chars().next()
+            .map(char::len_utf8).unwrap_or(1);
+        if proposed[start + next_character..].contains(&edit.expected_text) {
             return Err(format!("Text edit {} is ambiguous because expected_text occurs more than once", index + 1));
         }
-        proposed.replace_range(start..start + matched.len(), &edit.replacement);
+        proposed.replace_range(start..start + edit.expected_text.len(), &edit.replacement);
         if proposed.len() > patch_engine::MAX_PATCH_BYTES {
             return Err("Edited file exceeds the 1 MiB patch limit".into());
         }
