@@ -8,6 +8,21 @@ use crate::{agent_control, AppState};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
+// Keep this list synchronized with workspace::valid_task_status and
+// workspace::allowed_task_transitions. Unknown values are surfaced, never
+// silently treated as completed work.
+const TASK_STATUSES: &[&str] = &[
+    "planned",
+    "in_progress",
+    "blocked",
+    "failed",
+    "implemented",
+    "awaiting_user_verification",
+    "verified",
+    "completed",
+    "cancelled",
+];
+
 #[derive(Debug, Serialize)]
 struct WorkflowProfile {
     id: &'static str,
@@ -105,25 +120,37 @@ fn is_ready_status(status: &str) -> bool {
     matches!(status, "planned" | "in_progress")
 }
 
-fn is_dependency_satisfied(status: Option<&String>) -> bool {
-    matches!(status.map(String::as_str), Some("verified" | "completed"))
+fn is_dependency_satisfied(status: Option<&str>) -> bool {
+    matches!(status, Some("verified" | "completed"))
+}
+
+fn task_priority_from_json(task: &Value) -> i64 {
+    task["priority"].as_i64().unwrap_or(3)
 }
 
 fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
-    let states: BTreeMap<&str, &String> = tasks.iter()
-        .map(|task| (task.id.as_str(), &task.status))
+    let states: BTreeMap<&str, &str> = tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task.status.as_str()))
         .collect();
 
     let mut ready = Vec::new();
-    let mut blocked = Vec::new();
+    let mut dependency_blocked = Vec::new();
+    let mut blocked_status = Vec::new();
+    let mut failed = Vec::new();
+    let mut verification = Vec::new();
     let mut attention = Vec::new();
+    let mut unknown_status = Vec::new();
     let mut counts = BTreeMap::<&str, usize>::new();
 
     for task in tasks {
         *counts.entry(task.status.as_str()).or_default() += 1;
         let dependencies = task_dependencies(&task.details);
-        let blocked_by: Vec<String> = dependencies.iter()
-            .filter(|dependency| !is_dependency_satisfied(states.get(dependency.as_str()).copied()))
+        let blocked_by: Vec<String> = dependencies
+            .iter()
+            .filter(|dependency| {
+                !is_dependency_satisfied(states.get(dependency.as_str()).copied())
+            })
             .cloned()
             .collect();
 
@@ -135,42 +162,92 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
             "depends_on": dependencies
         });
 
-        if is_ready_status(&task.status) {
-            if blocked_by.is_empty() {
-                ready.push(item);
-            } else {
-                blocked.push(json!({"task": item, "blocked_by": blocked_by}));
+        match task.status.as_str() {
+            "planned" | "in_progress" => {
+                if blocked_by.is_empty() {
+                    ready.push(item);
+                } else {
+                    dependency_blocked.push(json!({
+                        "task": item,
+                        "blocked_by": blocked_by
+                    }));
+                    let mut attention_item = item.clone();
+                    attention_item["attention_reason"] = json!("dependency_blocked");
+                    attention_item["blocked_by"] = json!(blocked_by);
+                    attention.push(attention_item);
+                }
             }
-        } else if matches!(task.status.as_str(), "blocked" | "failed" | "implemented" | "awaiting_user_verification") {
-            attention.push(item);
+            "blocked" => {
+                blocked_status.push(item.clone());
+                let mut attention_item = item;
+                attention_item["attention_reason"] = json!("blocked_status");
+                attention.push(attention_item);
+            }
+            "failed" => {
+                failed.push(item.clone());
+                let mut attention_item = item;
+                attention_item["attention_reason"] = json!("failed");
+                attention.push(attention_item);
+            }
+            "implemented" | "awaiting_user_verification" => {
+                verification.push(item.clone());
+                let mut attention_item = item;
+                attention_item["attention_reason"] = json!("verification_required");
+                attention.push(attention_item);
+            }
+            "verified" | "completed" | "cancelled" => {}
+            _ => {
+                unknown_status.push(item.clone());
+                let mut attention_item = item;
+                attention_item["attention_reason"] = json!("unknown_status");
+                attention.push(attention_item);
+            }
         }
     }
 
-    ready.sort_by(|a, b| task_priority_from_json(a).cmp(&task_priority_from_json(b))
-        .then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
+    ready.sort_by(|a, b| {
+        task_priority_from_json(a)
+            .cmp(&task_priority_from_json(b))
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+
+    let planned_count = counts.get("planned").copied().unwrap_or(0);
+    let in_progress_count = counts.get("in_progress").copied().unwrap_or(0);
+    let blocked_status_count = blocked_status.len();
+    let dependency_blocked_count = dependency_blocked.len();
+    let blocked_count = blocked_status_count + dependency_blocked_count;
+    let failed_count = failed.len();
+    let verification_count = verification.len();
+    let unknown_status_count = unknown_status.len();
 
     json!({
         "summary": {
             "task_count": tasks.len(),
+            "planned_count": planned_count,
+            "in_progress_count": in_progress_count,
             "ready_count": ready.len(),
-            "blocked_count": blocked.len(),
+            "blocked_count": blocked_count,
+            "blocked_status_count": blocked_status_count,
+            "dependency_blocked_count": dependency_blocked_count,
             "attention_count": attention.len(),
+            "verification_count": verification_count,
             "completed_count": counts.get("completed").copied().unwrap_or(0),
             "verified_count": counts.get("verified").copied().unwrap_or(0),
             "implemented_count": counts.get("implemented").copied().unwrap_or(0),
             "awaiting_user_verification_count": counts.get("awaiting_user_verification").copied().unwrap_or(0),
-            "failed_count": counts.get("failed").copied().unwrap_or(0),
+            "failed_count": failed_count,
             "cancelled_count": counts.get("cancelled").copied().unwrap_or(0),
+            "unknown_status_count": unknown_status_count,
             "status_counts": counts
         },
         "ready_tasks": ready,
-        "blocked_tasks": blocked,
+        "blocked_tasks": dependency_blocked,
+        "blocked_status_tasks": blocked_status,
+        "failed_tasks": failed,
+        "verification_tasks": verification,
+        "unknown_status_tasks": unknown_status,
         "attention_tasks": attention
     })
-}
-
-fn task_priority_from_json(task: &Value) -> i64 {
-    task["priority"].as_i64().unwrap_or(3)
 }
 
 fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: &Value) -> Value {
@@ -191,24 +268,28 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
     }
 
     let summary = &task_analysis["summary"];
-    if summary["awaiting_user_verification_count"].as_u64().unwrap_or(0) > 0
-        || summary["implemented_count"].as_u64().unwrap_or(0) > 0
-    {
-        return json!({"stage":"verify","action":"verify_implemented_tasks","reason":"Implemented tasks require verification evidence before completion"});
+    if summary["unknown_status_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"prepare","action":"review_unknown_task_statuses","reason":"One or more tasks use an unrecognized lifecycle status; reconcile them before making further progress recommendations"});
+    }
+    if summary["verification_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"verify","action":"verify_implemented_tasks","reason":"Implemented tasks require user verification evidence before they can be considered verified"});
     }
     if summary["failed_count"].as_u64().unwrap_or(0) > 0 {
-        return json!({"stage":"implement","action":"investigate_failed_tasks","reason":"One or more tasks are marked failed and need investigation"});
+        return json!({"stage":"implement","action":"investigate_failed_tasks","reason":"One or more tasks are marked failed and need investigation before new work"});
     }
-    if summary["attention_count"].as_u64().unwrap_or(0) > 0 {
-        return json!({"stage":"prepare","action":"resolve_task_attention","reason":"Blocked or otherwise unresolved tasks need attention"});
+    if summary["blocked_status_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"prepare","action":"resolve_explicitly_blocked_tasks","reason":"One or more tasks are explicitly blocked; resolve their recorded blockers or resume them using valid task transitions"});
     }
-    if summary["blocked_count"].as_u64().unwrap_or(0) > 0 {
-        return json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"Unfinished tasks are waiting on dependencies"});
+    if summary["dependency_blocked_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"Unfinished tasks are waiting on dependencies that are not yet verified or completed"});
+    }
+    if summary["in_progress_count"].as_u64().unwrap_or(0) > 0 {
+        return json!({"stage":"implement","action":"continue_in_progress_task","reason":"An existing task is already in progress; continue it before starting additional planned work"});
     }
     if summary["ready_count"].as_u64().unwrap_or(0) > 0 {
-        return json!({"stage":"implement","action":"work_on_ready_task","reason":"Dependency-ready project tasks are available"});
+        return json!({"stage":"implement","action":"start_ready_task","reason":"Dependency-ready planned tasks are available"});
     }
-    json!({"stage":"verify","action":"review_completion_evidence","reason":"No active tasks remain; review verification evidence before release"})
+    json!({"stage":"verify","action":"review_completion_evidence","reason":"No actionable tasks remain; review verification evidence and completion state before release"})
 }
 
 pub async fn next_step(

@@ -439,8 +439,10 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
             </div>
             <div className="studio-workflow-stats">
               <span>READY <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.ready_count ?? 0)}</b></span>
+              <span>IN PROGRESS <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.in_progress_count ?? 0)}</b></span>
               <span>BLOCKED <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.blocked_count ?? 0)}</b></span>
-              <span>NEEDS ATTENTION <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.attention_count ?? 0)}</b></span>
+              <span>VERIFY <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.verification_count ?? 0)}</b></span>
+              <span>FAILED <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.failed_count ?? 0)}</b></span>
               <span>COMPLETED <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.completed_count ?? 0)}</b></span>
             </div>
             {studioNext.latest_scan && (
