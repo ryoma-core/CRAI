@@ -81,6 +81,8 @@ Prefer established parsers and versioned grammar support over regex-only claims.
 - Studio returns a ranked execution queue: active work first, then downstream unlock impact, then priority and stable task ID.
 - The recommendation includes the selected task and its stored details so an agent can assemble a concrete work package without re-deriving task intent.
 - Missing/duplicate dependency references and malformed task details JSON are reported as integrity errors; malformed task metadata is excluded from the execution queue.
+- Project-scoped Chat now receives a bounded Task Workflow context containing the canonical lifecycle catalog, next action, ranked queue, dependency integrity warnings, and selected work package.
+- Project chat task-context reads require the existing workspace.read grant. Workspace writes remain Patch Batch proposals with explicit approval; process execution remains disabled.
 - This scheduler ranks and recommends work only. It does not autonomously execute commands, bypass Patch Batch approval, or mark tasks verified.
 - GET /api/projects/{id}/file?path=relative/path reads one UTF-8 text file, rejects absolute/traversal paths and paths resolving outside the canonical project root, and enforces a 1 MiB limit. This endpoint is read-only.
 - The verified status requires non-empty user-provided verification_evidence (maximum 16,384 characters), stored in task details_json.

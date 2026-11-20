@@ -129,6 +129,15 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - Runtime router construction and HTTP smoke tests are still required to verify the complete route table.
 
 
+## Project chat and Task Workflow context integration (2026-11-20)
+
+- Verify project-scoped chat rejects missing/revoked workspace.read permission before reading project Task context.
+- Verify chat context includes the same canonical lifecycle catalog and ranked execution queue as the Studio endpoint.
+- Verify the work package includes intent, acceptance criteria, constraints, plan steps, related files, and test plan when present.
+- Verify large work-package fields are bounded and represented with an omission marker rather than unbounded prompt injection.
+- Verify ordinary non-project conversations are unaffected.
+- Verify the prompt explicitly preserves Patch Batch approval and user-provided verification evidence requirements.
+
 ## Studio execution-queue and task-integrity extension (2026-11-20)
 
 - Verify the canonical task status/transition catalog matches the task update endpoint.
