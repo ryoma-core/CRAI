@@ -9,13 +9,13 @@ This README records the known Windows development workstation and the commands u
 | Item | Current local environment |
 |---|---|
 | OS | Windows 11 |
-| Repository checkout | `D:\\SaveProject\\AI\\CRAI` |
-| CRAI runtime/data home | `C:\\RYOMA-AI` (`CRAI_HOME`) |
+| Repository checkout | `D:\SaveProject\AI\CRAI` |
+| CRAI runtime/data home | `C:\RYOMA-AI` (`CRAI_HOME`) |
 | Shell | Windows PowerShell 5.1 |
 | Rust toolchain | stable; `rustc 1.88.0`, `cargo 1.88.0` (last recorded) |
 | Node.js | `v26.13.0` (last recorded) |
 | npm | `11.20.0` (last recorded) |
-| Blender | `5.0.1` at `C:\\Program Files\\Blender Foundation\\Blender 5.0\\blender.exe` |
+| Blender | `5.0.1` at `C:\Program Files\Blender Foundation\Blender 5.0\blender.exe` |
 | llama.cpp | `0.9.0-dev`, build `12144` (last recorded) |
 | CPU | AMD Ryzen 9 8950X (reported; verify exact SKU on the machine) |
 | Memory | 64 GB RAM |
@@ -37,13 +37,13 @@ llama-server --version
 
 Known local paths:
 
-- Repository: `D:\\SaveProject\\AI\\CRAI`
-- Runtime home: `C:\\RYOMA-AI`
-- llama.cpp binaries: `C:\\RYOMA-AI\\bin\\llama.cpp`
-- Model: `C:\\RYOMA-AI\\Models\\Qwen3-8B\\Qwen3-8B-Q4_K_M.gguf`
-- Embedding model: `C:\\RYOMA-AI\\Models\\Qwen3-Embedding-0.6B\\Qwen3-Embedding-0.6B-Q8_0.gguf`
-- Runtime logs and PID files: `C:\\RYOMA-AI\\runtime`
-- Asset Agent credential: `%LOCALAPPDATA%\\CRAI\\asset-agent.json`
+- Repository: `D:\SaveProject\AI\CRAI`
+- Runtime home: `C:\RYOMA-AI`
+- llama.cpp binaries: `C:\RYOMA-AI\bin\llama.cpp`
+- Model: `C:\RYOMA-AI\Models\Qwen3-8B\Qwen3-8B-Q4_K_M.gguf`
+- Embedding model: `C:\RYOMA-AI\Models\Qwen3-Embedding-0.6B\Qwen3-Embedding-0.6B-Q8_0.gguf`
+- Runtime logs and PID files: `C:\RYOMA-AI\runtime`
+- Asset Agent credential: `%LOCALAPPDATA%\CRAI\asset-agent.json`
 
 Expected local service endpoints from the workstation launcher configuration:
 
@@ -65,22 +65,22 @@ $env:CRAI_HOST
 $env:CRAI_PORT
 ```
 
-Known values: `CRAI_HOME=C:\\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3-8B GGUF shown above.
+Known values: `CRAI_HOME=C:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3-8B GGUF shown above.
 
 ## Build and verify from the repository root
 
 Open Windows PowerShell and enter the checkout:
 
 ```powershell
-Set-Location D:\\SaveProject\\AI\\CRAI
+Set-Location D:\SaveProject\AI\CRAI
 ```
 
 ### 1. Backend (Rust)
 
-The backend manifest and lockfile are in `backend\\`.
+The backend manifest and lockfile are in `backend\`.
 
 ```powershell
-Set-Location .\\backend
+Set-Location .\backend
 
 # Resolve dependencies from the local Cargo cache and compile-check.
 cargo check --offline
@@ -105,7 +105,7 @@ backend\target\release\crai-backend.exe
 `frontend/package-lock.json` is checked in, so use `npm ci` for a reproducible install:
 
 ```powershell
-Set-Location D:\\SaveProject\\AI\\CRAI\\frontend
+Set-Location D:\SaveProject\AI\CRAI\frontend
 npm ci
 npm run build
 npm run lint
@@ -118,8 +118,8 @@ The build script runs TypeScript project compilation followed by Vite production
 The helper script detects Blender from `BLENDER_EXE`, common Program Files installation paths, or `PATH`, then builds the optimized Rust executable:
 
 ```powershell
-Set-Location D:\\SaveProject\\AI\\CRAI
-.\\asset-agent\\build-agent.ps1
+Set-Location D:\SaveProject\AI\CRAI
+.\asset-agent\build-agent.ps1
 ```
 
 Expected executable:
@@ -133,14 +133,14 @@ The Windows workstation successfully built this executable on 2026-11-20 and det
 Pair the agent to a CRAI HTTPS backend using the one-time code created in Asset Studio:
 
 ```powershell
-.\\asset-agent\\target\\release\\crai-asset-agent.exe pair https://YOUR-CRAI-HOST
-.\\asset-agent\\target\\release\\crai-asset-agent.exe run
+.\asset-agent\target\release\crai-asset-agent.exe pair https://YOUR-CRAI-HOST
+.\asset-agent\target\release\crai-asset-agent.exe run
 ```
 
 After pairing, protect the local credential file using the repository script:
 
 ```powershell
-.\\asset-agent\\secure-agent-config.ps1
+.\asset-agent\secure-agent-config.ps1
 ```
 
 The agent is a local Windows process, not an OS sandbox. Register only a dedicated working directory, and keep the backend behind the trusted private access/reverse-proxy boundary described in [asset-agent/README.md](asset-agent/README.md).
@@ -178,35 +178,35 @@ crai restart runtime
 crai logs backend
 ```
 
-**Important launcher/repository boundary:** `C:\\RYOMA-AI\\bin\\crai.ps1` and the PowerShell profile are machine-local files and are not currently tracked in this repository. Earlier captured launcher versions used a hard-coded project directory of `D:\\SaveProject\\AI`, while the current checkout used for builds is `D:\\SaveProject\\AI\\CRAI`. Verify that the installed launcher's project path points to this checkout before relying on `crai start`; otherwise it can start binaries/scripts from the old directory. The repository's `frontend/crai-web.ps1` is tracked and resolves its own project directory using `$PSScriptRoot`.
+**Important launcher/repository boundary:** `C:\RYOMA-AI\bin\crai.ps1` and the PowerShell profile are machine-local files and are not currently tracked in this repository. Earlier captured launcher versions used a hard-coded project directory of `D:\SaveProject\AI`, while the current checkout used for builds is `D:\SaveProject\AI\CRAI`. Verify that the installed launcher's project path points to this checkout before relying on `crai start`; otherwise it can start binaries/scripts from the old directory. The repository's `frontend/crai-web.ps1` is tracked and resolves its own project directory using `$PSScriptRoot`.
 
 ### Frontend-only start/stop/status
 
 The checked-in frontend helper can be used directly from PowerShell:
 
 ```powershell
-Set-Location D:\\SaveProject\\AI\\CRAI\\frontend
-.\\crai-web.ps1 start
-.\\crai-web.ps1 status
-.\\crai-web.ps1 stop
+Set-Location D:\SaveProject\AI\CRAI\frontend
+.\crai-web.ps1 start
+.\crai-web.ps1 status
+.\crai-web.ps1 stop
 ```
 
-It runs `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`, writes logs/PID files under `$env:CRAI_HOME\\runtime` (or `C:\\RYOMA-AI\\runtime` when `CRAI_HOME` is unset), and performs an HTTP readiness check.
+It runs `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`, writes logs/PID files under `$env:CRAI_HOME\runtime` (or `C:\RYOMA-AI\runtime` when `CRAI_HOME` is unset), and performs an HTTP readiness check.
 
 ### Direct backend run (diagnostics)
 
 For foreground diagnosis after building:
 
 ```powershell
-Set-Location D:\\SaveProject\\AI\\CRAI\\backend
-.\\target\\release\\crai-backend.exe
+Set-Location D:\SaveProject\AI\CRAI\backend
+.\target\release\crai-backend.exe
 ```
 
 Use the unified launcher for normal multi-service operation once its repository path has been verified.
 
 ## Logs and troubleshooting
 
-The local runtime directory is `C:\\RYOMA-AI\\runtime`. Known log names include:
+The local runtime directory is `C:\RYOMA-AI\runtime`. Known log names include:
 
 - `crai-server.log` / `crai-server-error.log`
 - `crai-backend.log` / `crai-backend-error.log`
