@@ -16,7 +16,7 @@ const MAX_ACTIONS: usize = 8;
 const MAX_TOTAL_ACTIONS: usize = 12;
 const MAX_SEARCH_FILES: usize = 500;
 const MAX_SEARCH_RESULTS: usize = 20;
-const MAX_READ_BYTES: u64 = 64 * 1024;
+const MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_INSPECT_CHUNK_BYTES: usize = 8 * 1024;
 const MAX_TOOL_CONTENT_BUDGET_BYTES: usize = 16 * 1024;
 const MAX_TOOL_CONTENT_PER_RESULT_BYTES: usize = 8 * 1024;
@@ -501,7 +501,7 @@ async fn inspect_project_file(
     }
     let metadata = tokio::fs::metadata(&path).await.map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() > MAX_READ_BYTES {
-        return Err("Only regular files up to 64 KiB can be inspected by this action".into());
+        return Err("Only regular files up to 1 MiB can be inspected by this action".into());
     }
     // Re-check the size while reading so a concurrently growing file cannot
     // bypass the metadata limit and allocate an unbounded buffer.
@@ -510,7 +510,7 @@ async fn inspect_project_file(
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).await.map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_READ_BYTES {
-        return Err("Project file grew beyond the 64 KiB inspection limit".into());
+        return Err("Project file grew beyond the 1 MiB inspection limit".into());
     }
     let sha256 = hex::encode(Sha256::digest(&bytes));
     let content = String::from_utf8(bytes).map_err(|_| "Binary or non-UTF-8 files are not supported".to_string())?;
@@ -1450,7 +1450,7 @@ mod tests {
             path:"src/main.rs".into(),offset:Some(8192),max_bytes:Some(8192)
         }).is_ok());
         assert!(validate_action(&AgentAction::InspectProjectFile {
-            path:"src/main.rs".into(),offset:Some(65 * 1024),max_bytes:Some(8192)
+            path:"src/main.rs".into(),offset:Some(1024 * 1024 + 1),max_bytes:Some(8192)
         }).is_err());
         assert!(validate_action(&AgentAction::InspectProjectFile {
             path:"src/main.rs".into(),offset:None,max_bytes:Some(8193)
