@@ -2176,6 +2176,25 @@ mod tests {
     }
 
     #[test]
+    fn resume_marks_recovered_orchestration_failures_without_hiding_action_failures() {
+        let mut results = vec![
+            json!({"type":"llm_tool_followup","status":"failed","error":"timeout"}),
+            json!({"type":"inspect_project_file","status":"failed","error":"file missing"})
+        ];
+        mark_recovered_failures(&mut results,&["llm_tool_followup"]);
+        assert_eq!(results[0].get("status").and_then(Value::as_str),Some("recovered"));
+        assert_eq!(results[1].get("status").and_then(Value::as_str),Some("failed"));
+        assert_eq!(results[0].get("recovered_on_resume").and_then(Value::as_bool),Some(true));
+    }
+
+    #[test]
+    fn agent_action_budget_is_bounded_across_both_rounds() {
+        assert!(action_budget_allows(8,4));
+        assert!(!action_budget_allows(8,5));
+        assert!(!action_budget_allows(12,1));
+    }
+
+    #[test]
     fn verification_does_not_erase_failed_or_pending_approval_run_states() {
         assert_eq!(verification_run_status("failed", true), "failed");
         assert_eq!(verification_run_status("awaiting_approval", false), "awaiting_approval");
