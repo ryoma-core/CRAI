@@ -1,9 +1,11 @@
 use axum::{extract::{Path, State}, http::StatusCode, Json};
+use crate::bm25::{Bm25Document, Bm25Index};
+use crate::vector_search::{reciprocal_rank_fusion, VectorDocument, VectorIndex};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::{path::{Component, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::BTreeMap, path::{Component, PathBuf}, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
 
 use crate::{agent_control, workspace, AppState};
@@ -569,6 +571,7 @@ pub async fn build_project_code_context(
     project_id: &str,
     canonical_root: &std::path::Path,
     question: &str,
+    embedding_provider: Option<&dyn crate::embedding::EmbeddingProvider>,
 ) -> String {
     let terms = query_terms(question);
     if terms.is_empty() { return String::new(); }
@@ -597,7 +600,8 @@ pub async fn build_project_code_context(
         Err(_) => return String::new(),
     };
 
-    let mut candidates = Vec::<(usize,String,String,Value,Option<String>,i64)>::new();
+    let mut metadata = BTreeMap::<String,(String,Value,Option<String>,i64,String)>::new();
+    let mut bm25_documents = Vec::<Bm25Document>::new();
     for row in rows {
         let path: String = row.get("path");
         if !valid_relative_path(&path) || sensitive_project_path(&path) { continue; }
@@ -621,13 +625,54 @@ pub async fn build_project_code_context(
                 searchable.push_str(dependency.get("target").and_then(Value::as_str).unwrap_or_default());
             }
         }
-        let score = lexical_score(&searchable, &terms);
-        if score > 0 {
-            candidates.push((score,path,language,analysis,sha256,size_bytes));
+        bm25_documents.push(Bm25Document { id:path.clone(), content:searchable.clone() });
+        metadata.insert(path, (language,analysis,sha256,size_bytes,searchable));
+    }
+
+    let mut bm25 = Bm25Index::new();
+    bm25.add_documents(bm25_documents);
+    let lexical_results = bm25.search(question, 24);
+    let lexical_ranked: Vec<String> = lexical_results.iter().map(|item| item.document_id.clone()).collect();
+    let mut ranked_lists = vec![lexical_ranked.clone()];
+
+    // Optional semantic retrieval is deliberately best-effort and time-bounded.
+    // BM25 remains the deterministic fallback when no embedding provider is configured.
+    if let Some(provider) = embedding_provider {
+        let mut embedding_inputs = vec![question.to_string()];
+        for path in lexical_ranked.iter().take(24) {
+            if let Some((_,_,_,_,searchable)) = metadata.get(path) {
+                embedding_inputs.push(searchable.clone());
+            }
+        }
+        if embedding_inputs.len() > 1 {
+            if let Ok(Ok(vectors)) = tokio::time::timeout(
+                Duration::from_secs(3),
+                provider.embed(&embedding_inputs)
+            ).await {
+                if vectors.len() == embedding_inputs.len() {
+                    let vector_documents: Vec<VectorDocument> = lexical_ranked.iter()
+                        .take(24).zip(vectors.iter().skip(1))
+                        .map(|(path,embedding)| VectorDocument {
+                            id:path.clone(), embedding:embedding.clone()
+                        }).collect();
+                    let mut vector_index = VectorIndex::new();
+                    if vector_index.add_documents(vector_documents).is_ok() {
+                        let semantic_ranked: Vec<String> = vector_index.search(&vectors[0],24)
+                            .into_iter().map(|item|item.document_id).collect();
+                        if !semantic_ranked.is_empty() { ranked_lists.push(semantic_ranked); }
+                    }
+                }
+            }
         }
     }
-    candidates.sort_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    candidates.truncate(8);
+
+    let fused = reciprocal_rank_fusion(&ranked_lists, 8, 60);
+    let mut candidates = Vec::<(f64,String,String,Value,Option<String>,i64)>::new();
+    for item in fused {
+        if let Some((language,analysis,sha256,size_bytes,_)) = metadata.remove(&item.document_id) {
+            candidates.push((item.score as f64,item.document_id,language,analysis,sha256,size_bytes));
+        }
+    }
     if candidates.is_empty() { return String::new(); }
 
     let mut output = format!(
