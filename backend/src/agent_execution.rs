@@ -658,7 +658,7 @@ async fn persist_action_experiences(
     results: &[Value],
 ) {
     for (index, action) in actions.iter().enumerate() {
-        let result = results.iter()
+        let result = results.iter().rev()
             .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
             .cloned().unwrap_or_else(|| json!({"status":"unknown"}));
         let outcome = result.get("status").and_then(Value::as_str).unwrap_or("unknown");
@@ -1614,6 +1614,14 @@ async fn execute_resumable_round(
     for (index,action) in round_actions.iter().enumerate() {
         if completed.contains(&index) { continue; }
         let global_index = offset + index;
+        for previous in results.iter_mut().filter(|item|
+            item.get("index").and_then(Value::as_u64) == Some(global_index as u64)
+        ) {
+            if let Some(object) = previous.as_object_mut() {
+                object.insert("status".into(),json!("superseded"));
+                object.insert("superseded_on_resume".into(),json!(true));
+            }
+        }
         let action_key = format!("{run_id}:{action_round}:{index}");
         let result = match dispatch_action(state,project_id,action,Some(&action_key)).await {
             Ok(value) => json!({"index":global_index,"status":"completed","result":value}),
