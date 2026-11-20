@@ -2704,6 +2704,7 @@ mod tests {
              VALUES('cancel-run','cancel-project','running','cancel',?,?)"
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
 
+        assert!(!agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         assert!(request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+1).await.unwrap());
         assert!(!request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+2).await.unwrap());
         assert!(agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
