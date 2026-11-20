@@ -1105,6 +1105,7 @@ async fn run_tool_followup(
     request_payload: &Value,
     previous_answer: &str,
     action_results: &[Value],
+    current_action_count: usize,
     allow_one_more_action_round: bool,
 ) -> Result<(String, Vec<AgentAction>, bool), String> {
     if action_results.is_empty() { return Ok((previous_answer.to_string(), Vec::new(), false)); }
@@ -1126,7 +1127,9 @@ async fn run_tool_followup(
     let mut content_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
     let compact_results: Vec<Value> = action_results.iter()
         .map(|item| compact_action_result(item, &mut content_budget)).collect();
-    let mut result_text = json!({"tool_results":compact_results,"older_history_messages_omitted":omitted_history_messages}).to_string();
+    let mut result_text = json!({"tool_results":compact_results,"older_history_messages_omitted":omitted_history_messages,
+        "current_action_count":current_action_count,
+        "remaining_action_budget":MAX_TOTAL_ACTIONS.saturating_sub(current_action_count)}).to_string();
     if result_text.len() > MAX_TOOL_RESULT_JSON_BYTES {
         let minimal_results: Vec<Value> = action_results.iter().map(|item| {
             let null_result = Value::Null;
@@ -1151,7 +1154,9 @@ async fn run_tool_followup(
                 }
             })
         }).collect();
-        result_text = json!({"tool_results":minimal_results,"truncated":true,"older_history_messages_omitted":omitted_history_messages}).to_string();
+        result_text = json!({"tool_results":minimal_results,"truncated":true,"older_history_messages_omitted":omitted_history_messages,
+            "current_action_count":current_action_count,
+            "remaining_action_budget":MAX_TOTAL_ACTIONS.saturating_sub(current_action_count)}).to_string();
     }
     messages.push(json!({"role":"assistant","content":truncate_text(previous_answer,8000)}));
     messages.push(json!({
@@ -1498,7 +1503,7 @@ pub async fn process_chat_response(
             "reason":"Action checkpoint persistence failed; no additional actions were dispatched"
         }));
     } else if !actions.is_empty() && parse_error.is_none() {
-        match run_tool_followup(state, request_payload, &clean_content, &results, true).await {
+        match run_tool_followup(state, request_payload, &clean_content, &results, actions.len(), true).await {
             Ok((analysis, next_actions, deferred)) => {
                 deferred_actions |= deferred;
                 followup_status = "completed";
@@ -1563,7 +1568,7 @@ pub async fn process_chat_response(
                                 message.insert("content".to_string(), json!(analysis));
                             }
                         } else {
-                            match run_tool_followup(state, request_payload, &analysis, &results, false).await {
+                            match run_tool_followup(state, request_payload, &analysis, &results, actions.len(), false).await {
                                 Ok((final_answer, _, deferred)) => {
                                     deferred_actions |= deferred;
                                     if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
@@ -1975,7 +1980,7 @@ pub async fn resume_run(
     }
     if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some()) {
         repair_turn_used = true;
-        match run_tool_followup(&state,&request_payload,&initial_answer,&results,true).await {
+        match run_tool_followup(&state,&request_payload,&initial_answer,&results,all_actions.len(),true).await {
             Ok((analysis,next_actions,deferred)) => {
                 mark_recovered_failures(&mut results,&[
                     "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
@@ -2036,7 +2041,7 @@ pub async fn resume_run(
         if should_repair && action_budget_allows(all_actions.len(),1) {
             repair_turn_used = true;
             let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
-            match run_tool_followup(&state,&request_payload,repair_context,&results,true).await {
+            match run_tool_followup(&state,&request_payload,repair_context,&results,all_actions.len(),true).await {
                 Ok((analysis,next_actions,deferred)) => {
                     mark_recovered_failures(&mut results,&[
                         "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
@@ -2107,7 +2112,7 @@ pub async fn resume_run(
 
     let mut final_answer = if tool_feedback.is_empty() { initial_answer.clone() } else { tool_feedback.clone() };
     if execution_error.is_none() && round2.is_some() {
-        match run_tool_followup(&state,&request_payload,&tool_feedback,&results,false).await {
+        match run_tool_followup(&state,&request_payload,&tool_feedback,&results,all_actions.len(),false).await {
             Ok((answer,_,deferred)) => {
                 mark_recovered_failures(&mut results,&["llm_final_synthesis","checkpoint_persistence","resume_execution"]);
                 deferred_actions |= deferred;
