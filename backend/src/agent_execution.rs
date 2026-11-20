@@ -2053,12 +2053,11 @@ pub async fn resume_run(
     }
 
     let mut deferred_actions = false;
-    let mut repair_turn_used = repair_attempt_is_available(repair_attempted) == false;
+    let mut repair_turn_used = repair_attempted != 0;
     if round2.is_some() && tool_feedback.is_empty() {
         execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
     }
     if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some()) {
-        repair_turn_used = true;
         match run_tool_followup(&state,&request_payload,&initial_answer,&results,all_actions.len(),true).await {
             Ok((analysis,next_actions,deferred)) => {
                 mark_recovered_failures(&mut results,&[
@@ -2128,70 +2127,67 @@ pub async fn resume_run(
                 execution_error = Some("Agent Run repair attempt was already consumed or the run stopped accepting repair work".into());
             } else {
                 repair_turn_used = true;
-            }
-            if claimed.rows_affected() == 1 {
-            let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
-            match run_tool_followup(&state,&request_payload,repair_context,&results,all_actions.len(),true).await {
-                Ok((analysis,next_actions,deferred)) => {
-                    mark_recovered_failures(&mut results,&[
-                        "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
-                        "action_round_persistence","checkpoint_persistence","resume_execution"
-                    ]);
-                    deferred_actions |= deferred;
-                    tool_feedback = analysis.clone();
-                    if next_actions.is_empty() {
-                        if let Err(error) = persist_run_feedback(&state,&project_id,&run_id,&analysis).await {
-                            execution_error = Some(error);
-                        }
-                    } else if action_budget_allows(all_actions.len(),next_actions.len()) {
-                        let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
-                        if round2.is_some() {
-                            match append_round_two_actions(
-                                &state,&project_id,&run_id,&next_actions,&all_actions,&analysis
-                            ).await {
-                                Ok((combined_round,combined_all)) => {
-                                    round2 = Some(combined_round);
-                                    all_actions = combined_all;
+                let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
+                match run_tool_followup(&state,&request_payload,repair_context,&results,all_actions.len(),true).await {
+                    Ok((analysis,next_actions,deferred)) => {
+                        mark_recovered_failures(&mut results,&[
+                            "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
+                            "action_round_persistence","checkpoint_persistence","resume_execution"
+                        ]);
+                        deferred_actions |= deferred;
+                        tool_feedback = analysis.clone();
+                        if next_actions.is_empty() {
+                            if let Err(error) = persist_run_feedback(&state,&project_id,&run_id,&analysis).await {
+                                execution_error = Some(error);
+                            }
+                        } else if action_budget_allows(all_actions.len(),next_actions.len()) {
+                            let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
+                            if round2.is_some() {
+                                match append_round_two_actions(
+                                    &state,&project_id,&run_id,&next_actions,&all_actions,&analysis
+                                ).await {
+                                    Ok((combined_round,combined_all)) => {
+                                        round2 = Some(combined_round);
+                                        all_actions = combined_all;
+                                    }
+                                    Err(error) => execution_error = Some(error),
                                 }
-                                Err(error) => execution_error = Some(error),
+                            } else {
+                                let mut combined_actions = all_actions.clone();
+                                combined_actions.extend(next_actions.iter().cloned());
+                                match persist_round_plan(
+                                    &state,&project_id,&run_id,2,&next_actions,&combined_actions,Some(&analysis)
+                                ).await {
+                                    Ok(()) => {
+                                        all_actions = combined_actions;
+                                        round2 = Some(next_actions);
+                                    }
+                                    Err(error) => execution_error = Some(error),
+                                }
+                            }
+                            if execution_error.is_none() {
+                                action_rounds = 2;
+                                if let Some(actions) = round2.as_ref() {
+                                    if let Err(error) = execute_resumable_round(
+                                        &state,&project_id,&run_id,2,offset,actions,&all_actions,&mut results
+                                    ).await {
+                                        execution_error = Some(error);
+                                    }
+                                }
                             }
                         } else {
-                            let mut combined_actions = all_actions.clone();
-                            combined_actions.extend(next_actions.iter().cloned());
-                            match persist_round_plan(
-                                &state,&project_id,&run_id,2,&next_actions,&combined_actions,Some(&analysis)
-                            ).await {
-                                Ok(()) => {
-                                    all_actions = combined_actions;
-                                    round2 = Some(next_actions);
-                                }
-                                Err(error) => execution_error = Some(error),
+                            deferred_actions = true;
+                            if let Err(error) = persist_run_feedback(&state,&project_id,&run_id,&analysis).await {
+                                execution_error = Some(error);
                             }
+                            results.push(json!({
+                                "type":"repair_action_budget","status":"deferred",
+                                "reason":format!("The Agent Run action budget is limited to {MAX_TOTAL_ACTIONS}")
+                            }));
                         }
-                        if execution_error.is_none() {
-                            action_rounds = 2;
-                            if let Some(actions) = round2.as_ref() {
-                                if let Err(error) = execute_resumable_round(
-                                    &state,&project_id,&run_id,2,offset,actions,&all_actions,&mut results
-                                ).await {
-                                    execution_error = Some(error);
-                                }
-                            }
-                        }
-                    } else {
-                        deferred_actions = true;
-                        if let Err(error) = persist_run_feedback(&state,&project_id,&run_id,&analysis).await {
-                            execution_error = Some(error);
-                        }
-                        results.push(json!({
-                            "type":"repair_action_budget","status":"deferred",
-                            "reason":format!("The Agent Run action budget is limited to {MAX_TOTAL_ACTIONS}")
-                        }));
                     }
+                    Err(error) => execution_error = Some(error),
                 }
-                Err(error) => execution_error = Some(error),
-            }
-            }
             }
         }
     }
