@@ -623,6 +623,30 @@ button:disabled {
   white-space: pre-wrap;
 }
 
+.project-evidence-panel {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--lego-border, #D8D2C4);
+  border-radius: 9px;
+  background: var(--lego-surface, #F8F6F0);
+  color: var(--lego-black, #29271F);
+  font-size: 11px;
+}
+.project-evidence-heading, .project-evidence-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.project-evidence-heading { justify-content: space-between; }
+.project-evidence-heading strong { font-size: 10px; letter-spacing: .08em; }
+.evidence-status { font-size: 9px; font-weight: 900; }
+.evidence-status.complete, .project-grounding-ok { color: #28734B; }
+.evidence-status.partial, .project-grounding-warning, .project-evidence-warning { color: #98620B; }
+.project-evidence-stats { margin-top: 8px; color: var(--lego-muted, #716B5F); }
+.project-evidence-warning, .project-grounding-warning, .project-grounding-ok { margin: 8px 0 0; line-height: 1.5; }
+.project-evidence-invalid-list { margin: 5px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+
 .message-warning {
   margin-top: 10px;
   padding: 9px 12px;

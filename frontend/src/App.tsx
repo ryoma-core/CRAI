@@ -13,6 +13,21 @@ type Message = {
   content: string
   time: string
   completionStatus?: 'truncated'
+  projectEvidence?: {
+    status?: 'complete' | 'partial'
+    mode?: string
+    searched_files?: number
+    scanned_bytes?: number
+    skipped_oversized_files?: number
+    skipped_non_utf8_files?: number
+    unreadable_files?: number
+    matches?: { path: string; line: number; content: string }[]
+  }
+  projectGrounding?: {
+    status?: string
+    checked_citations?: string[]
+    invalid_citations?: string[]
+  }
 }
 
 type WorkspaceView = 'general' | 'archives' | 'projects' | 'assets' | 'knowledge' | 'evaluation' | 'intelligence'
@@ -680,11 +695,15 @@ function App() {
     role: Message['role'],
     content: string,
     completionStatus?: Message['completionStatus'],
+    projectEvidence?: Message['projectEvidence'],
+    projectGrounding?: Message['projectGrounding'],
   ): Message => ({
     id: ++messageIdRef.current,
     role,
     content,
     completionStatus,
+    projectEvidence,
+    projectGrounding,
     time: new Date().toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
@@ -772,6 +791,8 @@ ${fileContext}`
           completion_tokens?: number
           max_tokens?: number
         }
+        crai_project_evidence?: Message['projectEvidence']
+        crai_project_grounding?: Message['projectGrounding']
         choices?: { message?: { content?: string }; finish_reason?: string }[]
       }>(`${API_BASE}/chat`, {
         method: 'POST',
@@ -819,6 +840,8 @@ ${fileContext}`
         'assistant',
         answer,
         truncated ? 'truncated' : undefined,
+        data.crai_project_evidence,
+        data.crai_project_grounding,
       )
       const updatedMessages = [...messages, userMessage, assistantMessage]
 
@@ -2062,6 +2085,36 @@ ${fileContext}`
                     <div className="message-content">
                       {message.content}
                     </div>
+                    {message.projectEvidence && (
+                      <section className="project-evidence-panel" aria-label="프로젝트 근거 상태">
+                        <div className="project-evidence-heading">
+                          <strong>PROJECT EVIDENCE</strong>
+                          <span className={message.projectEvidence.status === 'complete' ? 'evidence-status complete' : 'evidence-status partial'}>
+                            {message.projectEvidence.status === 'complete' ? 'SCAN COMPLETE' : 'PARTIAL SCAN'}
+                          </span>
+                        </div>
+                        <div className="project-evidence-stats">
+                          <span>검색 파일 {message.projectEvidence.searched_files ?? 0}</span>
+                          <span>근거 라인 {message.projectEvidence.matches?.length ?? 0}</span>
+                          <span>읽기 바이트 {(message.projectEvidence.scanned_bytes ?? 0).toLocaleString()}</span>
+                        </div>
+                        {(message.projectEvidence.skipped_oversized_files ?? 0) + (message.projectEvidence.skipped_non_utf8_files ?? 0) + (message.projectEvidence.unreadable_files ?? 0) > 0 && (
+                          <p className="project-evidence-warning">
+                            제외/읽기 실패: 대용량 {message.projectEvidence.skipped_oversized_files ?? 0}, 비 UTF-8 {message.projectEvidence.skipped_non_utf8_files ?? 0}, 읽기 오류 {message.projectEvidence.unreadable_files ?? 0}. 프로젝트 전체 부재를 단정할 수 없어.
+                          </p>
+                        )}
+                        {message.projectGrounding && (
+                          <p className={message.projectGrounding.invalid_citations?.length ? 'project-grounding-warning' : 'project-grounding-ok'}>
+                            출처 검증: {message.projectGrounding.invalid_citations?.length ? '확인되지 않은 인용 ' + message.projectGrounding.invalid_citations.length + '개' : '검증된 인용 ' + (message.projectGrounding.checked_citations?.length ?? 0) + '개'}
+                          </p>
+                        )}
+                        {!!message.projectGrounding?.invalid_citations?.length && (
+                          <ul className="project-evidence-invalid-list">
+                            {message.projectGrounding.invalid_citations.map((citation) => <li key={citation}>{citation}</li>)}
+                          </ul>
+                        )}
+                      </section>
+                    )}
                     {message.completionStatus === 'truncated' && (
                       <div className="message-warning" role="status">
                         응답이 출력 토큰 한도에 도달해 중간에 종료됐어. 답변이 완성되지 않았으니 이어서 요청해 줘.
