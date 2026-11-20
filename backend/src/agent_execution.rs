@@ -14,6 +14,7 @@ use crate::{agent_control, workspace, AppState};
 
 const MAX_ACTIONS: usize = 8;
 const MAX_TOTAL_ACTIONS: usize = 12;
+const MAX_RESUME_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SEARCH_FILES: usize = 500;
 const MAX_SEARCH_RESULTS: usize = 20;
 const MAX_READ_BYTES: u64 = 1024 * 1024;
@@ -1207,8 +1208,19 @@ pub async fn process_chat_response(
 
     let run_id = Uuid::new_v4().to_string();
     let now = now_unix();
-    sqlx::query("INSERT INTO agent_runs(id,project_id,conversation_id,status,request_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix) VALUES(?,?,?,'running',?,'[]','[]',NULL,?,?,NULL)")
+    let serialized_request = serde_json::to_string(request_payload).unwrap_or_else(|_| "{}".into());
+    let resume_available = serialized_request.len() <= MAX_RESUME_PAYLOAD_BYTES
+        && request_payload.get("messages").and_then(Value::as_array).is_some();
+    let request_payload_json = if resume_available { serialized_request } else { "{}".into() };
+    let initial_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
+    sqlx::query(
+        "INSERT INTO agent_runs(
+            id,project_id,conversation_id,status,request_text,request_payload_json,initial_answer,
+            tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
+         ) VALUES(?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
+    )
         .bind(&run_id).bind(project_id).bind(conversation_id).bind(user_request)
+        .bind(&request_payload_json).bind(&clean_content).bind(&initial_actions_json)
         .bind(now).bind(now).execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
 
@@ -1217,11 +1229,6 @@ pub async fn process_chat_response(
     if let Some(error) = parse_error.as_ref() {
         results.push(json!({ "status": "rejected", "error": error }));
     } else {
-        let planned_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
-        sqlx::query("UPDATE agent_runs SET actions_json=?,updated_at_unix=? WHERE id=? AND project_id=?")
-            .bind(planned_actions_json).bind(now_unix()).bind(&run_id).bind(project_id)
-            .execute(&state.agent_db).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist planned Agent actions: {error}")))?;
         for (index, action) in actions.iter().enumerate() {
             let action_key = format!("{run_id}:1:{index}");
             let result = match dispatch_action(state, project_id, action, Some(&action_key)).await {
@@ -1342,6 +1349,7 @@ pub async fn process_chat_response(
     response["crai_agent"] = json!({
         "run_id": run_id,
         "status": status,
+        "resume_available": resume_available,
         "actions": results,
         "approval_required": awaiting_approval,
         "verification_required": awaiting_verification,
