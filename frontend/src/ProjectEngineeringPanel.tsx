@@ -130,7 +130,16 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const refreshTasksSafely = async (requestProjectId: string = projectId) => {
     try {
       const latestTasks = await loadTasks()
-      if (isCurrentProject(requestProjectId)) setTasks(latestTasks)
+      if (!isCurrentProject(requestProjectId)) return
+      setTasks(latestTasks)
+      try {
+        const latestStudio = await api<Record<string, unknown>>('/api/projects/' + encodeURIComponent(requestProjectId) + '/studio/next-step')
+        if (isCurrentProject(requestProjectId)) setStudioNext(latestStudio)
+      } catch (studioRefreshError) {
+        if (isCurrentProject(requestProjectId)) {
+          setStudioError(studioRefreshError instanceof Error ? studioRefreshError.message : 'Studio Workflow 갱신에 실패했습니다.')
+        }
+      }
     } catch (refreshError) {
       if (isCurrentProject(requestProjectId)) {
         setError(`작업은 서버에 반영됐지만 Task 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
@@ -431,8 +440,23 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
             <div className="studio-workflow-stats">
               <span>READY <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.ready_count ?? 0)}</b></span>
               <span>BLOCKED <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.blocked_count ?? 0)}</b></span>
+              <span>NEEDS ATTENTION <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.attention_count ?? 0)}</b></span>
               <span>COMPLETED <b>{Number((studioNext.summary as Record<string, unknown> | undefined)?.completed_count ?? 0)}</b></span>
             </div>
+            {studioNext.latest_scan && (
+              <p className="studio-workflow-scan">
+                SCAN: {String((studioNext.latest_scan as Record<string, unknown>).coverage_status ?? 'unknown')}
+                {' · '}{Number((studioNext.latest_scan as Record<string, unknown>).total_files ?? 0)} files
+                {' · '}{Number((studioNext.latest_scan as Record<string, unknown>).scan_errors ?? 0)} errors
+              </p>
+            )}
+            {Array.isArray(studioNext.attention_tasks) && studioNext.attention_tasks.length > 0 && (
+              <div className="studio-workflow-task-list">
+                {(studioNext.attention_tasks as Record<string, unknown>[]).slice(0, 5).map((task) => (
+                  <div key={String(task.id)}><strong>{String(task.title)}</strong><small>{String(task.status)}</small></div>
+                ))}
+              </div>
+            )}
             <details className="studio-workflow-details">
               <summary>Workflow stages and ready tasks</summary>
               <ol>
