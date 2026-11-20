@@ -54,37 +54,6 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
         CREATE INDEX IF NOT EXISTS idx_conversations_archived ON conversations(is_archived);
         CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
-        CREATE TABLE IF NOT EXISTS agent_runs (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            conversation_id TEXT,
-            status TEXT NOT NULL CHECK(status IN ('running','completed','awaiting_approval','awaiting_user_verification','failed')),
-            request_text TEXT NOT NULL,
-            actions_json TEXT NOT NULL DEFAULT '[]',
-            result_json TEXT NOT NULL DEFAULT '[]',
-            error_text TEXT,
-            started_at_unix INTEGER NOT NULL,
-            updated_at_unix INTEGER NOT NULL,
-            finished_at_unix INTEGER,
-            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_agent_runs_project_started
-            ON agent_runs(project_id, started_at_unix DESC);
-
-        CREATE TABLE IF NOT EXISTS agent_experiences (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            run_id TEXT NOT NULL,
-            action_type TEXT NOT NULL,
-            outcome TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            confidence REAL NOT NULL DEFAULT 0.5 CHECK(confidence >= 0 AND confidence <= 1),
-            created_at_unix INTEGER NOT NULL,
-            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
-            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_agent_experiences_project_created
-            ON agent_experiences(project_id, created_at_unix DESC);
 
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
@@ -193,6 +162,38 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            conversation_id TEXT,
+            status TEXT NOT NULL CHECK(status IN ('running','completed','awaiting_approval','awaiting_user_verification','failed')),
+            request_text TEXT NOT NULL,
+            actions_json TEXT NOT NULL DEFAULT '[]',
+            result_json TEXT NOT NULL DEFAULT '[]',
+            error_text TEXT,
+            started_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            finished_at_unix INTEGER,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_project_started
+            ON agent_runs(project_id, started_at_unix DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_experiences (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 0.5 CHECK(confidence >= 0 AND confidence <= 1),
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_experiences_project_created
+            ON agent_experiences(project_id, created_at_unix DESC);
         -- Project permissions belong to the Agent DB with projects, not the User DB.
         CREATE TABLE IF NOT EXISTS project_permission_grants (
             id TEXT PRIMARY KEY,
@@ -675,6 +676,50 @@ async fn legacy_has_column(
         .any(|row| row.get::<String, _>("name").eq_ignore_ascii_case(column)))
 }
 
+async fn migrate_agent_execution_data(
+    agent_pool: &SqlitePool,
+    source_database: &Path,
+) -> Result<(u64,u64), sqlx::Error> {
+    if !source_database.is_file() {
+        return Ok((0,0));
+    }
+    let mut conn = agent_pool.acquire().await?;
+    sqlx::query("ATTACH DATABASE ? AS prior_user")
+        .bind(source_database.to_string_lossy().to_string())
+        .execute(&mut *conn).await?;
+    let result = async {
+        let has_runs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM prior_user.sqlite_master WHERE type='table' AND name='agent_runs'"
+        ).fetch_one(&mut *conn).await?;
+        if has_runs == 0 { return Ok::<(u64,u64),sqlx::Error>((0,0)); }
+
+        let runs = sqlx::query(
+            "INSERT OR IGNORE INTO agent_runs
+             (id,project_id,conversation_id,status,request_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix)
+             SELECT id,project_id,conversation_id,status,request_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
+             FROM prior_user.agent_runs WHERE project_id IN (SELECT id FROM projects)"
+        ).execute(&mut *conn).await?.rows_affected();
+
+        let has_experiences: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM prior_user.sqlite_master WHERE type='table' AND name='agent_experiences'"
+        ).fetch_one(&mut *conn).await?;
+        let experiences = if has_experiences > 0 {
+            sqlx::query(
+                "INSERT OR IGNORE INTO agent_experiences
+                 (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+                 SELECT id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix
+                 FROM prior_user.agent_experiences
+                 WHERE project_id IN (SELECT id FROM projects) AND run_id IN (SELECT id FROM agent_runs)"
+            ).execute(&mut *conn).await?.rows_affected()
+        } else { 0 };
+        Ok((runs,experiences))
+    }.await;
+    let detach = sqlx::query("DETACH DATABASE prior_user").execute(&mut *conn).await;
+    let migrated = result?;
+    detach?;
+    Ok(migrated)
+}
+
 async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sqlx::Error> {
     if !legacy.is_file() {
         return Ok(());
@@ -686,6 +731,30 @@ async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sql
         .await?;
 
     let result = async {
+        let has_agent_runs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM legacy.sqlite_master WHERE type='table' AND name='agent_runs'"
+        ).fetch_one(&mut *conn).await?;
+        if has_agent_runs > 0 {
+            sqlx::query(
+                "INSERT OR IGNORE INTO agent_runs
+                 (id,project_id,conversation_id,status,request_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix)
+                 SELECT id,project_id,conversation_id,status,request_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
+                 FROM legacy.agent_runs WHERE project_id IN (SELECT id FROM projects)"
+            ).execute(&mut *conn).await?;
+            let has_experiences: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM legacy.sqlite_master WHERE type='table' AND name='agent_experiences'"
+            ).fetch_one(&mut *conn).await?;
+            if has_experiences > 0 {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO agent_experiences
+                     (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+                     SELECT id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix
+                     FROM legacy.agent_experiences
+                     WHERE project_id IN (SELECT id FROM projects) AND run_id IN (SELECT id FROM agent_runs)"
+                ).execute(&mut *conn).await?;
+            }
+        }
+
         let has_root_path = legacy_has_column(&mut conn, "projects", "root_path").await?;
         let project_root = if has_root_path { "root_path" } else { "NULL" };
         let projects_sql = format!(
@@ -793,6 +862,11 @@ pub async fn initialize_split(
         .bind(format!("{project_name} 프로젝트"))
         .execute(&user)
         .await?;
+    }
+
+    let (migrated_runs,migrated_experiences) = migrate_agent_execution_data(&agent, &user_file).await?;
+    if migrated_runs > 0 || migrated_experiences > 0 {
+        println!("Migrated Agent execution history: {migrated_runs} runs, {migrated_experiences} experiences");
     }
 
     Ok(DatabasePools { user, agent })
