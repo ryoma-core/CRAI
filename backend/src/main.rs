@@ -3993,7 +3993,7 @@ mod workspace_patch_batch_http_tests {
             "task_id": null,
             "files": [{"path": "src/lib.rs", "proposed_content": "updated\n"}]
         }))).await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "create_patch_batch response: {created}");
         let batch_id = created["batch_id"].as_str().expect("batch_id string").to_string();
         assert_eq!(created["status"], "proposed");
         assert_eq!(created["file_count"], 1);
