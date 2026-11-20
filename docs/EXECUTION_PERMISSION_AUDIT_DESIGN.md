@@ -1,6 +1,6 @@
 # CRAI V2 Permission and Execution Audit Design
 
-Status: Design proposal, not implemented runtime enforcement.
+Status: Partial implementation. Project-scoped permission grants and the Agent DB SHA-256 audit chain are implemented; process execution remains disabled. The broader execution workflow below remains a design proposal.
 
 ## 1. Purpose and security boundary
 
