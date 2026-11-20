@@ -27,6 +27,11 @@ type Message = {
     status?: string
     checked_citations?: string[]
     invalid_citations?: string[]
+    claim_count?: number
+    claims_with_citations?: number
+    claims_without_citations?: number
+    citation_coverage?: number
+    claims?: { claim: string; citations: string[]; status: string }[]
   }
 }
 
@@ -2139,6 +2144,25 @@ ${fileContext}`
                           <ul className="project-evidence-invalid-list">
                             {message.projectGrounding.invalid_citations.map((citation) => <li key={citation}>{citation}</li>)}
                           </ul>
+                        )}
+                        {message.projectGrounding && (message.projectGrounding.claim_count ?? 0) > 0 && (
+                          <details className="project-evidence-details">
+                            <summary>
+                              문장별 Citation Coverage {Math.round((message.projectGrounding.citation_coverage ?? 0) * 100)}%
+                              ({message.projectGrounding.claims_with_citations ?? 0}/{message.projectGrounding.claim_count})
+                            </summary>
+                            <ul>
+                              {(message.projectGrounding.claims ?? []).map((claim, index) => (
+                                <li key={index}>
+                                  <span className={claim.status === 'no_citation' || claim.status === 'invalid_citation' ? 'project-grounding-warning' : 'project-grounding-ok'}>
+                                    {claim.status === 'no_citation' ? '근거 인용 없음' : claim.status === 'invalid_citation' ? '잘못된 인용 포함' : claim.status === 'citation_present_unverified_semantics' ? '인용 존재, 의미적 증명 미검증' : '인용 확인 필요'}
+                                  </span>
+                                  <p>{claim.claim}</p>
+                                  {!!claim.citations.length && <code>{claim.citations.join(', ')}</code>}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
                         )}
                       </section>
                     )}
