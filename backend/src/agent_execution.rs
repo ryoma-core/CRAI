@@ -1378,17 +1378,24 @@ async fn append_round_two_actions(
     Ok((combined_round,combined_all))
 }
 
+fn latest_verification_failed(results: &[Value]) -> bool {
+    results.iter().rev().find(|item|
+        item.get("type").and_then(Value::as_str) == Some("controlled_verification")
+    ).is_some_and(|item|item.get("status").and_then(Value::as_str)==Some("failed"))
+}
+
 fn has_repairable_failure(results: &[Value]) -> bool {
-    results.iter().any(|item| {
+    let action_failure = results.iter().any(|item| {
         let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
         if !failed { return false; }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         !matches!(kind,
-            "llm_tool_followup"|"llm_final_synthesis"|"tool_feedback_persistence"|
-            "action_round_persistence"|"checkpoint_persistence"|"resume_execution"|
-            "patch_lifecycle"
+            "controlled_verification"|"llm_tool_followup"|"llm_final_synthesis"|
+            "tool_feedback_persistence"|"action_round_persistence"|
+            "checkpoint_persistence"|"resume_execution"|"patch_lifecycle"
         )
-    })
+    });
+    action_failure || latest_verification_failed(results)
 }
 
 async fn persist_run_feedback(
@@ -2224,12 +2231,13 @@ pub async fn resume_run(
     };
     let awaiting_verification = applied_patch
         || results.iter().any(|item|item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
-    let has_failure = (rejected_patch && !pending_patch && !applied_patch) || results.iter().any(|item| {
-        let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
-        let historical_verification_failure = awaiting_approval
-            && item.get("type").and_then(Value::as_str) == Some("controlled_verification");
-        failed && !historical_verification_failure
-    });
+    let has_failure = (rejected_patch && !pending_patch && !applied_patch)
+        || (latest_verification_failed(&results) && !awaiting_approval)
+        || results.iter().any(|item| {
+            let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+            failed && kind != "controlled_verification"
+        });
     let status = if awaiting_approval {
         "awaiting_approval"
     } else if awaiting_verification && !has_failure && execution_error.is_none() {
@@ -2658,6 +2666,20 @@ mod tests {
         assert!(!should_infer_first_round(false,true,3));
         assert!(!should_infer_first_round(true,false,3));
         assert!(!should_infer_first_round(false,false,0));
+    }
+
+    #[test]
+    fn only_the_latest_controlled_verification_controls_repair_decisions() {
+        let failed_then_succeeded = vec![
+            json!({"type":"controlled_verification","status":"failed"}),
+            json!({"type":"controlled_verification","status":"succeeded"})
+        ];
+        assert!(!latest_verification_failed(&failed_then_succeeded));
+        let succeeded_then_failed = vec![
+            json!({"type":"controlled_verification","status":"succeeded"}),
+            json!({"type":"controlled_verification","status":"failed"})
+        ];
+        assert!(latest_verification_failed(&succeeded_then_failed));
     }
 
     #[test]
