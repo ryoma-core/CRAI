@@ -227,15 +227,9 @@ async fn acquire_patch_lock(
 ) -> Result<bool, (StatusCode, Json<Value>)> {
     // Never expire locks implicitly: a slow but live patch operation must not be
     // overlapped by another writer. Recovery is an explicit, hash-checked action.
-    let result = sqlx::query("INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation) SELECT id, project_id, ? FROM project_patch_proposals WHERE id = ? AND project_id = ? AND status = ?")
-        .bind(operation)
-        .bind(patch_id)
-        .bind(project_id)
-        .bind(expected_status)
-        .execute(&state.agent_db)
+    insert_patch_lock(&state.agent_db, project_id, patch_id, operation, expected_status)
         .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(result.rows_affected() == 1)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 async fn release_patch_lock(state: &AppState, patch_id: &str) {
@@ -541,6 +535,36 @@ pub struct CreateProjectTask {
 pub struct UpdateProjectTask {
     status: String,
     verification_evidence: Option<String>,
+}
+
+fn batch_apply_preflight_matches(current: &[u8], expected_hash: &str, original: &str, proposed: &str, proposed_hash: &str) -> bool {
+    patch_engine::sha256_hex(current) == expected_hash
+        && patch_engine::sha256_hex(original.as_bytes()) == expected_hash
+        && patch_engine::sha256_hex(proposed.as_bytes()) == proposed_hash
+}
+
+fn batch_rollback_preflight_matches(current: &[u8], applied_hash: &str, original: &str, expected_hash: &str, proposed: &str, proposed_hash: &str) -> bool {
+    patch_engine::sha256_hex(current) == applied_hash
+        && patch_engine::sha256_hex(original.as_bytes()) == expected_hash
+        && patch_engine::sha256_hex(proposed.as_bytes()) == proposed_hash
+        && proposed_hash == applied_hash
+}
+
+async fn insert_patch_lock(
+    agent_db: &sqlx::SqlitePool,
+    project_id: &str,
+    patch_id: &str,
+    operation: &str,
+    expected_status: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation) SELECT id, project_id, ? FROM project_patch_proposals WHERE id = ? AND project_id = ? AND status = ?")
+        .bind(operation)
+        .bind(patch_id)
+        .bind(project_id)
+        .bind(expected_status)
+        .execute(agent_db)
+        .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 fn valid_task_status(status: &str) -> bool {
@@ -1707,7 +1731,7 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_replace, project_conversation_is_archived, restore_file_if_hash_matches,
+        atomic_replace, project_conversation_is_archived, restore_file_if_hash_matches, project_patch_file, batch_apply_preflight_matches, batch_rollback_preflight_matches, insert_patch_lock,
         valid_relative_file_path, valid_task_title, valid_task_status, valid_task_transition, allowed_task_transitions,
         valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
     };
@@ -1739,6 +1763,82 @@ mod tests {
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"original");
 
         tokio::fs::remove_dir_all(&directory).await.expect("remove test directory");
+    }
+
+    #[tokio::test]
+    async fn project_patch_rejects_symlink_escape() {
+        use std::os::unix::fs::symlink;
+        let directory = std::env::temp_dir().join(format!("crai-symlink-test-{}", Uuid::new_v4()));
+        let root = directory.join("project");
+        let outside = directory.join("outside.txt");
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        tokio::fs::write(&outside, b"outside").await.unwrap();
+        symlink(&outside, root.join("escape.txt")).unwrap();
+        let result = project_patch_file(root.to_str().unwrap(), "escape.txt").await;
+        assert!(result.is_err(), "a symlink resolving outside the project must be rejected");
+        assert_eq!(tokio::fs::read(&outside).await.unwrap(), b"outside");
+        tokio::fs::remove_dir_all(&directory).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_apply_preflight_is_all_or_none_when_later_file_is_stale() {
+        let directory = std::env::temp_dir().join(format!("crai-batch-preflight-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let first = directory.join("first.rs");
+        let second = directory.join("second.rs");
+        tokio::fs::write(&first, b"first-original").await.unwrap();
+        tokio::fs::write(&second, b"second-modified-externally").await.unwrap();
+
+        let first_ok = batch_apply_preflight_matches(
+            &tokio::fs::read(&first).await.unwrap(),
+            &crate::patch_engine::sha256_hex(b"first-original"),
+            "first-original", "first-proposed",
+            &crate::patch_engine::sha256_hex(b"first-proposed"),
+        );
+        let second_ok = batch_apply_preflight_matches(
+            &tokio::fs::read(&second).await.unwrap(),
+            &crate::patch_engine::sha256_hex(b"second-original"),
+            "second-original", "second-proposed",
+            &crate::patch_engine::sha256_hex(b"second-proposed"),
+        );
+        assert!(first_ok);
+        assert!(!second_ok);
+        assert_eq!(tokio::fs::read(&first).await.unwrap(), b"first-original", "no file may be written before every preflight succeeds");
+        assert_eq!(tokio::fs::read(&second).await.unwrap(), b"second-modified-externally");
+        tokio::fs::remove_dir_all(&directory).await.unwrap();
+    }
+
+    #[test]
+    fn batch_rollback_refuses_changed_file_or_tampered_stored_hashes() {
+        let original = "original";
+        let proposed = "proposed";
+        let expected = crate::patch_engine::sha256_hex(original.as_bytes());
+        let proposed_hash = crate::patch_engine::sha256_hex(proposed.as_bytes());
+        assert!(batch_rollback_preflight_matches(proposed.as_bytes(), &proposed_hash, original, &expected, proposed, &proposed_hash));
+        assert!(!batch_rollback_preflight_matches(b"external", &proposed_hash, original, &expected, proposed, &proposed_hash));
+        assert!(!batch_rollback_preflight_matches(proposed.as_bytes(), "wrong-hash", original, &expected, proposed, &proposed_hash));
+        assert!(!batch_rollback_preflight_matches(proposed.as_bytes(), &proposed_hash, "tampered", &expected, proposed, &proposed_hash));
+    }
+
+    #[tokio::test]
+    async fn patch_lock_contention_allows_exactly_one_owner() {
+        let path = std::env::temp_dir().join(format!("crai-lock-test-{}.db", Uuid::new_v4()));
+        let url = format!("sqlite://{}", path.to_string_lossy());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(5).connect(&url).await.unwrap();
+        sqlx::query("CREATE TABLE project_patch_proposals (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE project_patch_locks (proposal_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, operation TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO project_patch_proposals (id, project_id, status) VALUES ('patch-1', 'project-1', 'approved')")
+            .execute(&pool).await.unwrap();
+        let (left, right) = tokio::join!(
+            insert_patch_lock(&pool, "project-1", "patch-1", "apply", "approved"),
+            insert_patch_lock(&pool, "project-1", "patch-1", "apply", "approved"),
+        );
+        let acquired = [left.unwrap(), right.unwrap()].into_iter().filter(|value| *value).count();
+        assert_eq!(acquired, 1, "the unique proposal lock must have exactly one winner");
+        pool.close().await;
+        let _ = tokio::fs::remove_file(path).await;
     }
 
     #[test]
@@ -2337,19 +2437,13 @@ pub async fn rollback_patch_batch(
             for held in &locked{release_patch_lock(&state,held).await;}
             return Err(api_error(StatusCode::CONFLICT,format!("Applied hash is missing for {path}")));
         };
-        if patch_engine::sha256_hex(&current)!=applied_hash {
-            for held in &locked{release_patch_lock(&state,held).await;}
-            return Err(api_error(StatusCode::CONFLICT,format!("File changed after batch apply; rollback refused: {path}")));
-        }
         let expected_hash:String=row.get("expected_sha256");
         let proposed_hash:String=row.get("proposed_sha256");
         let original:String=row.get("original_content");
         let proposed:String=row.get("proposed_content");
-        if patch_engine::sha256_hex(original.as_bytes()) != expected_hash
-            || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash
-            || proposed_hash != applied_hash {
+        if !batch_rollback_preflight_matches(&current, &applied_hash, &original, &expected_hash, &proposed, &proposed_hash) {
             for held in &locked{release_patch_lock(&state,held).await;}
-            return Err(api_error(StatusCode::CONFLICT,format!("Stored patch content hash mismatch: {path}")));
+            return Err(api_error(StatusCode::CONFLICT,format!("File or stored patch hash mismatch; rollback refused: {path}")));
         }
         files.push(RollbackFile {
             id, path, file, applied_hash, original_hash:patch_engine::sha256_hex(original.as_bytes()),
@@ -2538,17 +2632,12 @@ pub async fn apply_patch_batch(
             Err(error) => { for held in &locked { release_patch_lock(&state, held).await; } return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error)); }
         };
         let expected: String = row.get("expected_sha256");
-        if patch_engine::sha256_hex(&current) != expected {
-            for held in &locked { release_patch_lock(&state, held).await; }
-            return Err(api_error(StatusCode::CONFLICT, format!("File changed after proposal: {path}")));
-        }
         let proposed_hash: String = row.get("proposed_sha256");
         let original: String = row.get("original_content");
         let proposed: String = row.get("proposed_content");
-        if patch_engine::sha256_hex(original.as_bytes()) != expected
-            || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash {
+        if !batch_apply_preflight_matches(&current, &expected, &original, &proposed, &proposed_hash) {
             for held in &locked { release_patch_lock(&state, held).await; }
-            return Err(api_error(StatusCode::CONFLICT, format!("Stored patch content hash mismatch: {path}")));
+            return Err(api_error(StatusCode::CONFLICT, format!("File or stored patch hash mismatch: {path}")));
         }
         prepared.push(PreparedPatch { id, path, file, expected, proposed_hash, original, proposed });
     }
