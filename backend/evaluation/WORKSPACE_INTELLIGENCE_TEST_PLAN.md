@@ -461,3 +461,34 @@ Regression coverage committed to `master`:
 - Patch path validation explicitly rejects POSIX-rooted paths independent of the host platform, in addition to traversal and drive-qualified paths.
 - Agent DB initialization now creates the hash-chain audit table and rejects audit UPDATE/DELETE operations with SQLite triggers. The audit table is intentionally not cascaded away when a project row is deleted.
 - `test.sh` runs the complete Rust test suite, including the HTTP lifecycle contract test that provisions its own disposable databases.
+
+## Agent Coding Loop validation cases
+
+The following cases are required for the supervised project-coding path. They are written as executable acceptance scenarios; GitLab CI is intentionally not run as part of this work.
+
+- Semantic context selects files using indexed paths, qualified symbols and dependency targets, and caps injected source evidence at 48 KiB.
+- When a file hash differs from the latest workspace scan, the current file is re-analyzed in memory; stale indexed symbols must not be presented as current source facts.
+- A semantic scan from a previous project root must not be reused after the registered root changes.
+- Symbol search returns definitions with language, path, qualified name and kind; symbol impact reports definitions and syntax-derived references with explicit static-analysis limitations.
+- Architecture inspection reports scan quality, language distribution, symbol/dependency counts and top-level directories without reading credential files.
+- First-round inspect/search results are sent to a bounded follow-up completion; the model may request one additional action round, after which a final synthesis is required.
+- The total action budget is 12, and an additional action envelope emitted during final synthesis is stripped and reported as deferred.
+- A patch proposal is persisted as a Patch Batch and remains unapplied until the existing approval flow is used.
+- Symlinked targets resolving to .env, .ssh, .aws, .npmrc, .netrc, private keys or other credential paths are rejected for inspection, context injection and patch proposal.
+- Action failures and final synthesis failures remain visible in the Agent Run result history; no test is marked verified by the model.
+
+Recommended local validation commands after pulling master:
+
+    cd backend
+    cargo fmt --check
+    cargo test agent_execution
+    cargo test semantic_analysis
+    cargo test workspace_scanner
+    cargo test patch_engine
+    cargo check --locked
+
+Frontend validation remains separate:
+
+    cd frontend
+    npm run lint
+    npm run build

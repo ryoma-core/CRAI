@@ -1116,6 +1116,13 @@ mod tests {
     }
 
     #[test]
+    fn sensitive_path_detection_normalizes_windows_separators() {
+        assert!(sensitive_project_path(".aws\\\\credentials"));
+        assert!(sensitive_project_path("keys\\\\id_ed25519"));
+        assert!(!sensitive_project_path("src\\\\main.rs"));
+    }
+
+    #[test]
     fn architecture_action_is_typed_and_requires_no_unbounded_input() {
         assert!(validate_action(&AgentAction::InspectProjectArchitecture {}).is_ok());
     }
