@@ -69,6 +69,12 @@ fn query_terms(question: &str) -> Vec<String> {
             "the" | "and" | "for" | "does" | "exist" | "explain" | "show"
                 | "what" | "where" | "which" | "with" | "from" | "into"
                 | "file" | "files" | "code" | "actual" | "please" | "src"
+                | "route" | "routes" | "endpoint" | "endpoints" | "function"
+                | "functions" | "method" | "methods" | "symbol" | "symbols"
+                | "class" | "classes" | "handler" | "handlers" | "handling"
+                | "implementation" | "describe" | "description" | "exists"
+                | "existing" | "nonexistent" | "not" | "there" | "used"
+                | "source" | "project" | "directory" | "folder" | "structure"
         ) {
             continue;
         }
@@ -127,6 +133,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         query_terms: terms.clone(),
     };
     let mut evidence_chars = 0usize;
+    let mut visited_entries = 0usize;
     let mut walker = WalkBuilder::new(&canonical_root);
     walker
         .hidden(false)
@@ -145,6 +152,11 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
                 continue;
             }
         };
+        visited_entries += 1;
+        if visited_entries > MAX_ENTRIES {
+            report.complete = false;
+            break;
+        }
         let path = entry.path();
         if path == canonical_root {
             continue;
@@ -157,11 +169,6 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             }
         };
         let relative_text = relative.to_string_lossy().replace('\\', "/");
-        if report.tree_entries.len() + report.searched_files >= MAX_ENTRIES {
-            report.complete = false;
-            break;
-        }
-
         if tree_query && (question.to_lowercase().contains("src") == false || is_src_path(&relative_text)) {
             if report.tree_entries.len() < MAX_TREE_ENTRIES {
                 report.tree_entries.push(relative_text.clone());
@@ -324,6 +331,69 @@ mod tests {
     #[test]
     fn extracts_api_path_search_term() {
         let terms = query_terms("/api/users 라우트가 존재하나?");
-        assert!(terms.contains(&"api/users".to_string()));
+        assert_eq!(terms, vec!["api/users"]);
+    }
+
+    fn test_root() -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("crai-project-evidence-{}-{nonce}", std::process::id()))
+    }
+
+    #[test]
+    fn reports_real_source_line_and_line_number() {
+        let root = test_root();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/main.rs"),
+            "fn main() {\n    connect_websocket();\n}\n",
+        )
+        .unwrap();
+
+        let report = collect(&root, "WebSocket 함수가 어디 있어?").unwrap();
+
+        assert!(report.complete);
+        assert_eq!(report.matches.len(), 1);
+        assert_eq!(report.matches[0].path, "src/main.rs");
+        assert_eq!(report.matches[0].line, 2);
+        assert_eq!(report.matches[0].content, "    connect_websocket();");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reports_no_match_for_missing_websocket_code() {
+        let root = test_root();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let report = collect(&root, "존재하지 않는 WebSocket 처리를 설명해줘").unwrap();
+
+        assert!(report.complete);
+        assert!(report.matches.is_empty());
+        assert_eq!(report.query_terms, vec!["websocket"]);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lists_actual_src_tree_entries() {
+        let root = test_root();
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(root.join("src/nested/lib.rs"), "pub fn actual() {}\n").unwrap();
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(root.join("tests/ignored.rs"), "#[test]\nfn test() {}\n").unwrap();
+
+        let report = collect(&root, "src/ 디렉터리 구조를 보여줘").unwrap();
+
+        assert!(report.tree_entries.contains(&"src".to_string()));
+        assert!(report.tree_entries.contains(&"src/main.rs".to_string()));
+        assert!(report.tree_entries.contains(&"src/nested/lib.rs".to_string()));
+        assert!(!report.tree_entries.contains(&"tests/ignored.rs".to_string()));
+
+        fs::remove_dir_all(root).unwrap();
     }
 }
