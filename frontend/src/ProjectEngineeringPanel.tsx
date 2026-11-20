@@ -489,7 +489,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   {(studioNext.dependency_errors as Record<string, unknown>[]).slice(0, 5).map((issue) => (
                     <div key={String(issue.task_id)}>
                       <strong>Dependency metadata issue</strong>
-                      <small>{String(issue.task_id)} · missing {Array.isArray(issue.missing_dependencies) ? issue.missing_dependencies.length : 0} · duplicate {Array.isArray(issue.duplicate_dependencies) ? issue.duplicate_dependencies.length : 0}</small>
+                      <small>{String(issue.task_id)} · invalid JSON {issue.invalid_task_details ? 'yes' : 'no'} · missing {Array.isArray(issue.missing_dependencies) ? issue.missing_dependencies.length : 0} · duplicate {Array.isArray(issue.duplicate_dependencies) ? issue.duplicate_dependencies.length : 0}</small>
                     </div>
                   ))}
                 </div>

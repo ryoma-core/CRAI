@@ -129,6 +129,15 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - Runtime router construction and HTTP smoke tests are still required to verify the complete route table.
 
 
+## Studio execution-queue and task-integrity extension (2026-11-20)
+
+- Verify the canonical task status/transition catalog matches the task update endpoint.
+- Verify scheduler order: in-progress first, then downstream unlock impact, then priority and stable ID.
+- Verify malformed details JSON is excluded from the queue and reported as an integrity issue.
+- Verify missing and duplicate dependency references are surfaced and prevent a clean next-step recommendation.
+- Verify the selected task payload includes persisted task details for downstream work-package assembly.
+- These checks are pure-function tests where possible; no CI pipeline is required for local execution.
+
 ## Agent task dependency and scheduling extension (2026-11-19)
 
 - Added per-task priority metadata (1 highest through 5 lowest) and same-project `depends_on` references in existing `details_json`; no schema migration is required.

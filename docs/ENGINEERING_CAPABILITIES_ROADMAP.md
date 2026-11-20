@@ -77,6 +77,11 @@ Prefer established parsers and versioned grammar support over regex-only claims.
 ### D. Task planning and patch workflow
 
 - Project task status now supports planned, in_progress, blocked, failed, implemented, awaiting_user_verification, verified, completed, and cancelled.
+- Task lifecycle statuses and allowed transitions are exposed from the same canonical backend rules used by task updates; Studio no longer maintains a duplicate status list.
+- Studio returns a ranked execution queue: active work first, then downstream unlock impact, then priority and stable task ID.
+- The recommendation includes the selected task and its stored details so an agent can assemble a concrete work package without re-deriving task intent.
+- Missing/duplicate dependency references and malformed task details JSON are reported as integrity errors; malformed task metadata is excluded from the execution queue.
+- This scheduler ranks and recommends work only. It does not autonomously execute commands, bypass Patch Batch approval, or mark tasks verified.
 - GET /api/projects/{id}/file?path=relative/path reads one UTF-8 text file, rejects absolute/traversal paths and paths resolving outside the canonical project root, and enforces a 1 MiB limit. This endpoint is read-only.
 - The verified status requires non-empty user-provided verification_evidence (maximum 16,384 characters), stored in task details_json.
 - Existing task details are preserved when verification evidence is recorded; non-object details are retained under user_details.
