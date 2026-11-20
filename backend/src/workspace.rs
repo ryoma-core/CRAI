@@ -226,9 +226,11 @@ pub async fn reject_patch_proposal(
             let linked_run_id: String = linked.get("run_id");
             let batch_title: String = linked.get("title");
             let experience_id = format!("{linked_run_id}:patch-rejected:{batch_id}");
+            let path_summary = paths.iter().take(20)
+                .map(|path|path.chars().take(160).collect::<String>())
+                .collect::<Vec<_>>().join(", ");
             let summary = format!(
-                "Patch Batch '{batch_title}' was rejected by the user for files [{}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content.",
-                paths.join(", ")
+                "Patch Batch '{batch_title}' was rejected by the user for files [{path_summary}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content."
             );
             sqlx::query(
                 "INSERT INTO agent_experiences
