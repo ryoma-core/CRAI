@@ -2515,6 +2515,7 @@ async fn existing_agent_patch_batch_response(
         "total_bytes":existing.get::<i64,_>("total_bytes"),
         "files":files,"audit_recorded":false,
         "approval_required":existing_status == "proposed",
+        "awaiting_apply":existing_status == "approved",
         "applied":existing_status == "applied",
         "idempotent_replay":true
     })))
