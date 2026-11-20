@@ -307,6 +307,103 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     Ok(report)
 }
 
+
+/// Validates model-authored project citations against the exact filesystem
+/// evidence attached to the request. This is deliberately limited to bracketed
+/// relative-path citations so ordinary Markdown links and numeric references
+/// are left untouched.
+pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
+    let matches = evidence
+        .get("matches")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let tree_entries = evidence
+        .get("tree_entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let valid_lines: HashSet<(String, usize)> = matches
+        .iter()
+        .filter_map(|item| {
+            Some((
+                item.get("path")?.as_str()?.to_string(),
+                item.get("line")?.as_u64()? as usize,
+            ))
+        })
+        .collect();
+    let valid_paths: HashSet<String> = tree_entries
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+
+    let mut checked = Vec::new();
+    let mut invalid = Vec::new();
+    if let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) {
+        for choice in choices {
+            let Some(content) = choice
+                .pointer("/message/content")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+
+            let mut output = String::with_capacity(content.len());
+            let mut rest = content.as_str();
+            while let Some(open) = rest.find('[') {
+                output.push_str(&rest[..open]);
+                let tail = &rest[open + 1..];
+                let Some(close) = tail.find(']') else {
+                    output.push('[');
+                    rest = tail;
+                    continue;
+                };
+                let citation = &tail[..close];
+                let has_path_shape = citation.contains('/')
+                    && !citation.contains("://")
+                    && !citation.starts_with('/');
+                if !has_path_shape {
+                    output.push('[');
+                    output.push_str(citation);
+                    output.push(']');
+                    rest = &tail[close + 1..];
+                    continue;
+                }
+
+                let valid = if let Some((path, line)) = citation.rsplit_once(':') {
+                    line.parse::<usize>()
+                        .ok()
+                        .map(|line| valid_lines.contains(&(path.to_string(), line)))
+                        .unwrap_or(false)
+                } else {
+                    valid_paths.contains(citation)
+                };
+                checked.push(citation.to_string());
+                if valid {
+                    output.push('[');
+                    output.push_str(citation);
+                    output.push(']');
+                } else {
+                    output.push_str(&format!("[UNVERIFIED PROJECT CITATION: {citation}]"));
+                    invalid.push(citation.to_string());
+                }
+                rest = &tail[close + 1..];
+            }
+            output.push_str(rest);
+            choice["message"]["content"] = json!(output);
+        }
+    }
+
+    response["crai_project_grounding"] = json!({
+        "status": if invalid.is_empty() { "references_validated" } else { "invalid_references_found" },
+        "checked_citations": checked,
+        "invalid_citations": invalid
+    });
+}
+
 impl ProjectEvidence {
     pub fn to_prompt(&self) -> String {
         let mut output = String::from(
@@ -511,6 +608,48 @@ mod tests {
         assert_eq!(report.to_metadata()["skipped_non_utf8_files"], 1);
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn validates_project_citations_against_collected_evidence() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "Verified [src/main.rs:2], but not [src/missing.rs:9]."
+                }
+            }]
+        });
+        let evidence = json!({
+            "matches": [{"path":"src/main.rs","line":2}],
+            "tree_entries": ["src/main.rs"]
+        });
+
+        validate_response_citations(&mut response, &evidence);
+
+        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(content.contains("[src/main.rs:2]"));
+        assert!(content.contains("[UNVERIFIED PROJECT CITATION: src/missing.rs:9]"));
+        assert_eq!(response["crai_project_grounding"]["invalid_citations"][0], "src/missing.rs:9");
+    }
+
+    #[test]
+    fn leaves_markdown_links_and_non_path_brackets_untouched() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "See [the docs](https://example.com) and [1]."
+                }
+            }]
+        });
+        let evidence = json!({"matches": [], "tree_entries": []});
+
+        validate_response_citations(&mut response, &evidence);
+
+        assert_eq!(
+            response["choices"][0]["message"]["content"],
+            "See [the docs](https://example.com) and [1]."
+        );
+        assert_eq!(response["crai_project_grounding"]["invalid_citations"].as_array().unwrap().len(), 0);
     }
 
     #[test]
