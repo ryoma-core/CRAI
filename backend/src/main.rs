@@ -3589,9 +3589,9 @@ async fn chat(
     context_builder::validate_response(&mut body, &citation_sources);
     validate_acquisition_citations(&mut body, &acquisition_citations);
 
-    if let Some(evidence) = project_evidence_metadata {
-        project_evidence::validate_response_citations(&mut body, &evidence);
-        body["crai_project_evidence"] = evidence;
+    if let Some(evidence) = project_evidence_metadata.as_ref() {
+        project_evidence::validate_response_citations(&mut body, evidence);
+        body["crai_project_evidence"] = evidence.clone();
     }
 
     completeness_validator::validate_response(&mut body, &question);
@@ -3612,6 +3612,14 @@ async fn chat(
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         agent_execution::process_chat_response(&state, project_id, conversation_id, &question, &payload, &mut body).await?;
+        // Tool-feedback completions replace the first model answer. Re-run all
+        // response validators so follow-up text cannot bypass citation checks.
+        context_builder::validate_response(&mut body, &citation_sources);
+        validate_acquisition_citations(&mut body, &acquisition_citations);
+        if let Some(evidence) = project_evidence_metadata.as_ref() {
+            project_evidence::validate_response_citations(&mut body, evidence);
+        }
+        completeness_validator::validate_response(&mut body, &question);
     }
 
     Ok(Json(body))

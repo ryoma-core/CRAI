@@ -914,7 +914,9 @@ pub async fn process_chat_response(
 
     let mut followup_status = "not_needed";
     let mut deferred_actions = false;
+    let mut action_rounds = 0usize;
     if !actions.is_empty() && parse_error.is_none() {
+        action_rounds = 1;
         match run_tool_followup(state, request_payload, &clean_content, &results, true).await {
             Ok((analysis, next_actions, deferred)) => {
                 deferred_actions |= deferred;
@@ -930,6 +932,7 @@ pub async fn process_chat_response(
                             message.insert("content".to_string(), json!(analysis));
                         }
                     } else {
+                        action_rounds = 2;
                         let mut second_round_results = Vec::new();
                         let offset = actions.len();
                         for (index, action) in next_actions.iter().enumerate() {
@@ -993,6 +996,8 @@ pub async fn process_chat_response(
         "approval_required": awaiting_approval,
         "verification_required": awaiting_verification,
         "followup_status": followup_status,
+        "action_rounds": action_rounds,
+        "max_action_rounds": 2,
         "additional_actions_deferred": deferred_actions
     });
     Ok(())
