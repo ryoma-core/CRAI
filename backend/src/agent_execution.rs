@@ -622,7 +622,7 @@ async fn dispatch_action(
             )?;
             let batch_id = value.get("batch_id").and_then(Value::as_str)
                 .ok_or_else(||"Patch Batch response did not contain batch_id".to_string())?;
-            sqlx::query(
+            let linked = sqlx::query(
                 "INSERT OR IGNORE INTO agent_run_patch_batches
                  (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
                  VALUES(?,?,?,?,?,?)"
@@ -631,6 +631,15 @@ async fn dispatch_action(
                 .execute(&state.agent_db).await.map_err(|error|
                     format!("Patch Batch exists but Agent Run linkage could not be persisted: {error}")
                 )?;
+            if linked.rows_affected() == 0 {
+                let existing_run: Option<String> = sqlx::query_scalar(
+                    "SELECT run_id FROM agent_run_patch_batches WHERE batch_id=? AND project_id=?"
+                ).bind(batch_id).bind(project_id).fetch_optional(&state.agent_db).await
+                    .map_err(|error|error.to_string())?;
+                if existing_run.as_deref() != Some(run_id) {
+                    return Err("Patch Batch is already linked to a different Agent Run".into());
+                }
+            }
             Ok(value)
         }
         AgentAction::RequestVerification { reason } => Ok(json!({
