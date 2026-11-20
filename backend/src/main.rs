@@ -3284,6 +3284,11 @@ async fn chat(
             // before the request is sent to llama.cpp.
             if let Some(query) = user_query.as_deref() {
                 if project_evidence::requires_project_evidence(query) {
+                    let semantic_context = agent_execution::build_project_code_context(
+                        &state.agent_db, project_id, &root, query
+                    ).await;
+                    project_context.push_str(&semantic_context);
+
                     let evidence_root = root.clone();
                     let evidence_query = query.to_string();
                     let evidence = tokio::task::spawn_blocking(move || {
@@ -3606,7 +3611,7 @@ async fn chat(
 
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
-        agent_execution::process_chat_response(&state, project_id, conversation_id, &question, &mut body).await?;
+        agent_execution::process_chat_response(&state, project_id, conversation_id, &question, &payload, &mut body).await?;
     }
 
     Ok(Json(body))
