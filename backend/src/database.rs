@@ -1386,7 +1386,7 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_project_patch_batches_agent_action_key'"
         ).fetch_one(&agent).await.unwrap();
         assert_eq!(index_exists,1);
-        for column in ["request_payload_json","initial_answer","tool_feedback_text","final_answer"] {
+        for column in ["request_payload_json","initial_answer","tool_feedback_text","final_answer","repair_attempted"] {
             let exists: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM pragma_table_info('agent_runs') WHERE name=?"
             ).bind(column).fetch_one(&agent).await.unwrap();

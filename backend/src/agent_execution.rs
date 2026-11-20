@@ -2058,6 +2058,7 @@ pub async fn resume_run(
             } else {
                 repair_turn_used = true;
             }
+            if claimed.rows_affected() == 1 {
             let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
             match run_tool_followup(&state,&request_payload,repair_context,&results,all_actions.len(),true).await {
                 Ok((analysis,next_actions,deferred)) => {
@@ -2118,6 +2119,7 @@ pub async fn resume_run(
                     }
                 }
                 Err(error) => execution_error = Some(error),
+            }
             }
             }
         } else if should_repair {
