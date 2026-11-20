@@ -243,6 +243,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             Ok(path) if path.starts_with(&canonical_root) => path,
             _ => {
                 report.complete = false;
+                report.unreadable_files += 1;
                 continue;
             }
         };
@@ -250,6 +251,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             Ok(metadata) if metadata.is_file() => metadata,
             _ => {
                 report.complete = false;
+                report.unreadable_files += 1;
                 continue;
             }
         };
@@ -267,6 +269,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             Ok(bytes) => bytes,
             Err(_) => {
                 report.complete = false;
+                report.unreadable_files += 1;
                 continue;
             }
         };
