@@ -701,8 +701,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         let exists = agent_run_columns.iter()
             .any(|row| row.get::<String,_>("name") == column);
         if !exists {
-            sqlx::query(&format!("ALTER TABLE agent_runs ADD COLUMN {column} {definition}"))
-                .execute(pool).await?;
+            let statement = format!("ALTER TABLE agent_runs ADD COLUMN {column} {definition}");
+            sqlx::query(&statement).execute(pool).await?;
         }
     }
     Ok(())
