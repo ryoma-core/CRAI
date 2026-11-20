@@ -1125,6 +1125,9 @@ fn build_resumable_request_payload(request_payload: &Value) -> Option<String> {
     let mut bounded = request_payload.clone();
     let messages = bounded.get_mut("messages")?.as_array_mut()?;
     bound_followup_history(messages).ok()?;
+    if !messages.iter().any(|message|message.get("role").and_then(Value::as_str)==Some("user")) {
+        return None;
+    }
     let object = bounded.as_object_mut()?;
     object.retain(|key,_| matches!(
         key.as_str(),
@@ -3008,6 +3011,9 @@ mod tests {
     #[test]
     fn resumable_payload_rejects_missing_or_unbounded_instruction_context() {
         assert!(build_resumable_request_payload(&json!({"model":"local"})).is_none());
+        assert!(build_resumable_request_payload(&json!({
+            "model":"local","messages":[{"role":"system","content":"instructions"}]
+        })).is_none());
         let request = json!({
             "model":"local",
             "messages":[
