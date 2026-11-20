@@ -138,7 +138,7 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     let mut unknown_status = Vec::new();
     let mut dependency_errors = Vec::new();
     let mut counts = BTreeMap::<&str, usize>::new();
-    let mut dependent_counts = BTreeMap::<&str, usize>::new();
+    let mut dependent_counts = BTreeMap::<String, usize>::new();
 
     // Count downstream tasks so the scheduler can prefer work that unlocks
     // more of the project, without allowing that heuristic to outrank active work.
