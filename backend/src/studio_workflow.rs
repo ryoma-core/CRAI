@@ -116,10 +116,6 @@ fn task_priority(details: &Value) -> i64 {
         .unwrap_or(3)
 }
 
-fn is_ready_status(status: &str) -> bool {
-    matches!(status, "planned" | "in_progress")
-}
-
 fn is_dependency_satisfied(status: Option<&str>) -> bool {
     matches!(status, Some("verified" | "completed"))
 }
