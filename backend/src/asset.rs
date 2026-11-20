@@ -237,7 +237,8 @@ pub async fn get_artifact(
     let storage_path:String=row.get("storage_path");
     let bytes=tokio::fs::read(&storage_path).await.map_err(|_|err(StatusCode::NOT_FOUND,"Artifact file is missing from storage"))?;
     let mut response=Response::new(Body::from(bytes));
-    response.headers_mut().insert(header::CONTENT_TYPE,HeaderValue::from_str(&content_type).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    let content_type=if content_type=="model/gltf-binary"{HeaderValue::from_static("model/gltf-binary")}else{HeaderValue::from_static("image/png")};
+    response.headers_mut().insert(header::CONTENT_TYPE,content_type);
     response.headers_mut().insert(header::CACHE_CONTROL,HeaderValue::from_static("private, max-age=60"));
     if filename=="asset.glb" {
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"asset.glb\""));
