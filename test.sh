@@ -44,7 +44,7 @@ run_step() {
 }
 
 log "=================================================="
-log "CRAI CHECK, TEST AND FRONTEND DOCKER BUILD"
+log "CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD"
 log "Date: $STAMP"
 log "Project: $ROOT_DIR"
 log "=================================================="
@@ -66,8 +66,8 @@ fi
 
 run_step "Backend Cargo Check" cargo check --locked --manifest-path backend/Cargo.toml
 run_step "Backend Cargo Test" cargo test --locked --manifest-path backend/Cargo.toml
-run_step "Docker Compose Configuration" docker compose -f compose.yaml config --quiet
-run_step "Frontend Docker Image Build" docker compose -f compose.yaml build crai-ui
+run_step "OCI Docker Compose Configuration" docker compose -f compose.oci.yaml config --quiet
+run_step "OCI Frontend Docker Image Build" docker compose -f compose.oci.yaml build crai-ui
 
 log ""
 log "=================================================="
@@ -79,7 +79,7 @@ log "Failed: $FAILED"
 log "Logs  : $LOG_DIR"
 
 if [ "$FAILED" -eq 0 ]; then
-    log "[SUCCESS] CRAI CHECK, TEST AND FRONTEND DOCKER BUILD"
+    log "[SUCCESS] CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD"
     exit 0
 fi
 
