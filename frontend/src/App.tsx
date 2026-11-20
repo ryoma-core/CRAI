@@ -1,8 +1,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
-import 평가Workspace from './평가Workspace'
-import 지식 베이스RefreshSchedules from './지식 베이스RefreshSchedules'
+import EvaluationWorkspace from './EvaluationWorkspace'
+import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
 import ProjectEngineeringPanel from './ProjectEngineeringPanel'
 
@@ -103,7 +103,7 @@ type RuntimeStatus = {
   runtime_url?: string
 }
 
-type 지식 베이스Candidate = {
+type KnowledgeCandidate = {
   candidate_id: string
   title: string
   url: string
@@ -113,7 +113,7 @@ type 지식 베이스Candidate = {
   status: string
 }
 
-type 지식 베이스Source = {
+type KnowledgeSource = {
   source_id: string
   canonical_url: string
   title: string | null
@@ -122,7 +122,7 @@ type 지식 베이스Source = {
   latest_acquired_at_unix: number | null
 }
 
-type 지식 베이스SearchHit = {
+type KnowledgeSearchHit = {
   artifact_id: string
   title: string | null
   canonical_url: string
@@ -130,7 +130,7 @@ type 지식 베이스SearchHit = {
   matching_sections: { heading: string | null; anchor: string | null; snippet: string }[]
 }
 
-type 지식 베이스ArtifactEntry = {
+type KnowledgeArtifactEntry = {
   artifactId: string
   title: string
   sourceVersionId: string
@@ -275,15 +275,15 @@ function App() {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [isDragging, setIsDragging] = useState(false)
 
-  const [knowledgeQuery, set지식 베이스Query] = useState('')
-  const [knowledgeRequestId, set지식 베이스RequestId] = useState<string | null>(null)
-  const [knowledgeCandidates, set지식 베이스Candidates] = useState<지식 베이스Candidate[]>([])
-  const [knowledgeSources, set지식 베이스Sources] = useState<지식 베이스Source[]>([])
-  const [knowledgeHits, set지식 베이스Hits] = useState<지식 베이스SearchHit[]>([])
-  const [knowledgeArtifacts, set지식 베이스Artifacts] = useState<지식 베이스ArtifactEntry[]>([])
-  const [knowledgeBusy, set지식 베이스Busy] = useState(false)
-  const [knowledgeNotice, set지식 베이스Notice] = useState('')
-  const [chat지식 베이스GapNotice, setChat지식 베이스GapNotice] = useState('')
+  const [knowledgeQuery, setKnowledgeQuery] = useState('')
+  const [knowledgeRequestId, setKnowledgeRequestId] = useState<string | null>(null)
+  const [knowledgeCandidates, setKnowledgeCandidates] = useState<KnowledgeCandidate[]>([])
+  const [knowledgeSources, setKnowledgeSources] = useState<KnowledgeSource[]>([])
+  const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeSearchHit[]>([])
+  const [knowledgeArtifacts, setKnowledgeArtifacts] = useState<KnowledgeArtifactEntry[]>([])
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false)
+  const [knowledgeNotice, setKnowledgeNotice] = useState('')
+  const [chatKnowledgeGapNotice, setChatKnowledgeGapNotice] = useState('')
 
   const archiveRequestSequenceRef = useRef(0)
   const projectListRequestSequenceRef = useRef(0)
@@ -384,13 +384,13 @@ function App() {
     return items
   }, [fetch프로젝트])
 
-  const fetch지식 베이스Sources = useCallback(async (): Promise<지식 베이스Source[]> => {
-    const data = await apiRequest<{ sources?: 지식 베이스Source[] }>(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
+  const fetchKnowledgeSources = useCallback(async (): Promise<KnowledgeSource[]> => {
+    const data = await apiRequest<{ sources?: KnowledgeSource[] }>(`${API_BASE}/knowledge/acquisition/sources`, { cache: 'no-store' })
     if (!Array.isArray(data.sources)) throw new Error('Backend 지식 베이스 Source 응답 형식이 올바르지 않습니다.')
     return data.sources
   }, [])
 
-  const fetch지식 베이스Artifacts = useCallback(async (): Promise<지식 베이스ArtifactEntry[]> => {
+  const fetchKnowledgeArtifacts = useCallback(async (): Promise<KnowledgeArtifactEntry[]> => {
     const data = await apiRequest<{ artifacts?: {
       artifact_id: string
       title: string | null
@@ -407,109 +407,109 @@ function App() {
     }))
   }, [])
 
-  const load지식 베이스Sources = useCallback(async () => {
-    set지식 베이스Sources(await fetch지식 베이스Sources())
-  }, [fetch지식 베이스Sources])
+  const loadKnowledgeSources = useCallback(async () => {
+    setKnowledgeSources(await fetchKnowledgeSources())
+  }, [fetchKnowledgeSources])
 
-  const load지식 베이스Artifacts = useCallback(async () => {
-    set지식 베이스Artifacts(await fetch지식 베이스Artifacts())
-  }, [fetch지식 베이스Artifacts])
+  const loadKnowledgeArtifacts = useCallback(async () => {
+    setKnowledgeArtifacts(await fetchKnowledgeArtifacts())
+  }, [fetchKnowledgeArtifacts])
 
   useEffect(() => {
     if (backendStatus !== 'connected' || activeView !== 'knowledge') return
     let cancelled = false
 
-    void Promise.all([fetch지식 베이스Sources(), fetch지식 베이스Artifacts()])
+    void Promise.all([fetchKnowledgeSources(), fetchKnowledgeArtifacts()])
       .then(([sources, artifacts]) => {
         if (cancelled) return
-        set지식 베이스Sources(sources)
-        set지식 베이스Artifacts(artifacts)
-        set지식 베이스Notice('')
+        setKnowledgeSources(sources)
+        setKnowledgeArtifacts(artifacts)
+        setKnowledgeNotice('')
       })
       .catch((err) => {
-        if (!cancelled) set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.')
+        if (!cancelled) setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.')
       })
 
     return () => { cancelled = true }
-  }, [backendStatus, activeView, fetch지식 베이스Sources, fetch지식 베이스Artifacts])
+  }, [backendStatus, activeView, fetchKnowledgeSources, fetchKnowledgeArtifacts])
 
-  const compare지식 베이스SourceVersions = async (source: 지식 베이스Source) => {
+  const compareKnowledgeSourceVersions = async (source: KnowledgeSource) => {
     if (knowledgeBusy) return
-    set지식 베이스Busy(true)
+    setKnowledgeBusy(true)
     try {
       const data = await apiRequest<{ summary: { added: number; removed: number; modified: number; unchanged: number } }>(`${API_BASE}/knowledge/acquisition/sources/${encodeURIComponent(source.source_id)}/diff`)
       const summary = data.summary
-      set지식 베이스Notice(`버전 비교 완료: 추가 ${summary.added}, 삭제 ${summary.removed}, 수정 ${summary.modified}, 동일 ${summary.unchanged}. 현재 비교는 Section 위치 기준의 정확한 텍스트 비교야.`)
+      setKnowledgeNotice(`버전 비교 완료: 추가 ${summary.added}, 삭제 ${summary.removed}, 수정 ${summary.modified}, 동일 ${summary.unchanged}. 현재 비교는 Section 위치 기준의 정확한 텍스트 비교야.`)
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? err.message : '문서 버전 비교에 실패했어.')
+      setKnowledgeNotice(err instanceof Error ? err.message : '문서 버전 비교에 실패했어.')
     } finally {
-      set지식 베이스Busy(false)
+      setKnowledgeBusy(false)
     }
   }
 
-  const refresh지식 베이스Source = async (source: 지식 베이스Source) => {
+  const refreshKnowledgeSource = async (source: KnowledgeSource) => {
     if (knowledgeBusy) return
-    set지식 베이스Busy(true)
-    set지식 베이스Notice(`공식 문서의 새 버전을 확인하는 중: ${source.title || source.canonical_url}`)
+    setKnowledgeBusy(true)
+    setKnowledgeNotice(`공식 문서의 새 버전을 확인하는 중: ${source.title || source.canonical_url}`)
     try {
       const refreshed = await apiRequest<{ duplicate_content: boolean; source_version_id: string }>(`${API_BASE}/knowledge/acquisition/sources/${encodeURIComponent(source.source_id)}/refresh`, { method: 'POST' })
       if (refreshed.duplicate_content) {
-        set지식 베이스Notice('변경 없음: 원본 SHA-256이 기존 버전과 동일해. 새 버전을 만들지 않았어.')
+        setKnowledgeNotice('변경 없음: 원본 SHA-256이 기존 버전과 동일해. 새 버전을 만들지 않았어.')
       } else {
         const extracted = await apiRequest<{ artifact_id: string; section_count: number }>(`${API_BASE}/knowledge/acquisition/versions/${encodeURIComponent(refreshed.source_version_id)}/extract`, { method: 'POST' })
         const structured = await apiRequest<{ verified_evidence_items: number; saved_unverified_claims: number }>(`${API_BASE}/knowledge/acquisition/artifacts/${encodeURIComponent(extracted.artifact_id)}/structure`, { method: 'POST' })
-        set지식 베이스Notice(`새 문서 버전 보존 완료. ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개.`)
-        set지식 베이스Artifacts((previous) => [
+        setKnowledgeNotice(`새 문서 버전 보존 완료. ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개.`)
+        setKnowledgeArtifacts((previous) => [
           { artifactId: extracted.artifact_id, title: source.title || source.canonical_url, sourceVersionId: refreshed.source_version_id, claimCount: structured.saved_unverified_claims },
           ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
         ])
       }
       try {
-        await load지식 베이스Sources()
+        await loadKnowledgeSources()
       } catch (refreshError) {
-        set지식 베이스Notice(`문서 버전 처리는 완료됐지만 Source 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+        setKnowledgeNotice(`문서 버전 처리는 완료됐지만 Source 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? `문서 버전 처리 중 실패: ${err.message}` : '문서 버전 확인에 실패했어.')
+      setKnowledgeNotice(err instanceof Error ? `문서 버전 처리 중 실패: ${err.message}` : '문서 버전 확인에 실패했어.')
     } finally {
-      set지식 베이스Busy(false)
+      setKnowledgeBusy(false)
     }
   }
 
-  const search지식 베이스Sources = async () => {
+  const searchKnowledgeSources = async () => {
     const query = knowledgeQuery.trim()
     if (!query || knowledgeBusy) return
-    set지식 베이스Busy(true)
-    set지식 베이스Notice('')
-    set지식 베이스Candidates([])
-    set지식 베이스Hits([])
+    setKnowledgeBusy(true)
+    setKnowledgeNotice('')
+    setKnowledgeCandidates([])
+    setKnowledgeHits([])
     try {
       const requestData = await apiRequest<{ request_id: string }>(`${API_BASE}/knowledge/acquisition/requests`, {
         method: 'POST',
         body: JSON.stringify({ query }),
       })
       if (!requestData.request_id) throw new Error('Backend가 Research Request ID를 반환하지 않았습니다.')
-      set지식 베이스RequestId(requestData.request_id)
+      setKnowledgeRequestId(requestData.request_id)
 
-      const searchData = await apiRequest<{ candidates?: 지식 베이스Candidate[] }>(`${API_BASE}/knowledge/acquisition/search-sources`, {
+      const searchData = await apiRequest<{ candidates?: KnowledgeCandidate[] }>(`${API_BASE}/knowledge/acquisition/search-sources`, {
         method: 'POST',
         body: JSON.stringify({ request_id: requestData.request_id, query, limit: 10 }),
       })
       const candidates = searchData.candidates ?? []
       if (!Array.isArray(candidates)) throw new Error('Backend 검색 후보 응답 형식이 올바르지 않습니다.')
-      set지식 베이스Candidates(candidates)
-      set지식 베이스Notice(`검색 후보 ${candidates.length}개를 찾았어.`)
+      setKnowledgeCandidates(candidates)
+      setKnowledgeNotice(`검색 후보 ${candidates.length}개를 찾았어.`)
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 검색에 실패했어.')
+      setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 검색에 실패했어.')
     } finally {
-      set지식 베이스Busy(false)
+      setKnowledgeBusy(false)
     }
   }
 
-  const acquire지식 베이스Candidate = async (candidate: 지식 베이스Candidate) => {
+  const acquireKnowledgeCandidate = async (candidate: KnowledgeCandidate) => {
     if (!knowledgeRequestId || knowledgeBusy) return
-    set지식 베이스Busy(true)
-    set지식 베이스Notice(`원본 보관 및 추출 중: ${candidate.title}`)
+    setKnowledgeBusy(true)
+    setKnowledgeNotice(`원본 보관 및 추출 중: ${candidate.title}`)
     try {
       const acquired = await apiRequest<{ source_version_id: string }>(`${API_BASE}/knowledge/acquisition/sources`, {
         method: 'POST',
@@ -526,34 +526,34 @@ function App() {
       const extracted = await apiRequest<{ artifact_id: string; section_count: number }>(`${API_BASE}/knowledge/acquisition/versions/${encodeURIComponent(acquired.source_version_id)}/extract`, { method: 'POST' })
       const structured = await apiRequest<{ verified_evidence_items: number; saved_unverified_claims: number }>(`${API_BASE}/knowledge/acquisition/artifacts/${encodeURIComponent(extracted.artifact_id)}/structure`, { method: 'POST' })
 
-      set지식 베이스Notice(`완료: 원본 보관, ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개, 미검증 Claim ${structured.saved_unverified_claims}개 저장.`)
-      set지식 베이스Artifacts((previous) => [
+      setKnowledgeNotice(`완료: 원본 보관, ${extracted.section_count}개 Section 추출, 근거 일치 ${structured.verified_evidence_items}개, 미검증 Claim ${structured.saved_unverified_claims}개 저장.`)
+      setKnowledgeArtifacts((previous) => [
         { artifactId: extracted.artifact_id, title: candidate.title, sourceVersionId: acquired.source_version_id, claimCount: structured.saved_unverified_claims },
         ...previous.filter((item) => item.artifactId !== extracted.artifact_id),
       ])
-      set지식 베이스Candidates((previous) => previous.map((item) => item.candidate_id === candidate.candidate_id ? { ...item, status: 'acquired' } : item))
+      setKnowledgeCandidates((previous) => previous.map((item) => item.candidate_id === candidate.candidate_id ? { ...item, status: 'acquired' } : item))
       try {
-        await load지식 베이스Sources()
+        await loadKnowledgeSources()
       } catch (refreshError) {
-        set지식 베이스Notice(`문서 획득과 구조화는 완료됐지만 Source 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+        setKnowledgeNotice(`문서 획득과 구조화는 완료됐지만 Source 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? `문서 획득 단계 중 실패: ${err.message}` : '문서 획득에 실패했어.')
+      setKnowledgeNotice(err instanceof Error ? `문서 획득 단계 중 실패: ${err.message}` : '문서 획득에 실패했어.')
     } finally {
-      set지식 베이스Busy(false)
+      setKnowledgeBusy(false)
     }
   }
 
-  const review지식 베이스Claims = async (artifact: 지식 베이스ArtifactEntry) => {
+  const reviewKnowledgeClaims = async (artifact: KnowledgeArtifactEntry) => {
     if (knowledgeBusy) return
-    set지식 베이스Busy(true)
-    set지식 베이스Notice(`근거 검토 중: ${artifact.title}`)
+    setKnowledgeBusy(true)
+    setKnowledgeNotice(`근거 검토 중: ${artifact.title}`)
     try {
       const listData = await apiRequest<{ claims?: { claim_id: string; claim_text: string }[] }>(`${API_BASE}/knowledge/acquisition/artifacts/${encodeURIComponent(artifact.artifactId)}/claims`)
       const claims = listData.claims ?? []
       if (!Array.isArray(claims)) throw new Error('Backend Claim 응답 형식이 올바르지 않습니다.')
       if (claims.length === 0) {
-        set지식 베이스Notice('검토할 Claim이 없어.')
+        setKnowledgeNotice('검토할 Claim이 없어.')
         return
       }
       const assessments: string[] = []
@@ -567,33 +567,33 @@ function App() {
           break
         }
       }
-      set지식 베이스Notice(failedClaim
+      setKnowledgeNotice(failedClaim
         ? `Claim ${assessments.length}/${claims.length}개 검토 후 중단됐어: ${failedClaim}\n${assessments.join('\n')}`
         : `LLM 자문 검토 완료. Claim은 모두 unverified 상태로 유지돼.\n${assessments.join('\n')}`)
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? err.message : 'Claim 검토에 실패했어.')
+      setKnowledgeNotice(err instanceof Error ? err.message : 'Claim 검토에 실패했어.')
     } finally {
-      set지식 베이스Busy(false)
+      setKnowledgeBusy(false)
     }
   }
 
   const searchAcquired지식 베이스 = async () => {
     const query = knowledgeQuery.trim()
     if (!query || knowledgeBusy) return
-    set지식 베이스Busy(true)
+    setKnowledgeBusy(true)
     try {
-      const data = await apiRequest<{ results?: 지식 베이스SearchHit[] }>(`${API_BASE}/knowledge/acquisition/search`, {
+      const data = await apiRequest<{ results?: KnowledgeSearchHit[] }>(`${API_BASE}/knowledge/acquisition/search`, {
         method: 'POST',
         body: JSON.stringify({ query, limit: 10 }),
       })
       const results = data.results ?? []
       if (!Array.isArray(results)) throw new Error('Backend 검색 결과 응답 형식이 올바르지 않습니다.')
-      set지식 베이스Hits(results)
-      set지식 베이스Notice(`획득한 지식에서 ${results.length}개 결과를 찾았어.`)
+      setKnowledgeHits(results)
+      setKnowledgeNotice(`획득한 지식에서 ${results.length}개 결과를 찾았어.`)
     } catch (err) {
-      set지식 베이스Notice(err instanceof Error ? err.message : 'Acquired 지식 베이스 검색에 실패했어.')
+      setKnowledgeNotice(err instanceof Error ? err.message : 'Acquired 지식 베이스 검색에 실패했어.')
     } finally {
-      set지식 베이스Busy(false)
+      setKnowledgeBusy(false)
     }
   }
 
@@ -759,7 +759,7 @@ ${fileContext}`
         crai_knowledge_gap?: {
           detected?: boolean
           request_id?: string
-          candidates?: 지식 베이스Candidate[]
+          candidates?: KnowledgeCandidate[]
         }
         choices?: { message?: { content?: string }; finish_reason?: string }[]
       }>(`${API_BASE}/chat`, {
@@ -784,14 +784,14 @@ ${fileContext}`
 
       const gap = data.crai_knowledge_gap
       if (gap?.detected) {
-        if (typeof gap.request_id === 'string') set지식 베이스RequestId(gap.request_id)
-        if (Array.isArray(gap.candidates)) set지식 베이스Candidates(gap.candidates)
+        if (typeof gap.request_id === 'string') setKnowledgeRequestId(gap.request_id)
+        if (Array.isArray(gap.candidates)) setKnowledgeCandidates(gap.candidates)
         const count = Array.isArray(gap.candidates) ? gap.candidates.length : 0
         const gapNotice = count > 0
           ? '로컬 지식 베이스 근거가 부족해 외부 출처 후보 ' + count + '개를 찾았어. 선택한 출처만 지식 베이스에 추가할 수 있어.'
           : '로컬 지식 베이스 근거가 부족했지만 외부 후보를 가져오지 못했어. Search Provider 설정을 확인해 줘.'
-        set지식 베이스Notice(gapNotice)
-        setChat지식 베이스GapNotice(gapNotice)
+        setKnowledgeNotice(gapNotice)
+        setChatKnowledgeGapNotice(gapNotice)
       }
 
       const answer = data.choices?.[0]?.message?.content?.trim()
@@ -1360,7 +1360,7 @@ ${fileContext}`
         setInput('')
         setSelectedFiles([])
         setError(archiveWarning || '')
-        setChat지식 베이스GapNotice('')
+        setChatKnowledgeGapNotice('')
       } catch (err) {
         setError(
           err instanceof Error
@@ -1510,7 +1510,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('knowledge')
-              void load지식 베이스Sources().catch((err) => set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.'))
+              void loadKnowledgeSources().catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.'))
             }}
           >
             <span>⌕</span> 지식 베이스
@@ -1559,7 +1559,7 @@ ${fileContext}`
         </header>
 
         {activeView === 'evaluation' && (
-          <평가Workspace />
+          <EvaluationWorkspace />
         )}
 
         {activeView === 'intelligence' && (
@@ -1574,18 +1574,18 @@ ${fileContext}`
                 <h1>지식 베이스</h1>
                 <p>공식 문서를 검색하고, 원본을 보존한 뒤 근거가 연결된 지식으로 구조화해.</p>
               </div>
-              <button className="secondary-button" onClick={() => void Promise.all([load지식 베이스Sources(), load지식 베이스Artifacts()]).catch((err) => set지식 베이스Notice(err instanceof Error ? err.message : '지식 베이스 목록을 새로고침하지 못했습니다.'))} disabled={knowledgeBusy}>Refresh workspace</button>
+              <button className="secondary-button" onClick={() => void Promise.all([loadKnowledgeSources(), loadKnowledgeArtifacts()]).catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 목록을 새로고침하지 못했습니다.'))} disabled={knowledgeBusy}>Refresh workspace</button>
             </div>
 
             <div className="knowledge-search-panel">
               <input
                 value={knowledgeQuery}
-                onChange={(event) => set지식 베이스Query(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter') void search지식 베이스Sources() }}
+                onChange={(event) => setKnowledgeQuery(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') void searchKnowledgeSources() }}
                 placeholder="예: Windows Kerberos authentication"
                 disabled={knowledgeBusy}
               />
-              <button className="new-chat-button" onClick={() => void search지식 베이스Sources()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
+              <button className="new-chat-button" onClick={() => void searchKnowledgeSources()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
                 {knowledgeBusy ? 'Working…' : 'Search web'}
               </button>
               <button className="secondary-button" onClick={() => void searchAcquired지식 베이스()} disabled={knowledgeBusy || !knowledgeQuery.trim()}>
@@ -1593,7 +1593,7 @@ ${fileContext}`
               </button>
             </div>
             {knowledgeNotice && <div className="project-notice">{knowledgeNotice}</div>}
-            <지식 베이스RefreshSchedules sources={knowledgeSources} />
+            <KnowledgeRefreshSchedules sources={knowledgeSources} />
 
             {knowledgeCandidates.length > 0 && (
               <div className="knowledge-section">
@@ -1608,7 +1608,7 @@ ${fileContext}`
                     </div>
                     <button
                       className="archive-open-button"
-                      onClick={() => void acquire지식 베이스Candidate(candidate)}
+                      onClick={() => void acquireKnowledgeCandidate(candidate)}
                       disabled={knowledgeBusy || candidate.status === 'acquired'}
                     >
                       {candidate.status === 'acquired' ? 'Acquired' : 'Acquire'}
@@ -1627,7 +1627,7 @@ ${fileContext}`
                       <strong>{artifact.title}</strong>
                       <span>{artifact.claimCount} unverified claim(s) · version {artifact.sourceVersionId.slice(0, 8)}</span>
                     </div>
-                    <button className="archive-open-button" onClick={() => void review지식 베이스Claims(artifact)} disabled={knowledgeBusy || artifact.claimCount === 0}>
+                    <button className="archive-open-button" onClick={() => void reviewKnowledgeClaims(artifact)} disabled={knowledgeBusy || artifact.claimCount === 0}>
                       Review claims
                     </button>
                   </article>
@@ -1666,8 +1666,8 @@ ${fileContext}`
                     <a href={source.canonical_url} target="_blank" rel="noreferrer">{source.canonical_url}</a>
                   </div>
                   <div className="workspace-item-actions">
-                    <button className="archive-open-button" onClick={() => void compare지식 베이스SourceVersions(source)} disabled={knowledgeBusy || source.version_count < 2}>Compare versions</button>
-                    <button className="archive-open-button" onClick={() => void refresh지식 베이스Source(source)} disabled={knowledgeBusy}>Check updates</button>
+                    <button className="archive-open-button" onClick={() => void compareKnowledgeSourceVersions(source)} disabled={knowledgeBusy || source.version_count < 2}>Compare versions</button>
+                    <button className="archive-open-button" onClick={() => void refreshKnowledgeSource(source)} disabled={knowledgeBusy}>Check updates</button>
                   </div>
                 </article>
               ))}
@@ -1995,11 +1995,11 @@ ${fileContext}`
             </div>
           ) : (
             <div className="conversation">
-              {chat지식 베이스GapNotice && (
+              {chatKnowledgeGapNotice && (
                 <div className="chat-knowledge-gap-notice">
-                  <span>{chat지식 베이스GapNotice}</span>
+                  <span>{chatKnowledgeGapNotice}</span>
                   <button onClick={() => setActiveView('knowledge')}>Review sources</button>
-                  <button onClick={() => setChat지식 베이스GapNotice('')} aria-label="Dismiss knowledge notice">×</button>
+                  <button onClick={() => setChatKnowledgeGapNotice('')} aria-label="Dismiss knowledge notice">×</button>
                 </div>
               )}
               {messages.map((message) => (
