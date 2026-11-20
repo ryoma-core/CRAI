@@ -69,6 +69,17 @@ export default function AssetWorkspace() {
     finally { setBusy(false) }
   }
 
+  const revokeAgent = async (project: AssetProject) => {
+    if (!project.agent || !window.confirm('이 Asset Agent 연결을 폐기할까요?')) return
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-agents/${encodeURIComponent(project.agent.id)}/revoke`, { method: 'POST' })
+      await load()
+      setNotice('Agent credential을 폐기했습니다. 다시 연결하려면 새 Pairing Code를 발급하세요.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Agent revocation failed') }
+    finally { setBusy(false) }
+  }
+
   const registerDirectory = async (project: AssetProject) => {
     setBusy(true); setNotice('')
     try {
@@ -129,7 +140,8 @@ export default function AssetWorkspace() {
               {project.agent && <p className="asset-agent-meta">Device: {project.agent.name} · Blender: {project.agent.blender_version || '버전 미확인'} · Last seen: {project.agent.last_seen_unix ? new Date(project.agent.last_seen_unix * 1000).toLocaleString() : 'N/A'}</p>}
               <div className="asset-actions">
                 <button className="secondary-button" disabled={busy} onClick={() => void pair(project)}>Pair Windows Agent</button>
-                <button className="secondary-button" disabled={busy || !project.agent} onClick={() => void registerDirectory(project)}>Register local directory</button>
+                <button className="secondary-button" disabled={busy || !project.agent || project.agent.status !== 'online'} onClick={() => void registerDirectory(project)}>Register local directory</button>
+                {project.agent && <button className="secondary-button" disabled={busy} onClick={() => void revokeAgent(project)}>Revoke Agent</button>}
               </div>
               {pairingCodes[project.id] && <div className="asset-pairing-code"><strong>Pairing code</strong><code>{pairingCodes[project.id]}</code><small>10분 후 만료 · Windows Agent의 pair 명령에서 입력</small></div>}
               <div className="asset-job-create">
@@ -142,7 +154,7 @@ export default function AssetWorkspace() {
                     : <label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label>}
                   <button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent}>작업 계획 생성</button>
                 </div>
-                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 집 PC Blender에 MPFB Extension과 system asset pack이 설치되어 있어야 하며, 기본 Human Mesh와 Game Engine Rig를 생성합니다.</p>
+                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 집 PC Blender에 MPFB Extension이 설치되어 있어야 하며 (system asset pack은 이후 의상·헤어·피부 자산 단계에서 사용), 기본 Human Mesh와 Game Engine Rig를 생성합니다.</p>
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (

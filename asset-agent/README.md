@@ -47,7 +47,7 @@ Keep the process running while CRAI requests a directory registration or runs an
 5. Approve the job. The agent writes outputs under `<registered-root>\.crai\jobs\<job-id>\`.
 6. Inspect `asset.blend` and `asset.glb` locally.
 
-Supported initial shapes: `crate`, `pillar`, `sphere`. This is a pipeline smoke-test asset, not final character-generation quality.
+Supported initial jobs:\n- `static_prop`: `crate`, `pillar`, `sphere` pipeline smoke-test props.\n- `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It does not yet create final hair/clothing, facial rig, authored animation clips, or a polished art-directed character.
 
 ## Safety notes
 
@@ -57,5 +57,13 @@ Supported initial shapes: `crate`, `pillar`, `sphere`. This is a pipeline smoke-
 - Jobs are created as `awaiting_approval`; only explicit approval moves them to the queue.
 - Outputs are isolated under `.crai\jobs\`. No existing project files are overwritten.
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
-- The local credential file is not yet protected with Windows Credential Manager/DPAPI. Restrict its ACL and treat it as a secret.
+- The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
 - Cancellation, process-tree termination, resource quotas, preview upload, artifact download, and revision promotion are subsequent slices.
+
+## MPFB humanoid job
+
+1. Install Blender 4.2+.
+2. In Blender, open Edit > Preferences > Get Extensions, search for **MPFB**, and install/enable it.
+3. Download the MakeHuman system asset pack for later skin/hair/clothes workflows. The current base-human + game-engine-rig slice does not require that pack to create its untextured basemesh.
+4. In Asset Studio, choose **MPFB Humanoid**, choose a gender, write a brief, create the job, and explicitly approve it.
+5. The agent executes the bundled `create_humanoid_character.py`. It validates MPFB operators and scene-property schema before creating the base mesh and `game_engine` rig.

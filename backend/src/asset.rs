@@ -49,7 +49,7 @@ pub async fn create_project(State(state): State<Arc<AppState>>, Json(p): Json<Cr
     Ok(Json(json!({"id":id,"name":name,"project_type":"asset","agent_status":"not_paired"})))
 }
 pub async fn list_projects(State(state):State<Arc<AppState>>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
-    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at, a.id AS agent_id,a.name AS agent_name,a.status AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
+    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at, a.id AS agent_id,a.name AS agent_name,CASE WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
         .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let items:Vec<Value>=rows.into_iter().map(|r|json!({
         "id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),
@@ -101,8 +101,8 @@ pub async fn heartbeat_agent(State(state):State<Arc<AppState>>,headers:HeaderMap
     Ok(Json(json!({"device_id":device_id,"asset_project_id":project_id,"status":"online","server_time_unix":now()})))
 }
 pub async fn request_directory_registration(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let agent=sqlx::query("SELECT id FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') ORDER BY last_seen_unix DESC LIMIT 1")
-        .bind(&id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    let agent=sqlx::query("SELECT id FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix >= ? ORDER BY last_seen_unix DESC LIMIT 1")
+        .bind(&id).bind(now()-30).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::CONFLICT,"No paired Asset Agent is online"))?;
     let agent_id:String=agent.get("id"); let command_id=Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) VALUES(?,?,?,'select_directory','{}',?)")
@@ -111,6 +111,8 @@ pub async fn request_directory_registration(State(state):State<Arc<AppState>>,Pa
 }
 pub async fn next_command(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,_)=authenticate_agent(&state,&headers).await?;
+    sqlx::query("UPDATE asset_agent_commands SET status='pending' WHERE agent_id=? AND status='running' AND created_at_unix < ?")
+        .bind(&device_id).bind(now()-900).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let row=sqlx::query("SELECT id,command_type,payload_json FROM asset_agent_commands WHERE agent_id=? AND status='pending' ORDER BY created_at_unix LIMIT 1")
         .bind(&device_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if let Some(r)=row {
@@ -184,4 +186,11 @@ pub async fn report_job_result(State(state):State<Arc<AppState>>,Path(job_id):Pa
         .bind(if p.success{"succeeded"}else{"failed"}).bind(result.to_string()).bind(now()).bind(&job_id).bind(&device_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if changed.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Running job not found for this agent"));}
     Ok(Json(json!({"accepted":true,"status":if p.success{"succeeded"}else{"failed"}})))
+}
+
+pub async fn revoke_agent(State(state):State<Arc<AppState>>,Path(agent_id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let changed=sqlx::query("UPDATE asset_agents SET status='revoked' WHERE id=? AND status!='revoked'")
+        .bind(&agent_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if changed.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Agent not found or already revoked"));}
+    Ok(Json(json!({"agent_id":agent_id,"status":"revoked"})))
 }

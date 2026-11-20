@@ -345,6 +345,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/asset-projects/{id}/directory-registration", post(asset::request_directory_registration))
         .route("/api/asset-projects/{id}/jobs", get(asset::list_jobs).post(asset::create_job))
         .route("/api/asset-projects/{project_id}/jobs/{job_id}/approve", post(asset::approve_job))
+        .route("/api/asset-agents/{agent_id}/revoke", post(asset::revoke_agent))
         .route("/api/asset-agent/enroll", post(asset::enroll_agent))
         .route("/api/asset-agent/heartbeat", post(asset::heartbeat_agent))
         .route("/api/asset-agent/commands/next", get(asset::next_command))
