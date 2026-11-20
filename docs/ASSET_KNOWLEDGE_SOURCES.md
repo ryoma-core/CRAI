@@ -37,15 +37,15 @@ The script does not overwrite existing Git checkouts. Review the downloaded mate
 |---|---|---|
 | User Manual | https://docs.blender.org/manual/en/latest/ | Modeling, sculpting, mesh editing, UV, materials, rigging, animation, rendering, export |
 | Manual source | https://projects.blender.org/blender/blender-manual | Local RST source for structured indexing |
-| Python API | https://docs.blender.org/api/current/ | Current API reference |
-| Blender 4.5 Python API | https://docs.blender.org/api/4.5/ | Version-pinned API reference |
+| Python API | https://docs.blender.org/api/5.0/ | Blender 5.0 API reference (matches the workstation version previously reported) |
+| Python API current | https://docs.blender.org/api/current/ | Latest API reference; use only if the installed Blender version matches |
 | Python API overview | https://docs.blender.org/api/4.5/info_overview.html | Embedded Python, bpy, scripts, add-ons |
 | API reference usage | https://docs.blender.org/api/4.5/info_api_reference.html | bpy.data, bpy.context, bpy.types and operators |
 | glTF exporter | https://docs.blender.org/manual/en/latest/addons/import_export/scene_gltf2.html | GLB/glTF export settings |
 | Rigify manual | https://docs.blender.org/manual/en/latest/addons/rigify/index.html | Meta-rig, rig generation, bones, controls |
 | Rigify developer docs | https://developer.blender.org/docs/features/animation/rigify/ | Rigify extension and custom rig implementation |
 
-The Blender Python API website provides an offline zipped-HTML download link on the versioned documentation page. Use the version matching the installed Blender build; the PDF in the script is a convenience reference, while the versioned HTML reference is more precise.
+The download script retrieves the generated offline HTML ZIP for Blender 5.0. If the installed Blender version changes, update `$BlenderApiVersion` in the script. The API reference is version-sensitive, so do not index latest docs as if they describe Blender 5.0.
 
 ## Character creation and rigging
 

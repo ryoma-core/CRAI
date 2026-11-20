@@ -42,8 +42,12 @@ Get-Repository 'https://projects.blender.org/blender/blender-manual.git' (Join-P
 # from Blender Preferences > Get Extensions by searching for MPFB.
 Get-Repository 'https://github.com/makehumancommunity/mpfb2.git' (Join-Path $CharacterDir 'mpfb2-source')
 
-# Blender Python API reference PDF (official generated reference).
-Get-Download 'https://docs.blender.org/api/pythonapi.pdf' (Join-Path $BlenderDir 'Blender-Python-API.pdf')
+# Blender Python API offline HTML bundle. Default matches the workstation's
+# previously reported Blender 5.0.1 installation. Change this if Blender changes.
+$BlenderApiVersion = '5.0'
+$BlenderApiVersionPath = $BlenderApiVersion.Replace('.', '_')
+$ApiZipUrl = "https://docs.blender.org/api/$BlenderApiVersion/blender_python_reference_$BlenderApiVersionPath.zip"
+Get-Download $ApiZipUrl (Join-Path $BlenderDir "Blender-Python-API-$BlenderApiVersion.zip")
 
 # Official MakeHuman/MPFB asset packs. These selected packs are listed as CC0
 # by the publisher; retain each pack's own license metadata when ingesting.
