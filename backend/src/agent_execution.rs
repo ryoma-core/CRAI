@@ -611,8 +611,12 @@ pub async fn build_project_code_context(
         let size_bytes: i64 = row.get::<Option<i64>, _>("size_bytes").unwrap_or(0);
         let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { continue; };
         let mut searchable = path.clone();
+        let indexed_symbols = analysis.get("symbols").and_then(Value::as_array)
+            .map(|items| items.iter().take(200).cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let indexed_dependencies = analysis.get("dependencies").and_then(Value::as_array)
+            .map(|items| items.iter().take(200).cloned().collect::<Vec<_>>()).unwrap_or_default();
         if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
-            for symbol in symbols.iter().take(500) {
+            for symbol in symbols.iter().take(200) {
                 searchable.push(' ');
                 searchable.push_str(symbol.get("name").and_then(Value::as_str).unwrap_or_default());
                 searchable.push(' ');
@@ -620,13 +624,14 @@ pub async fn build_project_code_context(
             }
         }
         if let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) {
-            for dependency in dependencies.iter().take(500) {
+            for dependency in dependencies.iter().take(200) {
                 searchable.push(' ');
                 searchable.push_str(dependency.get("target").and_then(Value::as_str).unwrap_or_default());
             }
         }
+        let compact_analysis = json!({"symbols":indexed_symbols,"dependencies":indexed_dependencies});
         bm25_documents.push(Bm25Document { id:path.clone(), content:searchable.clone() });
-        metadata.insert(path, (language,analysis,sha256,size_bytes,searchable));
+        metadata.insert(path, (language,compact_analysis,sha256,size_bytes,searchable));
     }
 
     let mut bm25 = Bm25Index::new();

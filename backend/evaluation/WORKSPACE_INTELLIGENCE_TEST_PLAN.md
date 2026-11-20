@@ -466,7 +466,7 @@ Regression coverage committed to `master`:
 
 The following cases are required for the supervised project-coding path. They are written as executable acceptance scenarios; GitLab CI is intentionally not run as part of this work.
 
-- Semantic context selects files using indexed paths, qualified symbols and dependency targets, and caps injected source evidence at 48 KiB.
+- Semantic context ranks indexed paths, qualified symbols and dependency targets with BM25, optionally adds vector similarity through the configured embedding provider, fuses ranks with RRF, falls back to BM25 after a 3-second embedding timeout, and caps injected source evidence at 48 KiB.
 - When a file hash differs from the latest workspace scan, the current file is re-analyzed in memory; stale indexed symbols must not be presented as current source facts.
 - A semantic scan from a previous project root must not be reused after the registered root changes.
 - Symbol search returns definitions with language, path, qualified name and kind; symbol impact reports definitions and syntax-derived references with explicit static-analysis limitations.
