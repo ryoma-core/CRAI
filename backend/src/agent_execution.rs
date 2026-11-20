@@ -369,7 +369,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 return Err("inspect_project_file requires a normalized, non-sensitive project-relative path".into());
             }
             if offset.unwrap_or(0) > MAX_READ_BYTES
-                || max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES) == 0
+                || max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES) < 4
                 || max_bytes.unwrap_or(MAX_INSPECT_CHUNK_BYTES) > MAX_INSPECT_CHUNK_BYTES
             {
                 return Err("inspect_project_file offset or chunk size is outside allowed bounds".into());
@@ -927,6 +927,7 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
                 details.insert("content_truncated_by_feedback".to_string(), json!(true));
                 details.insert("content_available_bytes".to_string(), json!(content.len()));
                 details.insert("content_budget_remaining".to_string(), json!(*content_budget));
+                details.insert("content_resume_offset".to_string(), result.get("offset").cloned().unwrap_or(Value::Null));
             }
         }
         if let Some(items) = result.get("matches").and_then(Value::as_array) {
@@ -1000,7 +1001,10 @@ async fn run_tool_followup(
                     "path":result.get("path"),"batch_id":result.get("batch_id"),
                     "status":result.get("status"),"approval_required":result.get("approval_required"),
                     "sha256":result.get("sha256"),"summary":result.get("summary"),
-                    "file_count":result.get("file_count"),"query":result.get("query")
+                    "file_count":result.get("file_count"),"query":result.get("query"),
+                    "offset":result.get("offset"),"next_offset":result.get("next_offset"),
+                    "total_bytes":result.get("total_bytes"),"eof":result.get("eof"),
+                    "content_available_bytes":result.get("content_bytes")
                 }
             })
         }).collect();
@@ -1406,6 +1410,9 @@ mod tests {
         }).is_err());
         assert!(validate_action(&AgentAction::InspectProjectFile {
             path:"src/main.rs".into(),offset:None,max_bytes:Some(8193)
+        }).is_err());
+        assert!(validate_action(&AgentAction::InspectProjectFile {
+            path:"src/main.rs".into(),offset:None,max_bytes:Some(1)
         }).is_err());
     }
 
