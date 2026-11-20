@@ -1398,6 +1398,19 @@ fn has_repairable_failure(results: &[Value]) -> bool {
     action_failure || latest_verification_failed(results)
 }
 
+async fn claim_repair_attempt(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+) -> Result<bool,String> {
+    let claimed = sqlx::query(
+        "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running' AND repair_attempted=0"
+    ).bind(now_unix()).bind(run_id).bind(project_id)
+        .execute(pool).await.map_err(|error|error.to_string())?;
+    Ok(claimed.rows_affected() == 1)
+}
+
 async fn persist_run_feedback(
     state: &AppState,
     project_id: &str,
@@ -1708,8 +1721,8 @@ pub async fn process_chat_response(
 
 
 
-fn repair_attempt_is_available(persisted_attempted: i64) -> bool {
-    persisted_attempted == 0
+fn repair_attempted_state_is_used(persisted_attempted: i64) -> bool {
+    persisted_attempted != 0
 }
 
 fn should_infer_first_round(has_round_one: bool, has_round_two: bool, aggregate_action_count: usize) -> bool {
@@ -2124,13 +2137,9 @@ pub async fn resume_run(
         };
         let should_repair = has_repairable_failure(&results) || rejected_patch;
         if should_repair {
-            let claimed = sqlx::query(
-                "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
-                 WHERE id=? AND project_id=? AND status='running' AND repair_attempted=0"
-            ).bind(now_unix()).bind(&run_id).bind(&project_id)
-                .execute(&state.agent_db).await
+            let claimed = claim_repair_attempt(&state.agent_db,&project_id,&run_id).await
                 .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-            if claimed.rows_affected() != 1 {
+            if !claimed {
                 execution_error = Some("Agent Run repair attempt was already consumed or the run stopped accepting repair work".into());
             } else {
                 repair_turn_used = true;
@@ -2382,6 +2391,35 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn repair_attempt_claim_is_atomic_and_single_use() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-repair-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('repair-project','Repair')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('repair-run','repair-project','running','repair',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+
+        assert!(claim_repair_attempt(&databases.agent,"repair-project","repair-run").await.unwrap());
+        assert!(!claim_repair_attempt(&databases.agent,"repair-project","repair-run").await.unwrap());
+        let persisted: i64 = sqlx::query_scalar(
+            "SELECT repair_attempted FROM agent_runs WHERE id='repair-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(persisted,1);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[tokio::test]
     async fn stale_agent_runs_are_failed_without_replaying_or_deleting_checkpoints() {
@@ -2656,8 +2694,8 @@ mod tests {
 
     #[test]
     fn repair_attempt_flag_is_a_single_use_persisted_gate() {
-        assert!(!repair_attempt_is_available(1));
-        assert!(repair_attempt_is_available(0));
+        assert_eq!(repair_attempted_state_is_used(1), true);
+        assert_eq!(repair_attempted_state_is_used(0), false);
     }
 
     #[test]
