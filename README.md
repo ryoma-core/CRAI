@@ -1,0 +1,230 @@
+# CRAI
+
+CRAI is a local-first personal engineering assistant. This repository contains the Rust backend, React/Vite frontend, and the Windows Asset Agent. The local model runtime and the unified PowerShell launcher are installed separately under `CRAI_HOME`.
+
+This README records the known Windows development workstation and the commands used to build, test, and run the current checkout. Values marked **not verified** must be checked on the target machine rather than guessed.
+
+## Windows development workstation
+
+| Item | Current local environment |
+|---|---|
+| OS | Windows 11 |
+| Repository checkout | `D:\\SaveProject\\AI\\CRAI` |
+| CRAI runtime/data home | `C:\\RYOMA-AI` (`CRAI_HOME`) |
+| Shell | Windows PowerShell 5.1 |
+| Rust toolchain | stable; `rustc 1.88.0`, `cargo 1.88.0` (last recorded) |
+| Node.js | `v26.13.0` (last recorded) |
+| npm | `11.20.0` (last recorded) |
+| Blender | `5.0.1` at `C:\\Program Files\\Blender Foundation\\Blender 5.0\\blender.exe` |
+| llama.cpp | `0.9.0-dev`, build `12144` (last recorded) |
+| CPU | AMD Ryzen 9 8950X (reported; verify exact SKU on the machine) |
+| Memory | 64 GB RAM |
+| GPU | NVIDIA GPU; exact model and VRAM are not recorded here |
+
+The tool versions above are workstation observations, not repository-enforced version pins. Check the installed versions before diagnosing build differences:
+
+```powershell
+$PSVersionTable.PSVersion
+rustc --version
+cargo --version
+node --version
+npm --version
+& "$env:ProgramFiles\Blender Foundation\Blender 5.0\blender.exe" --version
+llama-server --version
+```
+
+## Local runtime layout
+
+Known local paths:
+
+- Repository: `D:\\SaveProject\\AI\\CRAI`
+- Runtime home: `C:\\RYOMA-AI`
+- llama.cpp binaries: `C:\\RYOMA-AI\\bin\\llama.cpp`
+- Model: `C:\\RYOMA-AI\\Models\\Qwen3-8B\\Qwen3-8B-Q4_K_M.gguf`
+- Embedding model: `C:\\RYOMA-AI\\Models\\Qwen3-Embedding-0.6B\\Qwen3-Embedding-0.6B-Q8_0.gguf`
+- Runtime logs and PID files: `C:\\RYOMA-AI\\runtime`
+- Asset Agent credential: `%LOCALAPPDATA%\\CRAI\\asset-agent.json`
+
+Expected local service endpoints from the workstation launcher configuration:
+
+| Service | Local endpoint | Purpose |
+|---|---|---|
+| Generation runtime | `http://127.0.0.1:8081` | Qwen3-8B through llama.cpp |
+| Embedding runtime | `http://127.0.0.1:8082` | Qwen3-Embedding-0.6B |
+| Backend | `http://127.0.0.1:8080` | CRAI API |
+| Frontend dev server | `http://127.0.0.1:5173` | Vite development UI |
+
+The generation runtime was last recorded with context size 32768 and 99 GPU layers. The embedding runtime was last recorded with context size 8192, 99 GPU layers, `--embedding`, and `--pooling last`. Actual values are controlled by the installed launcher and should be checked there before changing them.
+
+Set or verify the environment variables in the Windows user/system environment. Do not commit model paths containing private machine details, credentials, API keys, or secrets:
+
+```powershell
+$env:CRAI_HOME
+$env:CRAI_MODEL
+$env:CRAI_HOST
+$env:CRAI_PORT
+```
+
+Known values: `CRAI_HOME=C:\\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3-8B GGUF shown above.
+
+## Build and verify from the repository root
+
+Open Windows PowerShell and enter the checkout:
+
+```powershell
+Set-Location D:\\SaveProject\\AI\\CRAI
+```
+
+### 1. Backend (Rust)
+
+The backend manifest and lockfile are in `backend\\`.
+
+```powershell
+Set-Location .\\backend
+
+# Resolve dependencies from the local Cargo cache and compile-check.
+cargo check --offline
+
+# Run tests and build the optimized Windows executable.
+cargo test --locked
+cargo build --release --locked
+
+Set-Location ..
+```
+
+Expected release executable:
+
+```text
+backend\target\release\crai-backend.exe
+```
+
+**Lockfile note (2026-11-20):** the checked-in `backend/Cargo.lock` did not match the dependencies declared by `backend/Cargo.toml`. On the workstation, `cargo check --offline` successfully resolved 24 additional packages and completed the dev-profile check, producing five `dead_code` warnings and no compile errors. The resulting local `Cargo.lock` diff has not yet been committed to GitLab. Until that generated lockfile is committed, a fresh checkout may still fail `cargo test --locked` or `cargo build --release --locked` with “cannot update the lock file”. Do not delete the lockfile or bypass `--locked` as a permanent fix; commit the reviewed lockfile update first.
+
+### 2. Frontend (React + TypeScript + Vite)
+
+`frontend/package-lock.json` is checked in, so use `npm ci` for a reproducible install:
+
+```powershell
+Set-Location D:\\SaveProject\\AI\\CRAI\\frontend
+npm ci
+npm run build
+npm run lint
+```
+
+The build script runs TypeScript project compilation followed by Vite production bundling. The dev server is started by `frontend/crai-web.ps1` and listens only on `127.0.0.1:5173`.
+
+### 3. Windows Asset Agent
+
+The helper script detects Blender from `BLENDER_EXE`, common Program Files installation paths, or `PATH`, then builds the optimized Rust executable:
+
+```powershell
+Set-Location D:\\SaveProject\\AI\\CRAI
+.\\asset-agent\\build-agent.ps1
+```
+
+Expected executable:
+
+```text
+asset-agent\target\release\crai-asset-agent.exe
+```
+
+The Windows workstation successfully built this executable on 2026-11-20 and detected Blender 5.0.1 at the path listed above.
+
+Pair the agent to a CRAI HTTPS backend using the one-time code created in Asset Studio:
+
+```powershell
+.\\asset-agent\\target\\release\\crai-asset-agent.exe pair https://YOUR-CRAI-HOST
+.\\asset-agent\\target\\release\\crai-asset-agent.exe run
+```
+
+After pairing, protect the local credential file using the repository script:
+
+```powershell
+.\\asset-agent\\secure-agent-config.ps1
+```
+
+The agent is a local Windows process, not an OS sandbox. Register only a dedicated working directory, and keep the backend behind the trusted private access/reverse-proxy boundary described in [asset-agent/README.md](asset-agent/README.md).
+
+## Run CRAI locally
+
+### Unified workstation launcher
+
+The workstation uses an installed PowerShell launcher at:
+
+```text
+C:\RYOMA-AI\bin\crai.ps1
+```
+
+The `crai` command is exposed through the local PowerShell profile. The launcher supports these actions and service selectors:
+
+- Actions: `start`, `stop`, `restart`, `status`, `logs`
+- Services: `runtime`, `backend`, `web`, `all`
+
+Typical commands:
+
+```powershell
+crai start
+crai status
+crai logs
+crai stop
+```
+
+A specific service can be selected, for example:
+
+```powershell
+crai start backend
+crai start web
+crai restart runtime
+crai logs backend
+```
+
+**Important launcher/repository boundary:** `C:\\RYOMA-AI\\bin\\crai.ps1` and the PowerShell profile are machine-local files and are not currently tracked in this repository. Earlier captured launcher versions used a hard-coded project directory of `D:\\SaveProject\\AI`, while the current checkout used for builds is `D:\\SaveProject\\AI\\CRAI`. Verify that the installed launcher's project path points to this checkout before relying on `crai start`; otherwise it can start binaries/scripts from the old directory. The repository's `frontend/crai-web.ps1` is tracked and resolves its own project directory using `$PSScriptRoot`.
+
+### Frontend-only start/stop/status
+
+The checked-in frontend helper can be used directly from PowerShell:
+
+```powershell
+Set-Location D:\\SaveProject\\AI\\CRAI\\frontend
+.\\crai-web.ps1 start
+.\\crai-web.ps1 status
+.\\crai-web.ps1 stop
+```
+
+It runs `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`, writes logs/PID files under `$env:CRAI_HOME\\runtime` (or `C:\\RYOMA-AI\\runtime` when `CRAI_HOME` is unset), and performs an HTTP readiness check.
+
+### Direct backend run (diagnostics)
+
+For foreground diagnosis after building:
+
+```powershell
+Set-Location D:\\SaveProject\\AI\\CRAI\\backend
+.\\target\\release\\crai-backend.exe
+```
+
+Use the unified launcher for normal multi-service operation once its repository path has been verified.
+
+## Logs and troubleshooting
+
+The local runtime directory is `C:\\RYOMA-AI\\runtime`. Known log names include:
+
+- `crai-server.log` / `crai-server-error.log`
+- `crai-backend.log` / `crai-backend-error.log`
+- `crai-web.log` / `crai-web-error.log`
+
+Check `crai status` and the relevant error log before terminating a process manually. The launcher validates managed PIDs and refuses to stop unrelated processes; do not bypass that protection by killing processes solely by port or executable name.
+
+## Current workstation verification record
+
+Last recorded on 2026-11-20:
+
+| Check | Result |
+|---|---|
+| Asset Agent Release build | **Passed**; Blender 5.0.1 auto-detected |
+| Backend `cargo check --offline` | **Passed**; 24 packages resolved; five non-fatal dead-code warnings |
+| Backend `cargo test --locked` | **Not yet verified**; previously blocked by stale checked-in lockfile |
+| Backend `cargo build --release --locked` | **Not yet verified**; previously blocked by stale checked-in lockfile |
+| Backend `cargo fmt -- --check` | **Failed**; existing formatting differences across multiple Rust files; check did not modify files |
+| Frontend `npm ci` / `npm run build` | **Not yet verified** |
+
+Do not interpret an unrun test as a pass. Update this table when fresh command output is available.
