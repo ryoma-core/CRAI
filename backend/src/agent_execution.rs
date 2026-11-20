@@ -1172,11 +1172,6 @@ async fn run_tool_followup(
             let result = item.get("result").unwrap_or(&null_result);
             json!({
                 "index":item.get("index"),"status":item.get("status"),"type":item.get("type"),
-                "check_id":item.get("check_id"),"command":item.get("command"),
-                "exit_code":item.get("exit_code"),"timed_out":item.get("timed_out"),
-                "output_limited":item.get("output_limited"),"duration_ms":item.get("duration_ms"),
-                "summary":item.get("summary").and_then(Value::as_str).map(|value|truncate_text(value,500)),
-                "diagnostics":item.get("diagnostics").map(compact_diagnostics),
                 "error":item.get("error").and_then(Value::as_str).map(|value|truncate_text(value,500)),
                 "result":{
                     "path":result.get("path").and_then(Value::as_str).map(|value|truncate_text(value,512)),
@@ -2112,7 +2107,7 @@ pub async fn resume_run(
             }
         };
         let should_repair = has_repairable_failure(&results) || rejected_patch;
-        if should_repair && action_budget_allows(all_actions.len(),1) {
+        if should_repair {
             let claimed = sqlx::query(
                 "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
                  WHERE id=? AND project_id=? AND status='running' AND repair_attempted=0"
@@ -2188,12 +2183,6 @@ pub async fn resume_run(
             }
             }
             }
-        } else if should_repair {
-            deferred_actions = true;
-            results.push(json!({
-                "type":"repair_action_budget","status":"deferred",
-                "reason":format!("The Agent Run action budget is limited to {MAX_TOTAL_ACTIONS}")
-            }));
         }
     }
 
