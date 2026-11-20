@@ -286,6 +286,7 @@ function App() {
   const [chatKnowledgeGapNotice, setChatKnowledgeGapNotice] = useState('')
 
   const archiveRequestSequenceRef = useRef(0)
+  const archiveOpenSequenceRef = useRef(0)
   const projectListRequestSequenceRef = useRef(0)
   const selectedProjectIdRef = useRef<string | null>(null)
   const activeConversationProjectIdRef = useRef<string | null>(null)
@@ -894,12 +895,15 @@ ${fileContext}`
 
   const openArchive = async (archive: ArchivedChat) => {
     if (loading) return
+    const requestSequence = ++archiveOpenSequenceRef.current
+    const isCurrentRequest = () => requestSequence === archiveOpenSequenceRef.current
 
     try {
       const data = await apiRequest<ConversationApiResponse>(
         `${API_BASE}/conversations/${encodeURIComponent(archive.id)}`,
         { cache: 'no-store' },
       )
+      if (!isCurrentRequest()) return
       if (!data || !data.conversation || !Array.isArray(data.messages)) {
         throw new Error('Backend Conversation 응답 형식이 올바르지 않습니다.')
       }
@@ -912,6 +916,7 @@ ${fileContext}`
         !data.conversation.is_archived
       ) {
         await load대화 보관함().catch(() => undefined)
+        if (!isCurrentRequest()) return
         throw new Error('Archive 정보가 최신 상태와 일치하지 않습니다. 목록을 새로고침한 뒤 다시 열어 주세요.')
       }
 
@@ -920,19 +925,22 @@ ${fileContext}`
           `${API_BASE}/archives/${encodeURIComponent(archive.id)}/restore`,
           { method: 'POST' },
         )
+        if (!isCurrentRequest()) return
         if (restored?.restored !== true) {
           throw new Error('Backend가 Archive 복원을 확인하지 않았습니다.')
         }
       }
 
+      if (!isCurrentRequest()) return
       setActiveConversationId(archive.id)
       activeConversationProjectIdRef.current = archive.projectId
       setActiveConversationProjectId(archive.projectId)
       try {
         await load대화 보관함()
       } catch (refreshError) {
-        setError(`대화는 열렸지만 Archive 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
+        if (isCurrentRequest()) setError(`대화는 열렸지만 Archive 목록 새로고침에 실패했습니다: ${refreshError instanceof Error ? refreshError.message : '알 수 없는 오류'}`)
       }
+      if (!isCurrentRequest()) return
       setMessages(
         data.messages
           .filter((message) => message.role === 'user' || message.role === 'assistant')
@@ -952,6 +960,7 @@ ${fileContext}`
       setError('')
       setActiveView('general')
     } catch (err) {
+      if (!isCurrentRequest()) return
       setError(
         err instanceof Error
           ? err.message
