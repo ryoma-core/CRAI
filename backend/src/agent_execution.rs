@@ -1469,13 +1469,27 @@ async fn claim_repair_attempt(
     project_id: &str,
     run_id: &str,
 ) -> Result<bool,String> {
+    let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
+    let now = now_unix();
     let claimed = sqlx::query(
         "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'
            AND repair_attempted=0 AND cancel_requested_at_unix IS NULL"
-    ).bind(now_unix()).bind(run_id).bind(project_id)
-        .execute(pool).await.map_err(|error|error.to_string())?;
-    Ok(claimed.rows_affected() == 1)
+    ).bind(now).bind(run_id).bind(project_id)
+        .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if claimed.rows_affected() != 1 {
+        tx.rollback().await.map_err(|error|error.to_string())?;
+        return Ok(false);
+    }
+    if let Err(error) = agent_control::record_event_in_transaction(
+        &mut *tx,project_id,"agent_run.repair_claimed",Some(run_id),
+        json!({"repair_attempt":1,"single_use":true,"claimed_at_unix":now})
+    ).await {
+        let _ = tx.rollback().await;
+        return Err(format!("Could not audit Agent Run repair claim: {error}"));
+    }
+    tx.commit().await.map_err(|error|error.to_string())?;
+    Ok(true)
 }
 
 async fn finalize_agent_run(
@@ -2970,6 +2984,44 @@ mod tests {
             "SELECT repair_attempted FROM agent_runs WHERE id='repair-run'"
         ).fetch_one(&databases.agent).await.unwrap();
         assert_eq!(persisted,1);
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE project_id='repair-project' AND resource_id='repair-run'
+               AND event_type='agent_run.repair_claimed'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(audit_count,1);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn repair_claim_rolls_back_when_audit_persistence_fails() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-repair-audit-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('repair-audit-project','Repair audit')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('repair-audit-run','repair-audit-project','running','repair audit',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_repair_audit BEFORE INSERT ON project_execution_audit
+             WHEN NEW.event_type='agent_run.repair_claimed'
+             BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
+        ).execute(&databases.agent).await.unwrap();
+        assert!(claim_repair_attempt(&databases.agent,"repair-audit-project","repair-audit-run").await.is_err());
+        let attempted: i64 = sqlx::query_scalar(
+            "SELECT repair_attempted FROM agent_runs WHERE id='repair-audit-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(attempted,0);
 
         databases.user.close().await;
         databases.agent.close().await;
