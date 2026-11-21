@@ -745,11 +745,24 @@ fn walk_typescript_ast(
     }
     if kind=="call_expression" {
         if let Some(function)=node.child_by_field_name("function").and_then(|child|typescript_text(child,source)) {
-            dependencies.push(ModuleDependency {
-                source_module:scope.join("::"),
-                target:function,
-                dependency_kind:"call".to_string(),
-            });
+            if function=="import" || function=="require" {
+                if let Some(target)=node.child_by_field_name("arguments")
+                    .and_then(|arguments|arguments.named_child(0))
+                    .and_then(|argument|typescript_text(argument,source))
+                {
+                    dependencies.push(ModuleDependency {
+                        source_module:scope.join("::"),
+                        target:target.trim_matches(|character|character=='\'' || character=='"').to_string(),
+                        dependency_kind:"import".to_string(),
+                    });
+                }
+            } else {
+                dependencies.push(ModuleDependency {
+                    source_module:scope.join("::"),
+                    target:function,
+                    dependency_kind:"call".to_string(),
+                });
+            }
         }
     }
     if kind=="new_expression" {
@@ -969,6 +982,8 @@ export class Controller {
 }
 export function render(props: Props) { return <Button label={props.label} />; }
 export const App = (props: Props) => <Button label={props.label} />;
+const lazy = () => import("./Lazy");
+const common = require("./common.js");
 "#;
         let result = analyze_source("src/App.tsx",source.as_bytes()).expect("valid TSX source");
         assert_eq!(result.language,SourceLanguage::TypeScript);
@@ -1002,6 +1017,12 @@ export const App = (props: Props) => <Button label={props.label} />;
         ));
         assert!(result.dependencies.iter().any(|dependency|
             dependency.target=="Button" && dependency.dependency_kind=="call"
+        ));
+        assert!(result.dependencies.iter().any(|dependency|
+            dependency.target=="./Lazy" && dependency.dependency_kind=="import"
+        ));
+        assert!(result.dependencies.iter().any(|dependency|
+            dependency.target=="./common.js" && dependency.dependency_kind=="import"
         ));
     }
 
