@@ -103,7 +103,7 @@ async fn append_audit(
     resource_id: Option<&str>, details: Value,
 ) -> Result<(), sqlx::Error> {
     let previous: Option<String> = sqlx::query_scalar(
-        "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY created_at_unix DESC, rowid DESC LIMIT 1"
+        "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
     ).bind(project_id).fetch_optional(&mut *conn).await?;
     let created_at = now();
     let id = Uuid::new_v4().to_string();
@@ -224,7 +224,7 @@ pub async fn record_event(
 
 pub async fn list_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
     require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY created_at_unix DESC,rowid DESC LIMIT 500")
+    let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 500")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let events:Vec<Value>=rows.into_iter().map(|r|{let details:String=r.get("details_json");json!({
         "id":r.get::<String,_>("id"),"event_type":r.get::<String,_>("event_type"),
@@ -257,4 +257,81 @@ pub async fn require_permission(state:&AppState,project_id:&str,capability:&str,
         .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(())
+}
+
+
+#[cfg(test)]
+mod audit_order_tests {
+    use super::append_audit;
+    use sha2::{Digest, Sha256};
+    use sqlx::Connection;
+    use serde_json::json;
+
+    fn event_hash(project_id: &str, event_type: &str, previous: Option<&str>, created_at: i64, details: &str) -> String {
+        let canonical = format!("{project_id}|{event_type}||{}|{created_at}|{details}", previous.unwrap_or(""));
+        hex::encode(Sha256::digest(canonical.as_bytes()))
+    }
+
+    #[tokio::test]
+    async fn audit_chain_uses_insertion_order_when_wall_clock_moves_backwards() {
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE project_execution_audit (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                resource_id TEXT,
+                actor TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                previous_hash TEXT,
+                event_hash TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )"
+        ).execute(&mut conn).await.unwrap();
+
+        let project_id = "audit-clock-project";
+        let details = "{}";
+        let first_hash = event_hash(project_id, "first", None, 200, details);
+        sqlx::query(
+            "INSERT INTO project_execution_audit
+             (id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix)
+             VALUES('first',?,'first',NULL,'test',?,NULL,?,200)"
+        ).bind(project_id).bind(details).bind(&first_hash)
+            .execute(&mut conn).await.unwrap();
+
+        // The second event is inserted later, but its wall-clock timestamp is earlier.
+        let second_hash = event_hash(project_id, "second", Some(&first_hash), 100, details);
+        sqlx::query(
+            "INSERT INTO project_execution_audit
+             (id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix)
+             VALUES('second',?,'second',NULL,'test',?,?,?,100)"
+        ).bind(project_id).bind(details).bind(&first_hash).bind(&second_hash)
+            .execute(&mut conn).await.unwrap();
+
+        append_audit(&mut conn, project_id, "third", None, json!({}))
+            .await.expect("append must chain from the most recently inserted event");
+
+        let (previous,): (Option<String>,) = sqlx::query_as(
+            "SELECT previous_hash FROM project_execution_audit WHERE id='third'"
+        ).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(previous.as_deref(), Some(second_hash.as_str()));
+
+        let rows = sqlx::query(
+            "SELECT event_type,details_json,previous_hash,event_hash,created_at_unix
+             FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC"
+        ).bind(project_id).fetch_all(&mut conn).await.unwrap();
+        let mut expected_previous: Option<String> = None;
+        for row in rows {
+            use sqlx::Row;
+            let event_type: String = row.get("event_type");
+            let details_json: String = row.get("details_json");
+            let previous_hash: Option<String> = row.get("previous_hash");
+            let stored_hash: String = row.get("event_hash");
+            let created_at: i64 = row.get("created_at_unix");
+            assert_eq!(previous_hash, expected_previous);
+            let computed = event_hash(project_id, &event_type, expected_previous.as_deref(), created_at, &details_json);
+            assert_eq!(stored_hash, computed);
+            expected_previous = Some(stored_hash);
+        }
+    }
 }
