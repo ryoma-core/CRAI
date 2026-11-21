@@ -708,6 +708,35 @@ fn normalize_workspace_candidate(path: &std::path::Path) -> String {
     parts.join("/")
 }
 
+fn append_typescript_import_candidates(candidates: &mut Vec<String>, base: &std::path::Path) {
+    let mut push = |path: &std::path::Path| {
+        let candidate=normalize_workspace_candidate(path);
+        if !candidate.is_empty() && !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    };
+    push(base);
+    if let Some(extension)=base.extension().and_then(|value|value.to_str()) {
+        let alternatives: &[&str]=match extension.to_ascii_lowercase().as_str() {
+            "js"=>&["ts","tsx","js","jsx"],
+            "jsx"=>&["tsx","jsx"],
+            "mjs"=>&["mts","mjs"],
+            "cjs"=>&["cts","cjs"],
+            _=>&[],
+        };
+        for alternative in alternatives {
+            push(&base.with_extension(alternative));
+        }
+    } else {
+        for extension in ["ts","tsx","js","jsx","mts","cts","mjs","cjs","json"] {
+            push(&base.with_extension(extension));
+        }
+        for extension in ["ts","tsx","js","jsx","mts","cts","mjs","cjs"] {
+            push(&base.join(format!("index.{extension}")));
+        }
+    }
+}
+
 fn resolve_dependency_file(
     source_path: &str,
     source_module: &str,
@@ -717,7 +746,22 @@ fn resolve_dependency_file(
 ) -> Option<String> {
     let target = target.trim().trim_matches(['<', '>', '"', '\'']);
     if target.is_empty() { return None; }
-    let source_parent = std::path::Path::new(source_path).parent().unwrap_or_else(|| std::path::Path::new(""));
+    let source_file = std::path::Path::new(source_path);
+    let source_parent = source_file.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let source_extension = source_file.extension().and_then(|value|value.to_str()).unwrap_or_default();
+    let is_typescript_javascript = matches!(
+        source_extension.to_ascii_lowercase().as_str(),
+        "ts"|"tsx"|"mts"|"cts"|"js"|"jsx"|"mjs"|"cjs"
+    );
+    if dependency_kind=="import" && is_typescript_javascript
+        && (target.starts_with("./") || target.starts_with("../"))
+    {
+        let mut candidates=Vec::new();
+        append_typescript_import_candidates(&mut candidates,&source_parent.join(target));
+        return file_paths.iter().find(|path|candidates.iter().any(|candidate|
+            path.as_str()==candidate || path.ends_with(&format!("/{candidate}"))
+        )).cloned();
+    }
     let leading_dots = if dependency_kind == "import" {
         target.chars().take_while(|character| *character == '.').count()
     } else {
@@ -1324,6 +1368,32 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn typescript_imports_resolve_relative_extensions_and_index_files() {
+        let files=vec![
+            "src/Button.tsx".to_string(),
+            "src/utils.ts".to_string(),
+            "src/components/index.tsx".to_string(),
+            "src/legacy.tsx".to_string(),
+        ];
+        assert_eq!(
+            resolve_dependency_file("src/App.tsx","","./Button","import",&files).as_deref(),
+            Some("src/Button.tsx")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/pages/Home.tsx","","../utils","import",&files).as_deref(),
+            Some("src/utils.ts")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/App.tsx","","./components","import",&files).as_deref(),
+            Some("src/components/index.tsx")
+        );
+        assert_eq!(
+            resolve_dependency_file("src/App.tsx","","./legacy.js","import",&files).as_deref(),
+            Some("src/legacy.tsx")
+        );
+    }
 
     #[test]
     fn resolves_call_sources_and_qualified_member_targets() {
