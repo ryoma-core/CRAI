@@ -444,8 +444,11 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 
 ## Task and memory audit checks
 
-- Verify task creation, status transitions, scheduling, project-memory writes and plan creation produce audit events with resource identifiers and bounded metadata.
-- Verify audit_recorded accurately reports audit append failure without misreporting the already-committed task/memory operation.
+- Verify task creation, status transitions and scheduling commit their state changes and audit-chain events in one SQLite transaction; inject audit insert failures and assert the task row/details remain unchanged.
+- Verify Patch Proposal and Patch Batch creation require `workspace.write` (file-scoped for a single proposal, project-scoped for a batch) and that proposal/batch rows and audit events commit or roll back together.
+- Verify Patch Batch rollback writes the rollback marker, proposal states and audit event in one database transaction; inject audit failure after filesystem restoration and assert the database rolls back and the filesystem compensation restores the applied bytes.
+- Verify Agent Run cancellation, resume and verification attachment require `workspace.write`; read-only grants must not mutate run state, and valid write grants must preserve their existing atomic audit behavior.
+- For every atomic mutation above, assert successful responses report `audit_recorded: true`; audit failure must return an error and must never report a successful unaudited mutation.
 
 
 ## Patch Batch hardening regression tests (2026-11-20)
