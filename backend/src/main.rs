@@ -115,6 +115,31 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
     }
 }
 
+
+fn knowledge_root_dir() -> PathBuf {
+    env::var_os("CRAI_KNOWLEDGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from(r"D:\RYOMA-AI\Knowledge")
+            } else {
+                PathBuf::from("/opt/crai/knowledge")
+            }
+        })
+}
+
+fn knowledge_source_dir() -> PathBuf {
+    env::var_os("CRAI_KNOWLEDGE_SOURCE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| knowledge_root_dir().join("Sources"))
+}
+
+fn knowledge_catalog_dir() -> PathBuf {
+    env::var_os("CRAI_KNOWLEDGE_CATALOG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| knowledge_root_dir().join("Catalog"))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = env::var("CRAI_DATA_DIR").unwrap_or_else(|_| {
@@ -3650,8 +3675,8 @@ async fn run_knowledge_pipeline(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _guard = state.pipeline_lock.lock().await;
 
-    let source_root = PathBuf::from(r"D:\RYOMA-AI\Knowledge\Sources");
-    let knowledge_root = PathBuf::from(r"D:\RYOMA-AI\Knowledge");
+    let source_root = knowledge_source_dir();
+    let knowledge_root = knowledge_root_dir();
 
     let build_source = source_root.clone();
     let build_knowledge = knowledge_root.clone();
@@ -3800,7 +3825,7 @@ async fn rebuild_knowledge(
 }
 
 async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = PathBuf::from(r"D:\RYOMA-AI\Knowledge");
+    let root = knowledge_root_dir();
 
     let pointer = root.join("State").join("active-generation.txt");
 
@@ -3846,8 +3871,8 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
 }
 // Knowledge Scanner
 async fn scan_knowledge() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let source = PathBuf::from(r"D:\RYOMA-AI\Knowledge\Sources");
-    let catalog = PathBuf::from(r"D:\RYOMA-AI\Knowledge\Catalog");
+    let source = knowledge_source_dir();
+    let catalog = knowledge_catalog_dir();
 
     let result = tokio::task::spawn_blocking(move || scanner::scan_knowledge(&source, &catalog))
         .await
@@ -3872,11 +3897,11 @@ async fn scan_knowledge() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
 async fn extract_knowledge(
     body: Option<Json<ExtractRequest>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let knowledge_root = PathBuf::from(r"D:\RYOMA-AI\Knowledge");
+    let knowledge_root = knowledge_root_dir();
 
     let requested_source = body
         .map(|Json(request)| request.source)
-        .unwrap_or_else(|| r"D:\RYOMA-AI\Knowledge\TestSources".to_string());
+        .unwrap_or_else(|| knowledge_root.join("TestSources").to_string_lossy().to_string());
 
     let source = PathBuf::from(&requested_source)
         .canonicalize()
@@ -3900,9 +3925,9 @@ async fn extract_knowledge(
         )
     })?;
 
-    let allowed = ["Sources", "TestSources"]
+    let allowed = [knowledge_source_dir(), knowledge_root.join("TestSources")]
         .iter()
-        .filter_map(|name| knowledge_root.join(name).canonicalize().ok())
+        .filter_map(|root| root.canonicalize().ok())
         .any(|root| source.starts_with(root));
 
     if !allowed || !source.is_dir() {
