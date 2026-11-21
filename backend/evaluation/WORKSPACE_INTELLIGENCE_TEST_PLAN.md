@@ -303,7 +303,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Audit UPDATE and DELETE are rejected by database triggers.
 - Verify per-project previous-hash chain continuity and event hash recomputation.
 - Audit persistence failure must prevent grant mutation or one-time consumption. Agent Run start, resume, cancellation, finalization and verification attachment events are written to the same project audit chain; failed audit writes must roll back the corresponding state transition.
-- Confirm process.execute grants do not expose a process execution endpoint.
+- Confirm process.execute grants are issued only after explicit risk acknowledgement, are one-time/project-scoped in the UI, and expose only the allowlisted Compiler Check endpoint.
 - Verify workspace.read and knowledge.acquire are not accidentally treated as workspace.write.
 - No formatter, compiler, concurrency test or runtime security test was run for this implementation.
 
@@ -360,7 +360,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 
 ## Capability allowlist and outcome audit checks
 
-- Grant creation accepts workspace.read/workspace.write and rejects process.execute/knowledge.acquire until their enforcement paths exist.
+- Grant creation accepts workspace.read/workspace.write; process.execute requires `code_execution_acknowledged=true`; knowledge.acquire remains rejected. The UI must force process.execute to a one-time project-scope grant.
 - Successful single Patch and Patch Batch apply/rollback append corresponding outcome audit events.
 - Confirm audit_recorded=false is surfaced if the separate outcome-audit append fails after the filesystem/database operation succeeded.
 

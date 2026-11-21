@@ -1,6 +1,6 @@
 # CRAI V2 Permission and Execution Audit Design
 
-Status: Partial implementation. Project-scoped permission grants and the Agent DB SHA-256 audit chain are implemented; process execution remains disabled. The broader execution workflow below remains a design proposal.
+Status: Partial implementation. Project-scoped permission grants and the Agent DB SHA-256 audit chain are implemented. General-purpose process execution remains disabled; the only executable workflow is the separately acknowledged, one-time, project-scoped Compiler Check allowlist (`cargo check --locked --message-format=json`). The broader execution workflow below remains a design proposal.
 
 ## 1. Purpose and security boundary
 
@@ -20,7 +20,7 @@ Capabilities are independent and scoped:
 | project.search | Enumerate/index files inside the root | Deny until project is connected |
 | project.write | Create or modify files | Deny |
 | project.delete | Delete files | Deny |
-| process.execute | Run an explicitly approved executable and argument list | Deny |
+| process.execute | Run only the dedicated allowlisted Compiler Check command; no arbitrary executable or argument list | Deny by default; explicit acknowledgement required |
 | network.access | Access an explicitly approved network destination | Deny |
 | knowledge.ingest | Add an approved source to Knowledge | Deny |
 

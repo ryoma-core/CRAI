@@ -149,13 +149,13 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 ## Permission grants and execution audit foundation
 
-- Added project-scoped permission schema values for workspace.read, workspace.write, process.execute and knowledge.acquire. Only workspace.read and workspace.write are currently issuable through the API; the latter two remain reserved.
+- Added project-scoped permission schema values for workspace.read, workspace.write, process.execute and knowledge.acquire. workspace.read/workspace.write are issuable normally; process.execute is issuable only with explicit `code_execution_acknowledged=true` and is forced to a one-time grant by the UI. knowledge.acquire remains reserved.
 - Grants have a bounded expiry (60 seconds to 30 days), optional one-time consumption, resource scope, and explicit revocation.
 - Default policy is deny. Applying, batch-applying, and rolling back workspace patches now require an active workspace.write grant in addition to patch approval.
 - Added append-only project execution audit records with per-project SHA-256 hash chaining. Audit update/delete is rejected by SQLite triggers.
 - Grant creation, revocation, and consumption are audited in the same database transaction as the grant mutation/consumption.
 - APIs: GET/POST /api/projects/{id}/permission-grants; DELETE /api/projects/{project_id}/permission-grants/{grant_id}; GET /api/projects/{id}/execution-audit and /execution-audit/verify.
-- process.execute is only a declared capability; no process executor is implemented or exposed.
+- process.execute is enforced only by the dedicated Compiler Check endpoint, which allows `cargo check --locked --message-format=json`; no arbitrary shell, executable, or command arguments are exposed. The UI requires an explicit risk acknowledgement and issues a one-time project-scope grant.
 - The current actor identity is local_user because authenticated multi-user identity is not yet implemented. Hash chaining detects accidental/tampered history but is not protection against an administrator who can replace the database and recompute the chain.
 
 
@@ -198,7 +198,7 @@ Safety invariants:
 - Workspace file reads, scans, semantic/symbol graph views, impact analysis, dependency analysis and call-graph reads now require an explicit `workspace.read` grant.
 - Patch proposal, approval and rejection actions are recorded in the per-project audit chain.
 - Added an audit verification endpoint that recomputes SHA-256 links in chronological order and identifies the first invalid event.
-- Patch application continues to require `workspace.write`; process execution remains unavailable. The reserved `process.execute` capability does not expose a command runner.
+- Patch application continues to require `workspace.write`. The only process execution path is the explicit one-time `process.execute` grant consumed by the allowlisted Compiler Check endpoint; arbitrary command execution remains unavailable.
 - Runtime/build validation remains pending.
 
 
@@ -222,7 +222,7 @@ Safety invariants:
 ## Capability allowlist and patch outcome audit
 
 - Grant issuance now permits only workspace.read and workspace.write, the capabilities currently enforced by implemented endpoints.
-- process.execute and knowledge.acquire remain reserved in the schema but cannot be granted through the API because their enforcement paths are not implemented.
+- knowledge.acquire remains reserved. process.execute is grantable only with explicit acknowledgement and is consumed solely by the allowlisted Compiler Check endpoint.
 - Successful single-file and batch apply/rollback operations append outcome events to the project audit chain. API responses report whether the outcome event was recorded; permission-consumption events are recorded separately.
 
 
