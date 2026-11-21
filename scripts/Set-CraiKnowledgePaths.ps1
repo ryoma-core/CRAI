@@ -23,16 +23,22 @@ if (-not (Test-Path -LiteralPath $parametersPath)) {
 $KnowledgeRoot = [IO.Path]::GetFullPath($KnowledgeRoot)
 $SourceRoot = Join-Path $KnowledgeRoot "Sources"
 $CatalogRoot = Join-Path $KnowledgeRoot "Catalog"
-New-Item -ItemType Directory -Force -Path $CatalogRoot | Out-Null
 if (-not (Test-Path -LiteralPath $KnowledgeRoot -PathType Container)) {
     throw "Knowledge root does not exist: $KnowledgeRoot"
 }
 if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) {
     throw "Knowledge source directory does not exist: $SourceRoot"
 }
-$sourceFiles = @(Get-ChildItem -LiteralPath $SourceRoot -File -Recurse -ErrorAction Stop)
+$supportedExtensions = @(
+    ".md", ".txt", ".adoc", ".rst", ".rs", ".c", ".cpp", ".h", ".hpp",
+    ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
+    ".go", ".java", ".cs", ".ps1", ".sh", ".toml", ".yaml", ".yml",
+    ".json", ".s", ".asm", ".inc"
+)
+$sourceFiles = @(Get-ChildItem -LiteralPath $SourceRoot -File -Recurse -ErrorAction Stop |
+    Where-Object { $supportedExtensions -contains $_.Extension.ToLowerInvariant() })
 if ($sourceFiles.Count -eq 0) {
-    throw "Knowledge source directory contains no files: $SourceRoot"
+    throw "Knowledge source directory contains no supported text/code files: $SourceRoot"
 }
 
 $current = (Get-ItemProperty -LiteralPath $parametersPath -Name AppEnvironmentExtra -ErrorAction SilentlyContinue).AppEnvironmentExtra
@@ -46,7 +52,8 @@ $updated += "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
 $updated += "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
 $updated += "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
 
-if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge root and source root in NSSM environment")) {
+if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge root, source and catalog paths in NSSM environment")) {
+    New-Item -ItemType Directory -Force -Path $CatalogRoot | Out-Null
     New-ItemProperty -LiteralPath $parametersPath -Name AppEnvironmentExtra -PropertyType MultiString -Value $updated -Force | Out-Null
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_DIR", $KnowledgeRoot, "Machine")
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_SOURCE_DIR", $SourceRoot, "Machine")
@@ -54,7 +61,7 @@ if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge root and source r
     Write-Host "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
     Write-Host "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
     Write-Host "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
-    Write-Host "Validated source files: $($sourceFiles.Count)"
+    Write-Host "Validated supported source files: $($sourceFiles.Count)"
     Write-Host "Existing NSSM environment entries were preserved."
 }
 
