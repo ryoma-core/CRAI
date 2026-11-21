@@ -157,7 +157,11 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const createGrant = async () => {
     if (!selectedProject) { setError('먼저 Project를 선택해 줘.'); return }
     const ttl = Number(grantTtl)
-    if (!Number.isInteger(ttl) || ttl < 60 || ttl > 2592000) { setError('Expiry는 60초부터 30일까지 입력해 줘.'); return }
+    const maxTtl = grantPermission === 'process.execute' ? 3600 : 2592000
+    if (!Number.isInteger(ttl) || ttl < 60 || ttl > maxTtl) {
+      setError(grantPermission === 'process.execute' ? 'process.execute는 60초부터 1시간까지만 허용해.' : 'Expiry는 60초부터 30일까지 입력해 줘.')
+      return
+    }
     if (grantPermission === 'process.execute' && !codeExecutionAcknowledged) {
       setError('process.execute 발급 전 코드 실행 위험을 확인하고 동의해야 해.')
       return
@@ -311,7 +315,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
                 <option value="process.execute">process.execute · cargo check only</option>
               </select></label>
               <label>리소스 범위<input value={grantPermission === 'process.execute' ? 'project' : grantScope} disabled={grantPermission === 'process.execute'} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
-              <label>만료 시간(초)<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
+              <label>만료 시간(초)<input type="number" min={60} max={grantPermission === 'process.execute' ? 3600 : 2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
               <label className="intelligence-checkbox"><input type="checkbox" checked={grantPermission === 'process.execute' || (grantPermission === 'workspace.write' && oneTime)} disabled={grantPermission !== 'workspace.write'} onChange={(event) => setOneTime(event.target.checked)} /> 일회성 권한 (process.execute는 항상 일회성)</label>
               {grantPermission === 'process.execute' ? <>
                 <div className="intelligence-warning">코드 실행 위험: cargo check는 프로젝트의 build.rs, proc-macro, Cargo 설정에 지정된 빌드 도구를 Backend 서버 계정 권한으로 실행할 수 있어. Shell이나 임의 명령은 허용하지 않고, 이 Grant는 프로젝트 전체의 cargo check 한 번에만 사용돼.</div>
