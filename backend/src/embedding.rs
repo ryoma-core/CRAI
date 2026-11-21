@@ -211,7 +211,19 @@ impl EmbeddingStore {
     }
 
     pub fn load(path: &Path, model_id: impl Into<String>) -> Result<Self, String> {
-        let mut store = Self::new(model_id)?;
+        Self::load_with_model_alias(path, model_id, None)
+    }
+
+    /// Loads records produced under a previous model ID and normalizes that ID
+    /// only when the caller has independently verified model-file identity.
+    /// The source JSONL is read-only and is never rewritten.
+    pub fn load_with_model_alias(
+        path: &Path,
+        model_id: impl Into<String>,
+        compatible_model_id: Option<&str>,
+    ) -> Result<Self, String> {
+        let model_id = model_id.into();
+        let mut store = Self::new(model_id.clone())?;
 
         if !path.exists() {
             return Ok(store);
@@ -223,18 +235,25 @@ impl EmbeddingStore {
 
         for (line_index, line) in reader.lines().enumerate() {
             let line = line.map_err(|error| {
-                format!("Embedding store read failed at line {}: {error}", line_index + 1)
+                format!(
+                    "Embedding store read failed at line {}: {error}",
+                    line_index + 1
+                )
             })?;
             if line.trim().is_empty() {
                 continue;
             }
 
-            let record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
+            let mut record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
                 format!(
                     "Invalid embedding record at line {}: {error}",
                     line_index + 1
                 )
             })?;
+
+            if compatible_model_id == Some(record.model_id.as_str()) {
+                record.model_id = model_id.clone();
+            }
 
             store.insert(record).map_err(|error| {
                 format!(
@@ -339,24 +358,26 @@ impl EmbeddingStore {
 
         let temporary = temporary_path(path);
         let result = (|| {
-            let mut writer =
-                std::io::BufWriter::new(std::fs::File::create(&temporary).map_err(|error| {
-                    format!("Embedding store temp file creation failed: {error}")
-                })?);
+            {
+                let mut writer =
+                    std::io::BufWriter::new(std::fs::File::create(&temporary).map_err(
+                        |error| format!("Embedding store temp file creation failed: {error}"),
+                    )?);
 
-            for record in self.records.values() {
-                serde_json::to_writer(&mut writer, record)
-                    .map_err(|error| format!("Embedding serialization failed: {error}"))?;
+                for record in self.records.values() {
+                    serde_json::to_writer(&mut writer, record)
+                        .map_err(|error| format!("Embedding serialization failed: {error}"))?;
+                    use std::io::Write;
+                    writer
+                        .write_all(b"\n")
+                        .map_err(|error| format!("Embedding store write failed: {error}"))?;
+                }
+
                 use std::io::Write;
                 writer
-                    .write_all(b"\n")
-                    .map_err(|error| format!("Embedding store write failed: {error}"))?;
+                    .flush()
+                    .map_err(|error| format!("Embedding store flush failed: {error}"))?;
             }
-
-            use std::io::Write;
-            writer
-                .flush()
-                .map_err(|error| format!("Embedding store flush failed: {error}"))?;
 
             replace_file(&temporary, path)
         })();
@@ -422,47 +443,20 @@ fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4()))
 }
 
-#[cfg(windows)]
-fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "Kernel32")]
-    extern "system" {
-        fn MoveFileExW(
-            existing_file_name: *const u16,
-            new_file_name: *const u16,
-            flags: u32,
-        ) -> i32;
-    }
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-
-    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-
-    let result = unsafe {
-        MoveFileExW(
-            source_wide.as_ptr(),
-            target_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-
-    if result == 0 {
-        Err(format!(
-            "Embedding store replacement failed: {}",
-            std::io::Error::last_os_error()
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
     std::fs::rename(source, target)
-        .map_err(|error| format!("Embedding store replacement failed: {error}"))
+        .map_err(|error| {
+            let parent = target.parent();
+            format!(
+                "Embedding store replacement failed: {error}; source={} (exists={}); target={} (exists={}); parent={} (exists={})",
+                source.display(),
+                source.is_file(),
+                target.display(),
+                target.exists(),
+                parent.map(|path| path.display().to_string()).unwrap_or_else(|| "<none>".into()),
+                parent.is_some_and(Path::is_dir),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -503,10 +497,7 @@ mod tests {
         target.merge_from(checkpoint).unwrap();
 
         assert_eq!(target.len(), 1);
-        assert_eq!(
-            target.get("chunk-a").unwrap().embedding,
-            vec![0.1, 0.2]
-        );
+        assert_eq!(target.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
     }
 
     #[test]
@@ -580,6 +571,31 @@ mod tests {
 
         let loaded = EmbeddingStore::load(&path, "test-model").unwrap();
         assert_eq!(loaded.get("chunk-a"), store.get("chunk-a"));
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn store_replaces_existing_jsonl_records() {
+        let path = std::env::temp_dir().join(format!(
+            "crai-embeddings-replace-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        let mut original = EmbeddingStore::new("test-model").unwrap();
+        original
+            .upsert([record("old-chunk", "test-model", &[0.1, 0.2])])
+            .unwrap();
+        original.save(&path).unwrap();
+
+        let mut replacement = EmbeddingStore::new("test-model").unwrap();
+        replacement
+            .upsert([record("new-chunk", "test-model", &[0.3, 0.4])])
+            .unwrap();
+        replacement.save(&path).unwrap();
+
+        let loaded = EmbeddingStore::load(&path, "test-model").unwrap();
+        assert!(loaded.get("old-chunk").is_none());
+        assert_eq!(loaded.get("new-chunk").unwrap().embedding, vec![0.3, 0.4]);
 
         let _ = std::fs::remove_file(path);
     }
