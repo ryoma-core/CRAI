@@ -568,7 +568,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                 <small>NEXT RECOMMENDED ACTION</small>
                 <strong>{String((studioNext.next as Record<string, unknown> | undefined)?.action ?? 'review_project')}</strong>
                 <p>{String((studioNext.next as Record<string, unknown> | undefined)?.reason ?? '')}</p>
-                {((studioNext.next as Record<string, unknown> | undefined)?.task as Record<string, unknown> | null)?.title && (
+                {Boolean(((studioNext.next as Record<string, unknown> | undefined)?.task as Record<string, unknown> | null)?.title) && (
                   <p><b>{String(((studioNext.next as Record<string, unknown>).task as Record<string, unknown>).title)}</b>
                     {' · '}{String(((studioNext.next as Record<string, unknown>).task as Record<string, unknown>).id)}
                   </p>
@@ -608,7 +608,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   return <li key={String(item.id)}><strong>{String(item.label)}</strong><small>{String(item.id)}</small></li>
                 })}
               </ol>
-              {studioNext.work_package && (
+              {Boolean(studioNext.work_package) && (
                 <div className="studio-workflow-task-list">
                   <div>
                     <strong>WORK PACKAGE</strong>
