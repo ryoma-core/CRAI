@@ -722,7 +722,7 @@ async fn persist_action_experiences(
 
 
 fn query_terms(query: &str) -> Vec<String> {
-    query.split(|character: char| !character.is_alphanumeric() && character != '_' && character != ':')
+    query.split(|character: char| !character.is_alphanumeric() && character != '_')
         .map(|term| term.trim_matches(':').to_lowercase())
         .filter(|term| term.chars().count() >= 2)
         .take(20)
@@ -3616,8 +3616,9 @@ mod tests {
              VALUES('patch-state-batch','patch-state-a','Pending','proposed',1,10)"
         ).execute(&databases.agent).await.unwrap();
         sqlx::query(
-            "INSERT INTO agent_run_patch_batches(run_id,project_id,batch_id,created_at_unix)
-             VALUES('patch-state-run','patch-state-a','patch-state-batch',?)"
+            "INSERT INTO agent_run_patch_batches
+             (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
+             VALUES('patch-state-run','patch-state-a','patch-state-batch',1,0,?)"
         ).bind(now).execute(&databases.agent).await.unwrap();
         let mut conn = databases.agent.acquire().await.unwrap();
         assert!(agent_run_has_pending_patch(&mut conn,"patch-state-a","patch-state-run").await.unwrap());

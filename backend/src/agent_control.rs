@@ -326,8 +326,9 @@ mod audit_order_tests {
             .await.expect("append must chain from the most recently inserted event");
 
         let (previous,): (Option<String>,) = sqlx::query_as(
-            "SELECT previous_hash FROM project_execution_audit WHERE id='third'"
-        ).fetch_one(&mut conn).await.unwrap();
+            "SELECT previous_hash FROM project_execution_audit
+             WHERE project_id=? ORDER BY rowid DESC LIMIT 1"
+        ).bind(project_id).fetch_one(&mut conn).await.unwrap();
         assert_eq!(previous.as_deref(), Some(second_hash.as_str()));
 
         let rows = sqlx::query(
