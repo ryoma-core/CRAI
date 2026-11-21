@@ -1,12 +1,12 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$KnowledgeRoot = "D:\\RYOMA-AI\\Knowledge",
+    [string]$KnowledgeRoot = "D:\RYOMA-AI\Knowledge",
     [switch]$RestartBackend
 )
 
 $ErrorActionPreference = "Stop"
 $serviceName = "CRAI-Backend"
-$parametersPath = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$serviceName\\Parameters"
+$parametersPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName\Parameters"
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)

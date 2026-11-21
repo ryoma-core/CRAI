@@ -291,18 +291,18 @@ Do not interpret an unrun test as a pass. Update this table when fresh command o
 ## Configure the Knowledge data drive on Windows
 
 The Knowledge root is independent of `CRAI_HOME`. Keep the runtime and GGUF models under
-`C:\\RYOMA-AI` while pointing the Backend at a separate data drive when required.
+`C:\RYOMA-AI` while pointing the Backend at a separate data drive when required.
 The Backend reads these service environment variables:
 
 - `CRAI_KNOWLEDGE_DIR`: Knowledge storage root (contains `Sources`, `Catalog`, `Chunks`, `Generations`, etc.).
-- `CRAI_KNOWLEDGE_SOURCE_DIR`: document source directory (defaults to `<CRAI_KNOWLEDGE_DIR>\\Sources`).
+- `CRAI_KNOWLEDGE_SOURCE_DIR`: document source directory (defaults to `<CRAI_KNOWLEDGE_DIR>\Sources`).
 
-For the current workstation, the confirmed data root is `D:\\RYOMA-AI\\Knowledge`.
+For the current workstation, the confirmed data root is `D:\RYOMA-AI\Knowledge`.
 Run the following from an elevated PowerShell after pulling the repository:
 
 ```powershell
-Set-Location D:\\SaveProject\\AI\\CRAI
-.\\scripts\\Set-CraiKnowledgePaths.ps1 -KnowledgeRoot 'D:\\RYOMA-AI\\Knowledge' -RestartBackend
+Set-Location D:\SaveProject\AI\CRAI
+.\scripts\Set-CraiKnowledgePaths.ps1 -KnowledgeRoot 'D:\RYOMA-AI\Knowledge' -RestartBackend
 ```
 
 The script validates the root and confirms that its Sources tree contains files before
