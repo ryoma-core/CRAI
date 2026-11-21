@@ -179,19 +179,34 @@ pub async fn reject_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let path: Option<String> = sqlx::query_scalar(
+        "SELECT path FROM project_patch_proposals
+         WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
+    ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let path = path.ok_or_else(|| api_error(
+        StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"
+    ))?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
+
+    // Rejection, linked run transitions, learning record, and audit event must
+    // commit together. A failed audit write must leave the proposal unchanged.
     let mut tx = state.agent_db.begin().await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let result = sqlx::query("UPDATE project_patch_proposals SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status IN ('proposed', 'approved')")
-        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = sqlx::query(
+        "UPDATE project_patch_proposals SET status='rejected',updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
+    ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
         tx.rollback().await.ok();
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"));
     }
+
     let batch_ids = sqlx::query(
         "SELECT batch_id FROM project_patch_batch_items WHERE proposal_id=?"
     ).bind(&patch_id).fetch_all(&mut *tx).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let mut rejected_experiences = Vec::<(String,String,String)>::new();
     for row in batch_ids {
         let batch_id: String = row.get("batch_id");
@@ -199,7 +214,7 @@ pub async fn reject_patch_proposal(
             "UPDATE project_patch_batches SET status='rejected',updated_at=CURRENT_TIMESTAMP
              WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
         ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         sqlx::query(
             "UPDATE agent_runs
              SET status=CASE
@@ -223,37 +238,38 @@ pub async fn reject_patch_proposal(
              ) AND status IN ('awaiting_approval','failed','completed')"
         ).bind(&project_id).bind(&project_id).bind(&batch_id)
             .execute(&mut *tx).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
         let linked_runs = sqlx::query(
             "SELECT l.run_id,b.title
              FROM agent_run_patch_batches l
              JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
              WHERE l.project_id=? AND l.batch_id=?"
         ).bind(&project_id).bind(&batch_id).fetch_all(&mut *tx).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let paths = sqlx::query(
             "SELECT p.path FROM project_patch_batch_items i
              JOIN project_patch_proposals p ON p.id=i.proposal_id
              WHERE i.batch_id=? ORDER BY i.ordinal"
         ).bind(&batch_id).fetch_all(&mut *tx).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-            .into_iter().map(|row|row.get::<String,_>("path")).collect::<Vec<_>>();
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .into_iter().map(|row| row.get::<String,_>("path")).collect::<Vec<_>>();
         for linked in linked_runs {
             let linked_run_id: String = linked.get("run_id");
             let batch_title: String = linked.get("title");
             let experience_id = format!("{linked_run_id}:patch-rejected:{batch_id}");
             let path_summary = paths.iter().take(20)
-                .map(|path|path.chars().take(160).collect::<String>())
+                .map(|value| value.chars().take(160).collect::<String>())
                 .collect::<Vec<_>>().join(", ");
             let summary = format!(
                 "Patch Batch '{batch_title}' was rejected by the user for files [{path_summary}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content."
             );
-            rejected_experiences.push((experience_id,linked_run_id,summary));
+            rejected_experiences.push((experience_id, linked_run_id, summary));
         }
     }
-    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    for (experience_id,linked_run_id,summary) in rejected_experiences {
-        let _ = sqlx::query(
+
+    for (experience_id, linked_run_id, summary) in rejected_experiences {
+        sqlx::query(
             "INSERT INTO agent_experiences
              (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
              VALUES(?,?,?,'patch_batch_rejected','rejected',?,0.9,?)
@@ -261,10 +277,20 @@ pub async fn reject_patch_proposal(
                 outcome=excluded.outcome,summary=excluded.summary,
                 confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
         ).bind(experience_id).bind(&project_id).bind(linked_run_id)
-            .bind(summary).bind(now_unix()).execute(&state.agent_db).await;
+            .bind(summary).bind(now_unix()).execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.rejected", Some(&patch_id), json!({})).await.is_ok();
-    Ok(Json(json!({"id": patch_id, "status": "rejected", "audit_recorded":audit_recorded})))
+
+    agent_control::record_event_in_transaction(
+        &mut *tx, &project_id, "patch.rejected", Some(&patch_id), json!({})
+    ).await.map_err(|error| api_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("Could not persist patch rejection audit event: {error}")
+    ))?;
+    tx.commit().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    Ok(Json(json!({"id": patch_id, "status": "rejected", "audit_recorded": true})))
 }
 
 async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
