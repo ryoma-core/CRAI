@@ -3290,6 +3290,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_agent_run_does_not_start_a_new_model_followup() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-followup-pre-cancel-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('followup-pre-cancel-project','Follow-up pre-cancel')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('followup-pre-cancel-run','followup-pre-cancel-project','running','cancel first',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        assert!(request_agent_run_cancel(
+            &databases.agent,"followup-pre-cancel-project","followup-pre-cancel-run",now+1
+        ).await.unwrap());
+
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = started.clone();
+        let request = async move {
+            observed.store(true,Ordering::Release);
+            Ok::<(),String>(())
+        };
+        let result = await_agent_run_request(
+            &databases.agent,"followup-pre-cancel-project","followup-pre-cancel-run",
+            Duration::from_secs(1),request
+        ).await;
+        assert!(result.is_err());
+        assert!(!started.load(Ordering::Acquire),"cancelled run polled a new model request");
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn in_flight_model_followup_is_dropped_after_run_cancellation() {
         let directory = std::env::temp_dir().join(format!("crai-agent-followup-cancel-{}",Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
