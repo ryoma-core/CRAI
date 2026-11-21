@@ -492,7 +492,7 @@ The following cases are required for the supervised project-coding path. They ar
 - A Compiler Check ID can be associated with at most one Agent Run; concurrent or subsequent attempts to reuse it for another run must return a conflict, and the link must roll back if verification attachment/audit persistence fails.
 - Database startup backfills existing `controlled_verification` records into the unique check-to-run link table before enforcing single-use attachment; repeated initialization is idempotent.
 - Verify a compiler parent that exits while a spawned descendant retains inherited stdout/stderr handles cannot block output-reader joins; Unix process-group cleanup must terminate the orphaned descendant.
-- Project reconnect and deletion must return a conflict while Compiler Check owns the shared execution permit; a check cannot start while either lifecycle operation holds it.
+- Project reconnect and deletion must return a conflict while Compiler Check owns that same project's lifecycle permit; unrelated projects remain independently mutable, and a check cannot start while its project's root is being changed or deleted.
 - Action failures and final synthesis failures remain visible in the Agent Run result history; no test is marked verified by the model. A recovered action updates its deterministic Experience Memory record rather than leaving a stale failed outcome as the latest learned result.
 
 Recommended local validation commands after pulling master:
