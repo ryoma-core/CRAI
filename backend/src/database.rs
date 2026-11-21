@@ -736,6 +736,38 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             sqlx::query(&statement).execute(pool).await?;
         }
     }
+
+    // Backfill historical verification links before the API starts enforcing
+    // one-check-per-run. Existing Agent Run result JSON is the source of truth.
+    let historical_runs = sqlx::query(
+        "SELECT id,project_id,result_json,updated_at_unix
+         FROM agent_runs ORDER BY started_at_unix,id"
+    ).fetch_all(pool).await?;
+    for row in historical_runs {
+        let run_id: String = row.get("id");
+        let project_id: String = row.get("project_id");
+        let result_json: String = row.get("result_json");
+        let attached_at: i64 = row.get("updated_at_unix");
+        let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&result_json) else {
+            continue;
+        };
+        for item in items {
+            if item.get("type").and_then(serde_json::Value::as_str) != Some("controlled_verification") {
+                continue;
+            }
+            let Some(check_id) = item.get("check_id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if check_id.trim().is_empty() || check_id.len() > 128 {
+                continue;
+            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO agent_run_verification_checks
+                 (check_id,project_id,run_id,attached_at_unix) VALUES(?,?,?,?)"
+            ).bind(check_id).bind(&project_id).bind(&run_id).bind(attached_at)
+                .execute(pool).await?;
+        }
+    }
     Ok(())
 }
 
@@ -1384,6 +1416,10 @@ mod tests {
                 result_json TEXT NOT NULL DEFAULT '[]',error_text TEXT,
                 started_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL,finished_at_unix INTEGER
             );
+            INSERT INTO projects(id,name) VALUES('legacy-check-project','Legacy check');
+            INSERT INTO agent_runs(id,project_id,status,request_text,result_json,started_at_unix,updated_at_unix)
+            VALUES('legacy-check-run','legacy-check-project','completed','legacy',
+                '[{"type":"controlled_verification","check_id":"legacy-check-id"}]',100,200);
             "#
         ).execute(&agent).await.expect("create prior Agent schema");
         initialize_agent_schema(&agent).await.expect("upgrade Agent schema");
@@ -1412,6 +1448,10 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_verification_checks'"
         ).fetch_one(&agent).await.unwrap();
         assert_eq!(verification_links,1);
+        let legacy_link: Option<String> = sqlx::query_scalar(
+            "SELECT run_id FROM agent_run_verification_checks WHERE check_id='legacy-check-id'"
+        ).fetch_optional(&agent).await.unwrap();
+        assert_eq!(legacy_link.as_deref(),Some("legacy-check-run"));
         agent.close().await;
     }
 
