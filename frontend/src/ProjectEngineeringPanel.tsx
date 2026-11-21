@@ -39,8 +39,9 @@ type AgentRunSummary = { run_id: string; status: string; request: string; starte
 
 function agentRunRepairLabel(run: AgentRunSummary): string {
   if (run.repair_attempted) return 'used'
-  if (run.status === 'failed' && !run.cancel_requested) return 'available'
-  return 'not used'
+  if (run.status === 'failed' && run.resume_available && !run.cancel_requested) return 'not attempted'
+  if (run.status === 'failed') return 'unavailable'
+  return 'not applicable'
 }
 
 function agentRunCancelLabel(run: AgentRunSummary): string {
