@@ -8,7 +8,7 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_FILES_READ: usize = 5_000;
 const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
-const MAX_TREE_ENTRIES: usize = 4_000;
+const MAX_TREE_ENTRIES: usize = 120;
 const MAX_MATCHES: usize = 200;
 const MAX_EVIDENCE_CHARS: usize = 32_000;
 
@@ -33,20 +33,10 @@ pub struct EvidenceMatch {
     pub content: String,
 }
 
-pub fn requires_project_evidence(question: &str) -> bool {
-    let q = question.to_lowercase();
-    [
-        "src/", "src\\", "디렉터리", "디렉토리", "폴더 구조", "파일 구조",
-        "모듈", "module", "modules", "어떤 파일", "무슨 파일", "구성 요소",
-        "파일 목록", "디렉터리 구조", "디렉토리 구조", "프로젝트 구조",
-        "라우트", "route", "endpoint", "엔드포인트", "api/", "함수",
-        "function", "메서드", "method", "심볼", "symbol", "구현", "코드",
-        "websocket", "웹소켓", "클래스", "class", "모듈", "module",
-        "어디에", "어디서", "실제 파일", "파일 내용", "코드 내용",
-        "웹소켓",
-    ]
-    .iter()
-    .any(|needle| q.contains(needle))
+pub fn requires_project_evidence(_question: &str) -> bool {
+    // Called only after resolving a project_id. Always attach bounded repository
+    // evidence so broad questions cannot bypass project grounding.
+    true
 }
 
 fn is_tree_query(question: &str) -> bool {
@@ -64,9 +54,9 @@ fn query_terms(question: &str) -> Vec<String> {
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
     let normalized = question.to_lowercase();
-    for raw in normalized.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '/' || c == '-' || c == '.')) {
+    for raw in normalized.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '/' || c == '-' || c == '.')) {
         let term = raw.trim_matches(|c: char| c == '/' || c == '.' || c == '-');
-        if term.len() < 3 || !term.chars().any(|c| c.is_ascii_alphabetic()) {
+        if term.chars().count() < 2 || !term.chars().any(char::is_alphanumeric) {
             continue;
         }
         if matches!(
@@ -144,7 +134,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         return Err("Connected project root is not a directory".to_string());
     }
 
-    let tree_query = is_tree_query(question);
+    let tree_query = true; // Always include a bounded project tree summary.
     let requested_path = requested_file_path(question);
     let mut terms = query_terms(question);
     if let Some(path) = requested_path.as_ref() {
@@ -717,6 +707,13 @@ mod tests {
     #[test]
     fn ignores_general_concept_questions() {
         assert!(!requires_project_evidence("Rust ownership을 설명해줘"));
+    }
+
+    #[test]
+    fn extracts_korean_only_query_terms() {
+        let terms = query_terms("프로젝트에서 함수 위치 찾아줘");
+        assert!(!terms.is_empty());
+        assert!(terms.iter().any(|term| term.chars().any(|character| !character.is_ascii())));
     }
 
     #[test]
