@@ -1993,6 +1993,21 @@ fn verification_check_is_fresh(check_started_at_unix: i64, run_updated_at_unix: 
     check_started_at_unix > run_updated_at_unix
 }
 
+async fn claim_verification_check(
+    conn: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    run_id: &str,
+    check_id: &str,
+    attached_at_unix: i64,
+) -> Result<bool,sqlx::Error> {
+    let inserted = sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_verification_checks
+         (check_id,project_id,run_id,attached_at_unix) VALUES(?,?,?,?)"
+    ).bind(check_id).bind(project_id).bind(run_id).bind(attached_at_unix)
+        .execute(conn).await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
 fn compiler_check_succeeded(
     status: &str,
     exit_code: Option<i64>,
@@ -2067,6 +2082,15 @@ pub async fn attach_verification(
         return Err(api_error(
             StatusCode::CONFLICT,
             "Compiler Check started before the latest Agent Run or Patch Batch state change. Run a new check and attach that result."
+        ));
+    }
+
+    if !claim_verification_check(
+        &mut *tx,&project_id,&run_id,&payload.check_id,now_unix()
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This Compiler Check is already associated with another Agent Run"
         ));
     }
 
@@ -3596,6 +3620,42 @@ mod tests {
         assert!(verification_can_attach("completed"));
         assert!(verification_can_attach("awaiting_user_verification"));
         assert!(verification_can_attach("failed"));
+    }
+
+    #[tokio::test]
+    async fn compiler_check_can_be_linked_to_only_one_agent_run() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-check-link-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('check-link-project','Check link')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('check-link-run-a','check-link-project','completed','A',?,?),
+                   ('check-link-run-b','check-link-project','completed','B',?,?)"
+        ).bind(now).bind(now).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+
+        let mut tx = databases.agent.begin().await.unwrap();
+        assert!(claim_verification_check(
+            &mut tx,"check-link-project","check-link-run-a","compiler-check-unique",now+1
+        ).await.unwrap());
+        assert!(!claim_verification_check(
+            &mut tx,"check-link-project","check-link-run-b","compiler-check-unique",now+2
+        ).await.unwrap());
+        tx.commit().await.unwrap();
+        let linked_run: String = sqlx::query_scalar(
+            "SELECT run_id FROM agent_run_verification_checks WHERE check_id='compiler-check-unique'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(linked_run,"check-link-run-a");
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

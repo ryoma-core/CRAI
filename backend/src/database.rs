@@ -217,6 +217,17 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_rounds_project
             ON agent_run_rounds(project_id,run_id,action_round);
 
+        CREATE TABLE IF NOT EXISTS agent_run_verification_checks (
+            check_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attached_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_verification_checks_run
+            ON agent_run_verification_checks(project_id,run_id,attached_at_unix);
+
         CREATE TABLE IF NOT EXISTS agent_run_patch_batches (
             run_id TEXT NOT NULL,
             project_id TEXT NOT NULL,
