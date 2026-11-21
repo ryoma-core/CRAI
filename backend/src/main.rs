@@ -3767,7 +3767,10 @@ async fn run_knowledge_pipeline(
     state: Arc<AppState>,
     mode: pipeline::BuildMode,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pipeline_started = std::time::Instant::now();
+    eprintln!("Knowledge pipeline requested: mode={mode:?}");
     let _guard = state.pipeline_lock.lock().await;
+    eprintln!("Knowledge pipeline lock acquired: mode={mode:?}");
 
     let source_root = knowledge_source_dir();
     let knowledge_root = knowledge_root_dir();
@@ -3798,6 +3801,12 @@ async fn run_knowledge_pipeline(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Knowledge source inspection failed", "details": error })),
     ))?;
+
+    eprintln!(
+        "Knowledge pipeline source inspection complete: supported_files={}, source_root={}",
+        source_file_count,
+        source_root.display()
+    );
 
     if source_file_count == 0 {
         return Err((
@@ -3859,6 +3868,13 @@ async fn run_knowledge_pipeline(
     let generation_dir = knowledge_root
         .join("Generations")
         .join(&stats.generation_id);
+    eprintln!(
+        "Knowledge generation built: generation_id={}, chunks={}, elapsed_secs={:.1}",
+        stats.generation_id,
+        stats.chunk_count,
+        pipeline_started.elapsed().as_secs_f64()
+    );
+    eprintln!("Knowledge embedding preparation entered: generation_id={}", stats.generation_id);
     let embedding_result =
         embedding_pipeline::build_generation_embeddings(&generation_dir, &knowledge_root).await;
 
@@ -3881,7 +3897,7 @@ async fn run_knowledge_pipeline(
             // Do not activate a newly-built generation without embeddings when an
             // embedding provider was configured. Keep the previous active generation
             // intact and let the durable batch checkpoints support a later retry.
-            eprintln!("Knowledge embedding preparation failed; generation activation aborted: {error}");
+            eprintln!("Knowledge embedding preparation failed; generation activation aborted: generation_id={}, elapsed_secs={:.1}, error={error}", stats.generation_id, pipeline_started.elapsed().as_secs_f64());
             return Err((
                 StatusCode::BAD_GATEWAY,
                 Json(json!({
@@ -3980,8 +3996,10 @@ async fn run_knowledge_pipeline(
     }
 
     println!(
-        "Knowledge Generation activated: {} ({} chunks)",
-        stats.generation_id, loaded_count
+        "Knowledge Generation activated: {} ({} chunks, elapsed_secs={:.1})",
+        stats.generation_id,
+        loaded_count,
+        pipeline_started.elapsed().as_secs_f64()
     );
 
     Ok(Json(json!({

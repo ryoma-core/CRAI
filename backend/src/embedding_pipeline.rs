@@ -6,7 +6,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncBufReadExt;
@@ -63,8 +63,17 @@ pub async fn build_generation_embeddings(
     let embedding_path = generation_dir.join("embeddings.jsonl");
     let mut store = load_previous_store(knowledge_root, &model_id)?;
     let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
+    let checkpoint_started = Instant::now();
     let checkpoint_store = load_checkpoint_store(&checkpoint_dir, &model_id)?;
+    let checkpoint_count = checkpoint_store.len();
     store.merge_from(checkpoint_store)?;
+    eprintln!(
+        "Knowledge embedding resume: model={}, checkpoint_vectors={}, load_elapsed_ms={}, checkpoint_dir={}",
+        model_id,
+        checkpoint_count,
+        checkpoint_started.elapsed().as_millis(),
+        checkpoint_dir.display()
+    );
 
     // Stream chunks instead of materializing the entire corpus. For a corpus
     // with hundreds of thousands of chunks this avoids retaining every chunk
@@ -80,6 +89,15 @@ pub async fn build_generation_embeddings(
     let mut reused_embeddings = 0usize;
     let mut generated_embeddings = 0usize;
     let mut line_number = 0usize;
+    let mut batch_number = 0usize;
+    let embedding_started = Instant::now();
+    eprintln!(
+        "Knowledge embedding started: generation={}, chunks_file={}, batch_size={}, reused_vectors={}",
+        generation_dir.file_name().and_then(|name| name.to_str()).unwrap_or("unknown"),
+        chunks_path.display(),
+        EMBEDDING_BATCH_SIZE,
+        store.len()
+    );
 
     while let Some(line) = lines
         .next_line()
@@ -105,6 +123,9 @@ pub async fn build_generation_embeddings(
 
         batch.push(chunk);
         if batch.len() == EMBEDDING_BATCH_SIZE {
+            batch_number += 1;
+            let batch_size = batch.len();
+            let first_chunk_id = batch.first().map(|chunk| chunk.chunk_id.as_str()).unwrap_or("unknown");
             let completed = embed_batch(
                 &provider,
                 &model_id,
@@ -112,13 +133,29 @@ pub async fn build_generation_embeddings(
                 &mut store,
                 &checkpoint_dir,
             )
-            .await?;
+            .await
+            .map_err(|error| format!(
+                "Embedding batch {batch_number} failed at source line {line_number} (batch_size={batch_size}, first_chunk_id={first_chunk_id}): {error}"
+            ))?;
             generated_embeddings += completed;
+            if batch_number == 1 || batch_number % 100 == 0 {
+                eprintln!(
+                    "Knowledge embedding progress: batches={}, scanned_chunks={}, generated_vectors={}, reused_vectors={}, elapsed_secs={:.1}",
+                    batch_number,
+                    total_chunks,
+                    generated_embeddings,
+                    reused_embeddings,
+                    embedding_started.elapsed().as_secs_f64()
+                );
+            }
             batch.clear();
         }
     }
 
     if !batch.is_empty() {
+        batch_number += 1;
+        let batch_size = batch.len();
+        let first_chunk_id = batch.first().map(|chunk| chunk.chunk_id.as_str()).unwrap_or("unknown");
         let completed = embed_batch(
             &provider,
             &model_id,
@@ -126,9 +163,21 @@ pub async fn build_generation_embeddings(
             &mut store,
             &checkpoint_dir,
         )
-        .await?;
+        .await
+        .map_err(|error| format!(
+            "Final embedding batch {batch_number} failed at source line {line_number} (batch_size={batch_size}, first_chunk_id={first_chunk_id}): {error}"
+        ))?;
         generated_embeddings += completed;
     }
+
+    eprintln!(
+        "Knowledge embedding scan complete: batches={}, total_chunks={}, generated_vectors={}, reused_vectors={}, elapsed_secs={:.1}",
+        batch_number,
+        total_chunks,
+        generated_embeddings,
+        reused_embeddings,
+        embedding_started.elapsed().as_secs_f64()
+    );
 
     // Previous generations and checkpoints can contain vectors for deleted
     // documents. The published artifact must contain only current chunk IDs.
