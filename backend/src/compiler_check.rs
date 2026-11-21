@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 use std::{
+    collections::HashMap,
     env,
     ffi::OsString,
     io::{self, Read},
@@ -14,7 +15,7 @@ use std::{
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -36,6 +37,7 @@ type ApiError = (StatusCode, Json<Value>);
 type ApiResult = Result<Json<Value>, ApiError>;
 
 static CHECK_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static PROJECT_LIFECYCLE_SEMAPHORES: OnceLock<Mutex<HashMap<String,Arc<Semaphore>>>> = OnceLock::new();
 
 fn check_semaphore() -> Arc<Semaphore> {
     CHECK_SEMAPHORE
@@ -43,8 +45,19 @@ fn check_semaphore() -> Arc<Semaphore> {
         .clone()
 }
 
-pub(crate) fn try_acquire_project_lifecycle_permit() -> Result<OwnedSemaphorePermit, ()> {
-    check_semaphore().try_acquire_owned().map_err(|_| ())
+fn project_lifecycle_semaphore(project_id: &str) -> Arc<Semaphore> {
+    let semaphores=PROJECT_LIFECYCLE_SEMAPHORES.get_or_init(||Mutex::new(HashMap::new()));
+    let mut map=semaphores.lock().unwrap_or_else(|poisoned|poisoned.into_inner());
+    if map.len()>=512 {
+        map.retain(|_,semaphore|Arc::strong_count(semaphore)>1 || semaphore.available_permits()==0);
+    }
+    map.entry(project_id.to_string())
+        .or_insert_with(||Arc::new(Semaphore::new(1)))
+        .clone()
+}
+
+pub(crate) fn try_acquire_project_lifecycle_permit(project_id: &str) -> Result<OwnedSemaphorePermit, ()> {
+    project_lifecycle_semaphore(project_id).try_acquire_owned().map_err(|_| ())
 }
 
 fn api_error(status: StatusCode, message: impl ToString) -> ApiError {
@@ -811,6 +824,22 @@ pub async fn create_check(
         }
     };
 
+    let _project_permit = match try_acquire_project_lifecycle_permit(&project_id) {
+        Ok(permit) => permit,
+        Err(_) => {
+            return Err(
+                reject_with_audit(
+                    &state,
+                    &project_id,
+                    "project_lifecycle_busy",
+                    StatusCode::CONFLICT,
+                    "Project root is being connected or deleted",
+                    json!({}),
+                ).await,
+            );
+        }
+    };
+
     let check_id = Uuid::new_v4().to_string();
     let project_root = authorize_and_record_start(&state, &project_id, &check_id).await?;
     let started_at_unix = now_unix();
@@ -1181,10 +1210,11 @@ mod tests {
     }
 
     #[test]
-    fn compiler_check_and_project_lifecycle_share_one_exclusive_permit() {
-        let _permit = try_acquire_project_lifecycle_permit().unwrap();
-        assert!(try_acquire_project_lifecycle_permit().is_err());
-        assert!(check_semaphore().try_acquire_owned().is_err());
+    fn compiler_check_and_project_lifecycle_share_one_project_scoped_permit() {
+        let _permit = try_acquire_project_lifecycle_permit("project-a").unwrap();
+        assert!(try_acquire_project_lifecycle_permit("project-a").is_err());
+        assert!(try_acquire_project_lifecycle_permit("project-b").is_ok());
+        assert!(check_semaphore().try_acquire_owned().is_ok());
     }
 
     #[test]

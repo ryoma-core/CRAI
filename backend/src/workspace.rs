@@ -1231,7 +1231,7 @@ pub async fn connect_project(
     Path(id): Path<String>,
     Json(payload): Json<ConnectProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit()
+    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
         .map_err(|_| api_error(StatusCode::CONFLICT,"Project connection cannot change while Compiler Check is running"))?;
     agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
     let input = payload.root_path.trim();
@@ -1404,7 +1404,7 @@ pub async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit()
+    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
         .map_err(|_| api_error(StatusCode::CONFLICT,"Project deletion is blocked while Compiler Check is running"))?;
     // Project deletion is an owner-level lifecycle operation, not an Agent write
     // capability. A missing workspace.write grant must never strand a project.
