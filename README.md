@@ -10,7 +10,7 @@ This README records the known Windows development workstation and the commands u
 |---|---|
 | OS | Windows 11 |
 | Repository checkout | `D:\SaveProject\AI\CRAI` |
-| CRAI runtime/data home | `C:\RYOMA-AI` (`CRAI_HOME`) |
+| CRAI runtime/data home | `D:\RYOMA-AI` (`CRAI_HOME`) |
 | Shell | Windows PowerShell 5.1 |
 | Rust toolchain | stable; `rustc 1.88.0`, `cargo 1.88.0` (last recorded) |
 | Node.js | `v26.13.0` (last recorded) |
@@ -43,11 +43,11 @@ Normal pushes to `master` and merge requests are expected to create GitLab CI pi
 Known local paths:
 
 - Repository: `D:\SaveProject\AI\CRAI`
-- Runtime home: `C:\RYOMA-AI`
-- llama.cpp binaries: `C:\RYOMA-AI\bin\llama.cpp`
+- Runtime home: `D:\RYOMA-AI`
+- llama.cpp binaries: `D:\RYOMA-AI\bin\llama.cpp`
 - Model: `%CRAI_HOME%\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf`
-- Embedding model: `C:\RYOMA-AI\Models\Qwen3-Embedding-0.6B\Qwen3-Embedding-0.6B-Q8_0.gguf`
-- Runtime logs and PID files: `C:\RYOMA-AI\runtime`
+- Embedding model: `D:\RYOMA-AI\Models\Qwen3-Embedding-0.6B\Qwen3-Embedding-0.6B-Q8_0.gguf`
+- Runtime logs and PID files: `D:\RYOMA-AI\runtime`
 - Asset Agent credential: `%LOCALAPPDATA%\CRAI\asset-agent.json`
 
 Expected local service endpoints from the workstation launcher configuration:
@@ -86,7 +86,7 @@ $env:CRAI_HOST
 $env:CRAI_PORT
 ```
 
-Known values: `CRAI_HOME=C:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3.6-35B-A3B GGUF shown above.
+Known values: `CRAI_HOME=D:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3.6-35B-A3B GGUF shown above.
 
 The frontend Active Model panel reads model name, quantization, file format, and context size from the backend runtime-status API. The backend obtains these values from llama.cpp `GET /props`; unavailable fields are displayed as unknown rather than replaced with hard-coded model details. The full model path is not exposed to the UI.
 
@@ -176,7 +176,7 @@ The agent is a local Windows process, not an OS sandbox. Register only a dedicat
 The workstation uses an installed PowerShell launcher at:
 
 ```text
-C:\RYOMA-AI\bin\crai.ps1
+D:\RYOMA-AI\bin\crai.ps1
 ```
 
 The `crai` command is exposed through the local PowerShell profile. The launcher supports these actions and service selectors:
@@ -202,7 +202,7 @@ crai restart runtime
 crai logs backend
 ```
 
-**Important launcher/repository boundary:** `C:\RYOMA-AI\bin\crai.ps1` and the PowerShell profile are machine-local files and are not currently tracked in this repository. Earlier captured launcher versions used a hard-coded project directory of `D:\SaveProject\AI`, while the current checkout used for builds is `D:\SaveProject\AI\CRAI`. Verify that the installed launcher's project path points to this checkout before relying on `crai start`; otherwise it can start binaries/scripts from the old directory. The repository's `frontend/crai-web.ps1` is tracked and resolves its own project directory using `$PSScriptRoot`.
+**Important launcher/repository boundary:** `D:\RYOMA-AI\bin\crai.ps1` and the PowerShell profile are machine-local files and are not currently tracked in this repository. Earlier captured launcher versions used a hard-coded project directory of `D:\SaveProject\AI`, while the current checkout used for builds is `D:\SaveProject\AI\CRAI`. Verify that the installed launcher's project path points to this checkout before relying on `crai start`; otherwise it can start binaries/scripts from the old directory. The repository's `frontend/crai-web.ps1` is tracked and resolves its own project directory using `$PSScriptRoot`.
 
 ### Frontend-only start/stop/status
 
@@ -215,7 +215,7 @@ Set-Location D:\SaveProject\AI\CRAI\frontend
 .\crai-web.ps1 stop
 ```
 
-It runs `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`, writes logs/PID files under `$env:CRAI_HOME\runtime` (or `C:\RYOMA-AI\runtime` when `CRAI_HOME` is unset), and performs an HTTP readiness check.
+It runs `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`, writes logs/PID files under `$env:CRAI_HOME\runtime` (or `D:\RYOMA-AI\runtime` when `CRAI_HOME` is unset), and performs an HTTP readiness check.
 
 ### Direct backend run (diagnostics)
 
@@ -264,7 +264,7 @@ reports a Generation Runtime endpoint other than port 8081.
 
 ## Logs and troubleshooting
 
-The local runtime directory is `C:\RYOMA-AI\runtime`. Known log names include:
+The local runtime directory is `D:\RYOMA-AI\runtime`. Known log names include:
 
 - `crai-server.log` / `crai-server-error.log`
 - `crai-backend.log` / `crai-backend-error.log`
@@ -290,9 +290,10 @@ Do not interpret an unrun test as a pass. Update this table when fresh command o
 
 ## Configure the Knowledge data drive on Windows
 
-The Knowledge root is independent of `CRAI_HOME`. Keep the runtime and GGUF models under
-`C:\RYOMA-AI` while pointing the Backend at a separate data drive when required.
-The Backend reads these service environment variables:
+The CRAI home is unified at `D:\RYOMA-AI`. Keep the runtime binaries, GGUF models,
+configuration, logs, application data, and Knowledge library under this root. The
+Knowledge-specific environment variables remain available when a separate data drive is
+intentionally required. The Backend reads these service environment variables:
 
 - `CRAI_KNOWLEDGE_DIR`: Knowledge storage root (contains `Sources`, `Catalog`, `Chunks`, `Generations`, etc.).
 - `CRAI_KNOWLEDGE_SOURCE_DIR`: document source directory (defaults to `<CRAI_KNOWLEDGE_DIR>\Sources`).

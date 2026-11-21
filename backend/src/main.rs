@@ -119,7 +119,7 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
 
 fn crai_home_dir() -> PathBuf {
     env::var_os("CRAI_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        if cfg!(windows) { PathBuf::from(r"C:\RYOMA-AI") } else { PathBuf::from("/opt/crai") }
+        if cfg!(windows) { PathBuf::from(r"D:\RYOMA-AI") } else { PathBuf::from("/opt/crai") }
     })
 }
 fn resolve_root(home: &Path, override_path: Option<PathBuf>, child: &str) -> PathBuf {
@@ -153,14 +153,14 @@ mod crai_path_tests {
     use super::*;
     #[test]
     fn default_paths_are_derived_from_one_home() {
-        let home = PathBuf::from(r"C:\RYOMA-AI");
+        let home = PathBuf::from(r"D:\RYOMA-AI");
         assert_eq!(resolve_root(&home, None, "Knowledge"), home.join("Knowledge"));
         assert_eq!(resolve_root(&home, None, "Data"), home.join("Data"));
         assert_eq!(resolve_root(&home, None, "Config"), home.join("Config"));
     }
     #[test]
     fn explicit_path_override_wins_over_home_default() {
-        let home = PathBuf::from(r"C:\RYOMA-AI");
+        let home = PathBuf::from(r"D:\RYOMA-AI");
         let override_path = PathBuf::from(r"E:\CRAI-Data");
         assert_eq!(resolve_root(&home, Some(override_path.clone()), "Data"), override_path);
     }
