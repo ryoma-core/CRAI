@@ -18,6 +18,8 @@ pub enum SourceLanguage {
     Toml,
     Yaml,
     Xml,
+    TypeScript,
+    JavaScript,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -31,6 +33,11 @@ pub enum SymbolKind {
     TypeAlias,
     Constant,
     Static,
+    Class,
+    Interface,
+    Method,
+    Variable,
+    Namespace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -630,6 +637,178 @@ fn analyze_toml_source(path:&str,source:&str)->Result<SemanticAnalysis,AnalysisE
     let mut symbols=Vec::new();visit(&value,"",&mut symbols);
     Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::Toml,symbols,dependencies:Vec::new()})
 }
+fn typescript_text(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    node.utf8_text(source.as_bytes()).ok().map(str::trim).filter(|value| !value.is_empty()).map(str::to_string)
+}
+
+fn walk_typescript_ast(
+    node: tree_sitter::Node<'_>,
+    source: &str,
+    scope: &mut Vec<String>,
+    exported: bool,
+    symbols: &mut Vec<SemanticSymbol>,
+    dependencies: &mut Vec<ModuleDependency>,
+) {
+    let kind = node.kind();
+    let exported = exported || node.parent().is_some_and(|parent| parent.kind() == "export_statement");
+    let name = node.child_by_field_name("name").and_then(|child| typescript_text(child,source));
+    let mut declaration_kind = match kind {
+        "function_declaration" | "generator_function_declaration" => Some(SymbolKind::Function),
+        "class_declaration" | "abstract_class_declaration" => Some(SymbolKind::Class),
+        "interface_declaration" => Some(SymbolKind::Interface),
+        "type_alias_declaration" => Some(SymbolKind::TypeAlias),
+        "enum_declaration" => Some(SymbolKind::Enum),
+        "method_definition" | "method_signature" => Some(SymbolKind::Method),
+        "module" | "internal_module" => Some(SymbolKind::Namespace),
+        _ => None,
+    };
+    let mut symbol_name = name.clone();
+
+    if kind == "variable_declarator" {
+        let parent = node.parent();
+        let declaration = parent.and_then(|value| value.parent());
+        let top_level = declaration.is_some_and(|value| {
+            matches!(value.kind(),"program"|"export_statement"|"module"|"internal_module")
+        });
+        let value_is_function = node.child_by_field_name("value").is_some_and(|value| {
+            matches!(value.kind(),"arrow_function"|"function_expression"|"generator_function")
+        });
+        if top_level || value_is_function {
+            symbol_name = node.child_by_field_name("name").and_then(|child|typescript_text(child,source));
+            if value_is_function {
+                declaration_kind = Some(SymbolKind::Function);
+            } else {
+                let declaration_text = parent.and_then(|value|typescript_text(value,source)).unwrap_or_default();
+                declaration_kind = Some(if declaration_text.starts_with("const") {
+                    SymbolKind::Constant
+                } else {
+                    SymbolKind::Variable
+                });
+            }
+        }
+    }
+
+    if let (Some(name),Some(symbol_kind)) = (symbol_name.as_ref(),declaration_kind) {
+        let qualified_name = if scope.is_empty() {
+            name.clone()
+        } else {
+            format!("{}::{name}",scope.join("::"))
+        };
+        let has_private_modifier = name.starts_with('#') || {
+            let mut cursor = node.walk();
+            node.children(&mut cursor).any(|child| {
+                child.kind() == "accessibility_modifier"
+                    && typescript_text(child,source).is_some_and(|value|value != "public")
+            })
+        };
+        symbols.push(SemanticSymbol {
+            name:name.clone(),
+            qualified_name,
+            kind:symbol_kind,
+            public:(exported || matches!(symbol_kind,SymbolKind::Method)) && !has_private_modifier,
+        });
+    }
+
+    let scoped_declaration = matches!(
+        kind,
+        "function_declaration"|"generator_function_declaration"|
+        "class_declaration"|"abstract_class_declaration"|
+        "interface_declaration"|"method_definition"|"method_signature"|
+        "module"|"internal_module"
+    ) || (kind=="variable_declarator" && declaration_kind==Some(SymbolKind::Function));
+    if scoped_declaration {
+        if let Some(name) = symbol_name.as_ref() {
+            scope.push(name.clone());
+        }
+    }
+
+    if kind=="import_statement" || kind=="export_statement" {
+        if let Some(source_node)=node.child_by_field_name("source") {
+            if let Some(target)=typescript_text(source_node,source) {
+                dependencies.push(ModuleDependency {
+                    source_module:scope.join("::"),
+                    target:target.trim_matches(['\'','"']).to_string(),
+                    dependency_kind:"import".to_string(),
+                });
+            }
+        }
+    }
+    if kind=="call_expression" {
+        if let Some(function)=node.child_by_field_name("function").and_then(|child|typescript_text(child,source)) {
+            dependencies.push(ModuleDependency {
+                source_module:scope.join("::"),
+                target:function,
+                dependency_kind:"call".to_string(),
+            });
+        }
+    }
+    if kind=="new_expression" {
+        let constructor=node.child_by_field_name("constructor")
+            .or_else(||node.named_child(0))
+            .and_then(|child|typescript_text(child,source));
+        if let Some(target)=constructor {
+            dependencies.push(ModuleDependency {
+                source_module:scope.join("::"),
+                target,
+                dependency_kind:"call".to_string(),
+            });
+        }
+    }
+    if matches!(kind,"jsx_opening_element"|"jsx_self_closing_element") {
+        if let Some(target)=node.child_by_field_name("name").and_then(|child|typescript_text(child,source)) {
+            if target.chars().next().is_some_and(char::is_uppercase) {
+                dependencies.push(ModuleDependency {
+                    source_module:scope.join("::"),
+                    target,
+                    dependency_kind:"call".to_string(),
+                });
+            }
+        }
+    }
+
+    let child_exported = exported || kind=="export_statement";
+    let mut cursor=node.walk();
+    for child in node.children(&mut cursor) {
+        walk_typescript_ast(child,source,scope,child_exported,symbols,dependencies);
+    }
+    if scoped_declaration && symbol_name.is_some() {
+        scope.pop();
+    }
+}
+
+fn analyze_typescript_source(
+    path: &str,
+    source: &str,
+    use_tsx_grammar: bool,
+    language: SourceLanguage,
+) -> Result<SemanticAnalysis,AnalysisError> {
+    let grammar: tree_sitter::Language = if use_tsx_grammar {
+        tree_sitter_typescript::LANGUAGE_TSX.into()
+    } else {
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
+    };
+    let mut parser=tree_sitter::Parser::new();
+    parser.set_language(&grammar).map_err(|error|AnalysisError::Parse(error.to_string()))?;
+    let tree=parser.parse(source,None)
+        .ok_or_else(||AnalysisError::Parse("TypeScript parser returned no syntax tree".to_string()))?;
+    if tree.root_node().has_error() {
+        return Err(AnalysisError::Parse("TypeScript/TSX syntax tree contains ERROR or missing nodes".to_string()));
+    }
+    let mut symbols=Vec::new();
+    let mut dependencies=Vec::new();
+    walk_typescript_ast(tree.root_node(),source,&mut Vec::new(),false,&mut symbols,&mut dependencies);
+    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));
+    symbols.dedup_by(|a,b|a.qualified_name==b.qualified_name && a.kind==b.kind);
+    dependencies.sort_by(|a,b|(&a.source_module,&a.target,&a.dependency_kind).cmp(&(&b.source_module,&b.target,&b.dependency_kind)));
+    dependencies.dedup();
+    Ok(SemanticAnalysis {
+        path:path.replace('\\',"/"),
+        language,
+        symbols,
+        dependencies,
+    })
+}
+
 pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, AnalysisError> {
     let extension = Path::new(path)
         .extension()
@@ -658,6 +837,15 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
     if extension == "toml" { return analyze_toml_source(path, source); }
     if matches!(extension.as_str(), "yaml" | "yml") { return analyze_markup_source(path,source,SourceLanguage::Yaml,tree_sitter_yaml::LANGUAGE.into()); }
     if extension == "xml" { return analyze_markup_source(path,source,SourceLanguage::Xml,tree_sitter_xml::LANGUAGE_XML.into()); }
+    if matches!(extension.as_str(),"ts"|"mts"|"cts") {
+        return analyze_typescript_source(path,source,false,SourceLanguage::TypeScript);
+    }
+    if matches!(extension.as_str(),"tsx"|"js"|"jsx"|"mjs"|"cjs") {
+        let language=if matches!(extension.as_str(),"js"|"jsx"|"mjs"|"cjs") {
+            SourceLanguage::JavaScript
+        } else { SourceLanguage::TypeScript };
+        return analyze_typescript_source(path,source,true,language);
+    }
     if extension != "rs" {
         return Err(AnalysisError::UnsupportedLanguage);
     }
