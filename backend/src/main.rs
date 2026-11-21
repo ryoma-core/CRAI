@@ -207,7 +207,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Runtime URL
     let runtime_url =
-        env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
+        env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8083".to_string());
 
     // Configuration directory
     let config_dir = env::var("CRAI_CONFIG_DIR")

@@ -2352,7 +2352,7 @@ ${fileContext}`
             <strong>llama.cpp</strong>
 
             <span className="runtime-address">
-              127.0.0.1:8081
+              {runtimeInfo?.runtime_url?.replace(/^https?:\/\//, '') ?? 'Runtime 미연결'}
             </span>
           </div>
         </section>
@@ -2417,7 +2417,7 @@ ${fileContext}`
                 runtime === 'connected' ? 'online' : 'offline'
               }`}
             />
-            Runtime <code>:8081</code>
+            Runtime <code>{runtimeInfo?.runtime_url ? runtimeInfo.runtime_url.replace(/^https?:\/\//, '') : 'Unknown'}</code>
           </div>
         </section>
 
