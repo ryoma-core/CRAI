@@ -181,7 +181,7 @@ The project Chat path now uses the existing semantic workspace index as code evi
 
 Remaining gates:
 - Add a dedicated cargo test/frontend test allowlist only after process isolation and command-specific resource limits are reviewed.
-- Strengthen conversation linkage and handle a single oversized required system/latest-user message. Resume storage now persists only the generation settings needed for follow-up plus a sanitized message history bounded to 96 KiB and 30 messages; large original requests remain resumable when old history and unrelated request fields can be discarded. User-triggered resume from durable round/action checkpoints and cooperative cancellation are implemented. Cancellation is checked between actions and follow-up stages; an already in-flight model request or tool action is not forcibly interrupted, but no subsequent action is dispatched after cancellation is observed. Cancelled runs preserve checkpoints and cannot be resumed. Patch Batch creation is idempotent per Agent Run round/action index, and stale-running detection is a 15-minute recovery guard rather than automatic replay.
+- Strengthen conversation linkage and handle a single oversized required system/latest-user message. Resume storage now persists only the generation settings needed for follow-up plus a sanitized message history bounded to 96 KiB and 30 messages; large original requests remain resumable when old history and unrelated request fields can be discarded. User-triggered resume from durable round/action checkpoints and cooperative cancellation are implemented. Cancellation interrupts in-flight model follow-up HTTP requests within the polling interval; an already-dispatched filesystem/database tool action is allowed to reach its safe checkpoint boundary, and no subsequent action is dispatched after cancellation is observed. Cancelled runs preserve checkpoints and cannot be resumed. Patch Batch creation is idempotent per Agent Run round/action index, and stale-running detection is a 15-minute recovery guard rather than automatic replay.
 - Extend repair strategy to semantically compare multiple historical patch attempts and detect near-duplicate/reverted edits. Exact repeated rejected file fingerprints are now blocked within the same Agent Run; semantic similarity and cross-run learning remain future work. Current implementation permits only one persisted repair follow-up per Agent Run.
 - Expand adversarial tests for symlink races, path edge cases, malformed action payloads, DB failure and cross-project isolation.
 - Run backend/frontend local validation and end-to-end verification in the user's environment. GitLab CI remains intentionally skipped.
@@ -206,8 +206,8 @@ Safety invariants:
 
 - Added a unified UI for Cognitive Profile editing and Experience Memory recording/listing.
 - Added a Domain Intelligence browser for domain focus areas, source policies and evaluation criteria.
-- Added project-scoped Security & Agent Control UI to issue/revoke workspace.read and workspace.write grants, inspect audit events and verify the audit hash chain.
-- Shell/process execution is intentionally not exposed.
+- Added project-scoped Security & Agent Control UI to issue/revoke workspace.read and workspace.write grants, issue acknowledged one-time process.execute grants for the dedicated Compiler Check, inspect audit events and verify the audit hash chain.
+- General-purpose shell/process execution is intentionally not exposed; the only execution control is the narrowly allowlisted Compiler Check with a short-lived one-time grant.
 - Frontend build and API integration validation remain pending.
 
 
@@ -221,7 +221,7 @@ Safety invariants:
 
 ## Capability allowlist and patch outcome audit
 
-- Grant issuance now permits only workspace.read and workspace.write, the capabilities currently enforced by implemented endpoints.
+- Grant issuance permits workspace.read/workspace.write and acknowledged one-time project-scoped process.execute grants with a maximum one-hour TTL; process.execute is consumed only by Compiler Check.
 - knowledge.acquire remains reserved. process.execute is grantable only with explicit acknowledgement and is consumed solely by the allowlisted Compiler Check endpoint.
 - Successful single-file and batch apply/rollback operations append outcome events to the project audit chain. API responses report whether the outcome event was recorded; permission-consumption events are recorded separately.
 
