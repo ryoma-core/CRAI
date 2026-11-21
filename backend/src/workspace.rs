@@ -2495,6 +2495,7 @@ pub async fn recover_patch_lock(
     Path((project_id, patch_id)): Path<(String, String)>,
     Json(payload): Json<RecoverPatchLockRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !payload.confirm_process_stopped {
         return Err(api_error(StatusCode::BAD_REQUEST, "Explicit confirmation that the lock owner has stopped is required"));
     }
@@ -2530,15 +2531,6 @@ pub async fn recover_patch_lock(
     let outcome = if status == "approved" && actual_hash == expected {
         "released_without_file_change"
     } else if status == "approved" && actual_hash == proposed {
-        let update = sqlx::query(
-            "UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ? AND project_id = ? AND status = 'approved'"
-        ).bind(&actual_hash).bind(&patch_id).bind(&project_id)
-         .execute(&state.agent_db).await
-         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        if update.rows_affected() != 1 {
-            return Err(api_error(StatusCode::CONFLICT, "Proposal state changed during recovery"));
-        }
         "reconciled_applied"
     } else if status != "approved" {
         "released_terminal_proposal"
@@ -2546,13 +2538,33 @@ pub async fn recover_patch_lock(
         return Err(api_error(StatusCode::CONFLICT, "File content diverged from both stored original and proposed hashes; manual recovery required"));
     };
 
-    sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ? AND project_id = ?")
-        .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+    let mut tx = state.agent_db.begin().await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if outcome == "reconciled_applied" {
+        let update = sqlx::query(
+            "UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND project_id = ? AND status = 'approved' AND proposed_sha256 = ?"
+        ).bind(&actual_hash).bind(&patch_id).bind(&project_id).bind(&proposed)
+         .execute(&mut *tx).await
+         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if update.rows_affected() != 1 {
+            return Err(api_error(StatusCode::CONFLICT, "Proposal state changed during recovery"));
+        }
+    }
+    let deleted = sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ? AND project_id = ?")
+        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if deleted.rows_affected() != 1 {
+        return Err(api_error(StatusCode::CONFLICT, "Patch lock changed during recovery"));
+    }
+    agent_control::record_event_in_transaction(
+        &mut tx, &project_id, "patch_lock.recovered", Some(&patch_id),
+        json!({"recovery":outcome,"file_sha256":actual_hash,"path":path})
+    ).await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"recovery":outcome,
-        "file_sha256":actual_hash,"status":"recovered"})))
+        "file_sha256":actual_hash,"status":"recovered","audit_recorded":true})))
 }
-
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct CreatePatchBatchItem {
