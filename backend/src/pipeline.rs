@@ -111,8 +111,10 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
         };
     }
     if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = payload.chunks_exact(2)
-            .map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        let units: Vec<u16> = payload
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect();
         let malformed_length = payload.len() % 2 != 0;
         return match String::from_utf16(&units) {
             Ok(value) => (value, malformed_length),
@@ -120,8 +122,10 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
         };
     }
     if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = payload.chunks_exact(2)
-            .map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+        let units: Vec<u16> = payload
+            .chunks_exact(2)
+            .map(|p| u16::from_be_bytes([p[0], p[1]]))
+            .collect();
         let malformed_length = payload.len() % 2 != 0;
         return match String::from_utf16(&units) {
             Ok(value) => (value, malformed_length),
@@ -497,10 +501,13 @@ pub fn build_generation(
                     stats.modified += 1;
 
                     {
-                        let (document, lossy) = build_document(&source, &relative, &hash, &generation_dir)?;
+                        let (document, lossy) =
+                            build_document(&source, &relative, &hash, &generation_dir)?;
                         if lossy {
                             stats.lossy_decoded_files += 1;
-                            stats.decode_warnings.push(format!("Decoded with replacement characters: {relative}"));
+                            stats.decode_warnings.push(format!(
+                                "Decoded with replacement characters: {relative}"
+                            ));
                         }
                         document
                     }
@@ -509,11 +516,14 @@ pub fn build_generation(
                 stats.added += 1;
 
                 {
-                        let (document, lossy) = build_document(&source, &relative, &hash, &generation_dir)?;
-                        if lossy {
-                            stats.lossy_decoded_files += 1;
-                            stats.decode_warnings.push(format!("Decoded with replacement characters: {relative}"));
-                        }
+                    let (document, lossy) =
+                        build_document(&source, &relative, &hash, &generation_dir)?;
+                    if lossy {
+                        stats.lossy_decoded_files += 1;
+                        stats.decode_warnings.push(format!(
+                            "Decoded with replacement characters: {relative}"
+                        ));
+                    }
                         document
                     }
             };
@@ -858,9 +868,18 @@ mod content_tests {
 
     #[test]
     fn decodes_utf8_bom_and_utf16_bom() {
-        assert_eq!(decode_text_bytes(&[0xEF, 0xBB, 0xBF, b'h', b'i']), ("hi".to_string(), false));
-        assert_eq!(decode_text_bytes(&[0xFF, 0xFE, b'h', 0, b'i', 0]), ("hi".to_string(), false));
-        assert_eq!(decode_text_bytes(&[0xFE, 0xFF, 0, b'h', 0, b'i']), ("hi".to_string(), false));
+        assert_eq!(
+            decode_text_bytes(&[0xEF, 0xBB, 0xBF, b'h', b'i']),
+            ("hi".to_string(), false)
+        );
+        assert_eq!(
+            decode_text_bytes(&[0xFF, 0xFE, b'h', 0, b'i', 0]),
+            ("hi".to_string(), false)
+        );
+        assert_eq!(
+            decode_text_bytes(&[0xFE, 0xFF, 0, b'h', 0, b'i']),
+            ("hi".to_string(), false)
+        );
     }
 
     #[test]
@@ -868,6 +887,38 @@ mod content_tests {
         let (decoded, lossy) = decode_text_bytes(&[b'a', 0xFF, b'b']);
         assert!(lossy);
         assert_eq!(decoded, "a�b");
+    }
+
+    #[test]
+    fn pipeline_build_continues_with_invalid_utf8_source() {
+        let root = std::env::temp_dir().join(format!("crai-invalid-utf8-test-{}", Uuid::new_v4()));
+        let source = root.join("Sources");
+        let knowledge = root.join("Knowledge");
+
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&knowledge).unwrap();
+
+        let result = (|| {
+            fs::write(source.join("legacy.asm"), [b'a', 0xFF, b'b']).unwrap();
+
+            let stats = build_generation(&source, &knowledge, BuildMode::FullRebuild)?;
+
+            assert_eq!(stats.scanned, 1);
+            assert_eq!(stats.added, 1);
+            assert_eq!(stats.lossy_decoded_files, 1);
+            assert_eq!(stats.decode_warnings.len(), 1);
+            assert!(stats.decode_warnings[0].contains("legacy.asm"));
+            assert!(knowledge
+                .join("Generations")
+                .join(&stats.generation_id)
+                .join("chunks.jsonl")
+                .is_file());
+
+            Ok::<(), String>(())
+        })();
+
+        let _ = fs::remove_dir_all(&root);
+        result.unwrap();
     }
 
     #[test]
