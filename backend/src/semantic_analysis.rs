@@ -18,7 +18,9 @@ pub enum SourceLanguage {
     Toml,
     Yaml,
     Xml,
+    #[serde(rename = "typescript")]
     TypeScript,
+    #[serde(rename = "javascript")]
     JavaScript,
 }
 
@@ -970,6 +972,7 @@ export const App = (props: Props) => <Button label={props.label} />;
 "#;
         let result = analyze_source("src/App.tsx",source.as_bytes()).expect("valid TSX source");
         assert_eq!(result.language,SourceLanguage::TypeScript);
+        assert_eq!(serde_json::to_value(result.language).unwrap().as_str(),Some("typescript"));
         assert!(result.symbols.iter().any(|symbol|
             symbol.qualified_name=="Props" && symbol.kind==SymbolKind::Interface && symbol.public
         ));
@@ -1007,6 +1010,7 @@ export const App = (props: Props) => <Button label={props.label} />;
         let source = b"import { helper } from './helper.js'; export const View = () => <section>{helper()}</section>;";
         let result = analyze_source("src/View.jsx",source).expect("valid JSX source");
         assert_eq!(result.language,SourceLanguage::JavaScript);
+        assert_eq!(serde_json::to_value(result.language).unwrap().as_str(),Some("javascript"));
         assert!(result.symbols.iter().any(|symbol|
             symbol.name=="View" && symbol.kind==SymbolKind::Function && symbol.public
         ));
