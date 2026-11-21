@@ -97,6 +97,7 @@ struct GrantCandidate {
     id: String,
     resource_scope: String,
     expires_at_unix: Option<i64>,
+    created_at_unix: i64,
     one_time: bool,
     consumed_at_unix: Option<i64>,
     revoked_at_unix: Option<i64>,
@@ -109,6 +110,7 @@ enum GrantFailure {
     Revoked,
     Consumed,
     OutOfScope,
+    InvalidPolicy,
 }
 
 impl GrantFailure {
@@ -119,6 +121,7 @@ impl GrantFailure {
             Self::Revoked => "permission_revoked",
             Self::Consumed => "permission_consumed",
             Self::OutOfScope => "permission_out_of_scope",
+            Self::InvalidPolicy => "permission_policy_invalid",
         }
     }
 }
@@ -132,6 +135,8 @@ fn evaluate_grants(
             || grant.expires_at_unix.is_some_and(|expires| expires <= now)
             || (grant.one_time && grant.consumed_at_unix.is_some())
             || grant.resource_scope != "project"
+            || !grant.one_time
+            || grant.expires_at_unix.is_none_or(|expires| expires.saturating_sub(grant.created_at_unix) > 3600)
         {
             continue;
         }
@@ -152,6 +157,11 @@ fn evaluate_grants(
     }
     if latest.resource_scope != "project" {
         return Err(GrantFailure::OutOfScope);
+    }
+    if !latest.one_time || latest.expires_at_unix.is_none_or(|expires|
+        expires.saturating_sub(latest.created_at_unix) > 3600
+    ) {
+        return Err(GrantFailure::InvalidPolicy);
     }
     Err(GrantFailure::Missing)
 }
@@ -311,7 +321,7 @@ async fn authorize_and_record_start(
     }
 
     let rows = sqlx::query(
-        "SELECT id, resource_scope, expires_at_unix, one_time, consumed_at_unix, revoked_at_unix
+        "SELECT id, resource_scope, expires_at_unix, created_at_unix, one_time, consumed_at_unix, revoked_at_unix
          FROM project_permission_grants
          WHERE project_id = ? AND capability = 'process.execute'
          ORDER BY created_at_unix DESC, rowid DESC",
@@ -327,6 +337,7 @@ async fn authorize_and_record_start(
             id: row.get("id"),
             resource_scope: row.get("resource_scope"),
             expires_at_unix: row.get("expires_at_unix"),
+            created_at_unix: row.get("created_at_unix"),
             one_time: row.get::<i64, _>("one_time") != 0,
             consumed_at_unix: row.get("consumed_at_unix"),
             revoked_at_unix: row.get("revoked_at_unix"),
@@ -1042,6 +1053,7 @@ mod tests {
             id: id.to_string(),
             resource_scope: scope.to_string(),
             expires_at_unix,
+            created_at_unix: 0,
             one_time,
             consumed_at_unix,
             revoked_at_unix,
@@ -1084,8 +1096,24 @@ mod tests {
 
     #[test]
     fn permission_evaluation_accepts_only_project_scoped_valid_grants() {
-        let grants = [grant("valid", "project", Some(101), false, None, None)];
+        let grants = [grant("valid", "project", Some(101), true, None, None)];
         assert_eq!(evaluate_grants(&grants, 100).unwrap().id, "valid");
+    }
+
+    #[test]
+    fn compiler_execution_rejects_legacy_reusable_or_long_lived_grants() {
+        assert_eq!(
+            evaluate_grants(&[grant("reusable","project",Some(1000),false,None,None)],100),
+            Err(GrantFailure::InvalidPolicy)
+        );
+        assert_eq!(
+            evaluate_grants(&[grant("no-expiry","project",None,true,None,None)],100),
+            Err(GrantFailure::InvalidPolicy)
+        );
+        assert_eq!(
+            evaluate_grants(&[grant("long-lived","project",Some(4000),true,None,None)],100),
+            Err(GrantFailure::InvalidPolicy)
+        );
     }
 
     #[test]
