@@ -122,11 +122,11 @@ impl Retriever {
         };
 
         let documents = store
-            .records()
+            .into_records()
             .filter(|record| retriever.chunk_lookup.contains_key(&record.chunk_id))
             .map(|record| VectorDocument {
-                id: record.chunk_id.clone(),
-                embedding: record.embedding.clone(),
+                id: record.chunk_id,
+                embedding: record.embedding,
             })
             .collect::<Vec<_>>();
 
