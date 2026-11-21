@@ -40,7 +40,7 @@ Known local paths:
 - Repository: `D:\SaveProject\AI\CRAI`
 - Runtime home: `C:\RYOMA-AI`
 - llama.cpp binaries: `C:\RYOMA-AI\bin\llama.cpp`
-- Model: `C:\RYOMA-AI\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf`
+- Model: \`%CRAI_HOME%\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf\`
 - Embedding model: `C:\RYOMA-AI\Models\Qwen3-Embedding-0.6B\Qwen3-Embedding-0.6B-Q8_0.gguf`
 - Runtime logs and PID files: `C:\RYOMA-AI\runtime`
 - Asset Agent credential: `%LOCALAPPDATA%\CRAI\asset-agent.json`
