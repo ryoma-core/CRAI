@@ -3092,7 +3092,7 @@ mod runtime_model_metadata_tests {
     fn reads_model_name_quantization_format_and_context_from_runtime_props() {
         let props = json!({
             "model_alias": "",
-            "model_path": "C:/RYOMA-AI/Models/Qwen3.6-35B-A3B-Q4_K_M-verified.gguf",
+            "model_path": "D:/RYOMA-AI/Models/Qwen3.6-35B-A3B-Q4_K_M-verified.gguf",
             "default_generation_settings": { "n_ctx": 8192 }
         });
 
