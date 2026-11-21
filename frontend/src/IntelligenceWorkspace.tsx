@@ -40,7 +40,8 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
   const [auditLoadError, setAuditLoadError] = useState('')
-  const [grantPermission, setGrantPermission] = useState<'workspace.read' | 'workspace.write'>('workspace.read')
+  const [grantPermission, setGrantPermission] = useState<'workspace.read' | 'workspace.write' | 'process.execute'>('workspace.read')
+  const [codeExecutionAcknowledged, setCodeExecutionAcknowledged] = useState(false)
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
   const [oneTime, setOneTime] = useState(false)
@@ -157,10 +158,18 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     if (!selectedProject) { setError('먼저 Project를 선택해 줘.'); return }
     const ttl = Number(grantTtl)
     if (!Number.isInteger(ttl) || ttl < 60 || ttl > 2592000) { setError('Expiry는 60초부터 30일까지 입력해 줘.'); return }
+    if (grantPermission === 'process.execute' && !codeExecutionAcknowledged) {
+      setError('process.execute 발급 전 코드 실행 위험을 확인하고 동의해야 해.')
+      return
+    }
     setBusy(true); setError(''); setNotice('')
     try {
       await request('/projects/' + selectedProject + '/permission-grants', { method: 'POST', body: JSON.stringify({
-        capability: grantPermission, resource_scope: grantScope, expires_in_seconds: ttl, one_time: grantPermission === 'workspace.write' && oneTime,
+        capability: grantPermission,
+        resource_scope: grantPermission === 'process.execute' ? 'project' : grantScope,
+        expires_in_seconds: ttl,
+        one_time: grantPermission === 'process.execute' || (grantPermission === 'workspace.write' && oneTime),
+        code_execution_acknowledged: grantPermission === 'process.execute' ? codeExecutionAcknowledged : undefined,
       }) })
       const refreshed = await loadProjectSecurity(selectedProject)
       setGrants(refreshed.grants)
@@ -287,15 +296,31 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           </select></label>
           {selectedProject ? <>
             <div className="intelligence-form">
-              <label>권한 종류<select value={grantPermission} onChange={(event) => setGrantPermission(event.target.value as 'workspace.read' | 'workspace.write')}>
-                <option value="workspace.read">workspace.read</option><option value="workspace.write">workspace.write</option>
+              <label>권한 종류<select value={grantPermission} onChange={(event) => {
+                const next = event.target.value as 'workspace.read' | 'workspace.write' | 'process.execute'
+                setGrantPermission(next)
+                if (next === 'process.execute') {
+                  setGrantScope('project')
+                  setGrantTtl('300')
+                  setOneTime(true)
+                  setCodeExecutionAcknowledged(false)
+                }
+              }}>
+                <option value="workspace.read">workspace.read</option>
+                <option value="workspace.write">workspace.write</option>
+                <option value="process.execute">process.execute · cargo check only</option>
               </select></label>
-              <label>리소스 범위<input value={grantScope} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
+              <label>리소스 범위<input value={grantPermission === 'process.execute' ? 'project' : grantScope} disabled={grantPermission === 'process.execute'} onChange={(event) => setGrantScope(event.target.value)} placeholder="project or relative/path" /></label>
               <label>만료 시간(초)<input type="number" min={60} max={2592000} value={grantTtl} onChange={(event) => setGrantTtl(event.target.value)} /></label>
-              <label className="intelligence-checkbox"><input type="checkbox" checked={grantPermission === 'workspace.write' && oneTime} disabled={grantPermission === 'workspace.read'} onChange={(event) => setOneTime(event.target.checked)} /> 일회성 권한 (쓰기 전용)</label>
-              <p className="intelligence-help">workspace.read는 화면 초기화 중 여러 API에서 사용되므로 재사용 Grant로 발급해. One-time은 workspace.write 작업에서만 사용할 수 있어.</p>
-              <p className="intelligence-help">경로 범위 Grant는 직접 단일 파일 Read/Patch API에 적용돼. ProjectEngineeringPanel의 Patch Batch(파일 1개여도 Batch)는 project 범위 Read/Write가 필요해. Scan, Graph, Task, Audit와 Snapshot Restore도 project 범위 Grant가 필요해.</p>
-              <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy}>권한 발급</button>
+              <label className="intelligence-checkbox"><input type="checkbox" checked={grantPermission === 'process.execute' || (grantPermission === 'workspace.write' && oneTime)} disabled={grantPermission !== 'workspace.write'} onChange={(event) => setOneTime(event.target.checked)} /> 일회성 권한 (process.execute는 항상 일회성)</label>
+              {grantPermission === 'process.execute' ? <>
+                <div className="intelligence-warning">코드 실행 위험: cargo check는 프로젝트의 build.rs, proc-macro, Cargo 설정에 지정된 빌드 도구를 Backend 서버 계정 권한으로 실행할 수 있어. Shell이나 임의 명령은 허용하지 않고, 이 Grant는 프로젝트 전체의 cargo check 한 번에만 사용돼.</div>
+                <label className="intelligence-checkbox"><input type="checkbox" checked={codeExecutionAcknowledged} onChange={(event) => setCodeExecutionAcknowledged(event.target.checked)} /> 위 코드 실행 위험을 이해했고 1회 실행을 허용함</label>
+              </> : <>
+                <p className="intelligence-help">workspace.read는 화면 초기화 중 여러 API에서 사용되므로 재사용 Grant로 발급해. workspace.write는 필요하면 일회성으로 제한할 수 있어.</p>
+                <p className="intelligence-help">경로 범위 Grant는 직접 단일 파일 Read/Patch API에 적용돼. ProjectEngineeringPanel의 Patch Batch(파일 1개여도 Batch)는 project 범위 Read/Write가 필요해. Scan, Graph, Task, Audit와 Snapshot Restore도 project 범위 Grant가 필요해.</p>
+              </>}
+              <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy || (grantPermission === 'process.execute' && !codeExecutionAcknowledged)}>권한 발급</button>
             </div>
             <div className="intelligence-record-list">{grants.map((grant) => <article key={grant.id}>
               <strong>{grant.capability}</strong><span>Scope: {grant.resource_scope} · {grant.one_time ? 'one-time' : 'reusable'}</span>
@@ -314,7 +339,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
             <strong>{event.event_type}</strong><span>{event.resource_id || 'Project'} · {event.actor}</span>
             <small>{new Date(event.created_at_unix * 1000).toLocaleString()}</small><code>{event.event_hash}</code>
           </article>)}{!audit.length && <p className="intelligence-help">아직 기록된 이벤트가 없습니다.</p>}</div>
-          <p className="intelligence-warning">process.execute는 아직 실행 API가 없어 권한 발급 UI에 노출하지 않아. 현재 Agent는 Shell 명령을 실행하지 않아.</p>
+          <p className="intelligence-help">실행 권한은 별도 동의가 필요하며, process.execute는 위에서 발급한 일회성 Grant로 제한된 cargo check만 허용해. 임의 Shell 실행 API는 제공하지 않아.</p>
         </article>
       </div>}
     </section>
