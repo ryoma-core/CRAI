@@ -1613,15 +1613,39 @@ async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id: &str) -> 
     let now = now_unix();
     let cutoff = now.saturating_sub(STALE_AFTER_SECONDS);
     let message = "Agent Run was left running for more than 15 minutes. The backend may have stopped; completed action checkpoints were preserved. No action was automatically replayed.";
-    let result = sqlx::query(
-        "UPDATE agent_runs SET status='failed',
-         error_text=CASE WHEN error_text IS NULL OR error_text='' THEN ? ELSE error_text || char(10) || ? END,
-         updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?)
-         WHERE project_id=? AND status='running' AND updated_at_unix < ?"
-    )
-    .bind(message).bind(message).bind(now).bind(now).bind(project_id).bind(cutoff)
-    .execute(pool).await?;
-    Ok(result.rows_affected())
+    let mut tx = pool.begin().await?;
+    let stale_rows = sqlx::query(
+        "SELECT id,updated_at_unix FROM agent_runs
+         WHERE project_id=? AND status='running' AND updated_at_unix < ?
+         ORDER BY updated_at_unix,id"
+    ).bind(project_id).bind(cutoff).fetch_all(&mut *tx).await?;
+    let mut recovered = 0u64;
+    for row in stale_rows {
+        let run_id: String = row.get("id");
+        let last_updated_at: i64 = row.get("updated_at_unix");
+        let updated = sqlx::query(
+            "UPDATE agent_runs SET status='failed',
+             error_text=CASE WHEN error_text IS NULL OR error_text='' THEN ? ELSE error_text || char(10) || ? END,
+             updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?)
+             WHERE id=? AND project_id=? AND status='running' AND updated_at_unix < ?"
+        ).bind(message).bind(message).bind(now).bind(now).bind(&run_id).bind(project_id).bind(cutoff)
+            .execute(&mut *tx).await?;
+        if updated.rows_affected() == 1 {
+            agent_control::record_event_in_transaction(
+                &mut *tx,project_id,"agent_run.stale_recovered",Some(&run_id),
+                json!({
+                    "last_updated_at_unix":last_updated_at,
+                    "recovered_at_unix":now,
+                    "stale_after_seconds":STALE_AFTER_SECONDS,
+                    "completed_checkpoints_preserved":true,
+                    "automatic_action_replay":false
+                })
+            ).await?;
+            recovered += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(recovered)
 }
 
 pub async fn process_chat_response(
@@ -2984,6 +3008,47 @@ mod tests {
         assert!(error.contains("No action was automatically replayed"));
         assert_eq!(checkpoints,1);
         assert_eq!(recover_stale_agent_runs(&databases.agent,"recovery-project").await.unwrap(),0);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_run_recovery_and_audit_event_commit_atomically() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-stale-audit-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('stale-audit-project','Stale audit')")
+            .execute(&databases.agent).await.unwrap();
+        let stale_time = now_unix() - 901;
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('stale-audit-run','stale-audit-project','running','stale audit',?,?)"
+        ).bind(stale_time).bind(stale_time).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_stale_recovery_audit BEFORE INSERT ON project_execution_audit
+             WHEN NEW.event_type='agent_run.stale_recovered'
+             BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
+        ).execute(&databases.agent).await.unwrap();
+        assert!(recover_stale_agent_runs(&databases.agent,"stale-audit-project").await.is_err());
+        let status_after_failure: String = sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE id='stale-audit-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(status_after_failure,"running");
+
+        sqlx::query("DROP TRIGGER fail_stale_recovery_audit").execute(&databases.agent).await.unwrap();
+        assert_eq!(recover_stale_agent_runs(&databases.agent,"stale-audit-project").await.unwrap(),1);
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE project_id='stale-audit-project' AND resource_id='stale-audit-run'
+               AND event_type='agent_run.stale_recovered'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(audit_count,1);
 
         databases.user.close().await;
         databases.agent.close().await;
