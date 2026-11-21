@@ -291,6 +291,44 @@ mod tests {
     }
 
     #[test]
+    fn embedding_checkpoints_survive_reload_and_resume_by_chunk_id() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-embedding-checkpoints-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let checkpoint_dir = root.join("checkpoints");
+
+        let first_batch = vec![
+            EmbeddingRecord {
+                chunk_id: "chunk-a".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.1, 0.2],
+            },
+            EmbeddingRecord {
+                chunk_id: "chunk-b".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.3, 0.4],
+            },
+        ];
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &first_batch).unwrap();
+
+        let resumed = load_checkpoint_store(&checkpoint_dir, "test-model").unwrap();
+        assert_eq!(resumed.len(), 2);
+        assert_eq!(
+            resumed.missing_ids(["chunk-a", "chunk-b", "chunk-c"]),
+            vec!["chunk-c".to_string()]
+        );
+        assert_eq!(
+            resumed.get("chunk-a").unwrap().embedding,
+            vec![0.1, 0.2]
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_empty_chunk_fields() {
         let path = std::env::temp_dir().join(format!(
             "crai-embedding-invalid-{}.jsonl",
