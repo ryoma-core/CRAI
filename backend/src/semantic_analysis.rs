@@ -641,6 +641,14 @@ fn typescript_text(node: tree_sitter::Node<'_>, source: &str) -> Option<String> 
     node.utf8_text(source.as_bytes()).ok().map(str::trim).filter(|value| !value.is_empty()).map(str::to_string)
 }
 
+fn typescript_symbol_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    let name = node.child_by_field_name("name")?;
+    matches!(
+        name.kind(),
+        "identifier"|"type_identifier"|"property_identifier"|"private_property_identifier"
+    ).then(||typescript_text(name,source)).flatten()
+}
+
 fn walk_typescript_ast(
     node: tree_sitter::Node<'_>,
     source: &str,
@@ -651,7 +659,7 @@ fn walk_typescript_ast(
 ) {
     let kind = node.kind();
     let exported = exported || node.parent().is_some_and(|parent| parent.kind() == "export_statement");
-    let name = node.child_by_field_name("name").and_then(|child| typescript_text(child,source));
+    let name = typescript_symbol_name(node,source);
     let mut declaration_kind = match kind {
         "function_declaration" | "generator_function_declaration" => Some(SymbolKind::Function),
         "class_declaration" | "abstract_class_declaration" => Some(SymbolKind::Class),
@@ -674,7 +682,7 @@ fn walk_typescript_ast(
             matches!(value.kind(),"arrow_function"|"function_expression"|"generator_function")
         });
         if top_level || value_is_function {
-            symbol_name = node.child_by_field_name("name").and_then(|child|typescript_text(child,source));
+            symbol_name = typescript_symbol_name(node,source);
             if value_is_function {
                 declaration_kind = Some(SymbolKind::Function);
             } else {
@@ -727,7 +735,7 @@ fn walk_typescript_ast(
             if let Some(target)=typescript_text(source_node,source) {
                 dependencies.push(ModuleDependency {
                     source_module:scope.join("::"),
-                    target:target.trim_matches(['\'','"']).to_string(),
+                    target:target.trim_matches(|character|character=='\'' || character=='"').to_string(),
                     dependency_kind:"import".to_string(),
                 });
             }
