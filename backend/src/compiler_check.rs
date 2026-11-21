@@ -632,7 +632,14 @@ fn run_bounded_command(
         }
 
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => {
+                // Cargo may exit while a build script or proc-macro child still
+                // holds inherited stdout/stderr pipes open. The process-group
+                // leader is gone, but its descendants can keep reader joins
+                // blocked forever. Reap the whole isolated group before joining.
+                terminate_process_tree(&mut child);
+                break status;
+            }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(error) => {
                 terminate_process_tree(&mut child);
@@ -1164,6 +1171,11 @@ mod tests {
                 stderr.flush().unwrap();
                 thread::sleep(Duration::from_secs(2));
             }
+            #[cfg(unix)]
+            Ok("orphan-descendant") => {
+                let _ = Command::new("sh").args(["-c","sleep 30"]).spawn()
+                    .expect("spawn pipe-inheriting descendant");
+            }
             _ => {}
         }
     }
@@ -1192,6 +1204,21 @@ mod tests {
         .expect("run timeout test child");
         assert!(output.timed_out);
         assert_eq!(output.status, "timed_out");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_runner_closes_inherited_pipes_when_parent_exits_before_descendant() {
+        let started = Instant::now();
+        let output = run_bounded_command(
+            child_test_command("orphan-descendant"),
+            Duration::from_secs(3),
+            64 * 1024,
+            64 * 1024,
+        ).expect("run descendant cleanup test");
+        assert_eq!(output.status,"succeeded");
+        assert!(started.elapsed() < Duration::from_secs(2),
+            "orphaned descendant kept compiler output pipes open");
     }
 
     #[test]
