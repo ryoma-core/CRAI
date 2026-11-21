@@ -1276,7 +1276,7 @@ async fn run_tool_followup(
     }));
     payload["stream"] = json!(false);
     if let Some(object) = payload.as_object_mut() { object.remove("stream_options"); }
-    let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(12_288).min(12_288);
+    let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(24_576).min(24_576);
     payload["max_tokens"] = json!(followup_tokens);
     let url = format!("{}/v1/chat/completions", state.runtime_url.trim_end_matches('/'));
     let timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
