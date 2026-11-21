@@ -49,7 +49,7 @@ foreach($mode in $RetrievalModes){
  $m=[ordered]@{}
  foreach($n in @("recall_at_k","precision_at_k","mean_reciprocal_rank","ndcg_at_k")){$v=[double[]]@($measured|%{[double]$_.report.metrics.$n});$m[$n]=[Math]::Round(($v|Measure-Object -Average).Average,6)}
  $first=$measured[0].report
- $summaries.Add([PSCustomObject]@{mode=$mode;dataset_version=$first.dataset_version;dataset_fingerprint=$first.dataset_fingerprint;generation_id=$first.generation_id;top_k=$TopK;case_count=$first.case_count;metrics_mean=$m;latency_ms=[ordered]@{mean=[Math]::Round(($lat|Measure-Object -Average).Average,3);median=Percentile $lat 50;p95=Percentile $lat 95;min=($lat|Measure-Object -Minimum).Minimum;max=($lat|Measure-Object -Maximum).Maximum};cases_per_second_mean=[Math]::Round(($rate|Measure-Object -Average).Average,3)})
+ $summaries.Add([PSCustomObject]@{mode=$mode;dataset_version=$first.dataset_version;dataset_fingerprint=$first.dataset_fingerprint;generation_id=$first.generation_id;top_k=$TopK;case_count=$first.case_count;metrics_mean=$m;latency_ms=[ordered]@{mean=[Math]::Round(($lat|Measure-Object -Average).Average,3);median=(Percentile -Values $lat -P 50);p95=(Percentile -Values $lat -P 95);min=($lat|Measure-Object -Minimum).Minimum;max=($lat|Measure-Object -Maximum).Maximum};cases_per_second_mean=[Math]::Round(($rate|Measure-Object -Average).Average,3)})
 }
 $ref=$summaries[0]
 foreach($s in $summaries){if($s.dataset_fingerprint -ne $ref.dataset_fingerprint -or $s.generation_id -ne $ref.generation_id -or $s.top_k -ne $ref.top_k){throw "Modes are not comparable: dataset fingerprint, generation, or top_k differs"}}
