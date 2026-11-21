@@ -1408,6 +1408,10 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_rounds'"
         ).fetch_one(&agent).await.unwrap();
         assert_eq!(round_table,1);
+        let verification_links: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_verification_checks'"
+        ).fetch_one(&agent).await.unwrap();
+        assert_eq!(verification_links,1);
         agent.close().await;
     }
 
