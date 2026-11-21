@@ -1662,6 +1662,22 @@ async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id: &str) -> 
     Ok(recovered)
 }
 
+pub async fn recover_stale_runs(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let recovered = recover_stale_agent_runs(&state.agent_db, &project_id).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "project_id": project_id,
+        "recovered_count": recovered,
+        "stale_after_seconds": 900,
+        "checkpoints_preserved": true,
+        "actions_replayed": false
+    })))
+}
+
 pub async fn process_chat_response(
     state: &Arc<AppState>,
     project_id: &str,

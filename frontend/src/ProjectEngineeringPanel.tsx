@@ -206,6 +206,24 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     }
   }
 
+  const recoverStaleAgentRuns = async () => {
+    const requestProjectId = projectId
+    setBusy(true); setError(''); setResult('')
+    try {
+      const recovered = await api<{ recovered_count: number; stale_after_seconds: number; checkpoints_preserved: boolean; actions_replayed: boolean }>(
+        '/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-runs/recover-stale',
+        { method: 'POST' },
+      )
+      if (!isCurrentProject(requestProjectId)) return
+      setResult(JSON.stringify(recovered, null, 2))
+      setAgentRuns(await loadAgentRuns())
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '오래된 Agent Run 복구에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
+  }
+
   const cancelAgentRun = async () => {
     const runId = typeof selectedAgentRun?.run_id === 'string' ? selectedAgentRun.run_id : ''
     if (!runId || selectedAgentRun?.status !== 'running' || selectedAgentRun?.cancel_requested === true) {
@@ -645,6 +663,8 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
           <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>
         </>}
         <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
+        <button onClick={() => void recoverStaleAgentRuns()} disabled={busy}>15분 이상 멈춘 Agent Run 복구</button>
+        <small>명시적으로 복구를 요청해. 완료된 Checkpoint는 보존하고 미완료 Action은 자동 재실행하지 않아. workspace.write 권한이 필요해.</small>
         <div className="project-engineering-actions">
           <button onClick={() => void runCargoCheck()} disabled={busy}>허용된 cargo check 실행</button>
           <small>주의: cargo check는 Cargo build.rs와 proc-macro를 실행할 수 있어. 별도의 process.execute 권한이 필요하며 현재 허용 명령은 cargo check 하나야.</small>

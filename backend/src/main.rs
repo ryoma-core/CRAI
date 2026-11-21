@@ -343,6 +343,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/projects/{id}/checks", get(compiler_check::list_checks).post(compiler_check::create_check))
         .route("/api/projects/{id}/checks/{check_id}", get(compiler_check::get_check))
         .route("/api/projects/{id}/agent-runs", get(agent_execution::list_runs))
+        .route("/api/projects/{project_id}/agent-runs/recover-stale", post(agent_execution::recover_stale_runs))
         .route("/api/projects/{project_id}/agent-runs/{run_id}", get(agent_execution::get_run))
         .route("/api/projects/{project_id}/agent-runs/{run_id}/resume", post(agent_execution::resume_run))
         .route("/api/projects/{project_id}/agent-runs/{run_id}/cancel", post(agent_execution::cancel_run))
