@@ -25,6 +25,33 @@ fn code_execution_acknowledged(capability: &str, acknowledged: Option<bool>) -> 
     capability != "process.execute" || acknowledged == Some(true)
 }
 
+fn validate_grant_policy(
+    capability: &str,
+    scope: &str,
+    ttl_seconds: i64,
+    one_time: bool,
+    acknowledged: Option<bool>,
+) -> Result<(), &'static str> {
+    if !valid_capability(capability) {
+        return Err("Unsupported capability");
+    }
+    if !code_execution_acknowledged(capability,acknowledged) {
+        return Err(CODE_EXECUTION_WARNING);
+    }
+    if capability == "process.execute" {
+        if scope != "project" {
+            return Err("process.execute grants must be project-scoped");
+        }
+        if !one_time {
+            return Err("process.execute grants must be one-time");
+        }
+        if !(60..=3600).contains(&ttl_seconds) {
+            return Err("process.execute grants must expire within 60 seconds to 1 hour");
+        }
+    }
+    Ok(())
+}
+
 fn scope_matches(scope: &str, resource: &str) -> bool {
     scope == "project" || resource == scope
         || resource.strip_prefix(scope).is_some_and(|suffix| suffix.starts_with('/'))
@@ -45,6 +72,11 @@ mod capability_tests {
         assert!(code_execution_acknowledged("process.execute", Some(true)));
         assert!(code_execution_acknowledged("workspace.read", None));
         assert!(!valid_capability("unknown"));
+        assert!(super::validate_grant_policy("process.execute","project",300,true,Some(true)).is_ok());
+        assert!(super::validate_grant_policy("process.execute","project",300,false,Some(true)).is_err());
+        assert!(super::validate_grant_policy("process.execute","src",300,true,Some(true)).is_err());
+        assert!(super::validate_grant_policy("process.execute","project",3601,true,Some(true)).is_err());
+        assert!(super::validate_grant_policy("process.execute","project",300,true,None).is_err());
     }
 
     #[test]
@@ -112,10 +144,6 @@ pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): P
     Ok(Json(json!({"project_id":project_id,"grants":grants,"default_policy":"deny"})))
 }
 pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<CreateGrant>)->ApiResult{
-    if !valid_capability(&p.capability){return Err(err(StatusCode::BAD_REQUEST,"Unsupported capability"));}
-    if !code_execution_acknowledged(&p.capability, p.code_execution_acknowledged) {
-        return Err(err(StatusCode::BAD_REQUEST, CODE_EXECUTION_WARNING));
-    }
     let scope=p.resource_scope.as_deref().unwrap_or("project").trim();
     if scope!="project" && (scope.is_empty() || scope.starts_with('/') || scope.contains('\\')
         || scope.as_bytes().get(1)==Some(&b':') || scope.len()>512
@@ -124,6 +152,11 @@ pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Pat
     }
     let ttl=p.expires_in_seconds.unwrap_or(3600);
     if !(60..=2_592_000).contains(&ttl){return Err(err(StatusCode::BAD_REQUEST,"Grant expiry must be between 60 seconds and 30 days"));}
+    if let Err(message)=validate_grant_policy(
+        &p.capability,scope,ttl,p.one_time.unwrap_or(false),p.code_execution_acknowledged
+    ) {
+        return Err(err(StatusCode::BAD_REQUEST,message));
+    }
     let id=Uuid::new_v4().to_string();let created=now();let expires=created+ttl;
     let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
