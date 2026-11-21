@@ -271,7 +271,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         if (isCurrentProject(requestProjectId)) setStudioState({ projectId: requestProjectId, status: 'loaded', data: latestStudio })
       } catch (studioRefreshError) {
         if (isCurrentProject(requestProjectId)) {
-          setStudioError(studioRefreshError instanceof Error ? studioRefreshError.message : 'Studio Workflow 갱신에 실패했습니다.')
+          setStudioState({ projectId: requestProjectId, status: 'error', error: studioRefreshError instanceof Error ? studioRefreshError.message : 'Studio Workflow 갱신에 실패했습니다.' })
         }
       }
     } catch (refreshError) {
