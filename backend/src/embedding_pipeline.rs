@@ -198,6 +198,44 @@ fn parse_chunk_line(line: &str, line_number: usize) -> Result<Option<ChunkInput>
     Ok(Some(chunk))
 }
 
+
+fn load_previous_store(knowledge_root: &Path, model_id: &str) -> Result<EmbeddingStore, String> {
+    let pointer = knowledge_root.join("State").join("active-generation.txt");
+    if !pointer.exists() {
+        return EmbeddingStore::new(model_id);
+    }
+
+    let previous_id = fs::read_to_string(&pointer)
+        .map_err(|error| format!("Previous generation pointer read failed: {error}"))?;
+    let previous_id = previous_id.trim();
+
+    if previous_id.is_empty()
+        || previous_id.contains('/')
+        || previous_id.contains('\\\\')
+        || previous_id.contains("..")
+    {
+        return Err("Invalid previous generation ID for embedding reuse".into());
+    }
+
+    let previous_store = knowledge_root
+        .join("Generations")
+        .join(previous_id)
+        .join("embeddings.jsonl");
+
+    if !previous_store.exists() {
+        return EmbeddingStore::new(model_id);
+    }
+
+    match EmbeddingStore::load(&previous_store, model_id) {
+        Ok(store) => Ok(store),
+        Err(error) if error.contains("Embedding model mismatch") => {
+            eprintln!("Embedding cache model changed; rebuilding embeddings: {error}");
+            EmbeddingStore::new(model_id)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn checkpoint_directory(knowledge_root: &Path, model_id: &str) -> PathBuf {
     let model_hash = hex::encode(Sha256::digest(model_id.as_bytes()));
     knowledge_root
