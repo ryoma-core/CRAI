@@ -1,15 +1,11 @@
 [CmdletBinding()]
 param(
-    [string]$KnowledgeRoot,
+    [string]$KnowledgeRoot = 'D:\RYOMA-AI\Knowledge',
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
-    if (-not [string]::IsNullOrWhiteSpace($env:CRAI_KNOWLEDGE_DIR)) {
-        $KnowledgeRoot = $env:CRAI_KNOWLEDGE_DIR
-    } else {
-        $KnowledgeRoot = 'D:\RYOMA-AI\Knowledge'
-    }
+    $KnowledgeRoot = 'D:\RYOMA-AI\Knowledge'
 }
 
 $SourceRoot = Join-Path $KnowledgeRoot 'Sources'
@@ -70,8 +66,8 @@ if (-not (Test-Path (Join-Path $BevyRepo '.git'))) {
 $BlenderApiVersion = '5.0'
 $BlenderApiVersionPath = $BlenderApiVersion.Replace('.', '_')
 $ApiZipUrl = "https://docs.blender.org/api/$BlenderApiVersion/blender_python_reference_$BlenderApiVersionPath.zip"
-$ApiZipPath = Join-Path $BlenderDir "Blender-Python-API-$BlenderApiVersion.zip"
-$ApiExtractDir = Join-Path $BlenderDir "PythonAPI-$BlenderApiVersion"
+$ApiZipPath = Join-Path (Join-Path $AssetRoot 'Blender') "Blender-Python-API-$BlenderApiVersion.zip"
+$ApiExtractDir = Join-Path (Join-Path $AssetRoot 'Blender') "PythonAPI-$BlenderApiVersion"
 Get-Download $ApiZipUrl $ApiZipPath
 if (-not (Test-Path $ApiExtractDir)) {
     Expand-Archive -LiteralPath $ApiZipPath -DestinationPath $ApiExtractDir
