@@ -642,6 +642,8 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     let scan_complete = evidence.get("status").and_then(Value::as_str) == Some("complete");
     let grounding_status = if !invalid.is_empty() {
         "invalid_references_found"
+    } else if !unverified_identifiers.is_empty() {
+        "unverified_identifiers_found"
     } else if !scan_complete {
         "partial_evidence_validation"
     } else if checked.is_empty() {
@@ -675,7 +677,7 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
         "claims_without_citations": claim_count.saturating_sub(claims_with_citations),
         "citation_coverage": citation_coverage,
         "claims": claim_grounding,
-        "validation_scope": "citation_presence_and_path_line_existence_not_semantic_entailment"
+        "validation_scope": "citation_presence_path_line_existence_and_inline_identifier_presence_not_semantic_entailment"
     });
 }
 
