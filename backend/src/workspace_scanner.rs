@@ -725,7 +725,7 @@ fn append_typescript_import_candidates(candidates: &mut Vec<String>, base: &std:
             _=>&[],
         };
         for alternative in alternatives {
-            push(&base.with_extension(alternative));
+            push(&base.with_extension(*alternative));
         }
     } else {
         for extension in ["ts","tsx","js","jsx","mts","cts","mjs","cjs","json"] {
