@@ -758,9 +758,11 @@ fn resolve_dependency_file(
     {
         let mut candidates=Vec::new();
         append_typescript_import_candidates(&mut candidates,&source_parent.join(target));
-        return file_paths.iter().find(|path|candidates.iter().any(|candidate|
-            path.as_str()==candidate || path.ends_with(&format!("/{candidate}"))
-        )).cloned();
+        return candidates.iter().find_map(|candidate| {
+            file_paths.iter().find(|path|
+                path.as_str()==candidate || path.ends_with(&format!("/{candidate}"))
+            ).cloned()
+        });
     }
     let leading_dots = if dependency_kind == "import" {
         target.chars().take_while(|character| *character == '.').count()
