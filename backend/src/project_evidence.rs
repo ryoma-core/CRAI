@@ -314,7 +314,7 @@ fn extract_claim_segments(content: &str) -> Vec<String> {
         let mut start = 0;
         let mut in_inline_code = false;
         let chars: Vec<(usize, char)> = line.char_indices().collect();
-        for (index, (byte_index, character)) in chars.iter().enumerate() {
+        for (index, (_byte_index, character)) in chars.iter().enumerate() {
             if *character == '`' {
                 in_inline_code = !in_inline_code;
                 continue;

@@ -1834,7 +1834,6 @@ pub async fn process_chat_response(
                                 action_rounds = 2;
                             }
                             Err(error) => {
-                                checkpoint_failed = true;
                                 followup_status = "failed";
                                 second_round_checkpoint_failed = true;
                                 results.push(json!({"type":"action_round_persistence","status":"failed","error":error}));
@@ -2472,6 +2471,7 @@ pub async fn resume_run(
     }
 
     let mut execution_error: Option<String> = None;
+    let mut followup_context_budgets = Vec::<Value>::new();
     if should_infer_first_round(round1.is_some(),round2.is_some(),all_actions.len()) {
         let planned = all_actions.clone();
         if let Err(error) = persist_round_plan(
@@ -2502,7 +2502,9 @@ pub async fn resume_run(
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
         match run_tool_followup(&state,&project_id,&run_id,&request_payload,&initial_answer,&results,all_actions.len(),true).await {
             Ok((analysis,next_actions,deferred,budget_metadata)) => {
-                record_followup_context_budget(response, &budget_metadata);
+                if !budget_metadata.is_null() {
+                    followup_context_budgets.push(budget_metadata);
+                }
                 mark_recovered_failures(&mut results,&[
                     "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
                     "action_round_persistence","checkpoint_persistence","resume_execution"
@@ -2570,7 +2572,10 @@ pub async fn resume_run(
                 repair_turn_used = true;
                 let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
                 match run_tool_followup(&state,&project_id,&run_id,&request_payload,repair_context,&results,all_actions.len(),true).await {
-                    Ok((analysis,next_actions,deferred,_budget_metadata)) => {
+                    Ok((analysis,next_actions,deferred,budget_metadata)) => {
+                        if !budget_metadata.is_null() {
+                            followup_context_budgets.push(budget_metadata);
+                        }
                         mark_recovered_failures(&mut results,&[
                             "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
                             "action_round_persistence","checkpoint_persistence","resume_execution"
@@ -2638,7 +2643,10 @@ pub async fn resume_run(
     let mut final_answer = if tool_feedback.is_empty() { initial_answer.clone() } else { tool_feedback.clone() };
     if execution_error.is_none() && !cancellation_requested && round2.is_some() {
         match run_tool_followup(&state,&project_id,&run_id,&request_payload,&tool_feedback,&results,all_actions.len(),false).await {
-            Ok((answer,_,deferred,_budget_metadata)) => {
+            Ok((answer,_,deferred,budget_metadata)) => {
+                if !budget_metadata.is_null() {
+                    followup_context_budgets.push(budget_metadata);
+                }
                 mark_recovered_failures(&mut results,&["llm_final_synthesis","checkpoint_persistence","resume_execution"]);
                 deferred_actions |= deferred;
                 final_answer = answer;
@@ -2709,6 +2717,7 @@ pub async fn resume_run(
         "assistant_message":final_answer,
         "action_rounds":action_rounds,
         "additional_actions_deferred":deferred_actions,
+        "crai_context_budget":{"agent_followups":followup_context_budgets},
         "cancelled":cancelled,
         "actions":summarize_agent_actions(&all_actions),
         "results":compact_action_results(&results)
