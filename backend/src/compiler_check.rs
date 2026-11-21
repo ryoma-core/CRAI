@@ -1181,10 +1181,9 @@ mod tests {
     }
 
     #[test]
-    fn concurrency_semaphore_allows_only_one_check() {
-        let semaphore = check_semaphore();
-        let _permit = semaphore.try_acquire_owned().unwrap();
-        assert!(check_semaphore().try_acquire_owned().is_err());
+    fn compiler_check_and_project_lifecycle_share_one_exclusive_permit() {
+        let _permit = try_acquire_project_lifecycle_permit().unwrap();
+        assert!(try_acquire_project_lifecycle_permit().is_err());
     }
 
     #[test]
