@@ -947,6 +947,68 @@ mod tests {
     }
 
     #[test]
+    fn parses_typescript_exports_classes_methods_and_module_dependencies() {
+        let source = r#"
+import { Button } from "./Button";
+export interface Props { label: string; }
+export type Mode = "idle" | "busy";
+export enum Status { Ready, Busy }
+export class Controller {
+    start(): void { execute(); }
+    private reset(): void {}
+}
+export function render(props: Props) { return <Button label={props.label} />; }
+export const App = (props: Props) => <Button label={props.label} />;
+"#;
+        let result = analyze_source("src/App.tsx",source.as_bytes()).expect("valid TSX source");
+        assert_eq!(result.language,SourceLanguage::TypeScript);
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.qualified_name=="Props" && symbol.kind==SymbolKind::Interface && symbol.public
+        ));
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.qualified_name=="Mode" && symbol.kind==SymbolKind::TypeAlias
+        ));
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.qualified_name=="Status" && symbol.kind==SymbolKind::Enum
+        ));
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.qualified_name=="Controller" && symbol.kind==SymbolKind::Class
+        ));
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.qualified_name=="Controller::start" && symbol.kind==SymbolKind::Method && symbol.public
+        ));
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.qualified_name=="Controller::reset" && symbol.kind==SymbolKind::Method && !symbol.public
+        ));
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.qualified_name=="App" && symbol.kind==SymbolKind::Function && symbol.public
+        ));
+        assert!(result.dependencies.iter().any(|dependency|
+            dependency.target=="./Button" && dependency.dependency_kind=="import"
+        ));
+        assert!(result.dependencies.iter().any(|dependency|
+            dependency.target=="execute" && dependency.dependency_kind=="call"
+        ));
+        assert!(result.dependencies.iter().any(|dependency|
+            dependency.target=="Button" && dependency.dependency_kind=="call"
+        ));
+    }
+
+    #[test]
+    fn parses_javascript_jsx_and_rejects_malformed_typescript() {
+        let source = b"import { helper } from './helper.js'; export const View = () => <section>{helper()}</section>;";
+        let result = analyze_source("src/View.jsx",source).expect("valid JSX source");
+        assert_eq!(result.language,SourceLanguage::JavaScript);
+        assert!(result.symbols.iter().any(|symbol|
+            symbol.name=="View" && symbol.kind==SymbolKind::Function && symbol.public
+        ));
+        assert!(result.dependencies.iter().any(|dependency|
+            dependency.target=="./helper.js" && dependency.dependency_kind=="import"
+        ));
+        assert!(analyze_source("src/broken.ts",b"export const = ;").is_err());
+    }
+
+    #[test]
     fn parses_graphics_shader_and_c_sources() {
         let shader=analyze_source("shaders/basic.vert",b"void main() { gl_Position = vec4(0.0); }").unwrap();
         assert_eq!(shader.language,SourceLanguage::Glsl);
