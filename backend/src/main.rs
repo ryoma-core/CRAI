@@ -3726,14 +3726,19 @@ async fn run_knowledge_pipeline(
             result
         }
         Err(error) => {
-            eprintln!("Knowledge embedding preparation failed; continuing with BM25: {error}");
-            embedding_pipeline::EmbeddingPipelineStats {
-                enabled: false,
-                model_id: None,
-                total_chunks: 0,
-                reused_embeddings: 0,
-                generated_embeddings: 0,
-            }
+            // Do not activate a newly-built generation without embeddings when an
+            // embedding provider was configured. Keep the previous active generation
+            // intact and let the durable batch checkpoints support a later retry.
+            eprintln!("Knowledge embedding preparation failed; generation activation aborted: {error}");
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "Knowledge embedding preparation failed",
+                    "details": error,
+                    "generation_id": stats.generation_id,
+                    "active_generation_unchanged": true
+                })),
+            ));
         }
     };
 
