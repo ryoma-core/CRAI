@@ -3095,12 +3095,24 @@ pub async fn approve_patch_batch(
     if result.rows_affected() as i64 != expected_count {
         return Err(api_error(StatusCode::CONFLICT, "Batch contains a missing or non-proposed file patch"));
     }
-    sqlx::query("UPDATE project_patch_batches SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
+    let batch_update = sqlx::query("UPDATE project_patch_batches SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
         .bind(&batch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if batch_update.rows_affected() != 1 {
+        return Err(api_error(StatusCode::CONFLICT, "Patch batch changed before approval could be committed"));
+    }
+    agent_control::record_event_in_transaction(
+        &mut *tx,
+        &project_id,
+        "patch_batch.approved",
+        Some(&batch_id),
+        json!({"file_count":expected_count}),
+    ).await.map_err(|error| api_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("Could not persist patch batch approval audit event: {error}")
+    ))?;
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch_batch.approved", Some(&batch_id), json!({"file_count":expected_count})).await.is_ok();
-    Ok(Json(json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false, "audit_recorded":audit_recorded})))
+    Ok(Json(json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false, "audit_recorded":true})))
 }
 
 /// Applies every approved file in a batch as one supervised operation.
