@@ -278,12 +278,12 @@ pub async fn reject_patch_proposal(
         sqlx::query(
             "INSERT INTO agent_experiences
              (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
-             VALUES(?,?,?,'patch_batch_rejected','rejected',?,0.9,?)
+             VALUES(?,?,?,'patch_batch_rejected','rejected',?,0.9,CAST(strftime('%s','now') AS INTEGER))
              ON CONFLICT(id) DO UPDATE SET
                 outcome=excluded.outcome,summary=excluded.summary,
                 confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
         ).bind(experience_id).bind(&project_id).bind(linked_run_id)
-            .bind(summary).bind(now_unix()).execute(&mut *tx).await
+            .bind(summary).execute(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 

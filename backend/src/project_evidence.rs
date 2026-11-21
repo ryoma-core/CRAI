@@ -2,7 +2,7 @@ use ignore::WalkBuilder;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAX_ENTRIES: usize = 10_000;
 const MAX_FILES_READ: usize = 5_000;
@@ -353,7 +353,7 @@ fn extract_claim_segments(content: &str) -> Vec<String> {
                 .iter()
                 .find(|(_, candidate)| !candidate.is_whitespace())
                 .map(|(position, candidate)| (*position, *candidate));
-            let Some((_, next_start)) = next_non_whitespace else {
+            let Some((next_index, next_start)) = next_non_whitespace else {
                 continue;
             };
             if !next_start.is_uppercase() && !matches!(next_start, '"' | '\'' | '(') {
@@ -991,6 +991,12 @@ mod tests {
         assert!(claims[2].contains("3.14"));
         assert!(claims[3].contains("`foo.bar()`"));
         assert_eq!(claims[4], "Done!");
+    }
+
+    #[test]
+    fn claim_segmentation_splits_sentences_at_the_next_non_whitespace_byte() {
+        let claims = extract_claim_segments("First sentence. Second sentence!");
+        assert_eq!(claims, vec!["First sentence.", "Second sentence!"]);
     }
 
     #[test]

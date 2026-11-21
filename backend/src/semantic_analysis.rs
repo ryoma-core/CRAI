@@ -706,10 +706,11 @@ fn walk_typescript_ast(
         };
         let has_private_modifier = name.starts_with('#') || {
             let mut cursor = node.walk();
-            node.children(&mut cursor).any(|child| {
+            let has_modifier = node.children(&mut cursor).any(|child| {
                 child.kind() == "accessibility_modifier"
                     && typescript_text(child,source).is_some_and(|value|value != "public")
-            })
+            });
+            has_modifier
         };
         symbols.push(SemanticSymbol {
             name:name.clone(),
