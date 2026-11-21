@@ -1958,11 +1958,14 @@ pub async fn delete_archive(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::project_patch_file;
+
     use super::{
         atomic_replace, batch_apply_preflight_all_match, batch_apply_preflight_matches,
         batch_rollback_preflight_matches, insert_patch_lock, project_conversation_is_archived,
-        BatchApplyPreflight,
-        project_patch_file, restore_file_if_hash_matches, valid_relative_file_path,
+        rejected_patch_fingerprint_matches, BatchApplyPreflight,
+        restore_file_if_hash_matches, valid_relative_file_path,
         valid_task_status, valid_task_title, valid_task_transition, allowed_task_transitions,
         valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
     };
