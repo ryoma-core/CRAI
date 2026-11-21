@@ -3394,7 +3394,7 @@ async fn chat(
                 let semantic_context = agent_execution::build_project_code_context(
                     &state.agent_db, project_id, &root, query, project_embedding_provider
                 ).await;
-                project_context.push_str(&format!("\n[CRAI_CONTEXT:PROJECT_EVIDENCE]\n{semantic_context}\n[/CRAI_CONTEXT:PROJECT_EVIDENCE]\n"));
+                project_context.push_str(&semantic_context);
                 if project_evidence::requires_project_evidence(query) {
                     let evidence_root = root.clone();
                     let evidence_query = query.to_string();
@@ -3417,7 +3417,7 @@ async fn chat(
                         })),
                     ))?;
 
-                    project_context.push_str(&format!("\n[CRAI_CONTEXT:PROJECT_EVIDENCE]\n{}\n[/CRAI_CONTEXT:PROJECT_EVIDENCE]\n", evidence.to_prompt()));
+                    project_context.push_str(&evidence.to_prompt());
                     project_evidence_metadata = Some(evidence.to_metadata());
                     println!(
                         "Project Evidence: mode={}, files={}, matches={}, complete={}",
@@ -3437,11 +3437,11 @@ async fn chat(
                 .find(|message| message["role"].as_str() == Some("system"))
             {
                 let existing = system_message["content"].as_str().unwrap_or_default().to_string();
-                system_message["content"] = json!(format!("{existing}{project_context}"));
+                system_message["content"] = json!(format!("{existing}\n[CRAI_CONTEXT:PROJECT_EVIDENCE]\n{project_context}\n[/CRAI_CONTEXT:PROJECT_EVIDENCE]\n"));
             } else {
                 messages.insert(0, json!({
                     "role": "system",
-                    "content": project_context
+                    "content": format!("\n[CRAI_CONTEXT:PROJECT_EVIDENCE]\n{project_context}\n[/CRAI_CONTEXT:PROJECT_EVIDENCE]\n")
                 }));
             }
         }
