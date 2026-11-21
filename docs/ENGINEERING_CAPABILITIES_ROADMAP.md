@@ -61,7 +61,7 @@ The agent must not silently execute shell commands or claim that local builds, t
 Add parser-backed analysis incrementally:
 - C and C++: translation units, declarations, namespaces, includes, types, and function definitions.
 - Python: modules, imports, classes, functions, and decorators.
-- Expand TypeScript/JavaScript semantic coverage for decorators, type-reference edges, path aliases, dynamic imports, and richer JSX/React patterns; keep syntax extraction distinct from type-checker results.
+- Expand TypeScript/JavaScript semantic coverage for decorators, type-reference edges, tsconfig path aliases, dynamic imports, and richer JSX/React patterns; relative imports and NodeNext `.js`-to-`.ts/.tsx` fallback are now resolved. Keep syntax extraction distinct from type-checker results.
 - GLSL, HLSL, and WGSL: entry points, resources, bindings, and shader stages.
 
 Prefer established parsers and versioned grammar support over regex-only claims. Persist parser identity/version and analysis errors. Do not silently mix heuristic extraction with parser-backed semantic results.
