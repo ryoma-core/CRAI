@@ -78,9 +78,10 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [planGoal, setPlanGoal] = useState('')
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
-  const [studioNext, setStudioNext] = useState<Record<string, unknown> | null>(null)
-  const [studioBusy, setStudioBusy] = useState(false)
-  const [studioError, setStudioError] = useState('')
+  const [studioState, setStudioState] = useState<{ projectId: string; status: 'loaded' | 'error'; data?: Record<string, unknown>; error?: string } | null>(null)
+  const studioNext = studioState?.projectId === projectId && studioState.status === 'loaded' ? studioState.data ?? null : null
+  const studioBusy = studioState?.projectId !== projectId
+  const studioError = studioState?.projectId === projectId && studioState.status === 'error' ? studioState.error ?? '' : ''
   const activeProjectId = useRef(projectId)
   useLayoutEffect(() => { activeProjectId.current = projectId }, [projectId])
 
@@ -267,7 +268,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       setTasks(latestTasks)
       try {
         const latestStudio = await api<Record<string, unknown>>('/api/projects/' + encodeURIComponent(requestProjectId) + '/studio/next-step')
-        if (isCurrentProject(requestProjectId)) setStudioNext(latestStudio)
+        if (isCurrentProject(requestProjectId)) setStudioState({ projectId: requestProjectId, status: 'loaded', data: latestStudio })
       } catch (studioRefreshError) {
         if (isCurrentProject(requestProjectId)) {
           setStudioError(studioRefreshError instanceof Error ? studioRefreshError.message : 'Studio Workflow 갱신에 실패했습니다.')
@@ -293,12 +294,13 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   useEffect(() => {
     let cancelled = false
-    setStudioBusy(true)
-    setStudioError('')
     void api<Record<string, unknown>>('/api/projects/' + projectPath + '/studio/next-step')
-      .then((data) => { if (!cancelled) setStudioNext(data) })
-      .catch((err) => { if (!cancelled) setStudioError(err instanceof Error ? err.message : 'Studio Workflow 상태를 불러오지 못했습니다.') })
-      .finally(() => { if (!cancelled) setStudioBusy(false) })
+      .then((data) => {
+        if (!cancelled) setStudioState({ projectId, status: 'loaded', data })
+      })
+      .catch((err) => {
+        if (!cancelled) setStudioState({ projectId, status: 'error', error: err instanceof Error ? err.message : 'Studio Workflow 상태를 불러오지 못했습니다.' })
+      })
     return () => { cancelled = true }
   }, [projectId, projectPath])
 
