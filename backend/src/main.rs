@@ -3048,7 +3048,12 @@ fn runtime_model_metadata(props: &Value) -> Value {
         .get("model_alias")
         .and_then(Value::as_str)
         .filter(|name| !name.trim().is_empty());
-    let name = model_alias.unwrap_or(file_name);
+    let name = model_alias.unwrap_or_else(|| {
+        quantization
+            .and_then(|value| file_name.split(&format!("-{value}")).next())
+            .filter(|value| !value.is_empty())
+            .unwrap_or(file_name)
+    });
 
     let quantization = file_name
         .split(|character| character == '-' || character == '.')
@@ -3129,7 +3134,7 @@ mod runtime_model_metadata_tests {
         });
 
         let metadata = runtime_model_metadata(&props);
-        assert_eq!(metadata["name"], "Qwen3.6-35B-A3B-Q4_K_M-verified.gguf");
+        assert_eq!(metadata["name"], "Qwen3.6-35B-A3B");
         assert_eq!(metadata["quantization"], "Q4_K_M");
         assert_eq!(metadata["format"], "GGUF");
         assert_eq!(metadata["context_size"], 8192);
