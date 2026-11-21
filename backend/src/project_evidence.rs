@@ -522,10 +522,23 @@ fn looks_like_code_identifier(value: &str) -> bool {
     chars.any(|character| character.is_uppercase())
 }
 
+fn contains_identifier_boundary(text: &str, identifier: &str) -> bool {
+    text.match_indices(identifier).any(|(start, matched)| {
+        let end = start + matched.len();
+        let before_is_identifier = text[..start].chars().next_back()
+            .map(|character| character.is_alphanumeric() || character == '_')
+            .unwrap_or(false);
+        let after_is_identifier = text[end..].chars().next()
+            .map(|character| character.is_alphanumeric() || character == '_')
+            .unwrap_or(false);
+        !before_is_identifier && !after_is_identifier
+    })
+}
+
 fn identifier_exists_in_evidence(identifier: &str, evidence_text: &str, valid_paths: &HashSet<String>) -> bool {
     let normalized = identifier.trim().trim_end_matches("()");
     let path = normalized.replace('\\', "/");
-    valid_paths.contains(&path) || evidence_text.contains(normalized)
+    valid_paths.contains(&path) || contains_identifier_boundary(evidence_text, normalized)
 }
 
 fn validate_inline_identifiers(content: &str, evidence_text: &str, valid_paths: &HashSet<String>, unverified: &mut Vec<String>) -> String {
@@ -780,6 +793,12 @@ mod tests {
         assert!(content.contains("[UNVERIFIED IDENTIFIER: missing_function()]"));
         assert!(content.contains("[UNVERIFIED IDENTIFIER: README.md]"));
         assert!(!content.contains("[UNVERIFIED IDENTIFIER: simple]"));
+    }
+
+    #[test]
+    fn does_not_accept_identifier_as_substring_of_another_word() {
+        assert!(!contains_identifier_boundary("domain configuration", "main"));
+        assert!(contains_identifier_boundary("fn main() {}", "main"));
     }
 
     #[test]
