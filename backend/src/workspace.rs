@@ -72,7 +72,7 @@ pub async fn create_patch_proposal(
     Path(project_id): Path<String>,
     Json(payload): Json<CreatePatchProposal>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", &payload.path).await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", &payload.path).await?;
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -85,12 +85,18 @@ pub async fn create_patch_proposal(
     let proposal = patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     let id = Uuid::new_v4().to_string();
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
         .bind(&id).bind(&project_id).bind(&proposal.path).bind(&proposal.expected_sha256)
         .bind(&proposal.proposed_sha256).bind(&proposal.original_content).bind(&proposal.proposed_content)
-        .bind(&proposal.unified_diff).execute(&state.agent_db).await
+        .bind(&proposal.unified_diff).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.proposed", Some(&id), json!({"path":proposal.path,"expected_sha256":proposal.expected_sha256,"proposed_sha256":proposal.proposed_sha256})).await.is_ok();
+    agent_control::record_event_in_transaction(&mut tx, &project_id, "patch.proposed", Some(&id),
+        json!({"path":proposal.path,"expected_sha256":proposal.expected_sha256,"proposed_sha256":proposal.proposed_sha256}))
+        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let audit_recorded = true;
     Ok(Json(json!({"id": id, "project_id": project_id, "path": proposal.path,
         "status": "proposed", "expected_sha256": proposal.expected_sha256,
         "proposed_sha256": proposal.proposed_sha256, "unified_diff": proposal.unified_diff,
@@ -822,6 +828,8 @@ pub async fn create_project_task(
 
     let id = Uuid::new_v4().to_string();
     let details = payload.details.map(|value| value.to_string());
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query(
         "INSERT INTO project_tasks (id, project_id, title, details_json)
          VALUES (?, ?, ?, ?)",
@@ -830,10 +838,13 @@ pub async fn create_project_task(
     .bind(&project_id)
     .bind(title)
     .bind(&details)
-    .execute(&state.agent_db)
+    .execute(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "task.created", Some(&id), json!({"title":title})).await.is_ok();
+    agent_control::record_event_in_transaction(&mut tx, &project_id, "task.created", Some(&id), json!({"title":title}))
+        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let audit_recorded = true;
 
     Ok(Json(json!({
         "id": id,
@@ -908,22 +919,30 @@ pub async fn update_project_task(
         }
     }
 
-    sqlx::query(
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let updated = sqlx::query(
         "UPDATE project_tasks
          SET status = ?, details_json = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND project_id = ?",
+         WHERE id = ? AND project_id = ? AND status = ?",
     )
     .bind(&payload.status)
     .bind(details.to_string())
     .bind(&task_id)
     .bind(&project_id)
-    .execute(&state.agent_db)
+    .bind(&current_status)
+    .execute(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "task.status_changed", Some(&task_id), json!({
+    if updated.rows_affected() != 1 {
+        return Err(api_error(StatusCode::CONFLICT, "Project task changed concurrently; reload before retrying"));
+    }
+    agent_control::record_event_in_transaction(&mut tx, &project_id, "task.status_changed", Some(&task_id), json!({
         "from":current_status,"to":payload.status,
         "verification_evidence_supplied":payload.verification_evidence.as_ref().is_some_and(|value|!value.trim().is_empty())
-    })).await.is_ok();
+    })).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let audit_recorded = true;
 
     Ok(Json(json!({
         "id": task_id,
@@ -2369,8 +2388,11 @@ pub async fn schedule_project_task(
         .bind(details.to_string()).bind(&task_id).bind(&project_id)
         .execute(&mut *tx).await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    agent_control::record_event_in_transaction(&mut tx, &project_id, "task.scheduled", Some(&task_id),
+        json!({"priority":priority,"depends_on":dependencies}))
+        .await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     tx.commit().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "task.scheduled", Some(&task_id), json!({"priority":priority,"depends_on":dependencies})).await.is_ok();
+    let audit_recorded = true;
     Ok(Json(json!({"project_id":project_id,"task_id":task_id,"priority":priority,"depends_on":dependencies,"audit_recorded":audit_recorded})))
 }
 
@@ -2657,7 +2679,7 @@ pub async fn create_patch_batch(
     Path(project_id): Path<String>,
     Json(payload): Json<CreatePatchBatch>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let title = payload.title.trim();
     if title.is_empty() || title.chars().count() > 160
         || payload.files.is_empty() || payload.files.len() > 20
@@ -2834,8 +2856,11 @@ pub async fn create_patch_batch(
         .bind(total_bytes as i64).bind(&batch_id).bind(&project_id)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    agent_control::record_event_in_transaction(&mut tx, &project_id, "patch_batch.proposed", Some(&batch_id),
+        json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes}))
+        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch_batch.proposed", Some(&batch_id), json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes})).await.is_ok();
+    let audit_recorded = true;
     Ok(Json(json!({
         "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
         "title": title, "status": "proposed", "file_count": previews.len(),
@@ -3035,6 +3060,12 @@ pub async fn rollback_patch_batch(
             db_error=Some(error.to_string());
         }
     }
+    if db_error.is_none() {
+        if let Err(error)=agent_control::record_event_in_transaction(&mut tx,&project_id,"patch_batch.rolled_back",Some(&batch_id),
+            json!({"file_count":files.len(),"paths":files.iter().map(|item|item.path.clone()).collect::<Vec<_>>()})).await {
+            db_error=Some(format!("Patch batch rollback audit recording failed: {error}"));
+        }
+    }
     if let Some(error)=db_error {
         tx.rollback().await.ok();
         let mut compensation_errors=Vec::new();
@@ -3069,8 +3100,7 @@ pub async fn rollback_patch_batch(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Rollback state commit failed: {error}{suffix}")));
     }
     for held in &locked{release_patch_lock(&state,held).await;}
-    let audit_recorded=agent_control::record_event(&state,&project_id,"patch_batch.rolled_back",Some(&batch_id),json!({"file_count":files.len(),"paths":files.iter().map(|item|item.path.clone()).collect::<Vec<_>>()})).await.is_ok();
-    Ok(Json(json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":audit_recorded})))
+    Ok(Json(json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":true})))
 }
 
 pub async fn approve_patch_batch(
