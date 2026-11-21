@@ -371,3 +371,5 @@ These are candidates, not selected dependencies or verified production integrati
 - Stale Agent Run recovery is now recorded as `agent_run.stale_recovered` in the same SQLite transaction as the failed-state transition; audit failure rolls back the transition and checkpoints remain untouched.
 
 - The one-time repair-attempt claim appends `agent_run.repair_claimed` in the same transaction; an audit failure rolls back the claim so the durable state cannot consume an unrecorded repair attempt.
+
+- Compiler Check evidence is now single-use across Agent Runs: a durable check-to-run link prevents the same check from being reused to validate unrelated work, and the link commits atomically with the verification result and audit event.
