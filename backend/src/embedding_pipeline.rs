@@ -4,8 +4,7 @@ use crate::embedding::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::{self, File},
-    io::{BufRead, BufReader},
+    fs,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -88,17 +87,9 @@ pub async fn build_generation_embeddings(
         .map_err(|error| format!("Generation chunk read failed at line {}: {error}", line_number + 1))?
     {
         line_number += 1;
-        if line.trim().is_empty() {
+        let Some(chunk) = parse_chunk_line(&line, line_number)? else {
             continue;
-        }
-
-        let chunk: ChunkInput = serde_json::from_str(&line)
-            .map_err(|error| format!("Invalid chunk JSON at line {line_number}: {error}"))?;
-        if chunk.chunk_id.trim().is_empty() || chunk.content.trim().is_empty() {
-            return Err(format!(
-                "Chunk at line {line_number} has an empty ID or content"
-            ));
-        }
+        };
         if !seen_chunk_ids.insert(chunk.chunk_id.clone()) {
             return Err(format!(
                 "Duplicate chunk ID in generation at line {line_number}: {}",
@@ -191,6 +182,22 @@ async fn embed_batch(
     Ok(records.len())
 }
 
+fn parse_chunk_line(line: &str, line_number: usize) -> Result<Option<ChunkInput>, String> {
+    if line.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let chunk: ChunkInput = serde_json::from_str(line)
+        .map_err(|error| format!("Invalid chunk JSON at line {line_number}: {error}"))?;
+    if chunk.chunk_id.trim().is_empty() || chunk.content.trim().is_empty() {
+        return Err(format!(
+            "Chunk at line {line_number} has an empty ID or content"
+        ));
+    }
+
+    Ok(Some(chunk))
+}
+
 fn checkpoint_directory(knowledge_root: &Path, model_id: &str) -> PathBuf {
     let model_hash = hex::encode(Sha256::digest(model_id.as_bytes()));
     knowledge_root
@@ -280,95 +287,21 @@ fn save_checkpoint_batch(
     batch_store.save(&checkpoint_path)
 }
 
-fn read_chunks(path: &Path) -> Result<Vec<ChunkInput>, String> {
-    let file = File::open(path).map_err(|error| {
-        format!(
-            "Failed to open generation chunks {}: {error}",
-            path.display()
-        )
-    })?;
-    let reader = BufReader::new(file);
-    let mut chunks = Vec::new();
-
-    for (index, line) in reader.lines().enumerate() {
-        let line =
-            line.map_err(|error| format!("Failed to read chunk line {}: {error}", index + 1))?;
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        let chunk: ChunkInput = serde_json::from_str(&line)
-            .map_err(|error| format!("Invalid chunk JSON at line {}: {error}", index + 1))?;
-        if chunk.chunk_id.trim().is_empty() || chunk.content.trim().is_empty() {
-            return Err(format!(
-                "Chunk at line {} has an empty ID or content",
-                index + 1
-            ));
-        }
-        chunks.push(chunk);
-    }
-
-    Ok(chunks)
-}
-
-fn load_previous_store(knowledge_root: &Path, model_id: &str) -> Result<EmbeddingStore, String> {
-    let pointer = knowledge_root.join("State").join("active-generation.txt");
-    if !pointer.exists() {
-        return EmbeddingStore::new(model_id);
-    }
-
-    let previous_id = std::fs::read_to_string(pointer)
-        .map_err(|error| format!("Previous generation pointer read failed: {error}"))?;
-    let previous_id = previous_id.trim();
-
-    if previous_id.is_empty()
-        || previous_id.contains('/')
-        || previous_id.contains('\\')
-        || previous_id.contains("..")
-    {
-        return Err("Invalid previous generation ID for embedding reuse".into());
-    }
-
-    let previous_store = knowledge_root
-        .join("Generations")
-        .join(previous_id)
-        .join("embeddings.jsonl");
-
-    if !previous_store.exists() {
-        return EmbeddingStore::new(model_id);
-    }
-
-    match EmbeddingStore::load(&previous_store, model_id) {
-        Ok(store) => Ok(store),
-        Err(error) if error.contains("Embedding model mismatch") => {
-            eprintln!("Embedding cache model changed; rebuilding embeddings: {error}");
-            EmbeddingStore::new(model_id)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn reads_chunk_jsonl_and_skips_blank_lines() {
-        let path = std::env::temp_dir().join(format!(
-            "crai-embedding-chunks-{}.jsonl",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::write(
-            &path,
-            "{\"chunk_id\":\"a\",\"content\":\"alpha\"}\n\n{\"chunk_id\":\"b\",\"content\":\"beta\"}\n",
+    fn parses_chunk_lines_and_skips_blank_lines() {
+        assert!(parse_chunk_line("  ", 1).unwrap().is_none());
+        let chunk = parse_chunk_line(
+            r#"{"chunk_id":"a","content":"alpha"}"#,
+            2,
         )
+        .unwrap()
         .unwrap();
-
-        let chunks = read_chunks(&path).unwrap();
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].chunk_id, "a");
-        assert_eq!(chunks[1].content, "beta");
-        let _ = std::fs::remove_file(path);
+        assert_eq!(chunk.chunk_id, "a");
+        assert_eq!(chunk.content, "alpha");
     }
 
     #[test]
