@@ -49,12 +49,12 @@ Expected local service endpoints from the workstation launcher configuration:
 
 | Service | Local endpoint | Purpose |
 |---|---|---|
-| Generation runtime | `http://127.0.0.1:8081` | Qwen3-8B through llama.cpp |
+| Generation runtime | `http://127.0.0.1:8081` | Qwen3.6-35B-A3B through llama.cpp (current workstation selection) |
 | Embedding runtime | `http://127.0.0.1:8082` | Qwen3-Embedding-0.6B |
 | Backend | `http://127.0.0.1:8080` | CRAI API |
 | Frontend dev server | `http://127.0.0.1:5173` | Vite development UI |
 
-The generation runtime was last recorded with context size 32768 and 99 GPU layers. The embedding runtime was last recorded with context size 8192, 99 GPU layers, `--embedding`, and `--pooling last`. Actual values are controlled by the installed launcher and should be checked there before changing them.
+The current workstation Generation Runtime uses context size 8192, 99 GPU layers, Vulkan device `Vulkan1`, CPU-resident MoE weights (`--cpu-moe`), and a reasoning budget of 1024 tokens. These are local launcher settings, not universal defaults. The embedding runtime was last recorded with context size 8192, 99 GPU layers, `--embedding`, and `--pooling last`. Actual values are controlled by the installed launcher and should be checked there before changing them.
 
 Set or verify the environment variables in the Windows user/system environment. Do not commit model paths containing private machine details, credentials, API keys, or secrets:
 
@@ -65,9 +65,9 @@ $env:CRAI_HOST
 $env:CRAI_PORT
 ```
 
-Known values: `CRAI_HOME=C:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3-8B GGUF shown above.
+Known values: `CRAI_HOME=C:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3.6-35B-A3B GGUF shown above.
 
-## Build and verify from the repository root
+The frontend Active Model panel reads model name, quantization, file format, and context size from the backend runtime-status API. The backend obtains these values from llama.cpp `GET /props`; unavailable fields are displayed as unknown rather than replaced with hard-coded model details. The full model path is not exposed to the UI.\n\n## Build and verify from the repository root
 
 Open Windows PowerShell and enter the checkout:
 
