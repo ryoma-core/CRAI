@@ -1165,6 +1165,33 @@ fn bound_followup_history(messages: &mut Vec<Value>) -> Result<usize,String> {
     }
 }
 
+async fn await_agent_run_request<F,T>(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    timeout: Duration,
+    request: F,
+) -> Result<T,String>
+where
+    F: std::future::Future<Output=Result<T,String>>,
+{
+    tokio::pin!(request);
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        tokio::select! {
+            result = &mut request => return result,
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                if agent_run_cancel_requested(pool,project_id,run_id).await? {
+                    return Err("Agent Run cancellation requested by user; the in-flight model follow-up was cancelled".into());
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(format!("Tool feedback completion timed out after {} seconds",timeout.as_secs()));
+            }
+        }
+    }
+}
+
 async fn run_tool_followup(
     state: &AppState,
     project_id: &str,
@@ -1258,21 +1285,9 @@ async fn run_tool_followup(
             .map_err(|error|format!("Tool feedback completion response failed: {error}"))?;
         Ok::<(reqwest::StatusCode,Value),String>((status,body))
     };
-    tokio::pin!(request);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
-    let (status,body) = loop {
-        tokio::select! {
-            result = &mut request => break result?,
-            _ = tokio::time::sleep(Duration::from_millis(500)) => {
-                if agent_run_cancel_requested(&state.agent_db,project_id,run_id).await? {
-                    return Err("Agent Run cancellation requested by user; the in-flight model follow-up was cancelled".into());
-                }
-            }
-            _ = tokio::time::sleep_until(deadline) => {
-                return Err(format!("Tool feedback completion timed out after {timeout_seconds} seconds"));
-            }
-        }
-    };
+    let (status,body) = await_agent_run_request(
+        &state.agent_db,project_id,run_id,Duration::from_secs(timeout_seconds),request
+    ).await?;
     if !status.is_success() {
         return Err(format!("Tool feedback completion returned HTTP {}", status.as_u16()));
     }
@@ -3269,6 +3284,44 @@ mod tests {
         assert!(terms.contains(&"mixer".to_string()));
         assert!(lexical_score("pub struct Mixer { }", &terms) > 0);
         assert_eq!(lexical_score("unrelated network socket", &terms), 0);
+    }
+
+    #[tokio::test]
+    async fn in_flight_model_followup_is_dropped_after_run_cancellation() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-followup-cancel-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('followup-cancel-project','Follow-up cancellation')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('followup-cancel-run','followup-cancel-project','running','cancel follow-up',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+
+        let request = std::future::pending::<Result<(),String>>();
+        let cancellation = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(request_agent_run_cancel(
+                &databases.agent,"followup-cancel-project","followup-cancel-run",now+1
+            ).await.unwrap());
+        };
+        let (result,()) = tokio::join!(
+            await_agent_run_request(
+                &databases.agent,"followup-cancel-project","followup-cancel-run",
+                Duration::from_secs(3),request
+            ),
+            cancellation
+        );
+        assert!(result.unwrap_err().contains("follow-up was cancelled"));
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
