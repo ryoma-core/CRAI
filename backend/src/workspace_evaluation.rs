@@ -70,6 +70,7 @@ mod tests {
             Fixture { path: "config.toml", source: b"[runtime]\nmodel = \"local\"\n", expected: &["runtime", "model"] },
             Fixture { path: "config.yaml", source: b"runtime:\n  model: local\n", expected: &["runtime"] },
             Fixture { path: "project.xml", source: b"<project><name>CRAI</name></project>", expected: &["project", "name"] },
+            Fixture { path: "ui/App.tsx", source: b"export interface Props { label: string; } export const App = (props: Props) => <button>{props.label}</button>;", expected: &["Props", "App"] },
         ];
 
         let mut total_expected = 0usize;
@@ -84,7 +85,7 @@ mod tests {
             total_found += score.true_positive;
             assert!(score.recall >= 0.5, "{} recall below threshold: {:?}", fixture.path, score);
         }
-        assert_eq!(parse_success, 11);
+        assert_eq!(parse_success, 12);
         assert!(total_found as f64 / total_expected as f64 >= 0.75);
     }
 
@@ -97,6 +98,7 @@ mod tests {
             ("src/main.py", b"from package.module import Thing\ndef run():\n    helper()\n".as_slice()),
             ("src/lib.rs", b"use crate::audio::helper; mod audio; fn run() { helper(); }".as_slice()),
             ("shaders/main.wgsl", b"fn helper() {} @compute @workgroup_size(1) fn compute_main() { helper(); }".as_slice()),
+            ("ui/App.tsx", b"import { Button } from './Button'; export const App = () => <Button onClick={handleClick()} />;".as_slice()),
         ];
         let mut actual = Vec::new();
         for (path, source) in fixtures {
@@ -118,6 +120,9 @@ mod tests {
             ("src/lib.rs", "crate", "crate::audio::helper", "use"),
             ("src/lib.rs", "crate::run", "helper", "call"),
             ("shaders/main.wgsl", "compute_main", "helper", "call"),
+            ("ui/App.tsx", "", "./Button", "import"),
+            ("ui/App.tsx", "App", "Button", "call"),
+            ("ui/App.tsx", "App", "handleClick", "call"),
         ];
         let score = score_dependencies(&expected, &actual);
         assert!(score.recall >= 0.75, "dependency recall below threshold: {:?}", score);
