@@ -274,6 +274,14 @@ impl EmbeddingStore {
             .collect()
     }
 
+    /// Removes cached vectors that are not part of the current generation.
+    pub fn retain_chunk_ids<'a>(&mut self, chunk_ids: impl IntoIterator<Item = &'a str>) {
+        let retained: HashSet<&str> = chunk_ids.into_iter().collect();
+        self.records
+            .retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
+        self.dimensions = self.records.values().next().map(|record| record.dimensions);
+    }
+
     pub fn upsert(
         &mut self,
         records: impl IntoIterator<Item = EmbeddingRecord>,
@@ -457,6 +465,24 @@ mod tests {
             vec!["chunk-b".to_string()]
         );
         assert_eq!(store.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+    }
+
+    #[test]
+    fn store_prunes_embeddings_not_present_in_generation() {
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store
+            .upsert([
+                record("keep", "test-model", &[0.1, 0.2]),
+                record("remove", "test-model", &[0.3, 0.4]),
+            ])
+            .unwrap();
+
+        store.retain_chunk_ids(["keep"]);
+
+        assert_eq!(store.len(), 1);
+        assert!(store.get("keep").is_some());
+        assert!(store.get("remove").is_none());
+        assert_eq!(store.dimensions(), Some(2));
     }
 
     #[test]
