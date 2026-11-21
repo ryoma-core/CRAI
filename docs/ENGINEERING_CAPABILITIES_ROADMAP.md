@@ -360,3 +360,8 @@ These are candidates, not selected dependencies or verified production integrati
 - Proposed contracts and endpoint families are documented in `docs/ASSET_GENERATION_ENGINE.md`; they are design proposals, not implemented APIs.
 - Implementation order: persistence/contracts -> Windows agent pairing and folder registration -> Asset Project UI -> safe Blender worker -> review/revision workflow -> static-prop vertical slice -> humanoid character pipeline.
 - No Asset Project, local-agent, Blender execution, or asset-review feature is considered implemented until code, integration tests, and a user-run Windows/Blender verification pass are recorded.
+
+
+## Compiler process-tree cleanup hardening
+
+- Compiler Check terminates the isolated Unix process group when the Cargo parent exits, preventing orphaned build-script/proc-macro descendants from keeping inherited output pipes open and blocking reader-thread joins. A Unix regression test covers this lifecycle; execution is pending.
