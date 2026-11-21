@@ -29,6 +29,7 @@ if (-not (Test-Path -LiteralPath $KnowledgeRoot -PathType Container)) {
 if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) {
     throw "Knowledge source directory does not exist: $SourceRoot"
 }
+
 $supportedExtensions = @(
     ".md", ".txt", ".adoc", ".rst", ".rs", ".c", ".cpp", ".h", ".hpp",
     ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
@@ -52,7 +53,29 @@ $updated += "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
 $updated += "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
 $updated += "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
 
-if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge root, source and catalog paths in NSSM environment")) {
+$backupRoot = Join-Path $env:ProgramData "CRAI\backups\knowledge-paths"
+$backupFile = Join-Path $backupRoot ("{0}-environment-{1}.json" -f $serviceName, (Get-Date -Format "yyyyMMdd-HHmmss"))
+$backup = [ordered]@{
+    created_at = (Get-Date).ToString("o")
+    service = $serviceName
+    registry_path = $parametersPath
+    previous_app_environment_extra = @($entries)
+    previous_machine_environment = @{
+        CRAI_KNOWLEDGE_DIR = [Environment]::GetEnvironmentVariable("CRAI_KNOWLEDGE_DIR", "Machine")
+        CRAI_KNOWLEDGE_SOURCE_DIR = [Environment]::GetEnvironmentVariable("CRAI_KNOWLEDGE_SOURCE_DIR", "Machine")
+        CRAI_KNOWLEDGE_CATALOG_DIR = [Environment]::GetEnvironmentVariable("CRAI_KNOWLEDGE_CATALOG_DIR", "Machine")
+    }
+    target = @{
+        CRAI_KNOWLEDGE_DIR = $KnowledgeRoot
+        CRAI_KNOWLEDGE_SOURCE_DIR = $SourceRoot
+        CRAI_KNOWLEDGE_CATALOG_DIR = $CatalogRoot
+    }
+}
+
+if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge paths in NSSM environment")) {
+    New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+    $backup | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $backupFile -Encoding UTF8
+
     New-Item -ItemType Directory -Force -Path $CatalogRoot | Out-Null
     New-ItemProperty -LiteralPath $parametersPath -Name AppEnvironmentExtra -PropertyType MultiString -Value $updated -Force | Out-Null
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_DIR", $KnowledgeRoot, "Machine")
@@ -63,6 +86,7 @@ if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge root, source and 
     Write-Host "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
     Write-Host "Validated supported source files: $($sourceFiles.Count)"
     Write-Host "Existing NSSM environment entries were preserved."
+    Write-Host "Previous service and machine environment values backed up to: $backupFile"
 }
 
 if ($RestartBackend) {
