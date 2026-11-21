@@ -53,7 +53,8 @@ pub struct PipelineStats {
     pub unchanged: usize,
     pub deleted: usize,
     pub total_chunks: usize,
-}
+    pub lossy_decoded_files: usize,
+    pub decode_warnings: Vec<String>,
 
 #[derive(Debug, Clone, Copy)]
 pub enum BuildMode {
@@ -97,6 +98,45 @@ fn sha256_string(value: &str) -> String {
 
 fn document_id(relative_path: &str) -> String {
     sha256_string(&relative_path.replace('\\', "/").to_lowercase())
+}
+
+/// Decode UTF-8 and BOM-marked UTF-16. Invalid byte sequences fall back to
+/// replacement characters and are counted in PipelineStats for auditability.
+fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
+    if let Some(payload) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return match std::str::from_utf8(payload) {
+            Ok(value) => (value.to_owned(), false),
+            Err(_) => (String::from_utf8_lossy(payload).into_owned(), true),
+        };
+    }
+    if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = payload.chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        let malformed_length = payload.len() % 2 != 0;
+        return match String::from_utf16(&units) {
+            Ok(value) => (value, malformed_length),
+            Err(_) => (String::from_utf16_lossy(&units), true),
+        };
+    }
+    if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = payload.chunks_exact(2)
+            .map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+        let malformed_length = payload.len() % 2 != 0;
+        return match String::from_utf16(&units) {
+            Ok(value) => (value, malformed_length),
+            Err(_) => (String::from_utf16_lossy(&units), true),
+        };
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(value) => (value.to_owned(), false),
+        Err(_) => (String::from_utf8_lossy(bytes).into_owned(), true),
+    }
+}
+
+fn read_source_text(path: &Path) -> Result<(String, bool), String> {
+    let bytes = fs::read(path)
+        .map_err(|error| format!("Source read failed for {}: {error}", path.display()))?;
+    Ok(decode_text_bytes(&bytes))
 }
 
 fn is_supported(path: &Path) -> bool {
@@ -234,9 +274,8 @@ fn build_document(
     relative_path: &str,
     source_hash: &str,
     generation_dir: &Path,
-) -> Result<DocumentManifest, String> {
-    let content = fs::read_to_string(source)
-        .map_err(|e| format!("UTF-8 extraction failed for {}: {e}", source.display()))?;
+) -> Result<(DocumentManifest, bool), String> {
+    let (content, lossy_decoded) = read_source_text(source)?;
 
     let id = document_id(relative_path);
 
@@ -271,14 +310,14 @@ fn build_document(
 
     write_document_chunks(&artifact_path, &chunks)?;
 
-    Ok(DocumentManifest {
+    Ok((DocumentManifest {
         document_id: id,
         source_path: relative_path.to_string(),
         sha256: source_hash.to_string(),
         size_bytes,
         chunk_count: chunks.len(),
         artifact,
-    })
+    }, lossy_decoded))
 }
 
 fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usize, String> {
@@ -396,6 +435,8 @@ pub fn build_generation(
             unchanged: 0,
             deleted: 0,
             total_chunks: 0,
+            lossy_decoded_files: 0,
+            decode_warnings: Vec::new(),
         };
 
         let previous_docs = previous.as_ref().map(|(_, m)| &m.documents);
@@ -454,12 +495,26 @@ pub fn build_generation(
                 } else {
                     stats.modified += 1;
 
-                    build_document(&source, &relative, &hash, &generation_dir)?
+                    {
+                        let (document, lossy) = build_document(&source, &relative, &hash, &generation_dir)?;
+                        if lossy {
+                            stats.lossy_decoded_files += 1;
+                            stats.decode_warnings.push(format!("Decoded with replacement characters: {relative}"));
+                        }
+                        document
+                    }
                 }
             } else {
                 stats.added += 1;
 
-                build_document(&source, &relative, &hash, &generation_dir)?
+                {
+                        let (document, lossy) = build_document(&source, &relative, &hash, &generation_dir)?;
+                        if lossy {
+                            stats.lossy_decoded_files += 1;
+                            stats.decode_warnings.push(format!("Decoded with replacement characters: {relative}"));
+                        }
+                        document
+                    }
             };
 
             manifest.documents.insert(id, document);
@@ -798,6 +853,28 @@ mod tests {
 #[cfg(test)]
 mod content_tests {
     use super::*;
+
+
+    #[test]
+    fn decodes_utf8_bom_and_utf16_bom() {
+        assert_eq!(decode_text_bytes(&[0xEF, 0xBB, 0xBF, b'h', b'i']), ("hi".to_string(), false));
+        assert_eq!(decode_text_bytes(&[0xFF, 0xFE, b'h', 0, b'i', 0]), ("hi".to_string(), false));
+        assert_eq!(decode_text_bytes(&[0xFE, 0xFF, 0, b'h', 0, b'i']), ("hi".to_string(), false));
+    }
+
+    #[test]
+    fn invalid_utf8_uses_lossy_fallback_and_is_reported() {
+        let (decoded, lossy) = decode_text_bytes(&[b'a', 0xFF, b'b']);
+        assert!(lossy);
+        assert_eq!(decoded, "a�b");
+    }
+
+    #[test]
+    fn utf16_with_invalid_surrogate_is_lossy() {
+        let (decoded, lossy) = decode_text_bytes(&[0xFF, 0xFE, 0x00, 0xD8]);
+        assert!(lossy);
+        assert!(decoded.contains('�'));
+    }
 
     #[test]
     fn supported_extensions_are_filtered_correctly() {
