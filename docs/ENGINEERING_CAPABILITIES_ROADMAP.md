@@ -55,13 +55,13 @@ The agent must not silently execute shell commands or claim that local builds, t
 
 ### B. Multi-language code intelligence
 
-- C, GLSL, and HLSL AST extraction is enabled. WGSL parser integration is implemented through Naga. Python AST extraction covers class/function declarations and import statements. JSON/TOML structural parsing extracts nested keys. YAML/XML are parsed with dedicated grammars and basic mapping/tag symbols are extracted. Web-language parsing is intentionally excluded.
+- C, GLSL, and HLSL AST extraction is enabled. WGSL parser integration is implemented through Naga. Python AST extraction covers class/function declarations and import statements. JSON/TOML structural parsing extracts nested keys. YAML/XML are parsed with dedicated grammars and basic mapping/tag symbols are extracted. TypeScript/TSX and JavaScript/JSX now use tree-sitter grammars for exported declarations, classes, interfaces, methods, type aliases, enums, imports/re-exports, calls, and JSX component references. This remains syntax-level extraction, not TypeScript type-checker or compiler-semantic resolution.
 - Initial C++ AST extraction is implemented with tree-sitter-cpp for namespaces, classes/structs, enums, function definitions, aliases, and include directives. It is syntax analysis, not compiler semantic analysis.
 
 Add parser-backed analysis incrementally:
 - C and C++: translation units, declarations, namespaces, includes, types, and function definitions.
 - Python: modules, imports, classes, functions, and decorators.
-- TypeScript and JavaScript: modules, imports/exports, classes, functions, interfaces, and types.
+- Expand TypeScript/JavaScript semantic coverage for decorators, type-reference edges, path aliases, dynamic imports, and richer JSX/React patterns; keep syntax extraction distinct from type-checker results.
 - GLSL, HLSL, and WGSL: entry points, resources, bindings, and shader stages.
 
 Prefer established parsers and versioned grammar support over regex-only claims. Persist parser identity/version and analysis errors. Do not silently mix heuristic extraction with parser-backed semantic results.

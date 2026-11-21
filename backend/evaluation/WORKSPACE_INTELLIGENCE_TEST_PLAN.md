@@ -228,6 +228,7 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - Added `POST /api/evaluation/workspace/score` for bounded source fixtures.
 - Request contains a dataset name and 1-100 unique cases with path, source, expected symbols, and expected dependencies.
 - Each case is processed by the existing semantic analyzer; report includes parse status, symbol precision/recall/F1, dependency precision/recall/F1, thresholds, and per-case counts.
+- TypeScript/TSX and JavaScript/JSX fixtures must verify exported interfaces/functions, classes/methods, type aliases/enums, module imports, call edges, and JSX component references.
 - Input is bounded to 1 MiB per source and 10 MiB total. This endpoint does not read project files or execute build commands.
 - JSON report version is 1. The fixed pass thresholds are 0.75 precision and recall for both symbol and dependency extraction, with zero parse failures.
 
