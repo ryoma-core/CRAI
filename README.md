@@ -17,9 +17,9 @@ This README records the known Windows development workstation and the commands u
 | npm | `11.20.0` (last recorded) |
 | Blender | `5.0.1` at `C:\Program Files\Blender Foundation\Blender 5.0\blender.exe` |
 | llama.cpp | `0.9.0-dev`, build `12144` (last recorded) |
-| CPU | AMD Ryzen 9 8950X (reported; verify exact SKU on the machine) |
-| Memory | 64 GB RAM |
-| GPU | NVIDIA GPU; exact model and VRAM are not recorded here |
+| CPU | AMD Ryzen 9 7950X3D |
+| Memory | 64 GB (2 × 32 GB; EXPO status not verified) |
+| GPU | NVIDIA GeForce RTX 4070 SUPER, 12 GB VRAM |
 
 The tool versions above are workstation observations, not repository-enforced version pins. Check the installed versions before diagnosing build differences:
 
@@ -59,7 +59,23 @@ Expected local service endpoints from the workstation launcher configuration:
 | Backend | `http://127.0.0.1:8080` | CRAI API |
 | Frontend dev server | `http://127.0.0.1:5173` | Vite development UI |
 
-The current workstation Generation Runtime uses context size 8192, 99 GPU layers, Vulkan device `Vulkan1`, CPU-resident MoE weights (`--cpu-moe`), and a reasoning budget of 1024 tokens. These are local launcher settings, not universal defaults. The embedding runtime was last recorded with context size 8192, 99 GPU layers, `--embedding`, and `--pooling last`. Actual values are controlled by the installed launcher and should be checked there before changing them.
+The following Generation Runtime settings are the **last recorded launcher values**, not a live reading: context size 8192, 99 GPU layers, Vulkan device `Vulkan1`, CPU-resident MoE weights (`--cpu-moe`), and reasoning budget 1024 tokens. The embedding runtime's last recorded values are context size 8192, 99 GPU layers, `--embedding`, and `--pooling last`. Confirm the running server before relying on these values.
+
+Inspect the live generation runtime properties (including the effective context window) with:
+
+```powershell
+$props = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8081/props"
+$props.default_generation_settings | Format-List *
+$props | ConvertTo-Json -Depth 10
+```
+
+The `/props` response verifies runtime-reported settings such as `n_ctx`; it does not necessarily expose every launcher argument. Verify `--cpu-moe`, the Vulkan device selection, and other process arguments from the running process command line:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" |
+    Select-Object ProcessId, CommandLine |
+    Format-List
+```
 
 Set or verify the environment variables in the Windows user/system environment. Do not commit model paths containing private machine details, credentials, API keys, or secrets:
 
