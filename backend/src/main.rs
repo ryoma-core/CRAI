@@ -3871,7 +3871,7 @@ async fn run_knowledge_pipeline(
     eprintln!(
         "Knowledge generation built: generation_id={}, chunks={}, elapsed_secs={:.1}",
         stats.generation_id,
-        stats.chunk_count,
+        stats.total_chunks,
         pipeline_started.elapsed().as_secs_f64()
     );
     eprintln!("Knowledge embedding preparation entered: generation_id={}", stats.generation_id);
