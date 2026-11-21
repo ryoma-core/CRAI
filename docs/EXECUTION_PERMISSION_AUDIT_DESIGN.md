@@ -20,7 +20,7 @@ Capabilities are independent and scoped:
 | project.search | Enumerate/index files inside the root | Deny until project is connected |
 | project.write | Create or modify files | Deny |
 | project.delete | Delete files | Deny |
-| process.execute | Run only the dedicated allowlisted Compiler Check command; no arbitrary executable or argument list | Deny by default; explicit acknowledgement required |
+| process.execute | Run only the dedicated allowlisted Compiler Check command; no arbitrary executable or argument list | Deny by default; explicit acknowledgement, one-time use, project scope, and a maximum 1-hour TTL required |
 | network.access | Access an explicitly approved network destination | Deny |
 | knowledge.ingest | Add an approved source to Knowledge | Deny |
 

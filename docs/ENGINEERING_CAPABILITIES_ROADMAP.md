@@ -149,7 +149,7 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 ## Permission grants and execution audit foundation
 
-- Added project-scoped permission schema values for workspace.read, workspace.write, process.execute and knowledge.acquire. workspace.read/workspace.write are issuable normally; process.execute is issuable only with explicit `code_execution_acknowledged=true` and is forced to a one-time grant by the UI. knowledge.acquire remains reserved.
+- Added project-scoped permission schema values for workspace.read, workspace.write, process.execute and knowledge.acquire. workspace.read/workspace.write are issuable normally; process.execute is issuable only with explicit `code_execution_acknowledged=true`, project scope, one-time use, and a 60-second to 1-hour TTL enforced by the backend and UI. knowledge.acquire remains reserved.
 - Grants have a bounded expiry (60 seconds to 30 days), optional one-time consumption, resource scope, and explicit revocation.
 - Default policy is deny. Applying, batch-applying, and rolling back workspace patches now require an active workspace.write grant in addition to patch approval.
 - Added append-only project execution audit records with per-project SHA-256 hash chaining. Audit update/delete is rejected by SQLite triggers.
