@@ -2355,6 +2355,12 @@ ${fileContext}`
               {runtimeInfo?.runtime_url?.replace(/^https?:\/\//, '') ?? 'Runtime 미연결'}
             </span>
           </div>
+          {runtimeInfo?.runtime_url && !/:8083(?:\/|$)/i.test(runtimeInfo.runtime_url) && (
+            <div className="runtime-config-warning" role="status">
+              <strong>Runtime endpoint 불일치</strong>
+              <span>현재 {runtimeInfo.runtime_url} 에 연결 중입니다. CRAI의 Generation Runtime은 8083으로 설정되어야 합니다. Windows 서비스의 CRAI_RUNTIME_URL을 확인하세요.</span>
+            </div>
+          )}
         </section>
 
         <section className="context-section">

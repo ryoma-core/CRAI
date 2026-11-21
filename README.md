@@ -206,6 +206,40 @@ Set-Location D:\SaveProject\AI\CRAI\backend
 
 Use the unified launcher for normal multi-service operation once its repository path has been verified.
 
+## Repair the Windows Backend Runtime endpoint
+
+The Backend reads `CRAI_RUNTIME_URL` from its process environment. The compiled default is
+`http://127.0.0.1:8083`, but an older NSSM service-level environment entry can override it
+and keep the UI reporting the previous port (for example, 8081). The frontend intentionally
+shows the endpoint returned by the live Backend API rather than pretending the configured
+endpoint is correct.
+
+After pulling this change, open an elevated PowerShell in the repository and run:
+
+```powershell
+.\\scripts\\Set-CraiRuntimeEndpoint.ps1
+```
+
+This updates only the `CRAI_RUNTIME_URL` entry in the `CRAI-Backend` NSSM
+`AppEnvironmentExtra` registry value, preserves other service environment entries, and
+sets the machine-level variable. It does not restart services unless requested. To apply
+immediately:
+
+```powershell
+.\\scripts\\Set-CraiRuntimeEndpoint.ps1 -RestartBackend
+```
+
+Then verify:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8080/api/runtime/status | ConvertTo-Json -Depth 5
+```
+
+The response should report `runtime_url: http://127.0.0.1:8083` and model metadata
+from the live llama.cpp `/props` endpoint. If the model fields remain null, check
+`http://127.0.0.1:8083/props` directly. The Environment panel now warns when Backend
+reports a Generation Runtime endpoint other than port 8083.
+
 ## Logs and troubleshooting
 
 The local runtime directory is `C:\RYOMA-AI\runtime`. Known log names include:
