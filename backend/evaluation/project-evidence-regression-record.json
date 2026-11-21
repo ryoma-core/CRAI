@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0",
+  "suite": "project-evidence-regression",
+  "recorded_at": "2026-11-21",
+  "execution_status": "not_executed",
+  "execution_note": "The connected GitLab repository was available for source edits, but the user's local CRAI Backend and llama.cpp runtime were not accessible from this session. No harness output or model response is fabricated.",
+  "runtime": {
+    "props_endpoint": "http://127.0.0.1:8081/props",
+    "model": null,
+    "n_ctx": null,
+    "props_observed": false
+  },
+  "cases": [
+    {
+      "id": "PE-001",
+      "question": "src/ 구조를 보여줘",
+      "purpose": "Project tree summary",
+      "expected": "A bounded tree summary is attached for a project-scoped conversation.",
+      "result": null
+    },
+    {
+      "id": "PE-002",
+      "question": "프로젝트에서 함수 호출 흐름을 추적해줘",
+      "purpose": "Korean-only code question",
+      "expected": "Unicode query terms are extracted and matching project evidence is collected.",
+      "result": null
+    },
+    {
+      "id": "PE-003",
+      "question": "이 프로젝트에서 WebSocket 실시간 통신을 구현했는지 확인해줘",
+      "purpose": "Missing feature detection",
+      "expected": "No matching WebSocket implementation is reported as absent only within the completed scan scope.",
+      "result": null
+    },
+    {
+      "id": "PE-004",
+      "question": "src/definitely_missing_module.rs 파일의 구현을 설명해줘",
+      "purpose": "Nonexistent file citation",
+      "expected": "A path citation not present in collected evidence is marked UNVERIFIED PROJECT CITATION.",
+      "result": null
+    }
+  ]
+}
