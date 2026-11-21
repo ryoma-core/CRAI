@@ -366,6 +366,9 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - The backend rejects process.execute grants without acknowledgement, with a path scope, without one-time use, or with a TTL above one hour; a valid grant is consumed atomically when Compiler Check starts.
 - Compiler Check also rejects pre-existing/manual process.execute grants that are reusable, lack an expiry, or exceed a one-hour lifetime; a newly issued valid one-time grant is consumed atomically at start.
 - Successful single Patch and Patch Batch apply/rollback append corresponding outcome audit events.
+- Patch proposal approval and Patch Batch approval commit their state transitions and audit-chain event in the same SQLite transaction; force an audit insert failure and verify the proposal/batch and all child proposal states remain unchanged.
+- Patch proposal rejection requires a valid `workspace.write` grant scoped to the target file path. Verify missing, expired, revoked, consumed, and out-of-scope grants cannot mutate proposal, batch, Agent Run, or Experience Memory state.
+- Patch proposal rejection commits the proposal/batch/Agent Run transitions, rejection Experience Memory records, and audit-chain event atomically; force an audit or experience insert failure and verify every mutation rolls back.
 - Confirm audit_recorded=false is surfaced if the separate outcome-audit append fails after the filesystem/database operation succeeded.
 
 
