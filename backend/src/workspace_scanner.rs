@@ -728,10 +728,10 @@ fn append_typescript_import_candidates(candidates: &mut Vec<String>, base: &std:
             push(&base.with_extension(*alternative));
         }
     } else {
-        for extension in ["ts","tsx","js","jsx","mts","cts","mjs","cjs","json"] {
+        for extension in ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs", "json"] {
             push(&base.with_extension(extension));
         }
-        for extension in ["ts","tsx","js","jsx","mts","cts","mjs","cjs"] {
+        for extension in ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"] {
             push(&base.join(format!("index.{extension}")));
         }
     }
@@ -745,15 +745,23 @@ fn resolve_dependency_file(
     file_paths: &[String],
 ) -> Option<String> {
     let target = target.trim().trim_matches(['<', '>', '"', '\'']);
-    if target.is_empty() { return None; }
+    if target.is_empty() {
+        return None;
+    }
     let source_file = std::path::Path::new(source_path);
-    let source_parent = source_file.parent().unwrap_or_else(|| std::path::Path::new(""));
-    let source_extension = source_file.extension().and_then(|value|value.to_str()).unwrap_or_default();
+    let source_parent = source_file
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    let source_extension = source_file
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
     let is_typescript_javascript = matches!(
         source_extension.to_ascii_lowercase().as_str(),
-        "ts"|"tsx"|"mts"|"cts"|"js"|"jsx"|"mjs"|"cjs"
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
     );
-    if dependency_kind=="import" && is_typescript_javascript
+    if dependency_kind == "import"
+        && is_typescript_javascript
         && (target.starts_with("./") || target.starts_with("../"))
     {
         let mut candidates=Vec::new();
@@ -840,7 +848,8 @@ fn resolve_source_symbol_id(
         .and_then(|ids| ids.iter().find(|id| id.starts_with(&source_prefix)))
         .cloned()
         .or_else(|| {
-            symbol_index.iter()
+            symbol_index
+                .iter()
                 .filter(|(qualified, _)| qualified.ends_with(&format!("::{source_module}")))
                 .flat_map(|(_, ids)| ids.iter())
                 .find(|id| id.starts_with(&source_prefix))
@@ -853,7 +862,11 @@ fn resolve_symbol_targets(
     symbol_index: &std::collections::HashMap<String, Vec<String>>,
     target: &str,
 ) -> Vec<String> {
-    let normalized = target.trim().trim_start_matches("::").strip_suffix("::*").unwrap_or(target.trim().trim_start_matches("::"));
+    let normalized = target
+        .trim()
+        .trim_start_matches("::")
+        .strip_suffix("::*")
+        .unwrap_or(target.trim().trim_start_matches("::"));
     let normalized = normalized.strip_prefix("crate::").unwrap_or(normalized);
     if let Some(exact) = symbol_index.get(normalized) {
         return exact.clone();
@@ -861,7 +874,8 @@ fn resolve_symbol_targets(
 
     // Preserve ambiguity: collect every namespace-qualified suffix match instead
     // of selecting an arbitrary HashMap entry.
-    let mut qualified = symbol_index.iter()
+    let mut qualified = symbol_index
+        .iter()
         .filter(|(name, _)| name.ends_with(&format!("::{normalized}")))
         .flat_map(|(_, ids)| ids.iter().cloned())
         .collect::<Vec<_>>();
@@ -871,7 +885,10 @@ fn resolve_symbol_targets(
         return qualified;
     }
 
-    let tail = normalized.rsplit(['.', ':', '>']).find(|part| !part.is_empty()).unwrap_or(normalized);
+    let tail = normalized
+        .rsplit(['.', ':', '>'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(normalized);
     let mut short = symbol_index.get(tail).cloned().unwrap_or_default();
     short.sort();
     short.dedup();
@@ -885,7 +902,8 @@ pub async fn get_project_symbol_graph(
     agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
     use std::collections::HashMap;
 
-    let scan_id = latest_scan_id(&state.agent_db, &id).await
+    let scan_id = latest_scan_id(&state.agent_db, &id)
+        .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project has no workspace scan"))?;
     let rows = sqlx::query("SELECT path, language, analysis_json FROM workspace_semantic_files WHERE scan_id = ? AND analysis_json IS NOT NULL ORDER BY path LIMIT 500")
@@ -910,14 +928,26 @@ pub async fn get_project_symbol_graph(
             "kind": "file"
         }));
 
-        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
         if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
             for symbol in symbols {
-                let Some(name) = symbol.get("name").and_then(Value::as_str) else { continue };
-                let Some(qualified) = symbol.get("qualified_name").and_then(Value::as_str) else { continue };
+                let Some(name) = symbol.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(qualified) = symbol.get("qualified_name").and_then(Value::as_str) else {
+                    continue;
+                };
                 let node_id = format!("{path}::{qualified}");
-                symbol_index.entry(qualified.to_string()).or_default().push(node_id.clone());
-                symbol_index.entry(name.to_string()).or_default().push(node_id.clone());
+                symbol_index
+                    .entry(qualified.to_string())
+                    .or_default()
+                    .push(node_id.clone());
+                symbol_index
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(node_id.clone());
                 nodes.push(serde_json::json!({
                     "id": node_id, "path": path, "language": language,
                     "name": name, "qualified_name": qualified,
@@ -928,10 +958,24 @@ pub async fn get_project_symbol_graph(
         }
         if let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) {
             for dependency in dependencies {
-                let source_module = dependency.get("source_module").and_then(Value::as_str).unwrap_or_default();
-                let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
-                let kind = dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or("dependency");
-                pending.push((path.clone(), source_module.to_string(), target.to_string(), kind.to_string()));
+                let source_module = dependency
+                    .get("source_module")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let target = dependency
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let kind = dependency
+                    .get("dependency_kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dependency");
+                pending.push((
+                    path.clone(),
+                    source_module.to_string(),
+                    target.to_string(),
+                    kind.to_string(),
+                ));
             }
         }
     }
@@ -944,7 +988,8 @@ pub async fn get_project_symbol_graph(
             continue;
         }
         if matches!(kind.as_str(), "include" | "import" | "mod") {
-            let destination = resolve_dependency_file(&source_path, &source_module, &target, &kind, &file_paths);
+            let destination =
+                resolve_dependency_file(&source_path, &source_module, &target, &kind, &file_paths);
             if let Some(destination) = destination {
                 edges.push(serde_json::json!({
                     "source": format!("file:{source_path}"),
@@ -964,7 +1009,9 @@ pub async fn get_project_symbol_graph(
                 let resolution = if destinations.len() > 1 {
                     ambiguous_symbols += 1;
                     "ambiguous"
-                } else { "resolved" };
+                } else {
+                    "resolved"
+                };
                 for destination in destinations {
                     edges.push(serde_json::json!({
                         "source": source_id,
@@ -1051,12 +1098,17 @@ mod tests {
         TestDatabases { _dir: dir, pools }
     }
 
-
     #[test]
     fn symbol_resolution_preserves_namespace_ambiguity() {
         let index = std::collections::HashMap::from([
-            ("crate::audio::Mixer".to_string(), vec!["a.rs::Mixer".to_string()]),
-            ("crate::video::Mixer".to_string(), vec!["b.rs::Mixer".to_string()]),
+            (
+                "crate::audio::Mixer".to_string(),
+                vec!["a.rs::Mixer".to_string()],
+            ),
+            (
+                "crate::video::Mixer".to_string(),
+                vec!["b.rs::Mixer".to_string()],
+            ),
         ]);
         let matches = resolve_symbol_targets(&index, "Mixer");
         assert_eq!(matches.len(), 2);
@@ -1078,9 +1130,10 @@ mod tests {
 
     #[test]
     fn symbol_resolution_supports_namespace_suffix_and_crate_prefix() {
-        let index = std::collections::HashMap::from([
-            ("crate::audio::Mixer".to_string(), vec!["a.rs::Mixer".to_string()]),
-        ]);
+        let index = std::collections::HashMap::from([(
+            "crate::audio::Mixer".to_string(),
+            vec!["a.rs::Mixer".to_string()],
+        )]);
         assert_eq!(
             resolve_symbol_targets(&index, "audio::Mixer"),
             vec!["a.rs::Mixer".to_string()]
@@ -1108,7 +1161,9 @@ mod tests {
         ];
 
         for (path, expected) in cases {
-            let extension = FsPath::new(path).extension().and_then(|value| value.to_str());
+            let extension = FsPath::new(path)
+                .extension()
+                .and_then(|value| value.to_str());
             assert_eq!(
                 detect_source_language(extension),
                 expected,
@@ -1119,25 +1174,24 @@ mod tests {
 
     #[test]
     fn scanner_semantically_analyzes_typescript_and_javascript_sources() {
-        let workspace=TestWorkspace::new();
+        let workspace = TestWorkspace::new();
         workspace.write(
             "src/App.tsx",
             b"import { Button } from './Button'; export interface Props { label: string; } export const App = (props: Props) => <Button>{props.label}</Button>;"
         );
-        workspace.write(
-            "src/helper.js",
-            b"export function helper() { return 1; }"
-        );
-        let report=scan_workspace(workspace.path.clone(),"scan-web-languages".to_string())
+        workspace.write("src/helper.js", b"export function helper() { return 1; }");
+        let report = scan_workspace(workspace.path.clone(), "scan-web-languages".to_string())
             .expect("scan TypeScript and JavaScript sources");
-        assert_eq!(report.total_files,2);
-        assert_eq!(report.semantic_analyzed_files,2);
-        assert!(report.files.iter().any(|file|
-            file.path=="src/App.tsx" && file.language.as_deref()==Some("typescript")
+        assert_eq!(report.total_files, 2);
+        assert_eq!(report.semantic_analyzed_files, 2);
+        assert!(report.files.iter().any(
+            |file| file.path == "src/App.tsx" && file.language.as_deref() == Some("typescript")
         ));
-        assert!(report.files.iter().any(|file|
-            file.path=="src/helper.js" && file.language.as_deref()==Some("javascript")
-        ));
+        assert!(report
+            .files
+            .iter()
+            .any(|file| file.path == "src/helper.js"
+                && file.language.as_deref() == Some("javascript")));
     }
 
     #[test]
@@ -1147,7 +1201,10 @@ mod tests {
             .map(|level| format!("level-{level}"))
             .collect::<Vec<_>>()
             .join("/");
-        workspace.write(&format!("{deep_path}/src/deep.rs"), b"pub fn deeply_nested() {}\n");
+        workspace.write(
+            &format!("{deep_path}/src/deep.rs"),
+            b"pub fn deeply_nested() {}\n",
+        );
 
         let report = scan_workspace(workspace.path.clone(), "scan-deep".to_string())
             .expect("scan deeply nested workspace");
@@ -1169,7 +1226,10 @@ mod tests {
             .expect("scan workspace with nested gitignore");
 
         assert_eq!(report.total_files, 2);
-        assert!(report.files.iter().any(|file| file.path == "module/src/important.rs"));
+        assert!(report
+            .files
+            .iter()
+            .any(|file| file.path == "module/src/important.rs"));
         assert_eq!(report.scan_status, "complete");
     }
 
@@ -1177,8 +1237,11 @@ mod tests {
     fn scanner_reports_empty_and_excluded_workspace_states_explicitly() {
         let workspace = TestWorkspace::new();
         fs::create_dir_all(workspace.path.join("target/debug")).expect("create excluded tree");
-        fs::write(workspace.path.join("target/debug/generated.rs"), "fn generated() {}")
-            .expect("write excluded source");
+        fs::write(
+            workspace.path.join("target/debug/generated.rs"),
+            "fn generated() {}",
+        )
+        .expect("write excluded source");
 
         let report = scan_workspace(workspace.path.clone(), "scan-empty".to_string())
             .expect("scan empty effective workspace");
@@ -1372,7 +1435,8 @@ mod tests {
             Some("src/pkg/__init__.py")
         );
         assert_eq!(
-            resolve_dependency_file("src/pkg/__init__.py", "", ".module", "import", &files).as_deref(),
+            resolve_dependency_file("src/pkg/__init__.py", "", ".module", "import", &files)
+                .as_deref(),
             Some("src/pkg/module.py")
         );
         assert_eq!(
@@ -1380,42 +1444,45 @@ mod tests {
             Some("src/audio.rs")
         );
         assert_eq!(
-            resolve_dependency_file("src/lib.rs", "crate::audio", "effects", "mod", &files).as_deref(),
+            resolve_dependency_file("src/lib.rs", "crate::audio", "effects", "mod", &files)
+                .as_deref(),
             Some("src/audio/effects.rs")
         );
         assert_eq!(
-            resolve_dependency_file("src/nested/mod.rs", "crate::nested", "child", "mod", &files).as_deref(),
+            resolve_dependency_file("src/nested/mod.rs", "crate::nested", "child", "mod", &files)
+                .as_deref(),
             Some("src/nested/child.rs")
         );
         assert_eq!(
-            resolve_dependency_file("src/main.c", "", "../include/shared.hpp", "include", &files).as_deref(),
+            resolve_dependency_file("src/main.c", "", "../include/shared.hpp", "include", &files)
+                .as_deref(),
             Some("include/shared.hpp")
         );
     }
 
-
     #[test]
     fn typescript_imports_resolve_relative_extensions_and_index_files() {
-        let files=vec![
+        let files = vec![
             "src/Button.tsx".to_string(),
             "src/utils.ts".to_string(),
             "src/components/index.tsx".to_string(),
             "src/legacy.tsx".to_string(),
         ];
         assert_eq!(
-            resolve_dependency_file("src/App.tsx","","./Button","import",&files).as_deref(),
+            resolve_dependency_file("src/App.tsx", "", "./Button", "import", &files).as_deref(),
             Some("src/Button.tsx")
         );
         assert_eq!(
-            resolve_dependency_file("src/pages/Home.tsx","","../utils","import",&files).as_deref(),
+            resolve_dependency_file("src/pages/Home.tsx", "", "../utils", "import", &files)
+                .as_deref(),
             Some("src/utils.ts")
         );
         assert_eq!(
-            resolve_dependency_file("src/App.tsx","","./components","import",&files).as_deref(),
+            resolve_dependency_file("src/App.tsx", "", "./components", "import", &files).as_deref(),
             Some("src/components/index.tsx")
         );
         assert_eq!(
-            resolve_dependency_file("src/App.tsx","","./legacy.js","import",&files).as_deref(),
+            resolve_dependency_file("src/App.tsx", "", "./legacy.js", "import", &files).as_deref(),
             Some("src/legacy.tsx")
         );
     }
@@ -1423,8 +1490,14 @@ mod tests {
     #[test]
     fn resolves_call_sources_and_qualified_member_targets() {
         let mut index = std::collections::HashMap::<String, Vec<String>>::new();
-        index.insert("global::audio::render".into(), vec!["src/audio.cpp::global::audio::render".into()]);
-        index.insert("helper".into(), vec!["src/audio.cpp::global::audio::helper".into()]);
+        index.insert(
+            "global::audio::render".into(),
+            vec!["src/audio.cpp::global::audio::render".into()],
+        );
+        index.insert(
+            "helper".into(),
+            vec!["src/audio.cpp::global::audio::helper".into()],
+        );
         index.insert("run".into(), vec!["src/main.py::run".into()]);
 
         assert_eq!(
@@ -1435,7 +1508,10 @@ mod tests {
             resolve_source_symbol_id(&index, "src/main.py", "run"),
             "src/main.py::run"
         );
-        index.insert("crate::audio".into(), vec!["src/lib.rs::crate::audio".into()]);
+        index.insert(
+            "crate::audio".into(),
+            vec!["src/lib.rs::crate::audio".into()],
+        );
         assert_eq!(
             resolve_symbol_targets(&index, "crate::audio::*")[0],
             "src/lib.rs::crate::audio"
@@ -1449,7 +1525,6 @@ mod tests {
             "file:src/missing.rs"
         );
     }
-
 
     #[tokio::test]
     async fn patch_lifecycle_audit_and_operation_lock_are_consistent() {
