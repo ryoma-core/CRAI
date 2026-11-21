@@ -3039,7 +3039,7 @@ fn runtime_model_metadata(props: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let file_name = model_path
-        .rsplit(['/', '\\\\'])
+        .rsplit(|character| character == '/' || character == '\\')
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or_default();
@@ -3055,7 +3055,7 @@ fn runtime_model_metadata(props: &Value) -> Value {
         .find(|part| {
             part.len() >= 2
                 && part.starts_with('Q')
-                && part.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                && part.as_bytes().get(1).is_some_and(|digit| digit.is_ascii_digit())
         });
 
     let format = file_name
@@ -3124,7 +3124,7 @@ mod runtime_model_metadata_tests {
     fn reads_model_name_quantization_format_and_context_from_runtime_props() {
         let props = json!({
             "model_alias": "",
-            "model_path": "C:\\\\RYOMA-AI\\\\Models\\\\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf",
+            "model_path": "C:/RYOMA-AI/Models/Qwen3.6-35B-A3B-Q4_K_M-verified.gguf",
             "default_generation_settings": { "n_ctx": 8192 }
         });
 
