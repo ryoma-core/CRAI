@@ -286,3 +286,31 @@ Last recorded on 2026-11-20:
 | Frontend `npm ci` / `npm run build` / `npm run lint` | **Not verified on current HEAD**; not executed in this session |
 
 Do not interpret an unrun test as a pass. Update this table when fresh command output is available.
+
+
+## Configure the Knowledge data drive on Windows
+
+The Knowledge root is independent of `CRAI_HOME`. Keep the runtime and GGUF models under
+`C:\\RYOMA-AI` while pointing the Backend at a separate data drive when required.
+The Backend reads these service environment variables:
+
+- `CRAI_KNOWLEDGE_DIR`: Knowledge storage root (contains `Sources`, `Catalog`, `Chunks`, `Generations`, etc.).
+- `CRAI_KNOWLEDGE_SOURCE_DIR`: document source directory (defaults to `<CRAI_KNOWLEDGE_DIR>\\Sources`).
+
+For the current workstation, the confirmed data root is `D:\\RYOMA-AI\\Knowledge`.
+Run the following from an elevated PowerShell after pulling the repository:
+
+```powershell
+Set-Location D:\\SaveProject\\AI\\CRAI
+.\\scripts\\Set-CraiKnowledgePaths.ps1 -KnowledgeRoot 'D:\\RYOMA-AI\\Knowledge' -RestartBackend
+```
+
+The script validates the root and confirms that its Sources tree contains files before
+changing the Backend NSSM environment. It preserves all other NSSM environment entries,
+does not copy, move, or delete Knowledge data, and restarts only CRAI-Backend when requested.
+Verify the effective paths through:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
+    ConvertTo-Json -Depth 5
+```

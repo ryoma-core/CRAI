@@ -1,0 +1,62 @@
+[CmdletBinding(SupportsShouldProcess = $true)]
+param(
+    [string]$KnowledgeRoot = "D:\\RYOMA-AI\\Knowledge",
+    [switch]$RestartBackend
+)
+
+$ErrorActionPreference = "Stop"
+$serviceName = "CRAI-Backend"
+$parametersPath = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$serviceName\\Parameters"
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]::new($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "Run PowerShell as Administrator."
+}
+if (-not [Environment]::Is64BitOperatingSystem) {
+    throw "This script expects 64-bit Windows."
+}
+if (-not (Test-Path -LiteralPath $parametersPath)) {
+    throw "NSSM parameters were not found for $serviceName."
+}
+
+$KnowledgeRoot = [IO.Path]::GetFullPath($KnowledgeRoot)
+$SourceRoot = Join-Path $KnowledgeRoot "Sources"
+if (-not (Test-Path -LiteralPath $KnowledgeRoot -PathType Container)) {
+    throw "Knowledge root does not exist: $KnowledgeRoot"
+}
+if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) {
+    throw "Knowledge source directory does not exist: $SourceRoot"
+}
+$sourceFiles = @(Get-ChildItem -LiteralPath $SourceRoot -File -Recurse -ErrorAction Stop)
+if ($sourceFiles.Count -eq 0) {
+    throw "Knowledge source directory contains no files: $SourceRoot"
+}
+
+$current = (Get-ItemProperty -LiteralPath $parametersPath -Name AppEnvironmentExtra -ErrorAction SilentlyContinue).AppEnvironmentExtra
+$entries = if ($null -eq $current) { @() } else { @($current) }
+$updated = @($entries | Where-Object {
+    $_ -notmatch '^CRAI_KNOWLEDGE_DIR=' -and
+    $_ -notmatch '^CRAI_KNOWLEDGE_SOURCE_DIR='
+})
+$updated += "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
+$updated += "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
+
+if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge root and source root in NSSM environment")) {
+    New-ItemProperty -LiteralPath $parametersPath -Name AppEnvironmentExtra -PropertyType MultiString -Value $updated -Force | Out-Null
+    [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_DIR", $KnowledgeRoot, "Machine")
+    [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_SOURCE_DIR", $SourceRoot, "Machine")
+    Write-Host "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
+    Write-Host "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
+    Write-Host "Validated source files: $($sourceFiles.Count)"
+    Write-Host "Existing NSSM environment entries were preserved."
+}
+
+if ($RestartBackend) {
+    if ($PSCmdlet.ShouldProcess($serviceName, "Restart Backend to apply Knowledge paths")) {
+        Restart-Service -Name $serviceName -Force
+        Write-Host "$serviceName restarted."
+    }
+} else {
+    Write-Host "Restart CRAI-Backend manually to apply the new paths."
+}

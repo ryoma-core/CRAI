@@ -3772,6 +3772,45 @@ async fn run_knowledge_pipeline(
     let source_root = knowledge_source_dir();
     let knowledge_root = knowledge_root_dir();
 
+    // Never create an empty source tree and then build an empty generation.
+    // This commonly happens when CRAI_HOME points at the runtime drive while
+    // the user's Knowledge library is stored on a separate data drive.
+    let source_file_count = tokio::task::spawn_blocking({
+        let source_root = source_root.clone();
+        move || {
+            if !source_root.is_dir() {
+                return Ok::<usize, String>(0);
+            }
+            Ok(walkdir::WalkDir::new(&source_root)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_file())
+                .count())
+        }
+    })
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Knowledge source inspection failed", "details": error.to_string() })),
+    ))?
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Knowledge source inspection failed", "details": error })),
+    ))?;
+
+    if source_file_count == 0 {
+        return Err((
+            StatusCode::PRECONDITION_FAILED,
+            Json(json!({
+                "error": "Knowledge source directory contains no files",
+                "source_root": source_root,
+                "knowledge_root": knowledge_root,
+                "hint": "Configure CRAI_KNOWLEDGE_DIR and CRAI_KNOWLEDGE_SOURCE_DIR in the CRAI-Backend NSSM service environment."
+            })),
+        ));
+    }
+
     tokio::fs::create_dir_all(&knowledge_root).await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -4006,6 +4045,16 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
 
     let source_root = knowledge_source_dir();
     let source_exists = source_root.is_dir();
+    let source_file_count = if source_exists {
+        walkdir::WalkDir::new(&source_root)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .count()
+    } else {
+        0
+    };
     let knowledge_root_exists = root.is_dir();
     let generations_root = root.join("Generations");
     let generation_count = std::fs::read_dir(&generations_root)
@@ -4027,7 +4076,10 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
         "chunks_exists": chunks_exists,
         "valid": valid,
         "knowledge_root_exists": knowledge_root_exists,
+        "knowledge_root": root,
+        "source_root": source_root,
         "source_exists": source_exists,
+        "source_file_count": source_file_count,
         "generation_count": generation_count
     })))
 }
