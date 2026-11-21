@@ -120,9 +120,17 @@ type ProjectDiff = {
   from_complete: boolean
   to_complete: boolean
 }
+type RuntimeModelInfo = {
+  name: string | null
+  quantization: string | null
+  format: string | null
+  context_size: number | null
+}
+
 type RuntimeStatus = {
   status: string
   runtime_url?: string
+  model?: RuntimeModelInfo | null
 }
 
 type KnowledgeCandidate = {
@@ -289,6 +297,8 @@ function App() {
   const [runtime, setRuntime] = useState<
     'connected' | 'disconnected' | 'checking'
   >('checking')
+  const [runtimeInfo, setRuntimeInfo] = useState<RuntimeStatus | null>(null)
+  const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null)
   const [backendStatus, setBackendStatus] = useState<
     'connected' | 'disconnected' | 'checking'
   >('checking')
@@ -373,8 +383,12 @@ function App() {
   const fetchRuntimeStatus = useCallback(async (): Promise<'connected' | 'disconnected'> => {
     try {
       const data = await apiRequest<RuntimeStatus>(`${API_BASE}/runtime/status`, { cache: 'no-store' })
+      setRuntimeInfo(data)
+      setRuntimeModel(data.model ?? null)
       return data.status === 'connected' ? 'connected' : 'disconnected'
     } catch {
+      setRuntimeInfo(null)
+      setRuntimeModel(null)
       return 'disconnected'
     }
   }, [])
@@ -2350,24 +2364,37 @@ ${fileContext}`
             <div className="model-symbol">◈</div>
 
             <div>
-              <strong>Qwen3-8B</strong>
-              <span>Q4_K_M · GGUF</span>
+              <strong>{runtimeModel?.name ?? (runtime === 'connected' ? '모델 정보 확인 불가' : 'Runtime 연결 안 됨')}</strong>
+              <span>
+                {[runtimeModel?.quantization, runtimeModel?.format].filter(Boolean).join(' · ') || '모델 형식 미확인'}
+              </span>
             </div>
           </div>
 
           <div className="detail-row">
-            <span>Backend</span>
-            <strong>Vulkan</strong>
+            <span>Runtime</span>
+            <strong>llama.cpp</strong>
           </div>
 
           <div className="detail-row">
             <span>Inference</span>
-            <strong>Local</strong>
+            <strong>
+              {runtimeInfo?.runtime_url?.startsWith('http://127.0.0.1') ||
+              runtimeInfo?.runtime_url?.startsWith('http://localhost')
+                ? 'Local'
+                : runtimeInfo?.runtime_url
+                  ? 'Remote'
+                  : 'Unknown'}
+            </strong>
           </div>
 
           <div className="detail-row">
             <span>Context</span>
-            <strong>4,096</strong>
+            <strong>
+              {runtimeModel?.context_size != null
+                ? runtimeModel.context_size.toLocaleString()
+                : 'Unknown'}
+            </strong>
           </div>
         </section>
 
