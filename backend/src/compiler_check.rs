@@ -1184,6 +1184,7 @@ mod tests {
     fn compiler_check_and_project_lifecycle_share_one_exclusive_permit() {
         let _permit = try_acquire_project_lifecycle_permit().unwrap();
         assert!(try_acquire_project_lifecycle_permit().is_err());
+        assert!(check_semaphore().try_acquire_owned().is_err());
     }
 
     #[test]
