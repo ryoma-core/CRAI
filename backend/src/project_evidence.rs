@@ -59,6 +59,9 @@ fn query_terms(question: &str) -> Vec<String> {
                 | "implementation" | "describe" | "description" | "exists"
                 | "existing" | "nonexistent" | "not" | "there" | "used"
                 | "source" | "project" | "directory" | "folder" | "structure"
+                // Korean request wording is not useful as a source-code search term.
+                | "라우트가" | "존재하나" | "존재하지" | "않는" | "처리를"
+                | "설명해줘" | "설명해" | "알려줘" | "찾아줘" | "보여줘"
         ) {
             continue;
         }
