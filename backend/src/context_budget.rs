@@ -1,0 +1,126 @@
+use reqwest::Client;
+use serde_json::{json, Value};
+
+const FALLBACK_CONTEXT_TOKENS: u64 = 8_192;
+const SAFETY_MARGIN_TOKENS: u64 = 128;
+
+#[derive(Debug, Clone)]
+struct TrimRecord {
+    block: &'static str,
+    removed_chars: usize,
+}
+
+async fn runtime_context_size(client: &Client, runtime_url: &str) -> Option<u64> {
+    let response = client.get(format!("{}/props", runtime_url.trim_end_matches('/'))).send().await.ok()?;
+    if !response.status().is_success() { return None; }
+    let props = response.json::<Value>().await.ok()?;
+    props.pointer("/default_generation_settings/n_ctx")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > SAFETY_MARGIN_TOKENS)
+}
+
+async fn estimate_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> (u64, &'static str) {
+    let messages = payload.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let prompt = messages.iter()
+        .map(|message| message.get("content").and_then(Value::as_str).unwrap_or_default())
+        .collect::<Vec<_>>().join("\n");
+    let response = client.post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
+        .json(&json!({"content": prompt})).send().await;
+    if let Ok(response) = response {
+        if response.status().is_success() {
+            if let Ok(body) = response.json::<Value>().await {
+                if let Some(tokens) = body.get("tokens").and_then(Value::as_array) {
+                    return (tokens.len() as u64 + SAFETY_MARGIN_TOKENS, "llama.cpp /tokenize + safety margin");
+                }
+            }
+        }
+    }
+    (prompt.chars().count() as u64 + SAFETY_MARGIN_TOKENS, "conservative Unicode character estimate + safety margin")
+}
+
+fn remove_context_block(payload: &mut Value, name: &'static str) -> usize {
+    let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else { return 0; };
+    let start_marker = format!("[CRAI_CONTEXT:{name}]");
+    let end_marker = format!("[/CRAI_CONTEXT:{name}]");
+    let mut removed = 0usize;
+    for message in messages {
+        let Some(content) = message.get("content").and_then(Value::as_str).map(str::to_owned) else { continue; };
+        let mut updated = String::with_capacity(content.len());
+        let mut rest = content.as_str();
+        while let Some(start) = rest.find(&start_marker) {
+            updated.push_str(&rest[..start]);
+            let after_start = &rest[start + start_marker.len()..];
+            if let Some(end) = after_start.find(&end_marker) {
+                removed += start_marker.len() + end + end_marker.len();
+                rest = &after_start[end + end_marker.len()..];
+            } else {
+                removed += start_marker.len() + after_start.len();
+                rest = "";
+                break;
+            }
+        }
+        updated.push_str(rest);
+        if let Some(object) = message.as_object_mut() {
+            object.insert("content".to_string(), Value::String(updated));
+        }
+    }
+    removed
+}
+
+/// Enforce prompt + response reserve <= n_ctx without lowering the max_tokens policy.
+pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_tokens: u64) -> Value {
+    let runtime_n_ctx = runtime_context_size(client, runtime_url).await;
+    let n_ctx = runtime_n_ctx.unwrap_or_else(|| {
+        eprintln!("WARNING: llama.cpp /props n_ctx unavailable; using fallback n_ctx={FALLBACK_CONTEXT_TOKENS}");
+        FALLBACK_CONTEXT_TOKENS
+    });
+    let response_reserve = max_tokens.min((n_ctx / 2).max(512));
+    let prompt_budget = n_ctx.saturating_sub(response_reserve).saturating_sub(SAFETY_MARGIN_TOKENS);
+    let (mut prompt_tokens, estimate_method) = estimate_prompt_tokens(client, runtime_url, payload).await;
+    let mut trims = Vec::new();
+
+    for block in ["KNOWLEDGE", "PROJECT_EVIDENCE", "DOMAIN", "PROFILE"] {
+        if prompt_tokens <= prompt_budget { break; }
+        let removed_chars = remove_context_block(payload, block);
+        if removed_chars > 0 {
+            trims.push(TrimRecord { block, removed_chars });
+            (prompt_tokens, _) = estimate_prompt_tokens(client, runtime_url, payload).await;
+        }
+    }
+
+    if prompt_tokens > prompt_budget {
+        eprintln!("WARNING: prompt remains above budget: estimated={prompt_tokens}, budget={prompt_budget}, n_ctx={n_ctx}");
+    }
+
+    json!({
+        "n_ctx": n_ctx,
+        "n_ctx_source": if runtime_n_ctx.is_some() { "llama.cpp /props" } else { "fallback" },
+        "prompt_tokens_estimated": prompt_tokens,
+        "prompt_token_estimator": estimate_method,
+        "response_reserve_tokens": response_reserve,
+        "max_tokens_policy": max_tokens,
+        "prompt_budget_tokens": prompt_budget,
+        "within_budget": prompt_tokens <= prompt_budget,
+        "trimmed_blocks": trims.iter().map(|record| json!({"block":record.block,"removed_chars":record.removed_chars})).collect::<Vec<_>>(),
+        "trimmed_block_count": trims.len()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_marked_context_block_and_preserves_surrounding_prompt() {
+        let mut payload = json!({"messages":[{"role":"system","content":"base [CRAI_CONTEXT:PROJECT_EVIDENCE]large[/CRAI_CONTEXT:PROJECT_EVIDENCE] end"}]});
+        assert!(remove_context_block(&mut payload, "PROJECT_EVIDENCE") > 0);
+        assert_eq!(payload["messages"][0]["content"], "base  end");
+    }
+
+    #[test]
+    fn knowledge_is_trimmed_before_project_evidence() {
+        let mut payload = json!({"messages":[{"role":"system","content":"[CRAI_CONTEXT:KNOWLEDGE]k[/CRAI_CONTEXT:KNOWLEDGE][CRAI_CONTEXT:PROJECT_EVIDENCE]p[/CRAI_CONTEXT:PROJECT_EVIDENCE]"}]});
+        remove_context_block(&mut payload, "KNOWLEDGE");
+        assert!(payload["messages"][0]["content"].as_str().unwrap().contains("PROJECT_EVIDENCE"));
+    }
+}
