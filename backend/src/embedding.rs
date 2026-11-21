@@ -271,6 +271,11 @@ impl EmbeddingStore {
         self.records.values()
     }
 
+    /// Consumes the store and transfers ownership of its records to the caller.
+    pub fn into_records(self) -> impl Iterator<Item = EmbeddingRecord> {
+        self.records.into_values()
+    }
+
     pub fn missing_ids<'a>(&self, chunk_ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         chunk_ids
             .into_iter()
