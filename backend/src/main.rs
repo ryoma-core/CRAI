@@ -3798,6 +3798,14 @@ async fn run_knowledge_pipeline(
     *active = Arc::new(new_retriever);
     drop(active);
 
+    if let Some(model_id) = embedding_stats.model_id.as_deref() {
+        if let Err(error) =
+            embedding_pipeline::cleanup_embedding_checkpoints(&knowledge_root, model_id)
+        {
+            eprintln!("Embedding checkpoint cleanup deferred: {error}");
+        }
+    }
+
     println!(
         "Knowledge Generation activated: {} ({} chunks)",
         stats.generation_id, loaded_count
