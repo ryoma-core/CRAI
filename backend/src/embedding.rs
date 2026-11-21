@@ -282,6 +282,21 @@ impl EmbeddingStore {
         self.dimensions = self.records.values().next().map(|record| record.dimensions);
     }
 
+    /// Moves compatible cached vectors into this store without cloning vector buffers.
+    pub fn merge_from(&mut self, other: Self) -> Result<(), String> {
+        if self.model_id != other.model_id {
+            return Err(format!(
+                "Embedding model mismatch: expected '{}', got '{}'",
+                self.model_id, other.model_id
+            ));
+        }
+
+        for (_, record) in other.records {
+            self.insert(record)?;
+        }
+        Ok(())
+    }
+
     pub fn upsert(
         &mut self,
         records: impl IntoIterator<Item = EmbeddingRecord>,
@@ -465,6 +480,23 @@ mod tests {
             vec!["chunk-b".to_string()]
         );
         assert_eq!(store.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+    }
+
+    #[test]
+    fn store_merges_compatible_cache_without_changing_records() {
+        let mut target = EmbeddingStore::new("test-model").unwrap();
+        let mut checkpoint = EmbeddingStore::new("test-model").unwrap();
+        checkpoint
+            .upsert([record("chunk-a", "test-model", &[0.1, 0.2])])
+            .unwrap();
+
+        target.merge_from(checkpoint).unwrap();
+
+        assert_eq!(target.len(), 1);
+        assert_eq!(
+            target.get("chunk-a").unwrap().embedding,
+            vec![0.1, 0.2]
+        );
     }
 
     #[test]
