@@ -211,7 +211,7 @@ fn load_previous_store(knowledge_root: &Path, model_id: &str) -> Result<Embeddin
 
     if previous_id.is_empty()
         || previous_id.contains('/')
-        || previous_id.contains('\\\\')
+        || previous_id.contains('\\')
         || previous_id.contains("..")
     {
         return Err("Invalid previous generation ID for embedding reuse".into());
