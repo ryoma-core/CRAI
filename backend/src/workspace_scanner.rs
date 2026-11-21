@@ -300,7 +300,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             (None, true)
         };
 
-        if matches!(extension.as_deref(), Some("rs" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c" | "h" | "py" | "pyi" | "json" | "toml" | "yaml" | "yml" | "xml" | "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp" | "hlsl" | "fx" | "wgsl")) {
+        if matches!(extension.as_deref(), Some("rs" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c" | "h" | "py" | "pyi" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "json" | "toml" | "yaml" | "yml" | "xml" | "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp" | "hlsl" | "fx" | "wgsl")) {
             semantic_candidates += 1;
             if size_bytes > MAX_SEMANTIC_FILE_BYTES
                 || semantic_total_bytes.saturating_add(size_bytes) > MAX_TOTAL_SEMANTIC_BYTES
