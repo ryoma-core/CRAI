@@ -367,3 +367,5 @@ These are candidates, not selected dependencies or verified production integrati
 - Compiler Check terminates the isolated Unix process group when the Cargo parent exits, preventing orphaned build-script/proc-macro descendants from keeping inherited output pipes open and blocking reader-thread joins. A Unix regression test covers this lifecycle; execution is pending.
 
 - Agent Run cancellation is polled during model follow-up HTTP requests as well as between actions and stages; cancellation drops the pending request instead of waiting for the full model timeout.
+
+- Stale Agent Run recovery is now recorded as `agent_run.stale_recovered` in the same SQLite transaction as the failed-state transition; audit failure rolls back the transition and checkpoints remain untouched.
