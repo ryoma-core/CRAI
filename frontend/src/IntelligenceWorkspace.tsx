@@ -101,6 +101,10 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   }, [loadProfile, loadExperiences, loadDomains])
 
   useEffect(() => {
+    setCodeExecutionAcknowledged(false)
+  }, [selectedProject])
+
+  useEffect(() => {
     if (tab !== 'security') return
     let cancelled = false
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
