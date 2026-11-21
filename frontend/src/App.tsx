@@ -1630,7 +1630,7 @@ ${fileContext}`
         )}
 
         {activeView === 'intelligence' && (
-          <IntelligenceWorkspace projects={projects.map(({ id, name }) => ({ id, name }))} initialProjectId={selectedProjectId} />
+          <IntelligenceWorkspace key={selectedProjectId} projects={projects.map(({ id, name }) => ({ id, name }))} initialProjectId={selectedProjectId} />
         )}
 
                 {activeView === 'knowledge' && (
