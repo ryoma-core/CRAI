@@ -1,3 +1,4 @@
+mod context_budget;
 mod bm25;
 mod agent_control;
 mod agent_execution;
@@ -3427,7 +3428,7 @@ async fn chat(
                 let semantic_context = agent_execution::build_project_code_context(
                     &state.agent_db, project_id, &root, query, project_embedding_provider
                 ).await;
-                project_context.push_str(&semantic_context);
+                project_context.push_str(&format!("\n[CRAI_CONTEXT:PROJECT_EVIDENCE]\n{semantic_context}\n[/CRAI_CONTEXT:PROJECT_EVIDENCE]\n"));
                 if project_evidence::requires_project_evidence(query) {
                     let evidence_root = root.clone();
                     let evidence_query = query.to_string();
@@ -3450,7 +3451,7 @@ async fn chat(
                         })),
                     ))?;
 
-                    project_context.push_str(&evidence.to_prompt());
+                    project_context.push_str(&format!("\n[CRAI_CONTEXT:PROJECT_EVIDENCE]\n{}\n[/CRAI_CONTEXT:PROJECT_EVIDENCE]\n", evidence.to_prompt()));
                     project_evidence_metadata = Some(evidence.to_metadata());
                     println!(
                         "Project Evidence: mode={}, files={}, matches={}, complete={}",
@@ -3503,7 +3504,7 @@ async fn chat(
             if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
                 .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
                 let existing = system_message["content"].as_str().unwrap_or_default().to_string();
-                system_message["content"] = json!(format!("{existing}{cognitive_context}"));
+                system_message["content"] = json!(format!("{existing}\n[CRAI_CONTEXT:PROFILE]\n{cognitive_context}\n[/CRAI_CONTEXT:PROFILE]\n"));
             }
         }
     }
@@ -3514,7 +3515,7 @@ async fn chat(
             if let Some(system_message) = payload.get_mut("messages").and_then(Value::as_array_mut)
                 .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))) {
                 let existing = system_message["content"].as_str().unwrap_or_default().to_string();
-                system_message["content"] = json!(format!("{existing}{}", domain_contexts.join("\n")));
+                system_message["content"] = json!(format!("{existing}\n[CRAI_CONTEXT:DOMAIN]\n{}\n[/CRAI_CONTEXT:DOMAIN]\n", domain_contexts.join("\n")));
             }
         }
     }
@@ -3625,7 +3626,7 @@ async fn chat(
                 .and_then(|messages| messages.iter_mut().find(|message| message["role"].as_str() == Some("system")))
             {
                 let existing = system_message["content"].as_str().unwrap_or_default().to_string();
-                system_message["content"] = json!(format!("{existing}{acquisition_context}"));
+                system_message["content"] = json!(format!("{existing}\n[CRAI_CONTEXT:KNOWLEDGE]\n{acquisition_context}\n[/CRAI_CONTEXT:KNOWLEDGE]\n"));
             }
         }
         println!(
@@ -3685,6 +3686,8 @@ async fn chat(
         )
     })?;
 
+    let context_budget = context_budget::apply(&state.client, &state.runtime_url, &mut payload, effective_tokens).await;
+
     let url = format!("{}/v1/chat/completions", state.runtime_url);
 
     let response = state
@@ -3736,6 +3739,7 @@ async fn chat(
 
     completeness_validator::validate_response(&mut body, &question);
     body["crai_completion"]["max_tokens"] = json!(effective_tokens);
+    body["crai_context_budget"] = context_budget;
     if let Some(report) = knowledge_gap_report {
         body["crai_knowledge_gap"] = report;
     }

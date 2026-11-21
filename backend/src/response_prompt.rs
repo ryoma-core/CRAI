@@ -124,10 +124,10 @@ mod tests {
 
     fn make_plan(mode: ResponseMode) -> ResponsePlan {
         let (max_tokens, require_structure, require_completeness_check) = match mode {
-            ResponseMode::Simple => (1024, false, false),
-            ResponseMode::Technical => (4096, true, false),
-            ResponseMode::DeepAnalysis => (8192, true, true),
-            ResponseMode::LongDocument => (20480, true, true),
+            ResponseMode::Simple => (24_576, false, false),
+            ResponseMode::Technical => (24_576, true, false),
+            ResponseMode::DeepAnalysis => (24_576, true, true),
+            ResponseMode::LongDocument => (24_576, true, true),
         };
 
         ResponsePlan {
