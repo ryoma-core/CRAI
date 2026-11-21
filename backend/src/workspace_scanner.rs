@@ -1116,6 +1116,29 @@ mod tests {
     }
 
     #[test]
+    fn scanner_semantically_analyzes_typescript_and_javascript_sources() {
+        let workspace=TestWorkspace::new();
+        workspace.write(
+            "src/App.tsx",
+            b"import { Button } from './Button'; export interface Props { label: string; } export const App = (props: Props) => <Button>{props.label}</Button>;"
+        );
+        workspace.write(
+            "src/helper.js",
+            b"export function helper() { return 1; }"
+        );
+        let report=scan_workspace(workspace.path.clone(),"scan-web-languages".to_string())
+            .expect("scan TypeScript and JavaScript sources");
+        assert_eq!(report.total_files,2);
+        assert_eq!(report.semantic_analyzed_files,2);
+        assert!(report.files.iter().any(|file|
+            file.path=="src/App.tsx" && file.language.as_deref()==Some("typescript")
+        ));
+        assert!(report.files.iter().any(|file|
+            file.path=="src/helper.js" && file.language.as_deref()==Some("javascript")
+        ));
+    }
+
+    #[test]
     fn scanner_recurses_through_deep_directories_and_reports_depth() {
         let workspace = TestWorkspace::new();
         let deep_path = (1..=12)
