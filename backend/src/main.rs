@@ -140,6 +140,23 @@ fn knowledge_catalog_dir() -> PathBuf {
         .unwrap_or_else(|| knowledge_root_dir().join("Catalog"))
 }
 
+fn evaluation_root_dir() -> PathBuf {
+    env::var_os("CRAI_EVALUATION_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let data_root = env::var_os("CRAI_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    if cfg!(windows) {
+                        PathBuf::from(r"D:\RYOMA-AI\Data")
+                    } else {
+                        PathBuf::from("/opt/crai/data")
+                    }
+                });
+            data_root.join("Evaluations")
+        })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = env::var("CRAI_DATA_DIR").unwrap_or_else(|_| {
@@ -2837,10 +2854,7 @@ async fn list_evaluation_datasets() -> Result<Json<Value>, (StatusCode, Json<Val
 }
 
 fn evaluation_report_dir() -> PathBuf {
-    env::var("CRAI_EVALUATION_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"D:\RYOMA-AI\Data\Evaluations"))
-        .join("Reports")
+    evaluation_root_dir().join("Reports")
 }
 
 async fn list_evaluation_reports() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -2908,9 +2922,9 @@ async fn compare_evaluations(
 }
 
 fn evaluation_dataset_dir() -> PathBuf {
-    env::var("CRAI_EVALUATION_DATASET_DIR")
+    env::var_os("CRAI_EVALUATION_DATASET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"D:\RYOMA-AI\Data\Evaluations\Datasets"))
+        .unwrap_or_else(|| evaluation_root_dir().join("Datasets"))
 }
 
 async fn run_evaluation(
@@ -2971,9 +2985,7 @@ async fn run_evaluation(
         })?;
 
     let result = tokio::task::spawn_blocking(move || {
-        let output_dir = env::var("CRAI_EVALUATION_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"D:\RYOMA-AI\Data\Evaluations"));
+        let output_dir = evaluation_root_dir();
 
         let reports_dir = output_dir.join("Reports");
         std::fs::create_dir_all(&reports_dir)
