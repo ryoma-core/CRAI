@@ -3007,6 +3007,12 @@ mod tests {
         assert_eq!(status,"failed");
         assert!(error.contains("No action was automatically replayed"));
         assert_eq!(checkpoints,1);
+        let recovery_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE project_id='recovery-project' AND resource_id='stale-run'
+               AND event_type='agent_run.stale_recovered'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(recovery_events,1);
         assert_eq!(recover_stale_agent_runs(&databases.agent,"recovery-project").await.unwrap(),0);
 
         databases.user.close().await;
