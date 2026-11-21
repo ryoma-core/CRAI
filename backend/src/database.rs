@@ -737,37 +737,46 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         }
     }
 
-    // Backfill historical verification links before the API starts enforcing
-    // one-check-per-run. Existing Agent Run result JSON is the source of truth.
-    let historical_runs = sqlx::query(
-        "SELECT id,project_id,result_json,updated_at_unix
-         FROM agent_runs ORDER BY started_at_unix,id"
-    ).fetch_all(pool).await?;
-    for row in historical_runs {
-        let run_id: String = row.get("id");
-        let project_id: String = row.get("project_id");
-        let result_json: String = row.get("result_json");
-        let attached_at: i64 = row.get("updated_at_unix");
-        let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&result_json) else {
-            continue;
-        };
-        for item in items {
-            if item.get("type").and_then(serde_json::Value::as_str) != Some("controlled_verification") {
-                continue;
-            }
-            let Some(check_id) = item.get("check_id").and_then(serde_json::Value::as_str) else {
+    // Backfill historical verification links once before the API starts
+    // enforcing one-check-per-run. The migration marker and data writes share
+    // a transaction so startup retries cannot observe a partially applied backfill.
+    const VERIFICATION_LINK_MIGRATION: i64 = 2026112101;
+    let mut migration_tx = pool.begin().await?;
+    let migration_claim = sqlx::query(
+        "INSERT OR IGNORE INTO schema_migrations(version) VALUES(?)"
+    ).bind(VERIFICATION_LINK_MIGRATION).execute(&mut *migration_tx).await?;
+    if migration_claim.rows_affected() == 1 {
+        let historical_runs = sqlx::query(
+            "SELECT id,project_id,result_json,updated_at_unix
+             FROM agent_runs ORDER BY started_at_unix,id"
+        ).fetch_all(&mut *migration_tx).await?;
+        for row in historical_runs {
+            let run_id: String = row.get("id");
+            let project_id: String = row.get("project_id");
+            let result_json: String = row.get("result_json");
+            let attached_at: i64 = row.get("updated_at_unix");
+            let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&result_json) else {
                 continue;
             };
-            if check_id.trim().is_empty() || check_id.len() > 128 {
-                continue;
+            for item in items {
+                if item.get("type").and_then(serde_json::Value::as_str) != Some("controlled_verification") {
+                    continue;
+                }
+                let Some(check_id) = item.get("check_id").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                if check_id.trim().is_empty() || check_id.len() > 128 {
+                    continue;
+                }
+                sqlx::query(
+                    "INSERT OR IGNORE INTO agent_run_verification_checks
+                     (check_id,project_id,run_id,attached_at_unix) VALUES(?,?,?,?)"
+                ).bind(check_id).bind(&project_id).bind(&run_id).bind(attached_at)
+                    .execute(&mut *migration_tx).await?;
             }
-            sqlx::query(
-                "INSERT OR IGNORE INTO agent_run_verification_checks
-                 (check_id,project_id,run_id,attached_at_unix) VALUES(?,?,?,?)"
-            ).bind(check_id).bind(&project_id).bind(&run_id).bind(attached_at)
-                .execute(pool).await?;
         }
     }
+    migration_tx.commit().await?;
     Ok(())
 }
 
@@ -1452,6 +1461,11 @@ mod tests {
             "SELECT run_id FROM agent_run_verification_checks WHERE check_id='legacy-check-id'"
         ).fetch_optional(&agent).await.unwrap();
         assert_eq!(legacy_link.as_deref(),Some("legacy-check-run"));
+        initialize_agent_schema(&agent).await.expect("repeat Agent schema initialization");
+        let legacy_link_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_verification_checks WHERE check_id='legacy-check-id'"
+        ).fetch_one(&agent).await.unwrap();
+        assert_eq!(legacy_link_count,1,"verification-link migration must be idempotent");
         agent.close().await;
     }
 
