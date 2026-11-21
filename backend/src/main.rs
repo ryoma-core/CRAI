@@ -3032,17 +3032,78 @@ async fn run_evaluation(
     })))
 }
 
+// Extract display-safe model metadata from llama.cpp's live /props response.
+fn runtime_model_metadata(props: &Value) -> Value {
+    let model_path = props
+        .get("model_path")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let file_name = model_path
+        .rsplit(|character| character == '/' || character == '\\')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_default();
+
+    let quantization = file_name
+        .split(|character| character == '-' || character == '.')
+        .find(|part| {
+            part.len() >= 2
+                && part.starts_with('Q')
+                && part.as_bytes().get(1).is_some_and(|digit| digit.is_ascii_digit())
+        });
+
+    let model_alias = props
+        .get("model_alias")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty());
+    let name = model_alias.unwrap_or_else(|| {
+        quantization
+            .and_then(|value| file_name.split(&format!("-{value}")).next())
+            .filter(|value| !value.is_empty())
+            .unwrap_or(file_name)
+    });
+
+    let format = file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_uppercase());
+
+    let context_size = props
+        .get("default_generation_settings")
+        .and_then(|settings| settings.get("n_ctx"))
+        .and_then(Value::as_u64);
+
+    json!({
+        "name": if name.is_empty() { Value::Null } else { json!(name) },
+        "quantization": quantization,
+        "format": format,
+        "context_size": context_size
+    })
+}
+
 // Runtime Status
 async fn runtime_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let url = format!("{}/health", state.runtime_url);
+    let base_url = state.runtime_url.trim_end_matches('/');
+    let health_url = format!("{base_url}/health");
 
-    match state.client.get(&url).send().await {
-        Ok(response) if response.status().is_success() => Ok(Json(json!({
-            "status": "connected",
-            "runtime_url": state.runtime_url
-        }))),
+    match state.client.get(&health_url).send().await {
+        Ok(response) if response.status().is_success() => {
+            // /props is optional: a healthy runtime remains connected even if
+            // metadata is unavailable on an older or restricted server build.
+            let model = match state.client.get(format!("{base_url}/props")).send().await {
+                Ok(response) if response.status().is_success() => {
+                    response.json::<Value>().await.ok().map(|props| runtime_model_metadata(&props))
+                }
+                _ => None,
+            };
+
+            Ok(Json(json!({
+                "status": "connected",
+                "runtime_url": state.runtime_url,
+                "model": model
+            })))
+        }
         Ok(response) => Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({
@@ -3057,6 +3118,35 @@ async fn runtime_status(
                 "error": error.to_string()
             })),
         )),
+    }
+}
+
+#[cfg(test)]
+mod runtime_model_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn reads_model_name_quantization_format_and_context_from_runtime_props() {
+        let props = json!({
+            "model_alias": "",
+            "model_path": "C:/RYOMA-AI/Models/Qwen3.6-35B-A3B-Q4_K_M-verified.gguf",
+            "default_generation_settings": { "n_ctx": 8192 }
+        });
+
+        let metadata = runtime_model_metadata(&props);
+        assert_eq!(metadata["name"], "Qwen3.6-35B-A3B");
+        assert_eq!(metadata["quantization"], "Q4_K_M");
+        assert_eq!(metadata["format"], "GGUF");
+        assert_eq!(metadata["context_size"], 8192);
+    }
+
+    #[test]
+    fn missing_runtime_metadata_stays_unknown_instead_of_guessing() {
+        let metadata = runtime_model_metadata(&json!({}));
+        assert!(metadata["name"].is_null());
+        assert!(metadata["quantization"].is_null());
+        assert!(metadata["format"].is_null());
+        assert!(metadata["context_size"].is_null());
     }
 }
 
