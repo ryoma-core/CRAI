@@ -111,6 +111,10 @@ pub async fn build_generation_embeddings(
         save_checkpoint_batch(&checkpoint_dir, &model_id, &records)?;
     }
 
+    // The previous generation and persistent checkpoints may contain vectors
+    // for removed or modified-outdated chunks. Keep the new artifact generation-scoped.
+    store.retain_chunk_ids(chunks.iter().map(|chunk| chunk.chunk_id.as_str()));
+
     let generated_embeddings = missing.len();
     let output = embedding_path.clone();
     tokio::task::spawn_blocking(move || store.save(&output))
