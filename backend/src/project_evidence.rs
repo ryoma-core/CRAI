@@ -522,6 +522,56 @@ fn validate_project_citation_segment(
     output
 }
 
+fn looks_like_code_identifier(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 240 { return false; }
+    if value.contains('/') || value.contains('\\') || value.contains("::")
+        || value.contains('_') || value.ends_with("()") || value.contains('.')
+    { return true; }
+    let mut chars = value.chars();
+    let _first = chars.next();
+    chars.any(|character| character.is_uppercase())
+}
+
+fn identifier_exists_in_evidence(identifier: &str, evidence_text: &str, valid_paths: &HashSet<String>) -> bool {
+    let normalized = identifier.trim().trim_end_matches("()");
+    let path = normalized.replace('\\', "/");
+    valid_paths.contains(&path) || evidence_text.contains(normalized)
+}
+
+fn validate_inline_identifiers(content: &str, evidence_text: &str, valid_paths: &HashSet<String>, unverified: &mut Vec<String>) -> String {
+    let mut output = String::with_capacity(content.len());
+    let mut in_fence = false;
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.as_bytes().starts_with(&[96, 96, 96]) || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            output.push_str(line);
+            continue;
+        }
+        if in_fence { output.push_str(line); continue; }
+        let mut rest = line;
+        while let Some(open) = rest.find('\x60') {
+            output.push_str(&rest[..open + 1]);
+            let tail = &rest[open + 1..];
+            let Some(close) = tail.find('\x60') else { rest = tail; break; };
+            let identifier = tail[..close].trim();
+            output.push_str(&tail[..close + 1]);
+            if looks_like_code_identifier(identifier)
+                && !identifier_exists_in_evidence(identifier, evidence_text, valid_paths)
+            {
+                let label = format!("[UNVERIFIED IDENTIFIER: {identifier}]");
+                if !unverified.contains(&identifier.to_string()) { unverified.push(identifier.to_string()); }
+                output.push(' ');
+                output.push_str(&label);
+            }
+            rest = &tail[close + 1..];
+        }
+        output.push_str(rest);
+    }
+    output
+}
+
 pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     let matches = evidence
         .get("matches")
@@ -551,6 +601,15 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
 
     let mut checked = Vec::new();
     let mut invalid = Vec::new();
+    let mut unverified_identifiers = Vec::new();
+    let mut evidence_text = String::new();
+    for path in &tree_entries {
+        if let Some(path) = path.as_str() { evidence_text.push_str(path); evidence_text.push('\n'); }
+    }
+    for item in &matches {
+        if let Some(path) = item.get("path").and_then(Value::as_str) { evidence_text.push_str(path); evidence_text.push('\n'); }
+        if let Some(line) = item.get("content").and_then(Value::as_str) { evidence_text.push_str(line); evidence_text.push('\n'); }
+    }
     let mut claim_grounding = Vec::new();
     if let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) {
         for choice in choices {
@@ -562,8 +621,11 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
                 continue;
             };
 
-            let output = validate_project_citations_in_text(
+            let cited_output = validate_project_citations_in_text(
                 &content, &valid_lines, &valid_paths, &mut checked, &mut invalid,
+            );
+            let output = validate_inline_identifiers(
+                &cited_output, &evidence_text, &valid_paths, &mut unverified_identifiers,
             );
             // Audit prose only after citation validation has populated checked/invalid.
             // Code fences and inline code are excluded from claim coverage.
@@ -618,6 +680,7 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
         "evidence_scan_complete": scan_complete,
         "checked_citations": checked,
         "invalid_citations": invalid,
+        "unverified_identifiers": unverified_identifiers,
         "claim_count": claim_count,
         "claims_with_citations": claims_with_citations,
         "claims_without_citations": claim_count.saturating_sub(claims_with_citations),
@@ -714,6 +777,26 @@ mod tests {
         let terms = query_terms("프로젝트에서 함수 위치 찾아줘");
         assert!(!terms.is_empty());
         assert!(terms.iter().any(|term| term.chars().any(|character| !character.is_ascii())));
+    }
+
+    #[test]
+    fn flags_unverified_backtick_identifiers_without_flagging_plain_english() {
+        let mut response = json!({"choices":[{"message":{"content":"Call \x60missing_function()\x60 and \x60README.md\x60. The word \x60simple\x60 is ordinary English."}}]});
+        let evidence = json!({"status":"complete","matches":[{"path":"src/main.rs","line":1,"content":"fn main() {}"}],"tree_entries":["src/main.rs"]});
+        validate_response_citations(&mut response, &evidence);
+        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(content.contains("[UNVERIFIED IDENTIFIER: missing_function()]"));
+        assert!(content.contains("[UNVERIFIED IDENTIFIER: README.md]"));
+        assert!(!content.contains("[UNVERIFIED IDENTIFIER: simple]"));
+    }
+
+    #[test]
+    fn accepts_backtick_identifiers_present_in_collected_source() {
+        let mut response = json!({"choices":[{"message":{"content":"Call \x60main()\x60 in \x60src/main.rs\x60."}}]});
+        let evidence = json!({"status":"complete","matches":[{"path":"src/main.rs","line":1,"content":"fn main() {}"}],"tree_entries":["src/main.rs"]});
+        validate_response_citations(&mut response, &evidence);
+        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(!content.contains("UNVERIFIED IDENTIFIER"));
     }
 
     #[test]
