@@ -373,3 +373,30 @@ These are candidates, not selected dependencies or verified production integrati
 - The one-time repair-attempt claim appends `agent_run.repair_claimed` in the same transaction; an audit failure rolls back the claim so the durable state cannot consume an unrecorded repair attempt.
 
 - Compiler Check evidence is now single-use across Agent Runs: a durable check-to-run link prevents the same check from being reused to validate unrelated work, and the link commits atomically with the verification result and audit event.
+
+
+## Knowledge pipeline reliability and activation hardening (2026-11-21)
+
+- Embedding generation streams the generation JSONL file and retains only a bounded input batch instead of materializing every chunk body in memory.
+- Embedding cache reads are line-streamed. Cached vector records are moved into the retrieval index rather than cloned into a second full vector allocation.
+- Each completed embedding batch is persisted as an atomic, model-scoped checkpoint. A later sync can reuse checkpointed chunk IDs after interruption.
+- Checkpoint files are removed only after the new generation has been activated successfully.
+- The final generation embedding artifact is pruned to the current generation's chunk IDs; stale vectors from deleted or modified-outdated documents are not copied forward.
+- When an embedding provider is configured but embedding preparation fails, activation is aborted. The previous active generation remains selected and the checkpoint remains available for retry.
+- Before activation, the loaded vector index must contain exactly one vector for every current chunk. A missing or incomplete vector index blocks activation instead of silently degrading a configured hybrid generation to BM25.
+- Knowledge source, catalog, and evaluation storage roots now support platform-appropriate defaults and explicit environment-variable overrides:
+  - `CRAI_KNOWLEDGE_DIR`
+  - `CRAI_KNOWLEDGE_SOURCE_DIR`
+  - `CRAI_KNOWLEDGE_CATALOG_DIR`
+  - `CRAI_EVALUATION_DIR`
+  - `CRAI_EVALUATION_DATASET_DIR`
+  - `CRAI_DATA_DIR`
+
+### Verification still required
+
+- Run `cargo fmt --check`, `cargo test --locked`, and `cargo build --release --locked` on the updated master revision.
+- Use a small fixture to interrupt embedding generation between batches, restart it, and confirm only missing chunk IDs are embedded.
+- Verify model changes use a different checkpoint namespace and cannot reuse incompatible vectors.
+- Verify source deletion/modification prunes stale embeddings from the next generation.
+- Verify an embedding-provider failure and a deliberately incomplete embedding artifact both leave the previous active generation unchanged.
+- Run the full 658,502-chunk corpus only after the small-fixture recovery tests pass and disk/RAM headroom is confirmed.
