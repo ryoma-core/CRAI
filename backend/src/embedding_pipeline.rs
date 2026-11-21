@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
-    io::Read,
+    io::{BufRead, Read},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
