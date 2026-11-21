@@ -62,6 +62,20 @@ mod capability_tests {
     use super::{code_execution_acknowledged, valid_capability};
 
     #[test]
+    fn permission_scope_matching_respects_path_boundaries() {
+        use super::scope_matches;
+
+        assert!(scope_matches("project", "src/main.rs"));
+        assert!(scope_matches("src", "src"));
+        assert!(scope_matches("src", "src/main.rs"));
+        assert!(scope_matches("src/lib", "src/lib/module.rs"));
+        assert!(!scope_matches("src", "src-private/main.rs"));
+        assert!(!scope_matches("src/lib", "src/library.rs"));
+        assert!(!scope_matches("src/lib", "tests/main.rs"));
+        assert!(!scope_matches("src/lib", "src"));
+    }
+
+    #[test]
     fn only_enforced_workspace_capabilities_can_be_granted() {
         assert!(valid_capability("workspace.read"));
         assert!(valid_capability("workspace.write"));
