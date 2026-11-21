@@ -361,6 +361,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 ## Capability allowlist and outcome audit checks
 
 - Grant creation accepts workspace.read/workspace.write; process.execute requires `code_execution_acknowledged=true`; knowledge.acquire remains rejected. The UI and backend must force process.execute to a one-time project-scope grant with a maximum 1-hour TTL.
+- The backend rejects process.execute grants without acknowledgement, with a path scope, without one-time use, or with a TTL above one hour; a valid grant is consumed atomically when Compiler Check starts.
 - Successful single Patch and Patch Batch apply/rollback append corresponding outcome audit events.
 - Confirm audit_recorded=false is surfaced if the separate outcome-audit append fails after the filesystem/database operation succeeded.
 
