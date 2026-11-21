@@ -3653,6 +3653,23 @@ async fn chat(
     })?;
 
     let context_budget = context_budget::apply(&state.client, &state.runtime_url, &mut payload, effective_tokens).await;
+    let trimmed_blocks = context_budget.get("trimmed_blocks").and_then(Value::as_array).cloned().unwrap_or_default();
+    let knowledge_was_trimmed = trimmed_blocks.iter().any(|item| item["block"] == "KNOWLEDGE");
+    if knowledge_was_trimmed {
+        citation_sources.clear();
+        acquisition_citations.clear();
+        println!("Context budget: Knowledge retrieval context trimmed; Knowledge citations disabled for this response.");
+    }
+    let project_evidence_was_trimmed = trimmed_blocks.iter().any(|item| item["block"] == "PROJECT_EVIDENCE");
+    if project_evidence_was_trimmed {
+        if let Some(metadata) = project_evidence_metadata.as_mut() {
+            metadata["status"] = json!("partial");
+            metadata["matches"] = json!([]);
+            metadata["tree_entries"] = json!([]);
+            metadata["trimmed_from_prompt"] = json!(true);
+        }
+        println!("Context budget: project evidence context trimmed; project citation validation downgraded.");
+    }
     if context_budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
