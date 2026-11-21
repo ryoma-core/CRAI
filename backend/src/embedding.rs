@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     future::Future,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     pin::Pin,
     time::Duration,
@@ -216,15 +217,19 @@ impl EmbeddingStore {
             return Ok(store);
         }
 
-        let contents = std::fs::read_to_string(path)
-            .map_err(|error| format!("Embedding store read failed: {error}"))?;
+        let file = std::fs::File::open(path)
+            .map_err(|error| format!("Embedding store open failed: {error}"))?;
+        let reader = BufReader::new(file);
 
-        for (line_index, line) in contents.lines().enumerate() {
+        for (line_index, line) in reader.lines().enumerate() {
+            let line = line.map_err(|error| {
+                format!("Embedding store read failed at line {}: {error}", line_index + 1)
+            })?;
             if line.trim().is_empty() {
                 continue;
             }
 
-            let record: EmbeddingRecord = serde_json::from_str(line).map_err(|error| {
+            let record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
                 format!(
                     "Invalid embedding record at line {}: {error}",
                     line_index + 1
