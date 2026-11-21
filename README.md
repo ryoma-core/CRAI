@@ -217,7 +217,7 @@ endpoint is correct.
 After pulling this change, open an elevated PowerShell in the repository and run:
 
 ```powershell
-.\\scripts\\Set-CraiRuntimeEndpoint.ps1
+.\scripts\Set-CraiRuntimeEndpoint.ps1
 ```
 
 This updates only the `CRAI_RUNTIME_URL` entry in the `CRAI-Backend` NSSM
@@ -226,7 +226,7 @@ sets the machine-level variable. It does not restart services unless requested. 
 immediately:
 
 ```powershell
-.\\scripts\\Set-CraiRuntimeEndpoint.ps1 -RestartBackend
+.\scripts\Set-CraiRuntimeEndpoint.ps1 -RestartBackend
 ```
 
 Then verify:

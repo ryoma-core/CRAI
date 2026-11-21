@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $serviceName = "CRAI-Backend"
-$parametersPath = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$serviceName\\Parameters"
+$parametersPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName\Parameters"
 
 if (-not [Environment]::Is64BitOperatingSystem) {
     throw "This script expects the 64-bit Windows service registry layout."
