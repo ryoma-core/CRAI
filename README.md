@@ -33,6 +33,11 @@ npm --version
 & "$env:CRAI_HOME\bin\llama.cpp\llama-server.exe" --version
 ```
 
+
+## CI policy
+
+Normal pushes to `master` and merge requests are expected to create GitLab CI pipelines. Do not use `[skip ci]` for routine development pushes. Fix the underlying verification failure and wait for the pipeline result. A push-triggered pipeline is not evidence of success until its jobs have completed successfully.
+
 ## Local runtime layout
 
 Known local paths:
@@ -100,7 +105,8 @@ Expected release executable:
 backend\target\release\crai-backend.exe
 ```
 
-**Lockfile note (2026-11-20):** the checked-in `backend/Cargo.lock` did not match the dependencies declared by `backend/Cargo.toml`. On the workstation, `cargo check --offline` successfully resolved 24 additional packages and completed the dev-profile check, producing five `dead_code` warnings and no compile errors. The resulting local `Cargo.lock` diff has not yet been committed to GitLab. Until that generated lockfile is committed, a fresh checkout may still fail `cargo test --locked` or `cargo build --release --locked` with “cannot update the lock file”. Do not delete the lockfile or bypass `--locked` as a permanent fix; commit the reviewed lockfile update first.
+The lockfile warning recorded in an earlier checkout is no longer treated as current state. Verify the checked-in lockfile with the `--locked` commands above; do not delete `Cargo.lock` or bypass `--locked` to hide dependency drift.
+
 
 ### 2. Frontend (React + TypeScript + Vite)
 
@@ -258,9 +264,9 @@ Last recorded on 2026-11-20:
 |---|---|
 | Asset Agent Release build | **Passed**; Blender 5.0.1 auto-detected |
 | Backend `cargo check --offline` | **Passed**; 24 packages resolved; five non-fatal dead-code warnings |
-| Backend `cargo test --locked` | **Not yet verified**; previously blocked by stale checked-in lockfile |
-| Backend `cargo build --release --locked` | **Not yet verified**; previously blocked by stale checked-in lockfile |
-| Backend `cargo fmt -- --check` | **Failed**; existing formatting differences across multiple Rust files; check did not modify files |
-| Frontend `npm ci` / `npm run build` | **Not yet verified** |
+| Backend `cargo test --locked` | **Not verified on current HEAD**; not executed in this session |
+| Backend `cargo build --release --locked` | **Not verified on current HEAD**; not executed in this session |
+| Backend `cargo fmt -- --check` | **Failed on 2026-11-20**; full formatting has not been rerun on current HEAD |
+| Frontend `npm ci` / `npm run build` / `npm run lint` | **Not verified on current HEAD**; not executed in this session |
 
 Do not interpret an unrun test as a pass. Update this table when fresh command output is available.

@@ -77,6 +77,9 @@ frontend_verify:
     - echo "========== INSTALL DEPENDENCIES =========="
     - npm ci
 
+    - echo "========== FRONTEND LINT =========="
+    - npm run lint
+
     - echo "========== FRONTEND PRODUCTION BUILD =========="
     - npm run build
 
