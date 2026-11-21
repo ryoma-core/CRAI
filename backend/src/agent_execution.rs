@@ -3642,10 +3642,10 @@ mod tests {
 
         let mut tx = databases.agent.begin().await.unwrap();
         assert!(claim_verification_check(
-            &mut tx,"check-link-project","check-link-run-a","compiler-check-unique",now+1
+            &mut *tx,"check-link-project","check-link-run-a","compiler-check-unique",now+1
         ).await.unwrap());
         assert!(!claim_verification_check(
-            &mut tx,"check-link-project","check-link-run-b","compiler-check-unique",now+2
+            &mut *tx,"check-link-project","check-link-run-b","compiler-check-unique",now+2
         ).await.unwrap());
         tx.commit().await.unwrap();
         let linked_run: String = sqlx::query_scalar(
