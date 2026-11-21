@@ -49,7 +49,7 @@ Expected local service endpoints from the workstation launcher configuration:
 
 | Service | Local endpoint | Purpose |
 |---|---|---|
-| Generation runtime | `http://127.0.0.1:8083` | Qwen3.6-35B-A3B through llama.cpp (current workstation selection) |
+| Generation runtime | `http://127.0.0.1:8081` | Qwen3.6-35B-A3B through llama.cpp (current workstation selection) |
 | Embedding runtime | `http://127.0.0.1:8082` | Qwen3-Embedding-0.6B |
 | Backend | `http://127.0.0.1:8080` | CRAI API |
 | Frontend dev server | `http://127.0.0.1:5173` | Vite development UI |
@@ -65,7 +65,7 @@ $env:CRAI_HOST
 $env:CRAI_PORT
 ```
 
-Known values: `CRAI_HOME=C:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8083`. `CRAI_MODEL` should point to the Qwen3.6-35B-A3B GGUF shown above.
+Known values: `CRAI_HOME=C:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3.6-35B-A3B GGUF shown above.
 
 The frontend Active Model panel reads model name, quantization, file format, and context size from the backend runtime-status API. The backend obtains these values from llama.cpp `GET /props`; unavailable fields are displayed as unknown rather than replaced with hard-coded model details. The full model path is not exposed to the UI.
 
@@ -209,7 +209,7 @@ Use the unified launcher for normal multi-service operation once its repository 
 ## Repair the Windows Backend Runtime endpoint
 
 The Backend reads `CRAI_RUNTIME_URL` from its process environment. The compiled default is
-`http://127.0.0.1:8083`, but an older NSSM service-level environment entry can override it
+`http://127.0.0.1:8081`, but an older NSSM service-level environment entry can override it
 and keep the UI reporting the previous port (for example, 8081). The frontend intentionally
 shows the endpoint returned by the live Backend API rather than pretending the configured
 endpoint is correct.
@@ -235,10 +235,10 @@ Then verify:
 Invoke-RestMethod http://127.0.0.1:8080/api/runtime/status | ConvertTo-Json -Depth 5
 ```
 
-The response should report `runtime_url: http://127.0.0.1:8083` and model metadata
+The response should report `runtime_url: http://127.0.0.1:8081` and model metadata
 from the live llama.cpp `/props` endpoint. If the model fields remain null, check
-`http://127.0.0.1:8083/props` directly. The Environment panel now warns when Backend
-reports a Generation Runtime endpoint other than port 8083.
+`http://127.0.0.1:8081/props` directly. The Environment panel now warns when Backend
+reports a Generation Runtime endpoint other than port 8081.
 
 ## Logs and troubleshooting
 

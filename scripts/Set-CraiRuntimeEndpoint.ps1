@@ -1,6 +1,6 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$RuntimeUrl = "http://127.0.0.1:8083",
+    [string]$RuntimeUrl = "http://127.0.0.1:8081",
     [switch]$RestartBackend
 )
 
@@ -20,7 +20,7 @@ if (-not (Test-Path -LiteralPath $parametersPath)) {
     throw "NSSM parameters were not found for $serviceName at $parametersPath."
 }
 if ($RuntimeUrl -notmatch '^https?://[^/]+(?::\d+)?/?$') {
-    throw "RuntimeUrl must be an HTTP(S) origin, for example http://127.0.0.1:8083."
+    throw "RuntimeUrl must be an HTTP(S) origin, for example http://127.0.0.1:8081."
 }
 $RuntimeUrl = $RuntimeUrl.TrimEnd('/')
 
