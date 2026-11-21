@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
+    io::{BufRead, Read},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -64,7 +65,7 @@ pub async fn build_generation_embeddings(
     let mut store = load_previous_store(knowledge_root, &model_id)?;
     let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
     let checkpoint_started = Instant::now();
-    let checkpoint_store = load_checkpoint_store(&checkpoint_dir, &model_id)?;
+    let checkpoint_store = load_checkpoint_store(knowledge_root, &model_id)?;
     let checkpoint_count = checkpoint_store.len();
     store.merge_from(checkpoint_store)?;
     eprintln!(
@@ -310,14 +311,82 @@ pub fn cleanup_embedding_checkpoints(
 }
 
 fn load_checkpoint_store(
-    checkpoint_dir: &Path,
+    knowledge_root: &Path,
     model_id: &str,
 ) -> Result<EmbeddingStore, String> {
     let mut store = EmbeddingStore::new(model_id)?;
-    if !checkpoint_dir.exists() {
+    let checkpoint_root = knowledge_root.join("State").join("EmbeddingCheckpoints");
+    if !checkpoint_root.exists() {
         return Ok(store);
     }
 
+    let current_checkpoint_dir = checkpoint_directory(knowledge_root, model_id);
+    let mut directories = fs::read_dir(&checkpoint_root)
+        .map_err(|error| format!("Embedding checkpoint root read failed: {error}"))?
+        .map(|entry| {
+            entry
+                .map(|entry| entry.path())
+                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    directories.retain(|path| path.is_dir());
+    directories.sort();
+
+    for directory in directories {
+        let compatible_model_id = if directory == current_checkpoint_dir {
+            None
+        } else {
+            let Some(candidate_model_id) = checkpoint_model_id(&directory)? else {
+                continue;
+            };
+
+            // A directory is eligible for migration only when its name matches
+            // the hash of the stored ID and both IDs resolve to byte-identical
+            // model files. Matching vector dimensions alone is not sufficient.
+            if checkpoint_directory(knowledge_root, &candidate_model_id) != directory
+                || !model_files_match(model_id, &candidate_model_id)
+            {
+                continue;
+            }
+            Some(candidate_model_id)
+        };
+
+        let mut paths = fs::read_dir(&directory)
+            .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
+            .map(|entry| {
+                entry
+                    .map(|entry| entry.path())
+                    .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        paths.sort();
+
+        for path in paths {
+            if path.extension().and_then(|value| value.to_str()) != Some("jsonl")
+                || !path.is_file()
+            {
+                continue;
+            }
+
+            let batch = EmbeddingStore::load_with_model_alias(
+                &path,
+                model_id,
+                compatible_model_id.as_deref(),
+            )
+            .map_err(|error| {
+                format!(
+                    "Embedding checkpoint {} is invalid: {error}",
+                    path.display()
+                )
+            })?;
+            store.upsert(batch.into_records())?;
+        }
+    }
+
+    Ok(store)
+}
+
+fn checkpoint_model_id(checkpoint_dir: &Path) -> Result<Option<String>, String> {
     let mut paths = fs::read_dir(checkpoint_dir)
         .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
         .map(|entry| {
@@ -335,16 +404,61 @@ fn load_checkpoint_store(
             continue;
         }
 
-        let batch = EmbeddingStore::load(&path, model_id).map_err(|error| {
+        let file = fs::File::open(&path)
+            .map_err(|error| format!("Embedding checkpoint open failed: {error}"))?;
+        for line in std::io::BufReader::new(file).lines() {
+            let line = line.map_err(|error| {
+                format!("Embedding checkpoint read failed: {error}")
+            })?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let record: EmbeddingRecord = serde_json::from_str(&line)
+                .map_err(|error| format!("Invalid embedding checkpoint record: {error}"))?;
+            return Ok(Some(record.model_id));
+        }
+    }
+
+    Ok(None)
+}
+
+fn model_files_match(current_model_id: &str, stored_model_id: &str) -> bool {
+    if current_model_id == stored_model_id {
+        return true;
+    }
+
+    let current_path = Path::new(current_model_id);
+    let stored_path = Path::new(stored_model_id);
+    if !current_path.is_file() || !stored_path.is_file() {
+        return false;
+    }
+
+    match (file_sha256(current_path), file_sha256(stored_path)) {
+        (Ok(current_hash), Ok(stored_hash)) => current_hash == stored_hash,
+        _ => false,
+    }
+}
+
+fn file_sha256(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("Model file open failed for {}: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| {
             format!(
-                "Embedding checkpoint {} is invalid: {error}",
+                "Model file hash read failed for {}: {error}",
                 path.display()
             )
         })?;
-        store.upsert(batch.records().cloned())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
     }
 
-    Ok(store)
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn save_checkpoint_batch(
@@ -427,6 +541,42 @@ mod tests {
         );
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_vectors_resume_after_model_path_migration() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-embedding-path-migration-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let models = root.join("models");
+        let knowledge_root = root.join("knowledge");
+        fs::create_dir_all(&models).unwrap();
+
+        let old_model = models.join("old-model.gguf");
+        let new_model = models.join("new-model.gguf");
+        fs::write(&old_model, b"identical model fixture").unwrap();
+        fs::write(&new_model, b"identical model fixture").unwrap();
+
+        let old_model_id = old_model.to_string_lossy().into_owned();
+        let new_model_id = new_model.to_string_lossy().into_owned();
+        let old_checkpoint_dir = checkpoint_directory(&knowledge_root, &old_model_id);
+        let records = vec![EmbeddingRecord {
+            chunk_id: "preserved-chunk".into(),
+            model_id: old_model_id.clone(),
+            dimensions: 2,
+            embedding: vec![0.25, 0.75],
+        }];
+        save_checkpoint_batch(&old_checkpoint_dir, &old_model_id, &records).unwrap();
+
+        let resumed = load_checkpoint_store(&knowledge_root, &new_model_id).unwrap();
+        assert_eq!(resumed.len(), 1);
+        let record = resumed.get("preserved-chunk").unwrap();
+        assert_eq!(record.model_id, new_model_id);
+        assert_eq!(record.embedding, vec![0.25, 0.75]);
+        assert!(old_checkpoint_dir.exists());
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

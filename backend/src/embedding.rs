@@ -211,7 +211,19 @@ impl EmbeddingStore {
     }
 
     pub fn load(path: &Path, model_id: impl Into<String>) -> Result<Self, String> {
-        let mut store = Self::new(model_id)?;
+        Self::load_with_model_alias(path, model_id, None)
+    }
+
+    /// Loads records produced under a previous model ID and normalizes that ID
+    /// only when the caller has independently verified model-file identity.
+    /// The source JSONL is read-only and is never rewritten.
+    pub fn load_with_model_alias(
+        path: &Path,
+        model_id: impl Into<String>,
+        compatible_model_id: Option<&str>,
+    ) -> Result<Self, String> {
+        let model_id = model_id.into();
+        let mut store = Self::new(model_id.clone())?;
 
         if !path.exists() {
             return Ok(store);
@@ -229,12 +241,16 @@ impl EmbeddingStore {
                 continue;
             }
 
-            let record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
+            let mut record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
                 format!(
                     "Invalid embedding record at line {}: {error}",
                     line_index + 1
                 )
             })?;
+
+            if compatible_model_id == Some(record.model_id.as_str()) {
+                record.model_id = model_id.clone();
+            }
 
             store.insert(record).map_err(|error| {
                 format!(
