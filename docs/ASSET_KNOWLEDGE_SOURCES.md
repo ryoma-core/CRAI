@@ -6,7 +6,7 @@ This file separates official documentation, implementation references, productio
 
 The Windows workstation's configured CRAI Knowledge root is:
 
-`D:\RYOMA-AI\Knowledge`
+`%CRAI_HOME%\Knowledge`
 
 The download script creates:
 

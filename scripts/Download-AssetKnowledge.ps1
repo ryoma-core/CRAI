@@ -1,9 +1,17 @@
 [CmdletBinding()]
 param(
-    [string]$KnowledgeRoot = 'D:\RYOMA-AI\Knowledge',
+    [string]$KnowledgeRoot,
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:CRAI_KNOWLEDGE_DIR)) {
+        $KnowledgeRoot = $env:CRAI_KNOWLEDGE_DIR
+    } else {
+        $CraiHome = if ([string]::IsNullOrWhiteSpace($env:CRAI_HOME)) { 'C:\RYOMA-AI' } else { $env:CRAI_HOME }
+        $KnowledgeRoot = Join-Path $CraiHome 'Knowledge'
+    }
+}
 
 $BlenderDir = Join-Path $KnowledgeRoot 'Blender'
 $CharacterDir = Join-Path $KnowledgeRoot 'Character-Creation'

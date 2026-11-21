@@ -117,61 +117,59 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
 }
 
 
-fn knowledge_root_dir() -> PathBuf {
-    if let Some(path) = env::var_os("CRAI_KNOWLEDGE_DIR") {
-        return PathBuf::from(path);
-    }
-
-    if let Some(home) = env::var_os("CRAI_HOME") {
-        return PathBuf::from(home).join("Knowledge");
-    }
-
-    if cfg!(windows) {
-        PathBuf::from(r"C:\RYOMA-AI\Knowledge")
-    } else {
-        PathBuf::from("/opt/crai/knowledge")
-    }
+fn crai_home_dir() -> PathBuf {
+    env::var_os("CRAI_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        if cfg!(windows) { PathBuf::from(r"C:\RYOMA-AI") } else { PathBuf::from("/opt/crai") }
+    })
 }
-
+fn resolve_root(home: &Path, override_path: Option<PathBuf>, child: &str) -> PathBuf {
+    override_path.unwrap_or_else(|| home.join(child))
+}
+fn configured_root(env_name: &str, child: &str) -> PathBuf {
+    resolve_root(&crai_home_dir(), env::var_os(env_name).map(PathBuf::from), child)
+}
+fn knowledge_root_dir() -> PathBuf { configured_root("CRAI_KNOWLEDGE_DIR", "Knowledge") }
 fn knowledge_source_dir() -> PathBuf {
-    env::var_os("CRAI_KNOWLEDGE_SOURCE_DIR")
-        .map(PathBuf::from)
+    env::var_os("CRAI_KNOWLEDGE_SOURCE_DIR").map(PathBuf::from)
         .unwrap_or_else(|| knowledge_root_dir().join("Sources"))
 }
-
 fn knowledge_catalog_dir() -> PathBuf {
-    env::var_os("CRAI_KNOWLEDGE_CATALOG_DIR")
-        .map(PathBuf::from)
+    env::var_os("CRAI_KNOWLEDGE_CATALOG_DIR").map(PathBuf::from)
         .unwrap_or_else(|| knowledge_root_dir().join("Catalog"))
 }
-
+fn data_root_dir() -> PathBuf { configured_root("CRAI_DATA_DIR", "Data") }
+fn config_root_dir() -> PathBuf { configured_root("CRAI_CONFIG_DIR", "Config") }
 fn evaluation_root_dir() -> PathBuf {
-    env::var_os("CRAI_EVALUATION_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let data_root = env::var_os("CRAI_DATA_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        PathBuf::from(r"D:\RYOMA-AI\Data")
-                    } else {
-                        PathBuf::from("/opt/crai/data")
-                    }
-                });
-            data_root.join("Evaluations")
-        })
+    env::var_os("CRAI_EVALUATION_DIR").map(PathBuf::from)
+        .unwrap_or_else(|| data_root_dir().join("Evaluations"))
+}
+fn acquisition_archive_dir() -> PathBuf {
+    env::var_os("CRAI_ACQUISITION_ARCHIVE_DIR").map(PathBuf::from)
+        .unwrap_or_else(|| data_root_dir().join("KnowledgeAcquisition").join("Archive"))
+}
+
+#[cfg(test)]
+mod crai_path_tests {
+    use super::*;
+    #[test]
+    fn default_paths_are_derived_from_one_home() {
+        let home = PathBuf::from(r"C:\RYOMA-AI");
+        assert_eq!(resolve_root(&home, None, "Knowledge"), home.join("Knowledge"));
+        assert_eq!(resolve_root(&home, None, "Data"), home.join("Data"));
+        assert_eq!(resolve_root(&home, None, "Config"), home.join("Config"));
+    }
+    #[test]
+    fn explicit_path_override_wins_over_home_default() {
+        let home = PathBuf::from(r"C:\RYOMA-AI");
+        let override_path = PathBuf::from(r"E:\CRAI-Data");
+        assert_eq!(resolve_root(&home, Some(override_path.clone()), "Data"), override_path);
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let data_dir = env::var("CRAI_DATA_DIR").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            r"D:\RYOMA-AI\Data".to_string()
-        } else {
-            "/opt/crai/data".to_string()
-        }
-    });
-    let data_root = PathBuf::from(&data_dir);
+    let data_root = data_root_dir();
+    let data_dir = data_root.to_string_lossy().to_string();
     let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| data_root.join("crai_user.db"))
@@ -215,15 +213,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
 
     // Configuration directory
-    let config_dir = env::var("CRAI_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            if cfg!(windows) {
-                PathBuf::from(r"C:\RYOMA-AI\Config")
-            } else {
-                PathBuf::from("/opt/crai/config")
-            }
-        });
+    let config_dir = config_root_dir();
 
     // Load permanent configuration
     let config = config::load_config(&config_dir).map_err(|error| {
@@ -1394,20 +1384,7 @@ async fn acquire_knowledge_source(
             )
         })?;
 
-    let archive_root = env::var("CRAI_ACQUISITION_ARCHIVE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let data_root = env::var("CRAI_DATA_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| {
-                    if cfg!(windows) {
-                        PathBuf::from(r"D:\RYOMA-AI\Data")
-                    } else {
-                        PathBuf::from("/opt/crai/data")
-                    }
-                });
-            data_root.join("KnowledgeAcquisition").join("Archive")
-        });
+    let archive_root = acquisition_archive_dir();
 
     let canonical_url = fetched.canonical_url.clone();
     let parsed_url = knowledge_acquisition::validate_source_url(&canonical_url)
@@ -2660,18 +2637,7 @@ async fn extract_knowledge_source_version(
     let relative_path: String = sqlx::Row::get(&row, "archive_relative_path");
     let expected_hash: String = sqlx::Row::get(&row, "content_sha256");
     let content_type: Option<String> = sqlx::Row::get(&row, "content_type");
-    let archive_root = env::var("CRAI_ACQUISITION_ARCHIVE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let data_root = env::var("CRAI_DATA_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| if cfg!(windows) {
-                    PathBuf::from(r"D:\RYOMA-AI\Data")
-                } else {
-                    PathBuf::from("/opt/crai/data")
-                });
-            data_root.join("KnowledgeAcquisition").join("Archive")
-        });
+    let archive_root = acquisition_archive_dir();
     let root = archive_root.canonicalize().map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Acquisition archive is unavailable", "details": error.to_string() })),

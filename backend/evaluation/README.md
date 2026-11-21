@@ -10,7 +10,7 @@ committed datasets portable across machines.
 ## Dataset format
 
 Place JSON files in the directory configured by `CRAI_EVALUATION_DATASET_DIR`
-(default: `D:\\RYOMA-AI\\Data\\Evaluations\\Datasets`).
+(default: `%CRAI_HOME%\\Data\\Evaluations\\Datasets`).
 
 ```json
 {
