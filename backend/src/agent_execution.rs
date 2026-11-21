@@ -1175,6 +1175,9 @@ async fn await_agent_run_request<F,T>(
 where
     F: std::future::Future<Output=Result<T,String>>,
 {
+    if agent_run_cancel_requested(pool,project_id,run_id).await? {
+        return Err("Agent Run cancellation was already requested; model follow-up was not started".into());
+    }
     tokio::pin!(request);
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
