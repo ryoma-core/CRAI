@@ -68,9 +68,13 @@ pub async fn build_generation_embeddings(
 
     let missing = store.missing_ids(chunks.iter().map(|chunk| chunk.chunk_id.as_str()));
     let reused_embeddings = total_chunks.saturating_sub(missing.len());
+    // Avoid a quadratic scan when a generation has many chunks and few cached embeddings.
+    // A HashSet keeps membership checks amortized O(1), so filtering remains O(chunks + missing).
+    let missing_ids: std::collections::HashSet<&str> =
+        missing.iter().map(String::as_str).collect();
     let missing_chunks: Vec<&ChunkInput> = chunks
         .iter()
-        .filter(|chunk| missing.iter().any(|id| id == &chunk.chunk_id))
+        .filter(|chunk| missing_ids.contains(chunk.chunk_id.as_str()))
         .collect();
 
     for batch in missing_chunks.chunks(EMBEDDING_BATCH_SIZE) {
