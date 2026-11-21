@@ -110,6 +110,61 @@ pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn n_ctx_8192_trims_large_project_evidence_and_reports_metadata() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 8192];
+                loop {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    if read == 0 { break; }
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    let Some(header_end) = text.find("\r\n\r\n") else { continue; };
+                    let content_length = text[..header_end].lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|value| value.trim().parse::<usize>().ok()))
+                        .unwrap_or(0);
+                    if request.len() >= header_end + 4 + content_length { break; }
+                }
+                let text = String::from_utf8_lossy(&request);
+                let response_body = if text.starts_with("GET /props") {
+                    json!({"default_generation_settings":{"n_ctx":8192}}).to_string()
+                } else {
+                    let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let content = serde_json::from_str::<Value>(body).ok()
+                        .and_then(|value| value.get("content").and_then(Value::as_str).map(str::to_owned))
+                        .unwrap_or_default();
+                    let count = if content.contains("large-project-evidence") { 5000 } else { 1000 };
+                    json!({"tokens":vec![0; count]}).to_string()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(), response_body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut payload = json!({"messages":[{"role":"system","content":format!(
+            "base instructions [CRAI_CONTEXT:PROJECT_EVIDENCE]{}[/CRAI_CONTEXT:PROJECT_EVIDENCE]",
+            "large-project-evidence ".repeat(500)
+        )}]});
+        let metadata = apply(&Client::new(), &format!("http://{address}"), &mut payload, 24_576).await;
+        assert_eq!(metadata["n_ctx"], 8192);
+        assert_eq!(metadata["response_reserve_tokens"], 4096);
+        assert_eq!(metadata["max_tokens_policy"], 24_576);
+        assert_eq!(metadata["trimmed_blocks"][0]["block"], "PROJECT_EVIDENCE");
+        assert!(metadata["within_budget"].as_bool().unwrap());
+        assert!(!payload["messages"][0]["content"].as_str().unwrap().contains("large-project-evidence"));
+    }
+
     #[test]
     fn removes_marked_context_block_and_preserves_surrounding_prompt() {
         let mut payload = json!({"messages":[{"role":"system","content":"base [CRAI_CONTEXT:PROJECT_EVIDENCE]large[/CRAI_CONTEXT:PROJECT_EVIDENCE] end"}]});
