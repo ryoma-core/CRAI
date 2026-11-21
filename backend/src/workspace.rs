@@ -150,14 +150,29 @@ pub async fn approve_patch_proposal(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let path = path.ok_or_else(|| api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"))?;
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
+    // Approval and its audit event are one durable operation. Never expose an
+    // approved patch when the corresponding audit record could not be committed.
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
-        .bind(&patch_id).bind(&project_id).execute(&state.agent_db).await
+        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
+        tx.rollback().await.ok();
         return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"));
     }
-    let audit_recorded = agent_control::record_event(&state, &project_id, "patch.approved", Some(&patch_id), json!({})).await.is_ok();
-    Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false, "audit_recorded":audit_recorded})))
+    agent_control::record_event_in_transaction(
+        &mut *tx,
+        &project_id,
+        "patch.approved",
+        Some(&patch_id),
+        json!({}),
+    ).await.map_err(|error| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist patch approval audit event: {error}"))
+    })?;
+    tx.commit().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false, "audit_recorded": true})))
 }
 
 pub async fn reject_patch_proposal(
