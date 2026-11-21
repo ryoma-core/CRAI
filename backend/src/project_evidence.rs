@@ -705,6 +705,7 @@ impl ProjectEvidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn detects_project_structure_questions() {
