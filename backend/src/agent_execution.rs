@@ -1803,7 +1803,8 @@ pub async fn process_chat_response(
         }));
     } else if !actions.is_empty() && parse_error.is_none() {
         match run_tool_followup(state, project_id, &run_id, request_payload, &clean_content, &results, actions.len(), true).await {
-            Ok((analysis, next_actions, deferred)) => {
+            Ok((analysis, next_actions, deferred, budget_metadata)) => {
+                record_followup_context_budget(response, &budget_metadata);
                 deferred_actions |= deferred;
                 followup_status = "completed";
                 if !next_actions.is_empty() {
