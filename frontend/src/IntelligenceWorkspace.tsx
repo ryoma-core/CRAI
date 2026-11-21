@@ -312,6 +312,9 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
                   setGrantTtl('300')
                   setOneTime(true)
                   setCodeExecutionAcknowledged(false)
+                } else {
+                  setOneTime(false)
+                  setCodeExecutionAcknowledged(false)
                 }
               }}>
                 <option value="workspace.read">workspace.read</option>
