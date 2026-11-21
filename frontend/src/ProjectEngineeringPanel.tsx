@@ -628,7 +628,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         {!studioNext && !studioBusy && !studioError && <p>Studio Workflow 데이터를 사용할 수 없습니다.</p>}
         <small className="studio-workflow-disclaimer">추천 전용 · 명령 실행이나 파일 변경은 하지 않습니다. CRAI Phase 0-18은 유지됩니다.</small>
       </section>
-      <p className="project-engineering-help">Workspace 분석 결과를 확인하고, 다중 파일 Patch를 제안·검토·승인·적용해. 분석과 Patch 제안에는 workspace.read, Patch 승인·적용·롤백과 Task 생성·상태 변경에는 workspace.write가 필요해. Plan은 read/write 모두 필요해.</p>
+      <p className="project-engineering-help">Workspace 분석과 파일 읽기에는 workspace.read가 필요해. Patch 제안·승인·적용·롤백, Task 생성·상태 변경·예약, Agent Run 취소·재개 및 검증 첨부에는 workspace.write가 필요해. Plan 변경도 workspace.write 권한으로 보호돼.</p>
       <details className="project-engineering-patch">
         <summary>Agent 실행 기록 · {agentRuns.length}</summary>
         <div className="project-engineering-batch-list">
