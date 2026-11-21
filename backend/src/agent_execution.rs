@@ -1280,6 +1280,9 @@ async fn run_tool_followup(
     payload["max_tokens"] = json!(followup_tokens);
     let budget = crate::context_budget::apply(&state.client, &state.runtime_url, &mut payload, followup_tokens).await;
     eprintln!("Agent follow-up context budget: {budget}");
+    if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
+        return Err(format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}"));
+    }
     let url = format!("{}/v1/chat/completions", state.runtime_url.trim_end_matches('/'));
     let timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
         .ok().and_then(|value| value.parse::<u64>().ok())

@@ -3653,6 +3653,15 @@ async fn chat(
     })?;
 
     let context_budget = context_budget::apply(&state.client, &state.runtime_url, &mut payload, effective_tokens).await;
+    if context_budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "error": "Prompt exceeds the active llama.cpp context window after optional context trimming",
+                "crai_context_budget": context_budget
+            })),
+        ));
+    }
 
     let url = format!("{}/v1/chat/completions", state.runtime_url);
 
