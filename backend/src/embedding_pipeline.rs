@@ -134,6 +134,22 @@ fn checkpoint_directory(knowledge_root: &Path, model_id: &str) -> PathBuf {
         .join(model_hash)
 }
 
+pub fn cleanup_embedding_checkpoints(
+    knowledge_root: &Path,
+    model_id: &str,
+) -> Result<(), String> {
+    let checkpoint_dir = checkpoint_directory(knowledge_root, model_id);
+    if checkpoint_dir.exists() {
+        fs::remove_dir_all(&checkpoint_dir).map_err(|error| {
+            format!(
+                "Embedding checkpoint cleanup failed for {}: {error}",
+                checkpoint_dir.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn load_checkpoint_store(
     checkpoint_dir: &Path,
     model_id: &str,
