@@ -1197,6 +1197,19 @@ where
     }
 }
 
+fn record_followup_context_budget(response: &mut Value, budget: &Value) {
+    if budget.is_null() { return; }
+    if !response.get("crai_context_budget").map(Value::is_object).unwrap_or(false) {
+        response["crai_context_budget"] = json!({});
+    }
+    if !response["crai_context_budget"].get("agent_followups").map(Value::is_array).unwrap_or(false) {
+        response["crai_context_budget"]["agent_followups"] = json!([]);
+    }
+    if let Some(entries) = response["crai_context_budget"]["agent_followups"].as_array_mut() {
+        entries.push(budget.clone());
+    }
+}
+
 async fn run_tool_followup(
     state: &AppState,
     project_id: &str,
@@ -1206,8 +1219,8 @@ async fn run_tool_followup(
     action_results: &[Value],
     current_action_count: usize,
     allow_one_more_action_round: bool,
-) -> Result<(String, Vec<AgentAction>, bool), String> {
-    if action_results.is_empty() { return Ok((previous_answer.to_string(), Vec::new(), false)); }
+) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
+    if action_results.is_empty() { return Ok((previous_answer.to_string(), Vec::new(), false, Value::Null)); }
     let mut payload = request_payload.clone();
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
@@ -1314,7 +1327,7 @@ async fn run_tool_followup(
         ),
         Err(_) => (generated.to_string(), Vec::new(), false),
     };
-    Ok((content, next_actions, deferred))
+    Ok((content, next_actions, deferred, budget))
 }
 
 pub async fn build_project_experience_context(
@@ -1866,7 +1879,8 @@ pub async fn process_chat_response(
                             }
                         } else {
                             match run_tool_followup(state, project_id, &run_id, request_payload, &analysis, &results, actions.len(), false).await {
-                                Ok((final_answer, _, deferred)) => {
+                                Ok((final_answer, _, deferred, budget_metadata)) => {
+                                     record_followup_context_budget(response, &budget_metadata);
                                     deferred_actions |= deferred;
                                     if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
                                         message.insert("content".to_string(), json!(final_answer));
@@ -2486,7 +2500,8 @@ pub async fn resume_run(
         && !agent_run_cancel_requested(&state.agent_db,&project_id,&run_id).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
         match run_tool_followup(&state,&project_id,&run_id,&request_payload,&initial_answer,&results,all_actions.len(),true).await {
-            Ok((analysis,next_actions,deferred)) => {
+            Ok((analysis,next_actions,deferred,budget_metadata)) => {
+                record_followup_context_budget(response, &budget_metadata);
                 mark_recovered_failures(&mut results,&[
                     "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
                     "action_round_persistence","checkpoint_persistence","resume_execution"
@@ -2554,7 +2569,7 @@ pub async fn resume_run(
                 repair_turn_used = true;
                 let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
                 match run_tool_followup(&state,&project_id,&run_id,&request_payload,repair_context,&results,all_actions.len(),true).await {
-                    Ok((analysis,next_actions,deferred)) => {
+                    Ok((analysis,next_actions,deferred,_budget_metadata)) => {
                         mark_recovered_failures(&mut results,&[
                             "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
                             "action_round_persistence","checkpoint_persistence","resume_execution"
@@ -2622,7 +2637,7 @@ pub async fn resume_run(
     let mut final_answer = if tool_feedback.is_empty() { initial_answer.clone() } else { tool_feedback.clone() };
     if execution_error.is_none() && !cancellation_requested && round2.is_some() {
         match run_tool_followup(&state,&project_id,&run_id,&request_payload,&tool_feedback,&results,all_actions.len(),false).await {
-            Ok((answer,_,deferred)) => {
+            Ok((answer,_,deferred,_budget_metadata)) => {
                 mark_recovered_failures(&mut results,&["llm_final_synthesis","checkpoint_persistence","resume_execution"]);
                 deferred_actions |= deferred;
                 final_answer = answer;
