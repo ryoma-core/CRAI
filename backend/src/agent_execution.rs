@@ -2712,16 +2712,21 @@ pub async fn resume_run(
         &state.agent_db,&project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
-    Ok(Json(json!({
+    let mut response = json!({
         "run_id":run_id,"status":status,"resumed":true,
         "assistant_message":final_answer,
         "action_rounds":action_rounds,
         "additional_actions_deferred":deferred_actions,
-        "crai_context_budget":{"agent_followups":followup_context_budgets},
         "cancelled":cancelled,
         "actions":summarize_agent_actions(&all_actions),
         "results":compact_action_results(&results)
-    })))
+    });
+    if !followup_context_budgets.is_empty() {
+        response["crai_context_budget"] = json!({
+            "agent_followups":followup_context_budgets
+        });
+    }
+    Ok(Json(response))
 }
 
 pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
