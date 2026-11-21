@@ -22,6 +22,8 @@ if (-not (Test-Path -LiteralPath $parametersPath)) {
 
 $KnowledgeRoot = [IO.Path]::GetFullPath($KnowledgeRoot)
 $SourceRoot = Join-Path $KnowledgeRoot "Sources"
+$CatalogRoot = Join-Path $KnowledgeRoot "Catalog"
+New-Item -ItemType Directory -Force -Path $CatalogRoot | Out-Null
 if (-not (Test-Path -LiteralPath $KnowledgeRoot -PathType Container)) {
     throw "Knowledge root does not exist: $KnowledgeRoot"
 }
@@ -37,17 +39,21 @@ $current = (Get-ItemProperty -LiteralPath $parametersPath -Name AppEnvironmentEx
 $entries = if ($null -eq $current) { @() } else { @($current) }
 $updated = @($entries | Where-Object {
     $_ -notmatch '^CRAI_KNOWLEDGE_DIR=' -and
-    $_ -notmatch '^CRAI_KNOWLEDGE_SOURCE_DIR='
+    $_ -notmatch '^CRAI_KNOWLEDGE_SOURCE_DIR=' -and
+    $_ -notmatch '^CRAI_KNOWLEDGE_CATALOG_DIR='
 })
 $updated += "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
 $updated += "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
+$updated += "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
 
 if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge root and source root in NSSM environment")) {
     New-ItemProperty -LiteralPath $parametersPath -Name AppEnvironmentExtra -PropertyType MultiString -Value $updated -Force | Out-Null
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_DIR", $KnowledgeRoot, "Machine")
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_SOURCE_DIR", $SourceRoot, "Machine")
+    [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_CATALOG_DIR", $CatalogRoot, "Machine")
     Write-Host "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
     Write-Host "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
+    Write-Host "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
     Write-Host "Validated source files: $($sourceFiles.Count)"
     Write-Host "Existing NSSM environment entries were preserved."
 }

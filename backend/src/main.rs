@@ -3785,7 +3785,7 @@ async fn run_knowledge_pipeline(
                 .follow_links(false)
                 .into_iter()
                 .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_file())
+                .filter(|entry| entry.file_type().is_file() && source_filter::is_supported_path(entry.path()))
                 .count())
         }
     })
@@ -4050,11 +4050,13 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
             .follow_links(false)
             .into_iter()
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_file())
+            .filter(|entry| entry.file_type().is_file() && source_filter::is_supported_path(entry.path()))
             .count()
     } else {
         0
     };
+    let catalog_root = knowledge_catalog_dir();
+    let catalog_exists = catalog_root.is_dir();
     let knowledge_root_exists = root.is_dir();
     let generations_root = root.join("Generations");
     let generation_count = std::fs::read_dir(&generations_root)
@@ -4080,6 +4082,8 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
         "source_root": source_root,
         "source_exists": source_exists,
         "source_file_count": source_file_count,
+        "catalog_root": catalog_root,
+        "catalog_exists": catalog_exists,
         "generation_count": generation_count
     })))
 }

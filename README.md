@@ -306,7 +306,8 @@ Set-Location D:\SaveProject\AI\CRAI
 ```
 
 The script validates the root and confirms that its Sources tree contains files before
-changing the Backend NSSM environment. It preserves all other NSSM environment entries,
+changing the Backend NSSM environment. It explicitly configures the root, Sources, and Catalog
+paths so a stale catalog override cannot redirect Scanner output to another drive. It preserves all other NSSM environment entries,
 does not copy, move, or delete Knowledge data, and restarts only CRAI-Backend when requested.
 Verify the effective paths through:
 
