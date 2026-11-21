@@ -344,13 +344,10 @@ mod tests {
 
     #[test]
     fn rejects_empty_chunk_fields() {
-        let path = std::env::temp_dir().join(format!(
-            "crai-embedding-invalid-{}.jsonl",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::write(&path, "{\"chunk_id\":\"a\",\"content\":\" \"}\n").unwrap();
-
-        assert!(read_chunks(&path).is_err());
-        let _ = std::fs::remove_file(path);
+        assert!(parse_chunk_line(
+            r#"{"chunk_id":"a","content":" "}"#,
+            1,
+        )
+        .is_err());
     }
 }
