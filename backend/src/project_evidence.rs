@@ -39,17 +39,6 @@ pub fn requires_project_evidence(_question: &str) -> bool {
     true
 }
 
-fn is_tree_query(question: &str) -> bool {
-    let q = question.to_lowercase();
-    [
-        "src/", "src\\", "디렉터리", "디렉토리", "폴더 구조",
-        "파일 구조", "파일 목록", "디렉터리 구조", "디렉토리 구조",
-        "프로젝트 구조", "directory structure", "file tree",
-    ]
-    .iter()
-    .any(|needle| q.contains(needle))
-}
-
 fn query_terms(question: &str) -> Vec<String> {
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
