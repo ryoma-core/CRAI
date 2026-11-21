@@ -68,7 +68,7 @@ pub async fn build_generation_embeddings(
     let mut store = load_previous_store(knowledge_root, &model_id)?;
     let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
     let checkpoint_store = load_checkpoint_store(&checkpoint_dir, &model_id)?;
-    store.upsert(checkpoint_store.records().cloned())?;
+    store.merge_from(checkpoint_store)?;
 
     let missing = store.missing_ids(chunks.iter().map(|chunk| chunk.chunk_id.as_str()));
     let reused_embeddings = total_chunks.saturating_sub(missing.len());
