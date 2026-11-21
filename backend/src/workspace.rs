@@ -2495,10 +2495,10 @@ pub async fn recover_patch_lock(
     Path((project_id, patch_id)): Path<(String, String)>,
     Json(payload): Json<RecoverPatchLockRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !payload.confirm_process_stopped {
         return Err(api_error(StatusCode::BAD_REQUEST, "Explicit confirmation that the lock owner has stopped is required"));
     }
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let row = sqlx::query(
         "SELECT l.created_at, p.path, p.status, p.expected_sha256, p.proposed_sha256,
                 p.original_content, p.proposed_content, pr.root_path

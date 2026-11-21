@@ -182,6 +182,7 @@ The current Agent database pool is SQLite with WAL journaling, foreign-key enfor
 - Active lock younger than five minutes cannot be recovered.
 - Recovery requires explicit stopped-process confirmation.
 - Recovery requires a valid project-scoped `workspace.write` grant; `workspace.read` alone must not release a lock or reconcile proposal state.
+- Agent Run list/detail GET handlers must be strictly read-only: stale-run recovery, status transitions and audit writes must occur only through an explicitly authorized write path (for example, resume/recovery), never as a side effect of a read request.
 - Recovery must commit proposal reconciliation, lock deletion and `patch_lock.recovered` audit event in one transaction; injected audit failure must preserve both the original lock and proposal state.
 - A concurrent recovery that loses the conditional lock-delete race must return conflict and must not emit a success audit event.
 - Permission scope matching must enforce path-component boundaries: `src` covers `src/main.rs` but not `src-private/main.rs`; nested scopes must not match sibling prefixes.
