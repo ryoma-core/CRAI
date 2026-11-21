@@ -210,7 +210,7 @@ Use the unified launcher for normal multi-service operation once its repository 
 
 The Backend reads `CRAI_RUNTIME_URL` from its process environment. The compiled default is
 `http://127.0.0.1:8081`, but an older NSSM service-level environment entry can override it
-and keep the UI reporting the previous port (for example, 8081). The frontend intentionally
+and keep the UI reporting the previous port (for example, 8083). The frontend intentionally
 shows the endpoint returned by the live Backend API rather than pretending the configured
 endpoint is correct.
 
