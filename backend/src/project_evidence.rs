@@ -757,8 +757,9 @@ mod tests {
     }
 
     #[test]
-    fn ignores_general_concept_questions() {
-        assert!(!requires_project_evidence("Rust ownership을 설명해줘"));
+    fn project_questions_always_receive_lightweight_evidence() {
+        assert!(requires_project_evidence("Rust ownership을 설명해줘"));
+        assert!(requires_project_evidence("이 프로젝트 뭐 하는 거야?"));
     }
 
     #[test]
