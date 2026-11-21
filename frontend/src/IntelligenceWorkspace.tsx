@@ -299,7 +299,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       {tab === 'security' && <div className="intelligence-grid">
         <article className="intelligence-panel">
           <div className="project-management-heading">프로젝트 권한</div>
-          <label className="intelligence-field"><span>Project</span><select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}>
+          <label className="intelligence-field"><span>Project</span><select value={selectedProject} disabled={busy} onChange={(event) => setSelectedProject(event.target.value)}>
             <option value="">프로젝트 선택</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select></label>
           {selectedProject ? <>
