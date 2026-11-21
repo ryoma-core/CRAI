@@ -55,6 +55,7 @@ pub struct PipelineStats {
     pub total_chunks: usize,
     pub lossy_decoded_files: usize,
     pub decode_warnings: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum BuildMode {
