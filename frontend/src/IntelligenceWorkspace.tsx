@@ -335,7 +335,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
             </div>
             <div className="intelligence-record-list">{grants.map((grant) => <article key={grant.id}>
               <strong>{grant.capability}</strong><span>Scope: {grant.resource_scope} · {grant.one_time ? 'one-time' : 'reusable'}</span>
-              <small>{grant.revoked_at_unix ? '권한 폐기d' : grant.consumed_at_unix ? 'Consumed' : grant.expires_at_unix && now > 0 && grant.expires_at_unix * 1000 < now ? 'Expired' : 'Active'}</small>
+              <small>{grant.revoked_at_unix ? '권한 폐기됨' : grant.consumed_at_unix ? 'Consumed' : grant.expires_at_unix && now > 0 && grant.expires_at_unix * 1000 < now ? 'Expired' : 'Active'}</small>
               {!grant.revoked_at_unix && <button className="danger-action" onClick={() => void revokeGrant(grant.id)} disabled={busy}>권한 폐기</button>}
             </article>)}{!grants.length && <p className="intelligence-help">발급된 권한이 없습니다. 기본 정책은 Deny입니다.</p>}</div>
           </> : <p className="intelligence-help">권한을 관리할 프로젝트를 선택해 줘.</p>}
