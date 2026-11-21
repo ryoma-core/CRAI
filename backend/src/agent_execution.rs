@@ -3312,7 +3312,7 @@ mod tests {
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = started.clone();
         let request = async move {
-            observed.store(true,Ordering::Release);
+            observed.store(true,std::sync::atomic::Ordering::Release);
             Ok::<(),String>(())
         };
         let result = await_agent_run_request(
@@ -3320,7 +3320,7 @@ mod tests {
             Duration::from_secs(1),request
         ).await;
         assert!(result.is_err());
-        assert!(!started.load(Ordering::Acquire),"cancelled run polled a new model request");
+        assert!(!started.load(std::sync::atomic::Ordering::Acquire),"cancelled run polled a new model request");
 
         databases.user.close().await;
         databases.agent.close().await;
