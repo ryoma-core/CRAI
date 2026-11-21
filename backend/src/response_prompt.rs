@@ -101,6 +101,16 @@ pub fn apply_to_payload(payload: &mut Value, plan: &ResponsePlan) -> Result<(), 
         );
     }
 
+
+    response_prompt.push_str(
+        "\n\n[COMPACT OUTPUT FORMATTING]\n\
+         - Keep related information in compact paragraphs; do not put every sentence on a separate line.\n\
+         - Use at most one blank line between paragraphs or sections.\n\
+         - Avoid decorative spacing, repeated headings, and unnecessarily fragmented bullet lists.\n\
+         - Keep lists concise and group closely related points together.\n\
+         - Preserve readability and all requested details; compact formatting must never omit substance.\n",
+    );
+
     system_message["content"] = json!(format!(
         "{existing_prompt}\n\n[CRAI RESPONSE PLANNER]\n{response_prompt}"
     ));

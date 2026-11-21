@@ -94,9 +94,9 @@ impl ResponsePlan {
         } else if deep_keywords.iter().any(|k| q.contains(k)) || numbered_sections >= 4 {
             (ResponseMode::DeepAnalysis, 24_576)
         } else if technical_keywords.iter().any(|k| q.contains(k)) {
-            (ResponseMode::Technical, 8_192)
+            (ResponseMode::Technical, 16_384)
         } else {
-            (ResponseMode::Simple, 4_096)
+            (ResponseMode::Simple, 8_192)
         };
 
         Self {
@@ -119,14 +119,14 @@ mod tests {
     fn simple_question() {
         let plan = ResponsePlan::from_question("오늘 날씨가 어때?");
         assert_eq!(plan.mode, ResponseMode::Simple);
-        assert_eq!(plan.max_tokens, 4096);
+        assert_eq!(plan.max_tokens, 8192);
     }
 
     #[test]
     fn technical_question() {
         let plan = ResponsePlan::from_question("Rust Ownership을 설명해 줘.");
         assert_eq!(plan.mode, ResponseMode::Technical);
-        assert_eq!(plan.max_tokens, 8192);
+        assert_eq!(plan.max_tokens, 16384);
     }
 
     #[test]

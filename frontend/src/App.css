@@ -518,6 +518,43 @@ button:disabled {
   background: rgba(255, 255, 255, .7);
 }
 
+
+/* Primary LEGO blocks: each home action is a distinct, high-contrast brick. */
+.suggestion-card:nth-child(4n + 1) {
+  color: #FFFFFF;
+  background: var(--lego-red);
+}
+.suggestion-card:nth-child(4n + 2) {
+  color: #FFFFFF;
+  background: var(--lego-blue);
+}
+.suggestion-card:nth-child(4n + 3) {
+  color: #FFFFFF;
+  background: var(--lego-green);
+}
+.suggestion-card:nth-child(4n + 4) {
+  color: var(--lego-black);
+  background: var(--lego-yellow);
+}
+.suggestion-card:nth-child(4n + 1) strong,
+.suggestion-card:nth-child(4n + 2) strong,
+.suggestion-card:nth-child(4n + 3) strong,
+.suggestion-card:nth-child(4n + 1) .suggestion-icon,
+.suggestion-card:nth-child(4n + 2) .suggestion-icon,
+.suggestion-card:nth-child(4n + 3) .suggestion-icon,
+.suggestion-card:nth-child(4n + 1) .suggestion-description,
+.suggestion-card:nth-child(4n + 2) .suggestion-description,
+.suggestion-card:nth-child(4n + 3) .suggestion-description,
+.suggestion-card:nth-child(4n + 1) .suggestion-arrow,
+.suggestion-card:nth-child(4n + 2) .suggestion-arrow,
+.suggestion-card:nth-child(4n + 3) .suggestion-arrow {
+  color: #FFFFFF;
+}
+.suggestion-card:nth-child(4n + 1):hover { background: #B71927; }
+.suggestion-card:nth-child(4n + 2):hover { background: #00469D; }
+.suggestion-card:nth-child(4n + 3):hover { background: #007A30; }
+.suggestion-card:nth-child(4n + 4):hover { background: #FFE34D; }
+
 .suggestion-card:hover {
   background: #FFF3B0;
   transform: translateY(-3px);
@@ -561,7 +598,7 @@ button:disabled {
 .conversation {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 14px;
   width: min(790px, 100%);
   margin: 0 auto;
 }
@@ -618,7 +655,7 @@ button:disabled {
 .message-content {
   color: #29271F;
   font-size: 14px;
-  line-height: 1.75;
+  line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }

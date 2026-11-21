@@ -869,7 +869,7 @@ ${fileContext}`
             ...conversation,
           ],
           temperature: 0.7,
-          max_tokens: 20480,
+          max_tokens: 24576,
           stream: false,
           chat_template_kwargs: {
             enable_thinking: false,
