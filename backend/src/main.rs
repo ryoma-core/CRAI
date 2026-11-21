@@ -4077,10 +4077,65 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let catalog_exists = catalog_root.is_dir();
     let knowledge_root_exists = root.is_dir();
     let generations_root = root.join("Generations");
-    let generation_count = std::fs::read_dir(&generations_root)
+    let generation_entries = std::fs::read_dir(&generations_root)
         .ok()
-        .map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.path().is_dir()).count())
-        .unwrap_or(0);
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().is_dir())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let generation_count = generation_entries.len();
+    let latest_generation = generation_entries
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((path, modified))
+        })
+        .max_by_key(|(_, modified)| *modified)
+        .map(|(path, _)| {
+            let chunks = path.join("chunks.jsonl");
+            let manifest = path.join("manifest.json");
+            let embeddings = path.join("embeddings.jsonl");
+            json!({
+                "generation_id": path.file_name().and_then(|name| name.to_str()),
+                "chunks_exists": chunks.is_file(),
+                "chunks_bytes": chunks.metadata().map(|meta| meta.len()).unwrap_or(0),
+                "manifest_exists": manifest.is_file(),
+                "manifest_bytes": manifest.metadata().map(|meta| meta.len()).unwrap_or(0),
+                "embeddings_exists": embeddings.is_file(),
+                "embeddings_bytes": embeddings.metadata().map(|meta| meta.len()).unwrap_or(0)
+            })
+        });
+
+    let checkpoint_model_hash = env::var("CRAI_EMBEDDING_MODEL")
+        .ok()
+        .map(|model| hex::encode(sha2::Sha256::digest(model.as_bytes())));
+    let checkpoint_dir = checkpoint_model_hash.map(|hash| {
+        root.join("State").join("EmbeddingCheckpoints").join(hash)
+    });
+    let checkpoint_files = checkpoint_dir
+        .as_ref()
+        .and_then(|path| std::fs::read_dir(path).ok())
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().is_file() && entry.path().extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let checkpoint_bytes: u64 = checkpoint_files
+        .iter()
+        .filter_map(|entry| entry.metadata().ok().map(|meta| meta.len()))
+        .sum();
+    let checkpoint_latest_write = checkpoint_files
+        .iter()
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .max()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs());
 
     let active_id_valid = active_generation.as_deref().map(|id| {
         !id.is_empty()
@@ -4102,7 +4157,14 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
         "source_file_count": source_file_count,
         "catalog_root": catalog_root,
         "catalog_exists": catalog_exists,
-        "generation_count": generation_count
+        "generation_count": generation_count,
+        "latest_generation": latest_generation,
+        "embedding_checkpoint": {
+            "directory": checkpoint_dir,
+            "file_count": checkpoint_files.len(),
+            "total_bytes": checkpoint_bytes,
+            "latest_write_unix": checkpoint_latest_write
+        }
     })))
 }
 // Knowledge Scanner
