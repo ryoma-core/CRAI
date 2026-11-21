@@ -117,15 +117,19 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
 
 
 fn knowledge_root_dir() -> PathBuf {
-    env::var_os("CRAI_KNOWLEDGE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                PathBuf::from(r"D:\RYOMA-AI\Knowledge")
-            } else {
-                PathBuf::from("/opt/crai/knowledge")
-            }
-        })
+    if let Some(path) = env::var_os("CRAI_KNOWLEDGE_DIR") {
+        return PathBuf::from(path);
+    }
+
+    if let Some(home) = env::var_os("CRAI_HOME") {
+        return PathBuf::from(home).join("Knowledge");
+    }
+
+    if cfg!(windows) {
+        PathBuf::from(r"C:\RYOMA-AI\Knowledge")
+    } else {
+        PathBuf::from("/opt/crai/knowledge")
+    }
 }
 
 fn knowledge_source_dir() -> PathBuf {
@@ -233,15 +237,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("CRAI System Context initialized.");
 
     // Initialize local Knowledge Retriever.
-    let knowledge_root = env::var("CRAI_KNOWLEDGE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            if cfg!(windows) {
-                PathBuf::from(r"D:\RYOMA-AI\Knowledge")
-            } else {
-                PathBuf::from("/opt/crai/knowledge")
-            }
-        });
+    let knowledge_root = knowledge_root_dir();
 
     let embedding_provider = configured_embedding_provider();
     let startup_embedding_provider = embedding_provider.clone();
@@ -3993,11 +3989,31 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
         .map(|path| path.join("chunks.jsonl").is_file())
         .unwrap_or(false);
 
+    let source_root = knowledge_source_dir();
+    let source_exists = source_root.is_dir();
+    let knowledge_root_exists = root.is_dir();
+    let generations_root = root.join("Generations");
+    let generation_count = std::fs::read_dir(&generations_root)
+        .ok()
+        .map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.path().is_dir()).count())
+        .unwrap_or(0);
+
+    let active_id_valid = active_generation.as_deref().map(|id| {
+        !id.is_empty()
+            && !id.contains('/')
+            && !id.contains('\\')
+            && !id.contains("..")
+    }).unwrap_or(true);
+    let valid = active_id_valid && manifest_exists && chunks_exists;
+
     Ok(Json(json!({
         "active_generation": active_generation,
         "manifest_exists": manifest_exists,
         "chunks_exists": chunks_exists,
-        "valid": manifest_exists && chunks_exists
+        "valid": valid,
+        "knowledge_root_exists": knowledge_root_exists,
+        "source_exists": source_exists,
+        "generation_count": generation_count
     })))
 }
 // Knowledge Scanner

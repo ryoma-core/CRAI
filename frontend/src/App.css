@@ -2190,3 +2190,95 @@ select:focus-visible {
 .runtime-config-warning span {
   overflow-wrap: anywhere;
 }
+
+
+/* CRAI user-first refresh: calmer surfaces, clearer hierarchy, responsive workspace. */
+:root {
+  --lego-bg: #f4f5f7;
+  --lego-panel: #ffffff;
+  --lego-border: #e4e7ec;
+  --lego-text: #20242c;
+  --lego-shadow: 0 1px 2px rgba(16, 24, 40, .05);
+  --lego-shadow-small: 0 1px 2px rgba(16, 24, 40, .06);
+  --lego-radius: 14px;
+  --accent: #e6b900;
+  --surface: #ffffff;
+  --surface-secondary: #f8f9fb;
+  --border: #e4e7ec;
+  --muted: #667085;
+  --text: #20242c;
+}
+html, body { background: #f4f5f7; color: #20242c; }
+body { background-image: none; }
+.app-shell { grid-template-columns: 248px minmax(0, 1fr) 0; gap: 12px; padding: 12px; }
+.sidebar, .main-area, .context-panel {
+  border: 1px solid #e4e7ec;
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(16,24,40,.06);
+}
+.sidebar { padding: 20px 14px; }
+.main-area { background: #fff; }
+.topbar { flex-basis: 58px; height: 58px; border-bottom: 1px solid #eaecf0; background: #fff; }
+.chat-area, .workspace-page { background: #fff; }
+.nav-section { gap: 4px; margin-top: 18px; }
+.nav-item { min-height: 40px; border-width: 1px; border-radius: 9px; font-size: 13px; font-weight: 650; }
+.nav-item.active { border-color: rgba(182,145,0,.28); color: #20242c; background: #fff7d6; box-shadow: none; }
+.nav-item.active > span { color: #8a6b00; }
+.new-chat-button { min-height: 42px; border: 1px solid #d6a900; border-radius: 9px; box-shadow: none; font-weight: 750; }
+.new-chat-button:hover { transform: translateY(-1px); box-shadow: 0 3px 8px rgba(182,145,0,.16); }
+.icon-button { border: 1px solid #e4e7ec; box-shadow: none; }
+.welcome-screen h1 { letter-spacing: -1.5px; }
+.suggestion-card, .project-card, .project-dialog {
+  border: 1px solid #e4e7ec;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(16,24,40,.05);
+}
+.suggestion-card::before { display: none; }
+.suggestion-card:hover { background: #fffdf5; transform: translateY(-2px); box-shadow: 0 5px 16px rgba(16,24,40,.07); }
+.project-card-actions button, .secondary-button, .archive-open-button {
+  border-width: 1px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.workspace-page-heading h1 { letter-spacing: -1.2px; }
+.knowledge-pipeline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0 0 22px;
+  padding: 20px;
+  border: 1px solid #e4e7ec;
+  border-radius: 14px;
+  background: #fbfcfe;
+}
+.knowledge-pipeline-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.knowledge-pipeline-heading h2 { margin: 6px 0 4px; font-size: 20px; letter-spacing: -.4px; }
+.knowledge-pipeline-heading p, .knowledge-pipeline-help { margin: 0; color: #667085; font-size: 13px; line-height: 1.55; }
+.pipeline-state { flex: 0 0 auto; padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .04em; }
+.pipeline-state.is-ready { color: #067647; background: #ecfdf3; }
+.pipeline-state.is-pending { color: #9a6700; background: #fff7df; }
+.knowledge-pipeline-stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }
+.knowledge-pipeline-stats > div { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 12px; border: 1px solid #eaecf0; border-radius: 10px; background: #fff; }
+.knowledge-pipeline-stats span { color: #667085; font-size: 11px; }
+.knowledge-pipeline-stats strong { overflow-wrap: anywhere; color: #20242c; font-size: 12px; }
+.knowledge-pipeline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.knowledge-pipeline-actions button { min-height: 38px; padding: 0 13px; border-radius: 8px; }
+.knowledge-pipeline-help { padding: 10px 12px; border-radius: 8px; background: #fff7df; color: #805b00; }
+@media (max-width: 980px) {
+  .app-shell { grid-template-columns: 210px minmax(0,1fr); }
+  .context-panel { display: none; }
+}
+@media (max-width: 680px) {
+  .app-shell { display: flex; flex-direction: column; height: 100dvh; min-height: 0; padding: 0; gap: 0; }
+  .sidebar { flex: 0 0 auto; max-height: 170px; overflow-y: auto; border-radius: 0; border-width: 0 0 1px; padding: 10px 12px; }
+  .brand { margin-bottom: 10px; }
+  .brand-mark { width: 34px; height: 34px; flex-basis: 34px; font-size: 18px; }
+  .nav-section { flex-direction: row; flex-wrap: wrap; margin-top: 10px; }
+  .nav-label { width: 100%; }
+  .nav-item { width: auto; min-height: 34px; padding: 0 9px; }
+  .sidebar-bottom { display: none; }
+  .main-area { flex: 1 1 auto; min-height: 0; border-radius: 0; border: 0; }
+  .topbar { padding: 0 12px; }
+  .knowledge-pipeline-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .knowledge-pipeline-heading { flex-direction: column; }
+}

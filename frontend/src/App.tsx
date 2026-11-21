@@ -167,6 +167,16 @@ type KnowledgeArtifactEntry = {
   claimCount: number
 }
 
+type KnowledgePipelineStatus = {
+  active_generation: string | null
+  manifest_exists: boolean
+  chunks_exists: boolean
+  valid: boolean
+  knowledge_root_exists?: boolean
+  source_exists?: boolean
+  generation_count?: number
+}
+
 const API_BASE = '/api'
 
 type ApiErrorBody = {
@@ -316,6 +326,8 @@ function App() {
   const [knowledgeBusy, setKnowledgeBusy] = useState(false)
   const [knowledgeNotice, setKnowledgeNotice] = useState('')
   const [chatKnowledgeGapNotice, setChatKnowledgeGapNotice] = useState('')
+  const [knowledgePipeline, setKnowledgePipeline] = useState<KnowledgePipelineStatus | null>(null)
+  const [knowledgePipelineBusy, setKnowledgePipelineBusy] = useState(false)
 
   const archiveRequestSequenceRef = useRef(0)
   const archiveOpenSequenceRef = useRef(0)
@@ -373,7 +385,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'assets' ? 'Asset Studio' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? '프로젝트 권한 관리' : '새 대화'
+  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'assets' ? 'Asset Studio' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? '인텔리전스 코어' : '새 대화'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -427,6 +439,10 @@ function App() {
     return data.sources
   }, [])
 
+  const fetchKnowledgePipelineStatus = useCallback(async (): Promise<KnowledgePipelineStatus> => {
+    return apiRequest<KnowledgePipelineStatus>(`${API_BASE}/knowledge/pipeline/status`, { cache: 'no-store' })
+  }, [])
+
   const fetchKnowledgeArtifacts = useCallback(async (): Promise<KnowledgeArtifactEntry[]> => {
     const data = await apiRequest<{ artifacts?: {
       artifact_id: string
@@ -456,6 +472,10 @@ function App() {
     if (backendStatus !== 'connected' || activeView !== 'knowledge') return
     let cancelled = false
 
+    void fetchKnowledgePipelineStatus()
+      .then((status) => { if (!cancelled) setKnowledgePipeline(status) })
+      .catch((err) => { if (!cancelled) setKnowledgeNotice(err instanceof Error ? err.message : 'Knowledge Pipeline 상태를 불러오지 못했습니다.') })
+
     void Promise.all([fetchKnowledgeSources(), fetchKnowledgeArtifacts()])
       .then(([sources, artifacts]) => {
         if (cancelled) return
@@ -468,7 +488,31 @@ function App() {
       })
 
     return () => { cancelled = true }
-  }, [backendStatus, activeView, fetchKnowledgeSources, fetchKnowledgeArtifacts])
+  }, [backendStatus, activeView, fetchKnowledgeSources, fetchKnowledgeArtifacts, fetchKnowledgePipelineStatus])
+
+  const runKnowledgePipeline = async (mode: 'sync' | 'rebuild') => {
+    if (knowledgePipelineBusy) return
+    if (mode === 'rebuild' && !window.confirm('전체 Knowledge Index를 새로 구축할까요? 기존 활성 Generation은 새 Generation 검증이 끝날 때까지 유지됩니다.')) return
+
+    setKnowledgePipelineBusy(true)
+    setKnowledgeNotice(mode === 'rebuild' ? 'Knowledge 전체 재구축 중이야. 문서 수와 Embedding 설정에 따라 시간이 걸릴 수 있어.' : 'Knowledge 증분 동기화 중이야.')
+    try {
+      const result = await apiRequest<{ success: boolean; loaded_chunks: number; stats?: { scanned: number; added: number; modified: number; unchanged: number; deleted: number; total_chunks: number }; embeddings?: { enabled: boolean; generated_embeddings: number; reused_embeddings: number } }>(
+        `${API_BASE}/knowledge/${mode === 'rebuild' ? 'rebuild' : 'sync'}`,
+        { method: 'POST' },
+      )
+      const status = await fetchKnowledgePipelineStatus()
+      setKnowledgePipeline(status)
+      const stats = result.stats
+      setKnowledgeNotice(`Knowledge ${mode === 'rebuild' ? '전체 재구축' : '동기화'} 완료: ${result.loaded_chunks.toLocaleString()} chunks 활성화${stats ? ` · 신규 ${stats.added}, 수정 ${stats.modified}, 변경 없음 ${stats.unchanged}, 삭제 ${stats.deleted}` : ''}.`)
+      await Promise.all([loadKnowledgeSources(), loadKnowledgeArtifacts()])
+    } catch (err) {
+      try { setKnowledgePipeline(await fetchKnowledgePipelineStatus()) } catch { /* retain last known status */ }
+      setKnowledgeNotice(err instanceof Error ? `Knowledge Pipeline 실패: ${err.message}` : 'Knowledge Pipeline 실행에 실패했습니다.')
+    } finally {
+      setKnowledgePipelineBusy(false)
+    }
+  }
 
   const compareKnowledgeSourceVersions = async (source: KnowledgeSource) => {
     if (knowledgeBusy) return
@@ -1657,6 +1701,43 @@ ${fileContext}`
               </div>
               <button className="secondary-button" onClick={() => void Promise.all([loadKnowledgeSources(), loadKnowledgeArtifacts()]).catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 목록을 새로고침하지 못했습니다.'))} disabled={knowledgeBusy}>Refresh workspace</button>
             </div>
+
+            <section className="knowledge-pipeline-panel" aria-label="Knowledge Pipeline">
+              <div className="knowledge-pipeline-heading">
+                <div>
+                  <span className="project-management-heading">LOCAL KNOWLEDGE INDEX</span>
+                  <h2>문서 인덱스</h2>
+                  <p>로컬 Sources 폴더의 문서를 Chunk로 만들고 검색 인덱스를 활성화해.</p>
+                </div>
+                <span className={knowledgePipeline?.valid ? 'pipeline-state is-ready' : 'pipeline-state is-pending'}>
+                  {knowledgePipeline?.valid ? 'READY' : knowledgePipeline ? 'NOT INITIALIZED' : 'CHECKING'}
+                </span>
+              </div>
+              <div className="knowledge-pipeline-stats">
+                <div><span>Active Generation</span><strong>{knowledgePipeline?.active_generation || 'NONE'}</strong></div>
+                <div><span>Chunks</span><strong>{knowledgePipeline?.chunks_exists ? 'AVAILABLE' : 'NOT FOUND'}</strong></div>
+                <div><span>Manifest</span><strong>{knowledgePipeline?.manifest_exists ? 'AVAILABLE' : 'NOT FOUND'}</strong></div>
+                <div><span>Sources</span><strong>{knowledgePipeline?.source_exists ? 'CONNECTED' : 'FOLDER MISSING'}</strong></div>
+              </div>
+              {!knowledgePipeline?.valid && (
+                <p className="knowledge-pipeline-help">
+                  {knowledgePipeline?.source_exists === false
+                    ? '문서 원본 폴더를 찾지 못했어. Backend의 CRAI_KNOWLEDGE_SOURCE_DIR 또는 CRAI_HOME 설정을 확인해야 해.'
+                    : '아직 활성화된 Knowledge Generation이 없어. 먼저 동기화를 실행해 인덱스를 생성해.'}
+                </p>
+              )}
+              <div className="knowledge-pipeline-actions">
+                <button className="primary-button" onClick={() => void runKnowledgePipeline('sync')} disabled={knowledgePipelineBusy}>
+                  {knowledgePipelineBusy ? '처리 중…' : '지식 동기화'}
+                </button>
+                <button className="secondary-button" onClick={() => void runKnowledgePipeline('rebuild')} disabled={knowledgePipelineBusy}>
+                  전체 재구축
+                </button>
+                <button className="secondary-button" onClick={() => void fetchKnowledgePipelineStatus().then(setKnowledgePipeline).catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : '상태 조회 실패'))} disabled={knowledgePipelineBusy}>
+                  상태 새로고침
+                </button>
+              </div>
+            </section>
 
             <div className="knowledge-search-panel">
               <input
