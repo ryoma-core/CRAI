@@ -57,9 +57,9 @@ Candidate discovery does not automatically download or admit a source. The `know
 | GET | `/api/projects/{id}/execution-audit` | `workspace.read` + read audit events |
 | GET | `/api/projects/{id}/execution-audit/verify` | `workspace.read` + recompute and verify the SHA-256 event chain |
 
-Only `workspace.read` and `workspace.write` can currently be granted. Grants default to project scope, can be narrowed to a normalized relative path prefix, expire between 60 seconds and 30 days, and may be one-time. No grant is issued by default.
+`workspace.read`, `workspace.write`, and `process.execute` can currently be granted. Grants default to project scope, can be narrowed to a normalized relative path prefix where supported, expire between 60 seconds and 30 days, and may be one-time. No grant is issued by default.
 
-The process execution capability is reserved and no shell or command execution endpoint exists.
+`process.execute` is restricted to the dedicated Compiler Check endpoint. It is project-scoped, always one-time, expires within 60 seconds to one hour, and requires explicit acknowledgement of the execution risk. The only exposed process operation is `cargo check --locked --message-format=json`; no shell or arbitrary command endpoint exists. Cargo can still execute project `build.rs`, proc-macros, and Cargo-configured build tools under the backend service account, so this is an allowlisted operation, not a sandbox. Do not expose the backend beyond a trusted local/private boundary until authentication and stronger process isolation are implemented.
 
 **Trust boundary:** grant-management endpoints do not yet have user authentication or identity binding. They must only be exposed behind a trusted local/private access boundary. The audit chain is tamper-evident for modifications that do not recompute the entire chain; it is not immutable against an administrator with direct SQLite file access.
 
