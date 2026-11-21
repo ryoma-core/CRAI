@@ -3044,6 +3044,14 @@ fn runtime_model_metadata(props: &Value) -> Value {
         .filter(|name| !name.is_empty())
         .unwrap_or_default();
 
+    let quantization = file_name
+        .split(|character| character == '-' || character == '.')
+        .find(|part| {
+            part.len() >= 2
+                && part.starts_with('Q')
+                && part.as_bytes().get(1).is_some_and(|digit| digit.is_ascii_digit())
+        });
+
     let model_alias = props
         .get("model_alias")
         .and_then(Value::as_str)
@@ -3054,14 +3062,6 @@ fn runtime_model_metadata(props: &Value) -> Value {
             .filter(|value| !value.is_empty())
             .unwrap_or(file_name)
     });
-
-    let quantization = file_name
-        .split(|character| character == '-' || character == '.')
-        .find(|part| {
-            part.len() >= 2
-                && part.starts_with('Q')
-                && part.as_bytes().get(1).is_some_and(|digit| digit.is_ascii_digit())
-        });
 
     let format = file_name
         .rsplit_once('.')

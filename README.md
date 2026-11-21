@@ -67,7 +67,9 @@ $env:CRAI_PORT
 
 Known values: `CRAI_HOME=C:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3.6-35B-A3B GGUF shown above.
 
-The frontend Active Model panel reads model name, quantization, file format, and context size from the backend runtime-status API. The backend obtains these values from llama.cpp `GET /props`; unavailable fields are displayed as unknown rather than replaced with hard-coded model details. The full model path is not exposed to the UI.\n\n## Build and verify from the repository root
+The frontend Active Model panel reads model name, quantization, file format, and context size from the backend runtime-status API. The backend obtains these values from llama.cpp `GET /props`; unavailable fields are displayed as unknown rather than replaced with hard-coded model details. The full model path is not exposed to the UI.
+
+## Build and verify from the repository root
 
 Open Windows PowerShell and enter the checkout:
 
