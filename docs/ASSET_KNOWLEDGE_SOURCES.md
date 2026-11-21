@@ -45,7 +45,7 @@ The script does not overwrite existing Git checkouts. Review the downloaded mate
 | Rigify manual | https://docs.blender.org/manual/en/latest/addons/rigify/index.html | Meta-rig, rig generation, bones, controls |
 | Rigify developer docs | https://developer.blender.org/docs/features/animation/rigify/ | Rigify extension and custom rig implementation |
 
-The download script retrieves and extracts the generated offline HTML ZIP for Blender 5.0. If the installed Blender version changes, update `$BlenderApiVersion` in the script. The API reference is version-sensitive, so do not index latest docs as if they describe Blender 5.0.
+The download script retrieves and extracts the generated offline HTML ZIP for Blender 5.0. Note that the current primary text extractor supports Markdown/RST/plain text and source code; HTML catalog support does not by itself guarantee HTML extraction. If the installed Blender version changes, update `$BlenderApiVersion` in the script. The API reference is version-sensitive, so do not index latest docs as if they describe Blender 5.0.
 
 ## Character creation and rigging
 
@@ -104,7 +104,7 @@ MPFB's own guide explains how to load the ZIP packs from its Apply Assets / Libr
 
 The MPFB source code is GPLv3 while the bundled asset/data license is CC0. Do not treat the add-on source license as the license of the generated content or asset packs. Check each pack's metadata and license before commercial redistribution.
 
-## Bevy integration and validation
+The download script stores documentation and source-code references under `Knowledge\\Sources` so the primary Scanner can discover supported `.md`, `.rst`, `.rs`, `.py`, and related text/code files. Binary asset packs remain under `Knowledge\\Assets` and are intentionally excluded from text ingestion.\n\n## Bevy integration and validation
 
 - Bevy learning: https://bevy.org/learn/
 - glTF loader API: https://docs.rs/bevy/latest/bevy/gltf/

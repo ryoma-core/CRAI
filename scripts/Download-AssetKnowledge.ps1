@@ -8,17 +8,18 @@ if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
     if (-not [string]::IsNullOrWhiteSpace($env:CRAI_KNOWLEDGE_DIR)) {
         $KnowledgeRoot = $env:CRAI_KNOWLEDGE_DIR
     } else {
-        $CraiHome = if ([string]::IsNullOrWhiteSpace($env:CRAI_HOME)) { 'C:\RYOMA-AI' } else { $env:CRAI_HOME }
-        $KnowledgeRoot = Join-Path $CraiHome 'Knowledge'
+        $KnowledgeRoot = 'D:\RYOMA-AI\Knowledge'
     }
 }
 
-$BlenderDir = Join-Path $KnowledgeRoot 'Blender'
-$CharacterDir = Join-Path $KnowledgeRoot 'Character-Creation'
-$PackDir = Join-Path $CharacterDir 'MPFB-AssetPacks'
-$SampleDir = Join-Path $BlenderDir 'Production-Samples'
-$BevyDir = Join-Path $KnowledgeRoot 'Bevy'
-New-Item -ItemType Directory -Force -Path $BlenderDir,$CharacterDir,$PackDir,$SampleDir,$BevyDir | Out-Null
+$SourceRoot = Join-Path $KnowledgeRoot 'Sources'
+$AssetRoot = Join-Path $KnowledgeRoot 'Assets'
+$BlenderDir = Join-Path $SourceRoot 'Blender'
+$CharacterDir = Join-Path $SourceRoot 'Character-Creation'
+$BevyDir = Join-Path $SourceRoot 'Bevy'
+$PackDir = Join-Path $AssetRoot 'Character-Creation\MPFB-AssetPacks'
+$SampleDir = Join-Path $AssetRoot 'Blender\Production-Samples'
+New-Item -ItemType Directory -Force -Path $SourceRoot,$AssetRoot,$BlenderDir,$CharacterDir,$PackDir,$SampleDir,$BevyDir | Out-Null
 
 function Get-Repository([string]$Url,[string]$Destination) {
     if (Test-Path (Join-Path $Destination '.git')) {
@@ -50,6 +51,20 @@ Get-Repository 'https://projects.blender.org/blender/blender-manual.git' (Join-P
 # from Blender Preferences > Get Extensions by searching for MPFB.
 Get-Repository 'https://github.com/makehumancommunity/mpfb2.git' (Join-Path $CharacterDir 'mpfb2-source')
 
+# Bevy engine examples and implementation references. Sparse checkout avoids
+# downloading unrelated engine history and assets. Pin to the project's Bevy
+# version later when TEA_TIME/Cargo.toml is available.
+$BevyRepo = Join-Path $BevyDir 'bevy'
+if (-not (Test-Path (Join-Path $BevyRepo '.git'))) {
+    if (Test-Path $BevyRepo) { throw "Destination exists but is not a Git checkout: $BevyRepo" }
+    git clone --depth 1 --filter=blob:none --sparse https://github.com/bevyengine/bevy.git $BevyRepo
+    if ($LASTEXITCODE -ne 0) { throw 'Bevy repository clone failed' }
+    git -C $BevyRepo sparse-checkout set examples/3d examples/animation examples/asset examples/gltf crates/bevy_asset crates/bevy_gltf crates/bevy_animation
+    if ($LASTEXITCODE -ne 0) { throw 'Bevy sparse checkout configuration failed' }
+} else {
+    Write-Host "Bevy checkout already exists, leaving it untouched: $BevyRepo" -ForegroundColor Yellow
+}
+
 # Blender Python API offline HTML bundle. Default matches the workstation's
 # previously reported Blender 5.0.1 installation. Change this if Blender changes.
 $BlenderApiVersion = '5.0'
@@ -80,12 +95,17 @@ foreach ($Pack in $Packs) {
 # Bevy Asset Documentation
 
 Official docs:
+- https://bevy.org/learn/
 - https://docs.rs/bevy/latest/bevy/gltf/
 - https://docs.rs/bevy/latest/bevy/animation/
 - https://docs.rs/bevy/latest/bevy/animation/graph/
-- https://bevy.org/learn/
+- https://github.com/bevyengine/bevy/tree/main/examples/3d
+- https://github.com/bevyengine/bevy/tree/main/examples/animation
+- https://github.com/bevyengine/bevy/tree/main/examples/asset
+- https://github.com/bevyengine/bevy/tree/main/examples/gltf
 
-Important: use the version matching the actual TEA_TIME Cargo.toml. The links above track latest docs and may be newer than the game project.
+The adjacent bevy/ checkout contains source examples and implementation references.
+Important: pin documentation and examples to the exact version in the game Cargo.toml before treating APIs as project-compatible.
 '@ | Set-Content -Encoding UTF8 (Join-Path $BevyDir 'README.md')
 
 @'
@@ -102,7 +122,11 @@ Some files are hundreds of MB or several GB. Choose only the scenes/characters r
 
 Write-Host ''
 Write-Host 'Asset knowledge downloads completed.' -ForegroundColor Green
+Write-Host "Knowledge root: $KnowledgeRoot"
+Write-Host "Indexable sources: $SourceRoot"
 Write-Host "Blender docs: $BlenderDir"
-Write-Host "Character docs/assets: $CharacterDir"
-Write-Host "Bevy docs: $BevyDir"
+Write-Host "Character docs: $CharacterDir"
+Write-Host "Bevy examples and engine source: $BevyDir"
+Write-Host "Binary asset packs (kept outside text ingestion): $PackDir"
+Write-Host "Downloaded documentation/source files are now under Knowledge\Sources."
 Write-Host 'Install MPFB inside Blender: Edit > Preferences > Get Extensions > search "MPFB". Then load the downloaded ZIP packs from MPFB > Apply Assets > Library Settings.'
