@@ -407,7 +407,9 @@ fn checkpoint_model_id(checkpoint_dir: &Path) -> Result<Option<String>, String> 
         let file = fs::File::open(&path)
             .map_err(|error| format!("Embedding checkpoint open failed: {error}"))?;
         for line in std::io::BufReader::new(file).lines() {
-            let line = line.map_err(|error| format!("Embedding checkpoint read failed: {error}"))?;
+            let line = line.map_err(|error| {
+                format!("Embedding checkpoint read failed: {error}")
+            })?;
             if line.trim().is_empty() {
                 continue;
             }
@@ -444,9 +446,12 @@ fn file_sha256(path: &Path) -> Result<String, String> {
     let mut buffer = [0u8; 1024 * 1024];
 
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Model file hash read failed for {}: {error}", path.display()))?;
+        let read = file.read(&mut buffer).map_err(|error| {
+            format!(
+                "Model file hash read failed for {}: {error}",
+                path.display()
+            )
+        })?;
         if read == 0 {
             break;
         }
