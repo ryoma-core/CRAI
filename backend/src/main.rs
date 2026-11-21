@@ -3776,6 +3776,25 @@ async fn run_knowledge_pipeline(
     let source_root = knowledge_source_dir();
     let knowledge_root = knowledge_root_dir();
 
+    tokio::fs::create_dir_all(&knowledge_root).await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Knowledge root initialization failed",
+                "details": error.to_string()
+            })),
+        )
+    })?;
+    tokio::fs::create_dir_all(&source_root).await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Knowledge source initialization failed",
+                "details": error.to_string()
+            })),
+        )
+    })?;
+
     let build_source = source_root.clone();
     let build_knowledge = knowledge_root.clone();
 
