@@ -13,13 +13,13 @@ const EXCLUDED_DIRS: &[&str] = &[
 ];
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "md", "txt", "adoc", "rst", "rs", "c", "cpp", "h", "hpp", "py", "js", "ts", "tsx", "jsx", "go",
+    "md", "txt", "adoc", "rst", "rs", "c", "cpp", "h", "hpp", "py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "go",
     "java", "cs", "ps1", "sh", "toml", "yaml", "yml", "json", "s", "asm", "inc",
 ];
 
 const CATALOG_EXTENSIONS: &[&str] = &[
     "md", "pdf", "txt", "adoc", "html", "rst", "rtf", "rs", "c", "cpp", "h", "hpp", "py", "js",
-    "ts", "tsx", "jsx", "go", "java", "cs", "asm", "s", "ps1", "sh", "toml", "yaml", "yml", "json",
+    "ts", "tsx", "jsx", "mjs", "cjs", "mts", "cts", "go", "java", "cs", "asm", "s", "ps1", "sh", "toml", "yaml", "yml", "json",
 ];
 
 pub fn is_catalog_extension(extension: &str) -> bool {
@@ -107,6 +107,9 @@ mod tests {
         assert!(is_supported_extension("RS"));
         assert!(is_supported_extension("ASM"));
         assert!(is_supported_extension("inc"));
+        for extension in ["js","jsx","mjs","cjs","ts","tsx","mts","cts"] {
+            assert!(is_supported_extension(extension), "missing {extension}");
+        }
     }
 
     #[test]
