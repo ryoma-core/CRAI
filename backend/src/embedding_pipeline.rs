@@ -3,11 +3,12 @@ use crate::embedding::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{BufRead, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
+use sha2::{Digest, Sha256};
 
 const EMBEDDING_BATCH_SIZE: usize = 32;
 
@@ -65,6 +66,9 @@ pub async fn build_generation_embeddings(
     let total_chunks = chunks.len();
     let embedding_path = generation_dir.join("embeddings.jsonl");
     let mut store = load_previous_store(knowledge_root, &model_id)?;
+    let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
+    let checkpoint_store = load_checkpoint_store(&checkpoint_dir, &model_id)?;
+    store.upsert(checkpoint_store.records().cloned())?;
 
     let missing = store.missing_ids(chunks.iter().map(|chunk| chunk.chunk_id.as_str()));
     let reused_embeddings = total_chunks.saturating_sub(missing.len());
@@ -89,7 +93,7 @@ pub async fn build_generation_embeddings(
             ));
         }
 
-        let records = batch
+        let records: Vec<EmbeddingRecord> = batch
             .iter()
             .zip(vectors)
             .map(|(chunk, embedding)| EmbeddingRecord {
@@ -97,9 +101,14 @@ pub async fn build_generation_embeddings(
                 model_id: model_id.clone(),
                 dimensions: embedding.len(),
                 embedding,
-            });
+            })
+            .collect();
 
-        store.upsert(records)?;
+        // Persist each completed batch independently. A process interruption can
+        // therefore resume from durable, atomically-written batch files instead
+        // of repeating every embedding request from the beginning.
+        store.upsert(records.clone())?;
+        save_checkpoint_batch(&checkpoint_dir, &model_id, &records)?;
     }
 
     let generated_embeddings = missing.len();
@@ -115,6 +124,79 @@ pub async fn build_generation_embeddings(
         reused_embeddings,
         generated_embeddings,
     })
+}
+
+fn checkpoint_directory(knowledge_root: &Path, model_id: &str) -> PathBuf {
+    let model_hash = hex::encode(Sha256::digest(model_id.as_bytes()));
+    knowledge_root
+        .join("State")
+        .join("EmbeddingCheckpoints")
+        .join(model_hash)
+}
+
+fn load_checkpoint_store(
+    checkpoint_dir: &Path,
+    model_id: &str,
+) -> Result<EmbeddingStore, String> {
+    let mut store = EmbeddingStore::new(model_id)?;
+    if !checkpoint_dir.exists() {
+        return Ok(store);
+    }
+
+    let mut paths = fs::read_dir(checkpoint_dir)
+        .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
+        .map(|entry| {
+            entry
+                .map(|entry| entry.path())
+                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    paths.sort();
+
+    for path in paths {
+        if path.extension().and_then(|value| value.to_str()) != Some("jsonl")
+            || !path.is_file()
+        {
+            continue;
+        }
+
+        let batch = EmbeddingStore::load(&path, model_id).map_err(|error| {
+            format!(
+                "Embedding checkpoint {} is invalid: {error}",
+                path.display()
+            )
+        })?;
+        store.upsert(batch.records().cloned())?;
+    }
+
+    Ok(store)
+}
+
+fn save_checkpoint_batch(
+    checkpoint_dir: &Path,
+    model_id: &str,
+    records: &[EmbeddingRecord],
+) -> Result<(), String> {
+    if records.is_empty() {
+        return Ok(());
+    }
+
+    let mut batch_store = EmbeddingStore::new(model_id)?;
+    batch_store.upsert(records.iter().cloned())?;
+
+    let mut hasher = Sha256::new();
+    for record in records {
+        hasher.update(record.chunk_id.as_bytes());
+        hasher.update([0]);
+    }
+    let checkpoint_path = checkpoint_dir.join(format!(
+        "{}.jsonl",
+        hex::encode(hasher.finalize())
+    ));
+
+    // EmbeddingStore::save writes to a temporary sibling and atomically replaces
+    // the destination, so an interrupted write cannot leave a partial checkpoint.
+    batch_store.save(&checkpoint_path)
 }
 
 fn read_chunks(path: &Path) -> Result<Vec<ChunkInput>, String> {
