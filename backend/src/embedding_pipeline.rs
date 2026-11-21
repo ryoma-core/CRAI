@@ -3,12 +3,14 @@ use crate::embedding::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     time::Duration,
 };
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncBufReadExt;
 
 const EMBEDDING_BATCH_SIZE: usize = 32;
 
@@ -59,63 +61,88 @@ pub async fn build_generation_embeddings(
     )?;
 
     let chunks_path = generation_dir.join("chunks.jsonl");
-    let chunks = tokio::task::spawn_blocking(move || read_chunks(&chunks_path))
-        .await
-        .map_err(|error| format!("Embedding chunk read task failed: {error}"))??;
-
-    let total_chunks = chunks.len();
     let embedding_path = generation_dir.join("embeddings.jsonl");
     let mut store = load_previous_store(knowledge_root, &model_id)?;
     let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
     let checkpoint_store = load_checkpoint_store(&checkpoint_dir, &model_id)?;
     store.merge_from(checkpoint_store)?;
 
-    let missing = store.missing_ids(chunks.iter().map(|chunk| chunk.chunk_id.as_str()));
-    let reused_embeddings = total_chunks.saturating_sub(missing.len());
-    // Avoid a quadratic scan when a generation has many chunks and few cached embeddings.
-    // A HashSet keeps membership checks amortized O(1), so filtering remains O(chunks + missing).
-    let missing_ids: std::collections::HashSet<&str> =
-        missing.iter().map(String::as_str).collect();
-    let missing_chunks: Vec<&ChunkInput> = chunks
-        .iter()
-        .filter(|chunk| missing_ids.contains(chunk.chunk_id.as_str()))
-        .collect();
+    // Stream chunks instead of materializing the entire corpus. For a corpus
+    // with hundreds of thousands of chunks this avoids retaining every chunk
+    // body while the embedding vectors are also resident in memory.
+    let file = tokio::fs::File::open(&chunks_path)
+        .await
+        .map_err(|error| format!("Failed to open generation chunks {}: {error}", chunks_path.display()))?;
+    let reader = tokio::io::BufReader::new(file);
+    let mut lines = reader.lines();
+    let mut batch = Vec::with_capacity(EMBEDDING_BATCH_SIZE);
+    let mut seen_chunk_ids = HashSet::new();
+    let mut total_chunks = 0usize;
+    let mut reused_embeddings = 0usize;
+    let mut generated_embeddings = 0usize;
+    let mut line_number = 0usize;
 
-    for batch in missing_chunks.chunks(EMBEDDING_BATCH_SIZE) {
-        let texts: Vec<String> = batch.iter().map(|chunk| chunk.content.clone()).collect();
-        let vectors = provider.embed(&texts).await?;
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|error| format!("Generation chunk read failed at line {}: {error}", line_number + 1))?
+    {
+        line_number += 1;
+        if line.trim().is_empty() {
+            continue;
+        }
 
-        if vectors.len() != batch.len() {
+        let chunk: ChunkInput = serde_json::from_str(&line)
+            .map_err(|error| format!("Invalid chunk JSON at line {line_number}: {error}"))?;
+        if chunk.chunk_id.trim().is_empty() || chunk.content.trim().is_empty() {
             return Err(format!(
-                "Embedding batch result mismatch: expected {}, got {}",
-                batch.len(),
-                vectors.len()
+                "Chunk at line {line_number} has an empty ID or content"
+            ));
+        }
+        if !seen_chunk_ids.insert(chunk.chunk_id.clone()) {
+            return Err(format!(
+                "Duplicate chunk ID in generation at line {line_number}: {}",
+                chunk.chunk_id
             ));
         }
 
-        let records: Vec<EmbeddingRecord> = batch
-            .iter()
-            .zip(vectors)
-            .map(|(chunk, embedding)| EmbeddingRecord {
-                chunk_id: chunk.chunk_id.clone(),
-                model_id: model_id.clone(),
-                dimensions: embedding.len(),
-                embedding,
-            })
-            .collect();
+        total_chunks += 1;
+        if store.get(&chunk.chunk_id).is_some() {
+            reused_embeddings += 1;
+            continue;
+        }
 
-        // Persist each completed batch independently. A process interruption can
-        // therefore resume from durable, atomically-written batch files instead
-        // of repeating every embedding request from the beginning.
-        store.upsert(records.clone())?;
-        save_checkpoint_batch(&checkpoint_dir, &model_id, &records)?;
+        batch.push(chunk);
+        if batch.len() == EMBEDDING_BATCH_SIZE {
+            let completed = embed_batch(
+                &provider,
+                &model_id,
+                &batch,
+                &mut store,
+                &checkpoint_dir,
+            )
+            .await?;
+            generated_embeddings += completed;
+            batch.clear();
+        }
     }
 
-    // The previous generation and persistent checkpoints may contain vectors
-    // for removed or modified-outdated chunks. Keep the new artifact generation-scoped.
-    store.retain_chunk_ids(chunks.iter().map(|chunk| chunk.chunk_id.as_str()));
+    if !batch.is_empty() {
+        let completed = embed_batch(
+            &provider,
+            &model_id,
+            &batch,
+            &mut store,
+            &checkpoint_dir,
+        )
+        .await?;
+        generated_embeddings += completed;
+    }
 
-    let generated_embeddings = missing.len();
+    // Previous generations and checkpoints can contain vectors for deleted
+    // documents. The published artifact must contain only current chunk IDs.
+    store.retain_chunk_ids(seen_chunk_ids.iter().map(String::as_str));
+
     let output = embedding_path.clone();
     tokio::task::spawn_blocking(move || store.save(&output))
         .await
@@ -128,6 +155,40 @@ pub async fn build_generation_embeddings(
         reused_embeddings,
         generated_embeddings,
     })
+}
+
+async fn embed_batch(
+    provider: &dyn EmbeddingProvider,
+    model_id: &str,
+    batch: &[ChunkInput],
+    store: &mut EmbeddingStore,
+    checkpoint_dir: &Path,
+) -> Result<usize, String> {
+    let texts: Vec<String> = batch.iter().map(|chunk| chunk.content.clone()).collect();
+    let vectors = provider.embed(&texts).await?;
+
+    if vectors.len() != batch.len() {
+        return Err(format!(
+            "Embedding batch result mismatch: expected {}, got {}",
+            batch.len(),
+            vectors.len()
+        ));
+    }
+
+    let records: Vec<EmbeddingRecord> = batch
+        .iter()
+        .zip(vectors)
+        .map(|(chunk, embedding)| EmbeddingRecord {
+            chunk_id: chunk.chunk_id.clone(),
+            model_id: model_id.to_string(),
+            dimensions: embedding.len(),
+            embedding,
+        })
+        .collect();
+
+    store.upsert(records.clone())?;
+    save_checkpoint_batch(checkpoint_dir, model_id, &records)?;
+    Ok(records.len())
 }
 
 fn checkpoint_directory(knowledge_root: &Path, model_id: &str) -> PathBuf {
