@@ -1583,7 +1583,7 @@ ${fileContext}`
         </div>
 
         <button className="new-chat-button" onClick={newChat}>
-          <span>＋</span> New conversation
+          <span>＋</span> 새 대화
         </button>
 
         <div className="nav-section">
@@ -1616,6 +1616,20 @@ ${fileContext}`
           </button>
 
           <button
+            className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveView('knowledge')
+              void loadKnowledgeSources().catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.'))
+            }}
+          >
+            <span>⌕</span> 지식 베이스
+            <span className="nav-count">{knowledgeSources.length}</span>
+          </button>
+        </div>
+
+        <div className="nav-section">
+          <div className="nav-label">TOOLS</div>
+          <button
             className={`nav-item ${activeView === 'assets' ? 'active' : ''}`}
             onClick={() => setActiveView('assets')}
           >
@@ -1627,17 +1641,6 @@ ${fileContext}`
             onClick={() => setActiveView('evaluation')}
           >
             <span>◎</span> 평가
-          </button>
-
-          <button
-            className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveView('knowledge')
-              void loadKnowledgeSources().catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.'))
-            }}
-          >
-            <span>⌕</span> 지식 베이스
-            <span className="nav-count">{knowledgeSources.length}</span>
           </button>
         </div>
 
