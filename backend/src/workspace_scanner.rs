@@ -1053,6 +1053,8 @@ mod tests {
             ("tools/character.py", Some("python")),
             ("ui/App.tsx", Some("typescript")),
             ("ui/app.jsx", Some("javascript")),
+            ("ui/worker.mts", Some("typescript")),
+            ("ui/worker.mjs", Some("javascript")),
             ("shaders/lighting.wgsl", Some("wgsl")),
             ("shaders/material.hlsl", Some("hlsl")),
             ("shaders/basic.frag", Some("glsl")),
