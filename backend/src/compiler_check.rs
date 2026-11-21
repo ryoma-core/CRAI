@@ -43,6 +43,10 @@ fn check_semaphore() -> Arc<Semaphore> {
         .clone()
 }
 
+pub(crate) fn try_acquire_project_lifecycle_permit() -> Result<OwnedSemaphorePermit, ()> {
+    check_semaphore().try_acquire_owned().map_err(|_| ())
+}
+
 fn api_error(status: StatusCode, message: impl ToString) -> ApiError {
     (status, Json(json!({ "error": message.to_string() })))
 }
