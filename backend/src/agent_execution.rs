@@ -1167,6 +1167,8 @@ fn bound_followup_history(messages: &mut Vec<Value>) -> Result<usize,String> {
 
 async fn run_tool_followup(
     state: &AppState,
+    project_id: &str,
+    run_id: &str,
     request_payload: &Value,
     previous_answer: &str,
     action_results: &[Value],
@@ -1248,15 +1250,29 @@ async fn run_tool_followup(
     let timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
         .ok().and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=240).contains(value)).unwrap_or(180);
-    let response = tokio::time::timeout(Duration::from_secs(timeout_seconds), async {
-        let response = state.client.post(&url).json(&payload).send().await?;
+    let request = async {
+        let response = state.client.post(&url).json(&payload).send().await
+            .map_err(|error|format!("Tool feedback completion request failed: {error}"))?;
         let status = response.status();
-        let body = response.json::<Value>().await?;
-        Ok::<(reqwest::StatusCode,Value),reqwest::Error>((status,body))
-    }).await
-        .map_err(|_| format!("Tool feedback completion timed out after {timeout_seconds} seconds"))?
-        .map_err(|error| format!("Tool feedback completion request/response failed: {error}"))?;
-    let (status,body) = response;
+        let body = response.json::<Value>().await
+            .map_err(|error|format!("Tool feedback completion response failed: {error}"))?;
+        Ok::<(reqwest::StatusCode,Value),String>((status,body))
+    };
+    tokio::pin!(request);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+    let (status,body) = loop {
+        tokio::select! {
+            result = &mut request => break result?,
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                if agent_run_cancel_requested(&state.agent_db,project_id,run_id).await? {
+                    return Err("Agent Run cancellation requested by user; the in-flight model follow-up was cancelled".into());
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(format!("Tool feedback completion timed out after {timeout_seconds} seconds"));
+            }
+        }
+    };
     if !status.is_success() {
         return Err(format!("Tool feedback completion returned HTTP {}", status.as_u16()));
     }
@@ -1694,7 +1710,7 @@ pub async fn process_chat_response(
             "reason":"Action checkpoint persistence failed; no additional actions were dispatched"
         }));
     } else if !actions.is_empty() && parse_error.is_none() {
-        match run_tool_followup(state, request_payload, &clean_content, &results, actions.len(), true).await {
+        match run_tool_followup(state, project_id, &run_id, request_payload, &clean_content, &results, actions.len(), true).await {
             Ok((analysis, next_actions, deferred)) => {
                 deferred_actions |= deferred;
                 followup_status = "completed";
@@ -1770,7 +1786,7 @@ pub async fn process_chat_response(
                                 message.insert("content".to_string(), json!(analysis));
                             }
                         } else {
-                            match run_tool_followup(state, request_payload, &analysis, &results, actions.len(), false).await {
+                            match run_tool_followup(state, project_id, &run_id, request_payload, &analysis, &results, actions.len(), false).await {
                                 Ok((final_answer, _, deferred)) => {
                                     deferred_actions |= deferred;
                                     if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
@@ -2363,7 +2379,7 @@ pub async fn resume_run(
     if execution_error.is_none() && tool_feedback.is_empty() && (!results.is_empty() || round1.is_some())
         && !agent_run_cancel_requested(&state.agent_db,&project_id,&run_id).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
-        match run_tool_followup(&state,&request_payload,&initial_answer,&results,all_actions.len(),true).await {
+        match run_tool_followup(&state,&project_id,&run_id,&request_payload,&initial_answer,&results,all_actions.len(),true).await {
             Ok((analysis,next_actions,deferred)) => {
                 mark_recovered_failures(&mut results,&[
                     "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
@@ -2431,7 +2447,7 @@ pub async fn resume_run(
             } else {
                 repair_turn_used = true;
                 let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
-                match run_tool_followup(&state,&request_payload,repair_context,&results,all_actions.len(),true).await {
+                match run_tool_followup(&state,&project_id,&run_id,&request_payload,repair_context,&results,all_actions.len(),true).await {
                     Ok((analysis,next_actions,deferred)) => {
                         mark_recovered_failures(&mut results,&[
                             "action_envelope_parse","llm_tool_followup","tool_feedback_persistence",
@@ -2499,7 +2515,7 @@ pub async fn resume_run(
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let mut final_answer = if tool_feedback.is_empty() { initial_answer.clone() } else { tool_feedback.clone() };
     if execution_error.is_none() && !cancellation_requested && round2.is_some() {
-        match run_tool_followup(&state,&request_payload,&tool_feedback,&results,all_actions.len(),false).await {
+        match run_tool_followup(&state,&project_id,&run_id,&request_payload,&tool_feedback,&results,all_actions.len(),false).await {
             Ok((answer,_,deferred)) => {
                 mark_recovered_failures(&mut results,&["llm_final_synthesis","checkpoint_persistence","resume_execution"]);
                 deferred_actions |= deferred;
