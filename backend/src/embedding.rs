@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     pin::Pin,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Model-independent asynchronous embedding interface.
@@ -231,7 +231,14 @@ impl EmbeddingStore {
 
         let file = std::fs::File::open(path)
             .map_err(|error| format!("Embedding store open failed: {error}"))?;
+        let file_size = file
+            .metadata()
+            .map_err(|error| format!("Embedding store metadata read failed: {error}"))?
+            .len();
+        let started = Instant::now();
+        let report_progress = file_size >= 64 * 1024 * 1024;
         let reader = BufReader::new(file);
+        let mut loaded_records = 0usize;
 
         for (line_index, line) in reader.lines().enumerate() {
             let line = line.map_err(|error| {
@@ -261,6 +268,27 @@ impl EmbeddingStore {
                     line_index + 1
                 )
             })?;
+            loaded_records += 1;
+
+            if report_progress && loaded_records % 100_000 == 0 {
+                eprintln!(
+                    "Embedding store load progress: path={}, records={}, bytes={}, elapsed_secs={:.1}",
+                    path.display(),
+                    loaded_records,
+                    file_size,
+                    started.elapsed().as_secs_f64()
+                );
+            }
+        }
+
+        if report_progress {
+            eprintln!(
+                "Embedding store load complete: path={}, records={}, bytes={}, elapsed_secs={:.1}",
+                path.display(),
+                loaded_records,
+                file_size,
+                started.elapsed().as_secs_f64()
+            );
         }
 
         Ok(store)

@@ -62,17 +62,49 @@ pub async fn build_generation_embeddings(
 
     let chunks_path = generation_dir.join("chunks.jsonl");
     let embedding_path = generation_dir.join("embeddings.jsonl");
-    let mut store = load_previous_store(knowledge_root, &model_id)?;
     let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
-    let checkpoint_started = Instant::now();
-    let checkpoint_store = load_checkpoint_store(knowledge_root, &model_id)?;
-    let checkpoint_count = checkpoint_store.len();
+    let restore_started = Instant::now();
+    eprintln!(
+        "Knowledge embedding cache restore started: model={}, checkpoint_root={}",
+        model_id,
+        knowledge_root.join("State").join("EmbeddingCheckpoints").display()
+    );
+
+    // Checkpoint restoration performs blocking filesystem I/O over potentially
+    // tens of thousands of small files. Keep it off Tokio's async worker so the
+    // backend can continue serving health/status requests while restoration runs.
+    let restore_root = knowledge_root.to_path_buf();
+    let restore_model = model_id.clone();
+    let (mut store, checkpoint_store, checkpoint_count) =
+        tokio::task::spawn_blocking(move || {
+            let previous_started = Instant::now();
+            let previous = load_previous_store(&restore_root, &restore_model)?;
+            eprintln!(
+                "Knowledge embedding previous-generation cache loaded: vectors={}, elapsed_secs={:.1}",
+                previous.len(),
+                previous_started.elapsed().as_secs_f64()
+            );
+
+            let checkpoint_started = Instant::now();
+            let checkpoint = load_checkpoint_store(&restore_root, &restore_model)?;
+            let count = checkpoint.len();
+            eprintln!(
+                "Knowledge embedding checkpoint cache loaded: vectors={}, elapsed_secs={:.1}",
+                count,
+                checkpoint_started.elapsed().as_secs_f64()
+            );
+            Ok::<_, String>((previous, checkpoint, count))
+        })
+        .await
+        .map_err(|error| format!("Embedding cache restore task failed: {error}"))??;
+
     store.merge_from(checkpoint_store)?;
     eprintln!(
-        "Knowledge embedding resume: model={}, checkpoint_vectors={}, load_elapsed_ms={}, checkpoint_dir={}",
+        "Knowledge embedding resume complete: model={}, checkpoint_vectors={}, total_cached_vectors={}, load_elapsed_ms={}, checkpoint_dir={}",
         model_id,
         checkpoint_count,
-        checkpoint_started.elapsed().as_millis(),
+        store.len(),
+        restore_started.elapsed().as_millis(),
         checkpoint_dir.display()
     );
 
@@ -363,6 +395,22 @@ fn load_checkpoint_store(knowledge_root: &Path, model_id: &str) -> Result<Embedd
             })
             .collect::<Result<Vec<_>, _>>()?;
         paths.sort();
+        let total_files = paths
+            .iter()
+            .filter(|path| {
+                path.extension().and_then(|value| value.to_str()) == Some("jsonl")
+                    && path.is_file()
+            })
+            .count();
+        let directory_started = Instant::now();
+        let mut processed_files = 0usize;
+        let mut loaded_vectors = 0usize;
+        let mut last_progress = Instant::now();
+        eprintln!(
+            "Knowledge embedding checkpoint directory started: directory={}, files={}",
+            directory.display(),
+            total_files
+        );
 
         for path in paths {
             if path.extension().and_then(|value| value.to_str()) != Some("jsonl") || !path.is_file()
@@ -381,8 +429,34 @@ fn load_checkpoint_store(knowledge_root: &Path, model_id: &str) -> Result<Embedd
                     path.display()
                 )
             })?;
+            let batch_vectors = batch.len();
             store.upsert(batch.into_records())?;
+            processed_files += 1;
+            loaded_vectors += batch_vectors;
+
+            if processed_files == 1
+                || processed_files % 1000 == 0
+                || last_progress.elapsed() >= Duration::from_secs(10)
+            {
+                eprintln!(
+                    "Knowledge embedding checkpoint progress: directory={}, files={}/{}, loaded_vectors={}, elapsed_secs={:.1}",
+                    directory.display(),
+                    processed_files,
+                    total_files,
+                    loaded_vectors,
+                    directory_started.elapsed().as_secs_f64()
+                );
+                last_progress = Instant::now();
+            }
         }
+
+        eprintln!(
+            "Knowledge embedding checkpoint directory complete: directory={}, files={}, loaded_vectors={}, elapsed_secs={:.1}",
+            directory.display(),
+            processed_files,
+            loaded_vectors,
+            directory_started.elapsed().as_secs_f64()
+        );
     }
 
     Ok(store)
