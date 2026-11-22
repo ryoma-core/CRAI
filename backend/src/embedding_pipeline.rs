@@ -75,33 +75,37 @@ pub async fn build_generation_embeddings(
     // backend can continue serving health/status requests while restoration runs.
     let restore_root = knowledge_root.to_path_buf();
     let restore_model = model_id.clone();
-    let (mut store, checkpoint_store, checkpoint_count) =
+    let (store, checkpoint_count, previous_count) =
         tokio::task::spawn_blocking(move || {
             let previous_started = Instant::now();
-            let previous = load_previous_store(&restore_root, &restore_model)?;
+            let mut previous = load_previous_store(&restore_root, &restore_model)?;
+            let previous_count = previous.len();
             eprintln!(
                 "Knowledge embedding previous-generation cache loaded: vectors={}, elapsed_secs={:.1}",
-                previous.len(),
+                previous_count,
                 previous_started.elapsed().as_secs_f64()
             );
 
+            // Merge each checkpoint shard directly into the previous-generation
+            // store. Holding two complete BTreeMap-backed stores at once can
+            // nearly double peak memory for multi-million-vector corpora.
             let checkpoint_started = Instant::now();
-            let checkpoint = load_checkpoint_store(&restore_root, &restore_model)?;
-            let count = checkpoint.len();
+            let count =
+                load_checkpoint_store(&restore_root, &restore_model, &mut previous)?;
             eprintln!(
-                "Knowledge embedding checkpoint cache loaded: vectors={}, elapsed_secs={:.1}",
+                "Knowledge embedding checkpoint cache merged: new_vectors={}, total_cached_vectors={}, elapsed_secs={:.1}",
                 count,
+                previous.len(),
                 checkpoint_started.elapsed().as_secs_f64()
             );
-            Ok::<_, String>((previous, checkpoint, count))
+            Ok::<_, String>((previous, count, previous_count))
         })
         .await
         .map_err(|error| format!("Embedding cache restore task failed: {error}"))??;
-
-    store.merge_from(checkpoint_store)?;
     eprintln!(
-        "Knowledge embedding resume complete: model={}, checkpoint_vectors={}, total_cached_vectors={}, load_elapsed_ms={}, checkpoint_dir={}",
+        "Knowledge embedding resume complete: model={}, previous_vectors={}, checkpoint_new_vectors={}, total_cached_vectors={}, load_elapsed_ms={}, checkpoint_dir={}",
         model_id,
+        previous_count,
         checkpoint_count,
         store.len(),
         restore_started.elapsed().as_millis(),
@@ -348,11 +352,22 @@ pub fn cleanup_embedding_checkpoints(knowledge_root: &Path, model_id: &str) -> R
     Ok(())
 }
 
-fn load_checkpoint_store(knowledge_root: &Path, model_id: &str) -> Result<EmbeddingStore, String> {
-    let mut store = EmbeddingStore::new(model_id)?;
+fn load_checkpoint_store(
+    knowledge_root: &Path,
+    model_id: &str,
+    store: &mut EmbeddingStore,
+) -> Result<usize, String> {
+    if store.model_id() != model_id {
+        return Err(format!(
+            "Checkpoint restore model mismatch: expected '{}', got '{}'",
+            model_id,
+            store.model_id()
+        ));
+    }
+    let initial_count = store.len();
     let checkpoint_root = knowledge_root.join("State").join("EmbeddingCheckpoints");
     if !checkpoint_root.exists() {
-        return Ok(store);
+        return Ok(0);
     }
 
     let current_checkpoint_dir = checkpoint_directory(knowledge_root, model_id);
@@ -459,7 +474,7 @@ fn load_checkpoint_store(knowledge_root: &Path, model_id: &str) -> Result<Embedd
         );
     }
 
-    Ok(store)
+    Ok(store.len().saturating_sub(initial_count))
 }
 
 fn checkpoint_model_id(checkpoint_dir: &Path) -> Result<Option<String>, String> {
@@ -597,13 +612,21 @@ mod tests {
         ];
         save_checkpoint_batch(&checkpoint_dir, "test-model", &first_batch).unwrap();
 
-        let resumed = load_checkpoint_store(&knowledge_root, "test-model").unwrap();
-        assert_eq!(resumed.len(), 2);
-        assert_eq!(
-            resumed.missing_ids(["chunk-a", "chunk-b", "chunk-c"]),
-            vec!["chunk-c".to_string()]
-        );
+        let second_batch = vec![EmbeddingRecord {
+            chunk_id: "chunk-c".into(),
+            model_id: "test-model".into(),
+            dimensions: 2,
+            embedding: vec![0.5, 0.6],
+        }];
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &second_batch).unwrap();
+
+        let mut resumed = EmbeddingStore::new("test-model").unwrap();
+        let restored = load_checkpoint_store(&knowledge_root, "test-model", &mut resumed).unwrap();
+        assert_eq!(restored, 3);
+        assert_eq!(resumed.len(), 3);
+        assert!(resumed.missing_ids(["chunk-a", "chunk-b", "chunk-c"]).is_empty());
         assert_eq!(resumed.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+        assert_eq!(resumed.get("chunk-c").unwrap().embedding, vec![0.5, 0.6]);
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -634,7 +657,10 @@ mod tests {
         }];
         save_checkpoint_batch(&old_checkpoint_dir, &old_model_id, &records).unwrap();
 
-        let resumed = load_checkpoint_store(&knowledge_root, &new_model_id).unwrap();
+        let mut resumed = EmbeddingStore::new(new_model_id.clone()).unwrap();
+        let restored =
+            load_checkpoint_store(&knowledge_root, &new_model_id, &mut resumed).unwrap();
+        assert_eq!(restored, 1);
         assert_eq!(resumed.len(), 1);
         let record = resumed.get("preserved-chunk").unwrap();
         assert_eq!(record.model_id, new_model_id);
