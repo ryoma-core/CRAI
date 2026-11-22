@@ -75,7 +75,7 @@ pub async fn build_generation_embeddings(
     // backend can continue serving health/status requests while restoration runs.
     let restore_root = knowledge_root.to_path_buf();
     let restore_model = model_id.clone();
-    let (store, checkpoint_count, previous_count) =
+    let (mut store, checkpoint_count, previous_count) =
         tokio::task::spawn_blocking(move || {
             let previous_started = Instant::now();
             let mut previous = load_previous_store(&restore_root, &restore_model)?;
