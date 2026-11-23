@@ -621,13 +621,18 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     Ok(())
 }
 
+fn is_toolchain_job_type(job_type: &str) -> bool {
+    matches!(job_type,
+        "cargo_test" | "cargo_build" | "cargo_run" |
+        "npm_build" | "npm_lint" | "npm_test" | "python_test"
+    )
+}
+
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     if job.job_type=="bevy_reload_check" {
         return run_bevy_reload_check(client,config,job).await;
     }
-    if matches!(job.job_type.as_str(),
-        "cargo_test"|"cargo_build"|"cargo_run"|"npm_build"|"npm_lint"|"npm_test"|"python_test"
-    ) {
+    if is_toolchain_job_type(&job.job_type) {
         return run_toolchain_project_job(client,config,job).await;
     }
     if job.job_type!="static_prop" && job.job_type!="humanoid_character" && job.job_type!="image_to_3d" {return Err(format!("Unsupported job type: {}",job.job_type));}
@@ -782,4 +787,23 @@ async fn main(){
         _=>Err("Usage: crai-asset-agent pair <backend-url> | run | status".into()),
     };
     if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+}
+
+
+#[cfg(test)]
+mod toolchain_policy_tests {
+    use super::is_toolchain_job_type;
+
+    #[test]
+    fn toolchain_dispatch_is_an_explicit_allowlist() {
+        for allowed in [
+            "cargo_test", "cargo_build", "cargo_run",
+            "npm_build", "npm_lint", "npm_test", "python_test",
+        ] {
+            assert!(is_toolchain_job_type(allowed), "{allowed} should be allowed");
+        }
+        for denied in ["shell", "powershell", "cmd", "npm_install", "python_script", "cargo_custom"] {
+            assert!(!is_toolchain_job_type(denied), "{denied} must not be accepted");
+        }
+    }
 }
