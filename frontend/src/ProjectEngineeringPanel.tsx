@@ -77,6 +77,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [tasks, setTasks] = useState<ProjectTask[]>([])
   const [taskTitle, setTaskTitle] = useState('')
   const [taskDescription, setTaskDescription] = useState('')
+  const [taskAgentRole, setTaskAgentRole] = useState<'Architect' | 'Developer' | 'Reviewer' | 'Tester'>('Developer')
   const [planGoal, setPlanGoal] = useState('')
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
@@ -349,10 +350,10 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     setBusy(true); setError('')
     try {
       await api('/api/projects/' + requestProjectPath + '/tasks', {
-        method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: taskDescription } }),
+        method: 'POST', body: JSON.stringify({ title: taskTitle, details: { description: taskDescription, agent_role: taskAgentRole, priority: 3 } }),
       })
       if (!isCurrentProject(requestProjectId)) return
-      setTaskTitle(''); setTaskDescription('')
+      setTaskTitle(''); setTaskDescription(''); setTaskAgentRole('Developer')
       await refreshTasksSafely(requestProjectId)
     } catch (err) {
       if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '작업 생성에 실패했습니다.')
@@ -705,6 +706,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         <div className="project-engineering-task-create">
           <label>새 작업 제목<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={200} /></label>
           <label>설명<textarea value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} rows={2} maxLength={4096} /></label>
+          <label>담당 Agent<select value={taskAgentRole} onChange={(event) => setTaskAgentRole(event.target.value as typeof taskAgentRole)}><option value="Architect">Architect</option><option value="Developer">Developer</option><option value="Reviewer">Reviewer</option><option value="Tester">Tester</option></select></label>
           <button onClick={() => void createTask()} disabled={busy || !taskTitle.trim()}>작업 만들기</button>
         </div>
         <div className="project-engineering-task-create">
@@ -713,7 +715,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
           <button onClick={() => void createPlan()} disabled={busy || !planGoal.trim() || !planSteps.trim()}>작업 계획 생성</button>
         </div>
         <div className="project-engineering-task-list">{tasks.map((task) => <article key={task.id}>
-          <strong>{task.title}</strong><small>{task.status} · {task.id}</small>
+          <strong>{task.title}</strong><small>{task.status} · Agent {String(task.details?.agent_role ?? 'Developer')} · {task.id}</small>
           {typeof task.details?.description === 'string' && <p>{task.details.description}</p>}
           <div className="project-engineering-task-controls">
             <select value="" onChange={(event) => { if (event.target.value) void updateTask(task, event.target.value) }} disabled={busy}>
