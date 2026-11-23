@@ -225,14 +225,38 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         invalid_nodes.extend(newly_invalid);
     }
 
+    let mut lifecycle_blocked_nodes: std::collections::BTreeSet<String> = tasks.iter()
+        .filter(|task| !invalid_nodes.contains(&task.id))
+        .filter(|task| task_dependencies(&task.details).iter().any(|dependency| {
+            by_id.get(dependency.as_str()).is_some_and(|record| {
+                !is_dependency_satisfied(Some(record.status.as_str()))
+                    && !matches!(record.status.as_str(), "planned" | "in_progress")
+            })
+        }))
+        .map(|task| task.id.clone())
+        .collect();
+    loop {
+        let newly_blocked: Vec<String> = tasks.iter()
+            .filter(|task| !invalid_nodes.contains(&task.id))
+            .filter(|task| !lifecycle_blocked_nodes.contains(&task.id))
+            .filter(|task| task_dependencies(&task.details).iter()
+                .any(|dependency| lifecycle_blocked_nodes.contains(dependency)))
+            .map(|task| task.id.clone())
+            .collect();
+        if newly_blocked.is_empty() { break; }
+        lifecycle_blocked_nodes.extend(newly_blocked);
+    }
+
     let mut indegree = BTreeMap::<String, usize>::new();
     for task in tasks {
-        if !invalid_nodes.contains(&task.id) {
+        if !invalid_nodes.contains(&task.id) && !lifecycle_blocked_nodes.contains(&task.id) {
             indegree.insert(task.id.clone(), 0);
         }
     }
     for task in tasks {
-        if invalid_nodes.contains(&task.id) { continue; }
+        if invalid_nodes.contains(&task.id) || lifecycle_blocked_nodes.contains(&task.id) {
+            continue;
+        }
         for dependency in task_dependencies(&task.details) {
             edges.push(json!({"from":dependency,"to":task.id}));
             *indegree.entry(task.id.clone()).or_default() += 1;
@@ -253,6 +277,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
             let task = by_id.get(id.as_str())?;
             if matches!(task.status.as_str(), "planned" | "in_progress")
                 && !task.details_parse_error
+                && !lifecycle_blocked_nodes.contains(id)
             {
                 Some(json!({
                     "task_id":id,
@@ -293,6 +318,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
     let immediate_ready: Vec<Value> = tasks.iter()
         .filter(|task| matches!(task.status.as_str(), "planned" | "in_progress"))
         .filter(|task| !invalid_nodes.contains(&task.id))
+        .filter(|task| !lifecycle_blocked_nodes.contains(&task.id))
         .filter(|task| !task.details_parse_error)
         .filter(|task| {
             let dependencies = task_dependencies(&task.details);
@@ -328,6 +354,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         "topological_waves":waves,
         "immediately_runnable_parallel_group":immediate_ready,
         "invalid_task_ids":invalid_nodes.into_iter().collect::<Vec<_>>(),
+        "lifecycle_blocked_task_ids":lifecycle_blocked_nodes.into_iter().collect::<Vec<_>>(),
         "cycle_or_cycle_dependent_task_ids":cycle_or_downstream,
         "topological_order":ordered,
         "execution_policy":{
@@ -1038,6 +1065,26 @@ mod tests {
         assert_eq!(dag["topological_waves"][1][0]["agent_role"],"Developer");
         assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),2);
         assert_eq!(dag["mode"],"declarative_plan_only");
+    }
+
+    #[test]
+    fn agent_task_dag_does_not_unlock_dependents_of_failed_or_cancelled_tasks() {
+        let tasks = vec![
+            task("failed","failed",&[],3),
+            task("cancelled","cancelled",&[],3),
+            task("wait-failed","planned",&["failed"],3),
+            task("wait-cancelled","planned",&["cancelled"],3),
+            task("downstream","planned",&["wait-failed"],3),
+            task("ready","planned",&[],3),
+        ];
+        let dag=build_agent_task_dag(&tasks);
+        let blocked=dag["lifecycle_blocked_task_ids"].as_array().unwrap();
+        assert_eq!(blocked.len(),3);
+        assert!(blocked.iter().any(|id|id=="wait-failed"));
+        assert!(blocked.iter().any(|id|id=="wait-cancelled"));
+        assert!(blocked.iter().any(|id|id=="downstream"));
+        assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),1);
+        assert_eq!(dag["immediately_runnable_parallel_group"][0]["task_id"],"ready");
     }
 
     #[test]
