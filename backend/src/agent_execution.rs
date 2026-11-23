@@ -3121,7 +3121,7 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
         item.pointer("/result/summary").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/command").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/error_code").and_then(Value::as_str).unwrap_or_default(),
-        item.pointer("/result/diagnostics").map(Value::to_string).unwrap_or_default(),
+        item.pointer("/result/diagnostics").map(Value::to_string).unwrap_or_default().as_str(),
         item.pointer("/result/toolchain_execution/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/error").and_then(Value::as_str).unwrap_or_default(),
