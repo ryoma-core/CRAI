@@ -3114,7 +3114,14 @@ async fn hydrate_approved_job_results(
             "exit_code":result.get("exit_code"),
             "log_tail":result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
             "error":result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
-            "output_files":result.get("output_files")
+            "output_files":result.get("output_files"),
+            "quality_report":result.get("quality_report"),
+            "verification_report":result.get("verification_report"),
+            "blender_version":result.get("blender_version"),
+            "bevy_version":result.get("bevy_version"),
+            "asset_path":result.get("asset_path"),
+            "timed_out":result.get("timed_out"),
+            "cancelled":result.get("cancelled")
         });
         if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
             details.insert("status".into(),json!(status));
@@ -3952,7 +3959,9 @@ mod tests {
         ).bind(now).execute(&databases.agent).await.unwrap();
         let asset_result=json!({
             "exit_code":0,"log_tail":"Blender rig, animation and GLB export passed",
-            "error":null,"output_files":["assets/character.glb","assets/character.blend","assets/quality-report.json"]
+            "error":null,"output_files":["assets/character.glb","assets/character.blend","assets/quality-report.json"],
+            "blender_version":"4.5.0",
+            "quality_report":{"passed":true,"weighted_mesh_count":1,"animation_actions":["CRAI_Idle","CRAI_Walk","CRAI_Run"]}
         });
         sqlx::query(
             "INSERT INTO asset_jobs
@@ -3993,6 +4002,8 @@ mod tests {
         assert_eq!(results[1]["result"]["status"],"succeeded");
         assert_eq!(results[1]["result"]["asset_execution"]["job_type"],"humanoid_character");
         assert_eq!(results[1]["result"]["asset_execution"]["output_files"][0],"assets/character.glb");
+        assert_eq!(results[1]["result"]["asset_execution"]["quality_report"]["passed"],true);
+        assert_eq!(results[1]["result"]["asset_execution"]["blender_version"],"4.5.0");
         let duplicate_asset_mapping = sqlx::query(
             "INSERT INTO agent_run_asset_jobs
              (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
