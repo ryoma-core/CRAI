@@ -6979,6 +6979,17 @@ mod tests {
             "result":{"toolchain_execution":{"status":"succeeded","success":true}}
         }]);
         assert_eq!(completion_gate_block(complete.as_array().unwrap()),None);
+
+        let stale_evidence = json!([{
+            "type":"independent_post_change_review","status":"evidence_consistent"
+        },{
+            "type":"llm_tool_followup",
+            "result":{"toolchain_execution":{"status":"succeeded","success":true}}
+        },{
+            "type":"patch_lifecycle","status":"current_state",
+            "result":{"batches":[{"status":"applied"}]}
+        }]);
+        assert_eq!(completion_gate_block(stale_evidence.as_array().unwrap()).unwrap().0,"awaiting_user_verification");
     }
 
     #[test]
