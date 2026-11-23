@@ -2873,8 +2873,7 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
     }
     match run_status {
         "failed" => "unresolved",
-        "awaiting_approval" | "awaiting_user_verification" => "pending",
-        _ => "unverified"
+        _ => "pending"
     }
 }
 
@@ -5986,6 +5985,60 @@ mod tests {
         assert!(!repair_failure_is_actionable("unknown"));
         assert!(has_repairable_failure(&[json!({"type":"request_toolchain_job","status":"timed_out"})]));
         assert!(has_repairable_failure(&[json!({"type":"request_asset_job","result":{"asset_execution":{"status":"timed_out"}}})]));
+    }
+
+    #[tokio::test]
+    async fn repair_strategy_memory_waits_for_later_verification_attachment() {
+        let directory = std::env::temp_dir().join(format!("crai-repair-memory-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('memory-project','Memory')")
+            .execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('memory-run','memory-project','running','repair memory',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        assert!(claim_repair_attempt(
+            &databases.agent,"memory-project","memory-run",&"f".repeat(64),
+            "compiler type error","compile_or_type_error",
+            "compiler_diagnostic_localization","Inspect compiler diagnostics and patch the smallest affected symbol."
+        ).await.unwrap());
+
+        let no_verification = vec![json!({"type":"request_toolchain_job","status":"completed","summary":"Job completed without verification details"})];
+        record_repair_strategy_outcomes(
+            &databases.agent,"memory-project","memory-run",&no_verification,"completed"
+        ).await.unwrap();
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_repair_strategy_attempts
+             WHERE run_id='memory-run' AND outcome='pending'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(pending,1);
+        let memory_before: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_repair_strategy_memory WHERE project_id='memory-project'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(memory_before,0);
+
+        let verified = vec![
+            json!({"type":"request_toolchain_job","status":"failed","error":"initial compile failure"}),
+            json!({"type":"controlled_verification","status":"succeeded","passed":true})
+        ];
+        record_repair_strategy_outcomes(
+            &databases.agent,"memory-project","memory-run",&verified,"awaiting_user_verification"
+        ).await.unwrap();
+        let learned: (i64,i64) = sqlx::query_as(
+            "SELECT attempts,verified_successes FROM agent_repair_strategy_memory
+             WHERE project_id='memory-project' AND failure_class='compile_or_type_error'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(learned,(1,1));
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
