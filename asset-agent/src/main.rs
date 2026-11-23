@@ -307,10 +307,88 @@ fn terminate_cargo_tree(child: &mut tokio::process::Child, process_id: Option<u3
     let _ = child.start_kill();
 }
 
+const REQUIRED_GAME_E2E_TESTS: &[&str] = &[
+    "crai_e2e_startup",
+    "crai_e2e_scene_spawn",
+    "crai_e2e_player_input",
+    "crai_e2e_gameplay_interaction",
+];
+
+fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String,String)>,String> {
+    let mut pending = vec![(root.to_path_buf(),0usize)];
+    let mut visited = 0usize;
+    let mut harnesses = Vec::new();
+    while let Some((directory,depth)) = pending.pop() {
+        if depth > 8 { continue; }
+        visited += 1;
+        if visited > 10_000 {
+            return Err("Game E2E harness discovery exceeded the 10,000-directory safety limit".into());
+        }
+        let entries = fs::read_dir(&directory)
+            .map_err(|error|format!("Read project directory {}: {error}",directory.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error|format!("Enumerate project directory: {error}"))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let file_type = entry.file_type().map_err(|error|format!("Inspect {}: {error}",path.display()))?;
+            if file_type.is_dir() {
+                if matches!(name.as_str(),".git"|"target"|"node_modules"|".venv"|"venv"|"vendor"|".idea"|".vscode") {
+                    continue;
+                }
+                pending.push((path,depth+1));
+                continue;
+            }
+            if file_type.is_file() && name=="crai_e2e.rs"
+                && path.parent().and_then(Path::file_name).is_some_and(|value|value=="tests") {
+                let source = fs::read_to_string(&path)
+                    .map_err(|error|format!("Read Game E2E harness {}: {error}",path.display()))?;
+                let relative = path.strip_prefix(root).map_err(|error|error.to_string())?
+                    .to_string_lossy().replace('\\',"/");
+                harnesses.push((relative,source));
+            }
+        }
+    }
+    harnesses.sort_by(|left,right|left.0.cmp(&right.0));
+    Ok(harnesses)
+}
+
+fn validate_game_e2e_harness(root: &Path) -> Result<(Vec<String>,Vec<&'static str>),String> {
+    let harnesses = collect_game_e2e_harnesses(root)?;
+    if harnesses.is_empty() {
+        return Err("game_e2e requires a project-owned tests/crai_e2e.rs integration target in a workspace package".into());
+    }
+    let combined = harnesses.iter().map(|(_,source)|source.as_str()).collect::<Vec<_>>().join("\n");
+    let mut missing = Vec::new();
+    for required in REQUIRED_GAME_E2E_TESTS {
+        let declaration = format!("fn {required}");
+        let Some(position) = combined.find(&declaration) else {
+            missing.push(*required);
+            continue;
+        };
+        let prefix_start = position.saturating_sub(256);
+        let attributes = &combined[prefix_start..position];
+        if !attributes.contains("#[test]") && !attributes.contains("#[tokio::test]") {
+            missing.push(*required);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "Game E2E harness is missing required test functions or test attributes: {}",
+            missing.join(", ")
+        ));
+    }
+    Ok((
+        harnesses.into_iter().map(|(path,_)|path).collect(),
+        REQUIRED_GAME_E2E_TESTS.to_vec()
+    ))
+}
+
 async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
     let root = PathBuf::from(config.directories.get(&config.asset_project_id)
         .ok_or("No local directory registered for this Asset Project")?)
         .canonicalize().map_err(|e| format!("Resolve project root: {e}"))?;
+    let mut game_e2e_harnesses = Vec::new();
+    let mut game_e2e_coverage: Vec<&'static str> = Vec::new();
 
     let mut command = match job.job_type.as_str() {
         "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e" => {
@@ -343,6 +421,12 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
                     }
                     command.arg("run").arg("--locked").arg("--bin").arg(binary).arg("--");
                     command.args(parsed_args.iter().map(String::as_str));
+                }
+                "game_e2e" => {
+                    let (harnesses,coverage)=validate_game_e2e_harness(&root)?;
+                    game_e2e_harnesses=harnesses;
+                    game_e2e_coverage=coverage;
+                    command.args(["test","--locked","--workspace","--test","crai_e2e","--","--nocapture"]);
                 }
                 _ => unreachable!(),
             }
@@ -454,6 +538,8 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         "job_id": job.id,
         "job_type": job.job_type,
         "command": command_description,
+        "game_e2e_harnesses": if game_e2e_harnesses.is_empty() { Value::Null } else { json!(game_e2e_harnesses) },
+        "game_e2e_coverage": if game_e2e_coverage.is_empty() { Value::Null } else { json!(game_e2e_coverage) },
         "success": success,
         "exit_code": status.code(),
         "timed_out": timed_out,
