@@ -1,6 +1,7 @@
 mod context_budget;
 mod ann_evaluation;
 mod ann_artifact;
+mod ann_dataset;
 mod bm25;
 mod agent_control;
 mod agent_execution;
