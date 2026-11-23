@@ -4715,6 +4715,9 @@ pub(crate) async fn resume_run_impl(
     }
     let request_payload = serde_json::from_str::<Value>(&request_payload_raw)
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored Agent Run context is invalid: {error}")))?;
+    if request_payload.get("messages").and_then(Value::as_array).is_none() {
+        return Err(api_error(StatusCode::CONFLICT,"Stored Agent Run context has no message history"));
+    }
     let mut resume_lease_owner = recovery_lease_owner;
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let now = now_unix();
@@ -4753,9 +4756,6 @@ pub(crate) async fn resume_run_impl(
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    }
-    if request_payload.get("messages").and_then(Value::as_array).is_none() {
-        return Err(api_error(StatusCode::CONFLICT,"Stored Agent Run context has no message history"));
     }
     let initial_answer: String = row.get("initial_answer");
     let mut tool_feedback: String = row.get("tool_feedback_text");
