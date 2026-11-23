@@ -206,6 +206,9 @@ async fn generate_image_to_3d(
     if health_data.get("ready").and_then(Value::as_bool) != Some(true) {
         return Err("3D provider reports that its model is not ready".into());
     }
+    if health_data.get("model").and_then(Value::as_str) != Some("microsoft/TRELLIS.2-4B") {
+        return Err("Configured provider is not the expected microsoft/TRELLIS.2-4B model".into());
+    }
 
     let mut request = client.post(format!("{provider}/generate"))
         .header("Content-Type", mime)
@@ -240,6 +243,11 @@ async fn generate_image_to_3d(
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
         return Err(format!("3D provider rejected generation (HTTP {status}): {}", detail.chars().take(1000).collect::<String>()));
+    }
+    let returned_model = response.headers().get("X-CRAI-Model")
+        .and_then(|value| value.to_str().ok()).unwrap_or("");
+    if returned_model != "microsoft/TRELLIS.2-4B" {
+        return Err("3D provider output model identity is missing or unexpected".into());
     }
     let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok()).unwrap_or("");
