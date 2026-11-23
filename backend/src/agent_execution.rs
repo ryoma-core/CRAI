@@ -1079,11 +1079,27 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
             }
         }
         AgentAction::RequestAssetJob { job_type,title,brief,parameters } => {
-            if !matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"bevy_reload_check")
+            if !matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"bevy_reload_check"|"asset_pipeline_e2e")
                 || title.trim().is_empty() || title.chars().count()>80
                 || brief.trim().is_empty() || brief.len()>16000
                 || !parameters.is_object() || parameters.to_string().len()>16*1024 {
                 return Err("request_asset_job requires an allowlisted Blender/Bevy job, bounded title and brief, and an object of parameters up to 16 KiB".into());
+            }
+            if job_type=="asset_pipeline_e2e" {
+                let kind=parameters.get("blender_job_type").and_then(Value::as_str).unwrap_or("static_prop");
+                if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d") {
+                    return Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d".into());
+                }
+                if kind=="image_to_3d" {
+                    let reference=parameters.get("reference_image").and_then(Value::as_str)
+                        .ok_or("asset_pipeline_e2e image_to_3d requires reference_image")?;
+                    let extension=std::path::Path::new(reference).extension().and_then(|value|value.to_str()).unwrap_or("").to_ascii_lowercase();
+                    if reference.trim().is_empty() || reference.len()>260 || reference.contains("..")
+                        || reference.contains('\\') || reference.starts_with('/') || reference.contains(':')
+                        || !matches!(extension.as_str(),"png"|"jpg"|"jpeg"|"webp") {
+                        return Err("asset_pipeline_e2e reference_image must be a safe relative image path".into());
+                    }
+                }
             }
             if job_type=="image_to_3d" {
                 let reference=parameters.get("reference_image").and_then(Value::as_str)
@@ -5175,6 +5191,18 @@ mod tests {
             parameters:json!({"reference_image":"../../secrets.png"})
         };
         assert!(validate_action(&invalid_image).is_err());
+        let valid_pipeline = AgentAction::RequestAssetJob {
+            job_type:"asset_pipeline_e2e".into(),title:"Generate and load".into(),
+            brief:"Create a prop and load it in Bevy".into(),
+            parameters:json!({"blender_job_type":"static_prop","shape":"crate"})
+        };
+        assert!(validate_action(&valid_pipeline).is_ok());
+        let invalid_pipeline = AgentAction::RequestAssetJob {
+            job_type:"asset_pipeline_e2e".into(),title:"Generate and load".into(),
+            brief:"Invalid nested job".into(),
+            parameters:json!({"blender_job_type":"powershell"})
+        };
+        assert!(validate_action(&invalid_pipeline).is_err());
         let invalid_glb = AgentAction::RequestAssetJob {
             job_type:"bevy_reload_check".into(),title:"Reload".into(),brief:"Check import".into(),
             parameters:json!({"asset_path":"../outside.glb"})

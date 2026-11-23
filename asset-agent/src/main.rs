@@ -31,7 +31,7 @@ struct CommandEnvelope { command: Option<AgentCommand> }
 struct AgentCommand { id: String, #[serde(rename="type")] kind: String }
 #[derive(Deserialize)]
 struct JobEnvelope { job: Option<AgentJob> }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct AgentJob { id: String, title: String, brief: String, job_type: String, parameters: Value }
 
 fn config_path() -> Result<PathBuf, String> {
@@ -555,7 +555,11 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": success,
-        "output_files": if cancelled { Vec::<String>::new() } else { relative_report.into_iter().collect::<Vec<_>>() },
+        "output_files": if cancelled { Vec::<String>::new() } else {
+            std::iter::once(relative.to_string())
+                .chain(relative_report.into_iter())
+                .collect::<Vec<_>>()
+        },
         "blender_version": Value::Null,
         "bevy_version": bevy_version,
         "asset_path": relative,
@@ -732,6 +736,20 @@ fn is_toolchain_job_type(job_type: &str) -> bool {
 }
 
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
+    if job.job_type=="asset_pipeline_e2e" {
+        let blender_job_type = job.parameters.get("blender_job_type").and_then(Value::as_str)
+            .unwrap_or("static_prop");
+        if !matches!(blender_job_type,"static_prop"|"humanoid_character"|"image_to_3d") {
+            return Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d".into());
+        }
+        let mut blender_job = job.clone();
+        blender_job.job_type = blender_job_type.to_string();
+        run_job(client,config,blender_job).await?;
+        let mut bevy_job = job.clone();
+        bevy_job.job_type = "bevy_reload_check".into();
+        bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
+        return run_bevy_reload_check(client,config,bevy_job).await;
+    }
     if job.job_type=="bevy_reload_check" {
         return run_bevy_reload_check(client,config,job).await;
     }

@@ -147,7 +147,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
-    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="bevy_reload_check" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
+    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="bevy_reload_check" && job_type!="asset_pipeline_e2e" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
     if job_type=="cargo_run" {
         let Some(binary)=params.get("binary").and_then(Value::as_str) else {
@@ -160,6 +160,21 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             let Some(args)=args.as_array() else { return Err(err(StatusCode::BAD_REQUEST,"cargo_run args must be an array of strings")); };
             if args.len()>16 || args.iter().any(|value| value.as_str().is_none_or(|argument| argument.len()>256)) {
                 return Err(err(StatusCode::BAD_REQUEST,"cargo_run accepts at most 16 string arguments, each no longer than 256 bytes"));
+            }
+        }
+    }
+    if job_type=="asset_pipeline_e2e" {
+        let kind=params.get("blender_job_type").and_then(Value::as_str).unwrap_or("static_prop");
+        if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d") {
+            return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d"));
+        }
+        if kind=="image_to_3d" {
+            let reference=params.get("reference_image").and_then(Value::as_str).unwrap_or("");
+            let extension=std::path::Path::new(reference).extension().and_then(|value|value.to_str()).unwrap_or("").to_ascii_lowercase();
+            if reference.trim().is_empty() || reference.len()>260 || reference.contains("..")
+                || reference.contains('\\') || reference.starts_with('/') || reference.contains(':')
+                || !matches!(extension.as_str(),"png"|"jpg"|"jpeg"|"webp") {
+                return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e image_to_3d requires a safe relative reference image"));
             }
         }
     }
