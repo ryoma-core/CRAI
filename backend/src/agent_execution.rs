@@ -6939,6 +6939,32 @@ mod tests {
         assert_eq!(rejected["finding_id"],"R-1");
     }
 
+    #[tokio::test]
+    async fn manual_resume_claim_accepts_approval_pause_but_not_live_run() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,status TEXT NOT NULL,lease_expires_at_unix INTEGER NOT NULL,
+                lease_owner TEXT NOT NULL
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('paused','running',9223372036854775807,'old'),
+                ('live','running',900,'old');"
+        ).execute(&db).await.unwrap();
+        let claim_sql = "UPDATE agent_task_dispatches SET status='running',lease_owner='new',lease_expires_at_unix=1000
+            WHERE id=? AND (
+                status IN ('failed','awaiting_approval')
+                OR (status='running' AND lease_expires_at_unix=9223372036854775807)
+            )";
+        let paused=sqlx::query(claim_sql).bind("paused").execute(&db).await.unwrap();
+        let live=sqlx::query(claim_sql).bind("live").execute(&db).await.unwrap();
+        assert_eq!(paused.rows_affected(),1);
+        assert_eq!(live.rows_affected(),0);
+        db.close().await;
+    }
+
     #[test]
     fn completion_gate_blocks_failed_review_and_failed_execution() {
         let failed_review = json!([{
