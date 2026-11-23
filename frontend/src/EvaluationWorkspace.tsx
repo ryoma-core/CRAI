@@ -179,7 +179,7 @@ export default function EvaluationWorkspace() {
       {notice && <pre className="knowledge-notice" role="status">{notice}</pre>}
       <section className="evaluation-panel" style={{ marginBottom: 18 }}>
         <h2>ANN / HNSW · Opt-in Benchmark</h2>
-        <p>Exact/Hybrid 기본 검색 경로는 유지합니다. 이 영역은 별도 HNSW Artifact를 만들고 동일 Query Embedding으로 Exact와 ANN을 비교합니다.</p>
+        <p>Exact/Hybrid 기본 검색 경로는 유지합니다. 이 영역은 별도 HNSW Artifact를 만들고 동일 Query Embedding으로 Exact와 ANN을 비교합니다. HNSW 빌드는 현재 전체 embedding vector를 메모리에 적재하므로 대용량 Generation에서는 메모리 여유를 확인한 뒤 실행하세요. 원본 JSONL은 읽기 전용입니다.</p>
         <div className="project-diff-stats">
           <span>Generation: {String(annStatus?.generation_id ?? 'unavailable')}</span>
           <span>Chunks: {annStatus?.chunk_source_bytes ? `${(Number(annStatus.chunk_source_bytes) / 1024 / 1024).toFixed(1)} MiB` : '-'}</span>
