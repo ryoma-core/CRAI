@@ -3629,6 +3629,9 @@ pub async fn process_chat_response(
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not finalize Agent Run: {error}")))?;
+    record_repair_strategy_outcomes(
+        &state.agent_db,&project_id,&run_id,&results,&status
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if cancelled { followup_status = "cancelled"; }
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status {
@@ -4613,6 +4616,9 @@ pub async fn resume_run(
     let actions_json = serde_json::to_string(&all_actions).unwrap_or_else(|_|"[]".into());
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,&project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    record_repair_strategy_outcomes(
+        &state.agent_db,&project_id,&run_id,&results,&status
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status {
