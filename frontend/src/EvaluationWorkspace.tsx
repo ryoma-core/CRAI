@@ -182,8 +182,9 @@ export default function EvaluationWorkspace() {
         <p>Exact/Hybrid 기본 검색 경로는 유지합니다. 이 영역은 별도 HNSW Artifact를 만들고 동일 Query Embedding으로 Exact와 ANN을 비교합니다.</p>
         <div className="project-diff-stats">
           <span>Generation: {String(annStatus?.generation_id ?? 'unavailable')}</span>
-          <span>Vectors: {String(annStatus?.embedding_vector_count ?? '-')}</span>
-          <span>Dimensions: {String(annStatus?.dimensions ?? '-')}</span>
+          <span>Chunks: {annStatus?.chunk_source_bytes ? `${(Number(annStatus.chunk_source_bytes) / 1024 / 1024).toFixed(1)} MiB` : '-'}</span>
+          <span>Embeddings: {annStatus?.embedding_source_bytes ? `${(Number(annStatus.embedding_source_bytes) / 1024 / 1024).toFixed(1)} MiB` : '-'}</span>
+          <span>Model: {String(annStatus?.embedding_model_id ?? '-')}</span>
           <span>Artifacts: {String(annStatus?.artifact_count ?? 0)}</span>
         </div>
         {annStatus?.error && <p role="status">{String(annStatus.error)}</p>}
