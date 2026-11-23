@@ -187,6 +187,8 @@ fn execution_plan_document() -> Value {
                 "CRAI_AGENT_TESTER_URL"
             ],
             "runtime_routes_persisted_with_agent_run":true,
+            "parallel_reviewer_tester_consultation":"enabled_when_runtime_urls_differ",
+            "parallel_reviewer_tester_default":false,
             "sequence":[
                 {"role":"Architect","stage":"initial_analysis"},
                 {"role":"Developer","stage":"first_tool_feedback"},
@@ -2102,7 +2104,7 @@ async fn run_additional_action_cycles(
                     text
                 }
                 Err(error) => {
-                    results.push(json!({"type":"agent_role_step","status":"failed","result":{
+                    results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Reviewer","stage":"parallel_consultation","cycle":cycle+1,
                         "error":truncate_text(&error,1200)
                     }}));
@@ -2116,7 +2118,7 @@ async fn run_additional_action_cycles(
                     text
                 }
                 Err(error) => {
-                    results.push(json!({"type":"agent_role_step","status":"failed","result":{
+                    results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Tester","stage":"parallel_consultation","cycle":cycle+1,
                         "error":truncate_text(&error,1200)
                     }}));
