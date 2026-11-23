@@ -80,7 +80,7 @@ foreach ($file in $bevyFiles) {
     Write-Host "Downloaded Bevy source: $($file.path)"
 }
 foreach ($file in $websiteFiles) {
-    $relativePath = Join-Path "website" $file.path
+    $relativePath = Join-Path (Join-Path "website" $websiteSha) $file.path
     $target = Join-Path $Destination $relativePath
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
     $uri = "https://raw.githubusercontent.com/bevyengine/bevy-website/$websiteSha/$($file.path)"
@@ -99,7 +99,7 @@ $manifest = [ordered]@{
     source_repository = $bevyRepo
     docs_repository = $websiteRepo
     collected_at_utc = [DateTime]::UtcNow.ToString("o")
-    files = @($bevyFiles | ForEach-Object { $_.path }) + @($websiteFiles | ForEach-Object { "website/$($_.path)" })
+    files = @($bevyFiles | ForEach-Object { $_.path }) + @($websiteFiles | ForEach-Object { "website/$websiteSha/$($_.path)" })
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $Destination "CRAI_SOURCE_MANIFEST.json")
 Write-Host "Collected $($bevyFiles.Count) Bevy source files and $($websiteFiles.Count) official docs/examples into $Destination"
