@@ -587,7 +587,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     };
     let log = format!("{}{}", read_tail(&stdout_path, 6000), read_tail(&stderr_path, 10000));
     let scene_spawn_summary = log.lines()
-        .find(|line| line.starts_with("CRAI_BeVY_SCENE_SPAWN_OK"))
+        .find(|line| line.starts_with("CRAI_BEVY_SCENE_SPAWN_OK"))
         .map(str::to_string);
     let success = status.success() && scene_spawn_summary.is_some() && !cancelled && !timed_out;
     let error = if cancelled {

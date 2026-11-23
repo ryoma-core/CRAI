@@ -88,7 +88,7 @@ fn verify_scene(
             std::process::exit(1);
         }
         println!(
-            "CRAI_BeVY_SCENE_SPAWN_OK entities={} transformed_entities={}",
+            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={}",
             entities.len(),
             transformed_entities
         );

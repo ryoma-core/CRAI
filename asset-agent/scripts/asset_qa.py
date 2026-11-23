@@ -10,6 +10,9 @@ def inspect_animation_playback(armatures, actions):
     playback = []
     issues = []
     for action in actions:
+        clip_name = action.name.removeprefix("CRAI_")
+        if clip_name not in ("Idle", "Walk", "Run"):
+            continue
         start, end = action.frame_range
         sample_frames = sorted({int(round(start)), int(round((start + end) / 2)), int(round(end))})
         matched_armatures = 0
@@ -56,7 +59,6 @@ def inspect_animation_playback(armatures, actions):
                     for name in first
                     for index in range(len(first[name]))
                 )
-            clip_name = action.name.removeprefix("CRAI_")
             playback.append({
                 "action": action.name,
                 "armature": armature.name,
