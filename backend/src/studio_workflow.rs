@@ -740,7 +740,8 @@ async fn renew_dispatch_lease(
          SET lease_expires_at_unix=?,updated_at_unix=?
          WHERE id=? AND project_id=?
            AND status IN ('claimed','running')
-           AND lease_expires_at_unix>=?"
+           AND lease_expires_at_unix>=?
+            AND lease_expires_at_unix<9223372036854775807"
     ).bind(renewed_until).bind(now).bind(dispatch_id)
      .bind(project_id).bind(now)
      .execute(pool).await?;
