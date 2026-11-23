@@ -1461,7 +1461,9 @@ async fn run_tool_followup(
     let configured_timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
         .ok().and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=240).contains(value)).unwrap_or(180);
-    let timeout_seconds = bounded_followup_timeout(configured_timeout_seconds,remaining)?;
+    let remaining_before_dispatch = execution_stage_budget_remaining(&state.agent_db,project_id,run_id).await?
+        .ok_or_else(||"Agent Run execution state is missing".to_string())?;
+    let timeout_seconds = bounded_followup_timeout(configured_timeout_seconds,remaining_before_dispatch)?;
     let request = async {
         let response = state.client.post(&url).json(&payload).send().await
             .map_err(|error|format!("Tool feedback completion request failed: {error}"))?;
