@@ -3404,6 +3404,7 @@ async fn chat(
     // Project conversations pass their project_id explicitly. Resolve the
     // registered root from the Agent DB and attach bounded project metadata.
     let mut project_evidence_metadata: Option<Value> = None;
+    let mut active_task_id: Option<String> = None;
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
             .bind(project_id)
@@ -3439,6 +3440,8 @@ async fn chat(
             })),
         ))?;
 
+        active_task_id = agent_work_context.pointer("/work_package/task/id")
+            .and_then(Value::as_str).map(str::to_string);
         let mut project_context = format!(
             "\n\n[활성 프로젝트]\n프로젝트: {project_name}\n"
         );
@@ -3859,6 +3862,9 @@ async fn chat(
     }
 
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+        if let Some(task_id) = active_task_id.as_ref() {
+            payload["crai_active_task_id"] = json!(task_id);
+        }
         payload["crai_agent_runtime_urls"] = json!({
             "architect":chat_runtime_url,
             "developer":configured_agent_runtime_url("CRAI_AGENT_DEVELOPER_URL",&state.runtime_url),

@@ -138,11 +138,12 @@ async fn build_agent_role_state_context(
             .or_else(|| output.get("error").and_then(Value::as_str))
             .unwrap_or("No textual summary was recorded.");
         entries.push(format!(
-            "{{\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"summary\":{},\"arbitration\":{}}}",
+            "{{\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"task_id\":{},\"summary\":{},\"arbitration\":{}}}",
             serde_json::to_string(&role).unwrap_or_else(|_| "\"unknown\"".into()),
             serde_json::to_string(&stage).unwrap_or_else(|_| "\"unknown\"".into()),
             cycle,
             serde_json::to_string(&status).unwrap_or_else(|_| "\"unknown\"".into()),
+            serde_json::to_string(output.get("task_id").unwrap_or(&Value::Null)).unwrap_or_else(|_| "null".into()),
             serde_json::to_string(&truncate_text(summary,1200)).unwrap_or_else(|_| "\"unavailable\"".into()),
             serde_json::to_string(output.get("arbitration").unwrap_or(&Value::Null))
                 .unwrap_or_else(|_| "null".into())
@@ -1945,7 +1946,11 @@ async fn run_tool_followup(
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state(
         &state.agent_db,project_id,run_id,role,stage,current_action_count,
-        "running",&json!({"dispatch":"model_request","action_count":current_action_count})
+        "running",&json!({
+            "dispatch":"model_request",
+            "action_count":current_action_count,
+            "task_id":request_payload.get("crai_active_task_id")
+        })
     ).await?;
     set_execution_stage(&state.agent_db,project_id,run_id,stage).await?;
     let remaining = execution_stage_budget_remaining(&state.agent_db,project_id,run_id).await?
@@ -1957,6 +1962,7 @@ async fn run_tool_followup(
     let mut payload = request_payload.clone();
     if let Some(object)=payload.as_object_mut() {
         object.remove("crai_agent_runtime_urls");
+        object.remove("crai_active_task_id");
     }
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
@@ -2118,6 +2124,7 @@ async fn run_tool_followup(
         &state.agent_db,project_id,run_id,role,stage,current_action_count,
         "completed",&json!({
             "summary":truncate_text(&content,1200),
+            "task_id":request_payload.get("crai_active_task_id"),
             "next_action_count":next_actions.len(),
             "actions_deferred":deferred,
             "context_budget":budget,
@@ -2309,7 +2316,7 @@ async fn run_additional_action_cycles(
                     persist_agent_role_state(
                         &state.agent_db,project_id,run_id,AgentRole::Reviewer,
                         "tool_feedback",all_actions.len(),"warning",
-                        &json!({"error":truncate_text(&error,1200)})
+                        &json!({"error":truncate_text(&error,1200),"task_id":request_payload.get("crai_active_task_id")})
                     ).await?;
                     results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Reviewer","stage":"parallel_consultation","cycle":cycle+1,
@@ -2328,7 +2335,7 @@ async fn run_additional_action_cycles(
                     persist_agent_role_state(
                         &state.agent_db,project_id,run_id,AgentRole::Tester,
                         "tool_feedback",all_actions.len(),"warning",
-                        &json!({"error":truncate_text(&error,1200)})
+                        &json!({"error":truncate_text(&error,1200),"task_id":request_payload.get("crai_active_task_id")})
                     ).await?;
                     results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Tester","stage":"parallel_consultation","cycle":cycle+1,
@@ -2921,6 +2928,14 @@ pub async fn process_chat_response(
     }
     run_tx.commit().await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    persist_agent_role_state(
+        &state.agent_db,project_id,&run_id,AgentRole::Architect,"initial_analysis",0,
+        "completed",&json!({
+            "summary":truncate_text(&clean_content,1200),
+            "task_id":request_payload.get("crai_active_task_id"),
+            "initial_action_count":actions.len()
+        })
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let mut results = Vec::new();
     record_agent_role_step(&mut results,AgentRole::Architect,"initial_analysis",None,&clean_content);
