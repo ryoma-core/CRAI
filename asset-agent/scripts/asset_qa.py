@@ -296,7 +296,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         "missing_animation_clips": missing_clips,
         "issues": issues,
         "passed": not any(item["severity"] == "error" for item in issues),
-        "scope": "structural_scene_skin_weight_and_sampled_armature_animation_playback_checks_only_visual_quality_and_engine_import_not_evaluated"
+        "scope": "structural_scene_skin_weights_and_evaluated_armature_pose_and_skinned_mesh_deformation_at_sampled_frames_visual_quality_and_target_engine_import_not_assessed"
     }
     return report
 
