@@ -868,6 +868,10 @@ fn action_budget_allows(existing: usize, additional: usize) -> bool {
     existing.saturating_add(additional) <= MAX_TOTAL_ACTIONS
 }
 
+fn next_uncompleted_action_index(action_count: usize, completed: &BTreeSet<usize>) -> usize {
+    (0..action_count).find(|index| !completed.contains(index)).unwrap_or(action_count)
+}
+
 fn lexical_score(haystack: &str, terms: &[String]) -> usize {
     let normalized = haystack.to_lowercase();
     terms.iter().map(|term| normalized.matches(term.as_str()).count().min(8)).sum()
@@ -2674,6 +2678,14 @@ async fn execute_resumable_round(
         .fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
     let completed: BTreeSet<usize> = rows.into_iter()
         .map(|row| row.get::<i64,_>("action_index") as usize).collect();
+    let next_action_index = next_uncompleted_action_index(round_actions.len(),&completed);
+    sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?"
+    ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix())
+        .bind(run_id).bind(project_id).execute(&state.agent_db).await
+        .map_err(|error|error.to_string())?;
     for (index,action) in round_actions.iter().enumerate() {
         if completed.contains(&index) { continue; }
         if agent_run_cancel_requested(&state.agent_db,project_id,run_id).await? {
@@ -3977,6 +3989,9 @@ mod tests {
         assert_eq!(bounded_followup_timeout(240,180).unwrap(),180);
         assert_eq!(bounded_followup_timeout(240,90).unwrap(),90);
         assert!(bounded_followup_timeout(180,29).is_err());
+        let completed = BTreeSet::from([0usize,1usize,3usize]);
+        assert_eq!(next_uncompleted_action_index(5,&completed),2);
+        assert_eq!(next_uncompleted_action_index(3,&completed),3);
     }
 
     #[test]
