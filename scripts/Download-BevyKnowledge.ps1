@@ -8,123 +8,98 @@ if ([string]::IsNullOrWhiteSpace($Destination)) {
     $home = if (-not [string]::IsNullOrWhiteSpace($env:CRAI_HOME)) { $env:CRAI_HOME } else { Join-Path $env:USERPROFILE "CRAI" }
     $Destination = Join-Path $home "Knowledge\Sources\Bevy\$($Version.TrimStart('v'))"
 }
-$repo = "https://api.github.com/repos/bevyengine/bevy"
-$headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "CRAI-Bevy-Knowledge-Collector" }
 
-Write-Host "Collecting official Bevy sources for $Version"
-$tag = Invoke-RestMethod -Headers $headers -Uri "$repo/git/ref/tags/$Version"
-$commitSha = $tag.object.sha
-if ($tag.object.type -eq "tag") {
-    $tagObject = Invoke-RestMethod -Headers $headers -Uri "$repo/git/tags/$commitSha"
-    $commitSha = $tagObject.object.sha
+$headers = @{
+    "Accept" = "application/vnd.github+json"
+    "User-Agent" = "CRAI-Bevy-Knowledge-Collector"
 }
-$tree = Invoke-RestMethod -Headers $headers -Uri "$repo/git/trees/$commitSha?recursive=1"
-if ($tree.truncated) { throw "GitHub tree response was truncated; refusing an incomplete source collection." }
+$bevyRepo = "https://api.github.com/repos/bevyengine/bevy"
+$websiteRepo = "https://api.github.com/repos/bevyengine/bevy-website"
 
-$selected = @()
-$selected += $tree.tree | Where-Object { $_.type -eq "blob" -and $_.path -match '^README\.md$|^docs/cargo_features\.md$' }
+Write-Host "Collecting Bevy $Version source code, examples, and official learning docs"
+
+# Bevy engine sources and examples are pinned to the exact release tag.
+$tag = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/ref/tags/$Version"
+$bevyCommitSha = $tag.object.sha
+if ($tag.object.type -eq "tag") {
+    $tagObject = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/tags/$bevyCommitSha"
+    $bevyCommitSha = $tagObject.object.sha
+}
+$bevyTree = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/trees/$bevyCommitSha?recursive=1"
+if ($bevyTree.truncated) { throw "Bevy source tree was truncated; refusing an incomplete collection." }
+
+$bevyFiles = @()
+$bevyFiles += $bevyTree.tree | Where-Object {
+    $_.type -eq "blob" -and ($_.path -eq "README.md" -or $_.path -eq "docs/cargo_features.md")
+}
 $categories = @(
-    @{ Name = "bevy_animation"; Pattern = '^crates/bevy_animation/src/.*\.rs$'; Limit = 15 },
-    @{ Name = "bevy_asset"; Pattern = '^crates/bevy_asset/src/.*\.rs$'; Limit = 15 },
-    @{ Name = "bevy_gltf"; Pattern = '^crates/bevy_gltf/src/.*\.rs$'; Limit = 15 },
-    @{ Name = "bevy_scene"; Pattern = '^crates/bevy_scene/src/.*\.rs$'; Limit = 10 },
-    @{ Name = "animation_examples"; Pattern = '^examples/animation/.*\.rs$'; Limit = 15 },
-    @{ Name = "gltf_examples"; Pattern = '^examples/gltf/.*\.rs$'; Limit = 15 },
-    @{ Name = "3d_examples"; Pattern = '^examples/3d/.*\.rs$'; Limit = 15 },
-    @{ Name = "asset_examples"; Pattern = '^examples/asset/.*\.rs$'; Limit = 10 },
-    @{ Name = "ecs_examples"; Pattern = '^examples/ecs/.*\.rs$'; Limit = 10 }
+    @{ Pattern = "crates/bevy_animation/src/*.rs"; Limit = 15 },
+    @{ Pattern = "crates/bevy_asset/src/*.rs"; Limit = 15 },
+    @{ Pattern = "crates/bevy_gltf/src/*.rs"; Limit = 15 },
+    @{ Pattern = "crates/bevy_scene/src/*.rs"; Limit = 10 },
+    @{ Pattern = "examples/animation/*.rs"; Limit = 15 },
+    @{ Pattern = "examples/gltf/*.rs"; Limit = 15 },
+    @{ Pattern = "examples/3d/*.rs"; Limit = 15 },
+    @{ Pattern = "examples/asset/*.rs"; Limit = 10 },
+    @{ Pattern = "examples/ecs/*.rs"; Limit = 10 }
 )
 foreach ($category in $categories) {
-    $selected += $tree.tree | Where-Object {
-        $_.type -eq "blob" -and $_.path -match $category.Pattern
+    $bevyFiles += $bevyTree.tree | Where-Object {
+        $_.type -eq "blob" -and $_.path -like $category.Pattern
     } | Sort-Object path | Select-Object -First $category.Limit
 }
-$selected = @($selected | Sort-Object path -Unique)
-if ($selected.Count -eq 0) { throw "No official Bevy sources matched the collection policy." }
+$bevyFiles = @($bevyFiles | Sort-Object path -Unique)
+if ($bevyFiles.Count -eq 0) { throw "No Bevy source files matched the collection policy." }
 
-$websiteRepo = "https://api.github.com/repos/bevyengine/bevy-website"
+# The official learning site is pinned to a concrete commit and kept in a separate folder.
 $websiteCommit = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/commits/main"
 $websiteSha = $websiteCommit.sha
 $websiteTree = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/git/trees/$websiteSha?recursive=1"
-if ($websiteTree.truncated) { throw "Bevy website tree response was truncated; refusing an incomplete docs collection." }
-$websiteSelected = @()
-$websiteSelected += $websiteTree.tree | Where-Object {
-    $_.type -eq "blob" -and $_.path -match '^content/learn/(quick-start|book|migration-guides)/.*\\.(md|mdx)$|^content/learn/(quick-start|book)\\.(md|mdx)foreach ($file in $selected) {
-    $target = Join-Path $Destination $file.path
-    $parent = Split-Path -Parent $target
-    New-Item -ItemType Directory -Force -Path $parent | Out-Null
-    $uri = "https://raw.githubusercontent.com/bevyengine/bevy/$Version/$($file.path)"
-    Invoke-WebRequest -Headers @{ "User-Agent" = "CRAI-Bevy-Knowledge-Collector" } -Uri $uri -OutFile $target
-    Write-Host "Downloaded $($file.path)"
-}
-foreach ($file in $websiteSelected) {
-    $relativePath = Join-Path "website" $file.path
-    $target = Join-Path $Destination $relativePath
-    $parent = Split-Path -Parent $target
-    New-Item -ItemType Directory -Force -Path $parent | Out-Null
-    $uri = "https://raw.githubusercontent.com/bevyengine/bevy-website/$websiteSha/$($file.path)"
-    Invoke-WebRequest -Headers @{ "User-Agent" = "CRAI-Bevy-Knowledge-Collector" } -Uri $uri -OutFile $target
-    Write-Host "Downloaded website/$($file.path)"
-}
-$manifest = [ordered]@{
-    schema_version = 1
-    project = "Bevy"
-    version = $Version
-    commit = $commitSha
-    website_commit = $websiteSha
-    website_file_count = $websiteSelected.Count
-    source_repository = "https://github.com/bevyengine/bevy"
-    collected_at_utc = [DateTime]::UtcNow.ToString("o")
-    file_count = $selected.Count
-    files = @($selected | ForEach-Object { $_.path }) + @($websiteSelected | ForEach-Object { "website/$($_.path)" })
-}
-$manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $Destination "CRAI_SOURCE_MANIFEST.json")
-Write-Host "Collected $($selected.Count) official Bevy source files into $Destination"
+if ($websiteTree.truncated) { throw "Bevy website tree was truncated; refusing an incomplete docs collection." }
 
+$websiteFiles = @()
+$websiteFiles += $websiteTree.tree | Where-Object {
+    $_.type -eq "blob" -and (
+        $_.path -eq "content/learn/migration-guides/0.19-to-0.20.md" -or
+        $_.path -like "content/learn/quick-start/*" -or
+        $_.path -like "content/learn/book/*"
+    )
 } | Sort-Object path | Select-Object -First 40
-$websiteSelected += $websiteTree.tree | Where-Object {
-    $_.type -eq "blob" -and $_.path -match '^learning-code-examples/.*(animation|gltf|asset|3d|scene).*\\.rsforeach ($file in $selected) {
-    $target = Join-Path $Destination $file.path
-    $parent = Split-Path -Parent $target
-    New-Item -ItemType Directory -Force -Path $parent | Out-Null
-    $uri = "https://raw.githubusercontent.com/bevyengine/bevy/$Version/$($file.path)"
-    Invoke-WebRequest -Headers @{ "User-Agent" = "CRAI-Bevy-Knowledge-Collector" } -Uri $uri -OutFile $target
-    Write-Host "Downloaded $($file.path)"
-}
-$manifest = [ordered]@{
-    schema_version = 1
-    project = "Bevy"
-    version = $Version
-    commit = $commitSha
-    source_repository = "https://github.com/bevyengine/bevy"
-    collected_at_utc = [DateTime]::UtcNow.ToString("o")
-    file_count = $selected.Count
-    files = @($selected | ForEach-Object { $_.path })
-}
-$manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $Destination "CRAI_SOURCE_MANIFEST.json")
-Write-Host "Collected $($selected.Count) official Bevy source files into $Destination"
-
+$websiteFiles += $websiteTree.tree | Where-Object {
+    $_.type -eq "blob" -and $_.path -like "learning-code-examples/*.rs" -and
+    ($_.path -match "animation|gltf|asset|3d|scene")
 } | Sort-Object path | Select-Object -First 40
-$websiteSelected = @($websiteSelected | Sort-Object path -Unique)
+$websiteFiles = @($websiteFiles | Sort-Object path -Unique)
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-foreach ($file in $selected) {
+foreach ($file in $bevyFiles) {
     $target = Join-Path $Destination $file.path
-    $parent = Split-Path -Parent $target
-    New-Item -ItemType Directory -Force -Path $parent | Out-Null
-    $uri = "https://raw.githubusercontent.com/bevyengine/bevy/$Version/$($file.path)"
-    Invoke-WebRequest -Headers @{ "User-Agent" = "CRAI-Bevy-Knowledge-Collector" } -Uri $uri -OutFile $target
-    Write-Host "Downloaded $($file.path)"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    $uri = "https://raw.githubusercontent.com/bevyengine/bevy/$bevyCommitSha/$($file.path)"
+    Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
+    Write-Host "Downloaded Bevy source: $($file.path)"
 }
+foreach ($file in $websiteFiles) {
+    $relativePath = Join-Path "website" $file.path
+    $target = Join-Path $Destination $relativePath
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    $uri = "https://raw.githubusercontent.com/bevyengine/bevy-website/$websiteSha/$($file.path)"
+    Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
+    Write-Host "Downloaded Bevy docs: $($file.path)"
+}
+
 $manifest = [ordered]@{
-    schema_version = 1
+    schema_version = 2
     project = "Bevy"
     version = $Version
-    commit = $commitSha
-    source_repository = "https://github.com/bevyengine/bevy"
+    bevy_commit = $bevyCommitSha
+    website_commit = $websiteSha
+    bevy_file_count = $bevyFiles.Count
+    website_file_count = $websiteFiles.Count
+    source_repository = $bevyRepo
+    docs_repository = $websiteRepo
     collected_at_utc = [DateTime]::UtcNow.ToString("o")
-    file_count = $selected.Count
-    files = @($selected | ForEach-Object { $_.path })
+    files = @($bevyFiles | ForEach-Object { $_.path }) + @($websiteFiles | ForEach-Object { "website/$($_.path)" })
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $Destination "CRAI_SOURCE_MANIFEST.json")
-Write-Host "Collected $($selected.Count) official Bevy source files into $Destination"
+Write-Host "Collected $($bevyFiles.Count) Bevy source files and $($websiteFiles.Count) official docs/examples into $Destination"
