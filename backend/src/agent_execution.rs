@@ -2186,25 +2186,36 @@ pub async fn process_chat_response(
                                                 }
                                             }
                                             Ok(()) => {
-                                                for budget in &cycle_budgets {
-                                                    record_followup_context_budget(response,budget);
-                                                }
-                                                match run_tool_followup(
-                                                    state,project_id,&run_id,request_payload,&cycle_feedback,
-                                                    &results,actions.len(),false
-                                                ).await {
-                                                    Ok((final_answer,_,deferred,budget_metadata)) => {
-                                                        record_followup_context_budget(response,&budget_metadata);
-                                                        deferred_actions |= deferred;
-                                                        if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
-                                                            message.insert("content".to_string(),json!(final_answer));
-                                                        }
+                                                cancellation_requested |= agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+                                                    .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+                                                if cancellation_requested {
+                                                    followup_status = "cancelled";
+                                                    deferred_actions = true;
+                                                    results.push(json!({"type":"llm_final_synthesis","status":"skipped","reason":"Cancellation requested by user"}));
+                                                    if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+                                                        message.insert("content".to_string(),json!(cycle_feedback));
                                                     }
-                                                    Err(error) => {
-                                                        followup_status = "failed";
-                                                        results.push(json!({"type":"llm_final_synthesis","status":"failed","error":error}));
-                                                        if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
-                                                            message.insert("content".to_string(),json!(cycle_feedback));
+                                                } else {
+                                                    for budget in &cycle_budgets {
+                                                        record_followup_context_budget(response,budget);
+                                                    }
+                                                    match run_tool_followup(
+                                                        state,project_id,&run_id,request_payload,&cycle_feedback,
+                                                        &results,actions.len(),false
+                                                    ).await {
+                                                        Ok((final_answer,_,deferred,budget_metadata)) => {
+                                                            record_followup_context_budget(response,&budget_metadata);
+                                                            deferred_actions |= deferred;
+                                                            if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+                                                                message.insert("content".to_string(),json!(final_answer));
+                                                            }
+                                                        }
+                                                        Err(error) => {
+                                                            followup_status = "failed";
+                                                            results.push(json!({"type":"llm_final_synthesis","status":"failed","error":error}));
+                                                            if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+                                                                message.insert("content".to_string(),json!(cycle_feedback));
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -3930,6 +3941,7 @@ mod tests {
         assert!(plan["termination"].as_array().unwrap().iter().any(|v| v == "stage_budget_exhausted"));
         assert_eq!(execution_stage_budget_seconds("tool_feedback"), TOOL_FEEDBACK_STAGE_BUDGET_SECONDS);
         assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
+        assert_eq!(plan["limits"]["max_additional_followup_steps"], MAX_ADDITIONAL_FOLLOWUP_STEPS);
         assert_eq!(execution_stage_budget_seconds("completed"), 0);
     }
 
