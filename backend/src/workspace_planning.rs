@@ -140,9 +140,37 @@ pub async fn remember(State(state):State<Arc<AppState>>,Path(project_id):Path<St
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
  let kind=payload.memory_type.trim();let key=payload.memory_key.trim();let content=payload.content.to_string();if kind.is_empty()||kind.len()>64||key.is_empty()||key.len()>256||content.len()>65536{return Err(api_error(StatusCode::BAD_REQUEST,"Invalid memory type, key or content size"));}
  let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;if exists==0{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
- let id=Uuid::new_v4().to_string();sqlx::query("INSERT INTO project_memory(id,project_id,memory_type,memory_key,content_json) VALUES(?,?,?,?,?) ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET content_json=excluded.content_json,updated_at=CURRENT_TIMESTAMP").bind(id).bind(&project_id).bind(kind).bind(key).bind(content).execute(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
- let audit_recorded=agent_control::record_event(&state,&project_id,"project_memory.saved",Some(key),json!({"memory_type":kind})).await.is_ok();
- Ok(Json(json!({"project_id":project_id,"memory_type":kind,"memory_key":key,"saved":true,"audit_recorded":audit_recorded})))
+ let id=Uuid::new_v4().to_string();sqlx::query("INSERT INTO project_memory(id,project_id,memory_type,memory_key,content_json) VALUES(?,?,?,?,?) ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET content_json=excluded.content_json,updated_at=CURRENT_TIMESTAMP").bind(&id).bind(&project_id).bind(kind).bind(key).bind(content).execute(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+ let memory_id:String=sqlx::query_scalar("SELECT id FROM project_memory WHERE project_id=? AND memory_type=? AND memory_key=?")
+    .bind(&project_id).bind(kind).bind(key).fetch_one(&state.agent_db).await
+    .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+ let audit_recorded=agent_control::record_event(&state,&project_id,"project_memory.saved",Some(key),json!({"memory_type":kind,"memory_id":memory_id})).await.is_ok();
+ Ok(Json(json!({"id":memory_id,"project_id":project_id,"memory_type":kind,"memory_key":key,"saved":true,"audit_recorded":audit_recorded})))
+}
+
+pub async fn forget_memory(
+    State(state):State<Arc<AppState>>,
+    Path((project_id,memory_id)):Path<(String,String)>,
+)->ApiResult {
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if memory_id.trim().is_empty() || memory_id.len()>128 {
+        return Err(api_error(StatusCode::BAD_REQUEST,"Invalid project memory id"));
+    }
+    let mut tx=state.agent_db.begin().await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let deleted=sqlx::query("DELETE FROM project_memory WHERE id=? AND project_id=?")
+        .bind(&memory_id).bind(&project_id).execute(&mut *tx).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if deleted.rows_affected()!=1 {
+        let _=tx.rollback().await;
+        return Err(api_error(StatusCode::NOT_FOUND,"Project memory record not found"));
+    }
+    agent_control::record_event_in_transaction(
+        &mut *tx,&project_id,"project_memory.deleted",Some(&memory_id),
+        json!({"memory_id":memory_id,"explicit_user_action":true})
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({"id":memory_id,"project_id":project_id,"deleted":true})))
 }
 #[derive(Deserialize)]pub struct PlanRequest{pub goal:String,pub steps:Vec<String>}
 pub async fn create_plan(
