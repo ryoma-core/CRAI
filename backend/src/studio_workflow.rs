@@ -728,6 +728,25 @@ pub(crate) async fn build_agent_work_context(
     }))
 }
 
+async fn renew_dispatch_lease(
+    pool: &SqlitePool,
+    dispatch_id: &str,
+    project_id: &str,
+    now: i64,
+    renewed_until: i64,
+) -> Result<bool, sqlx::Error> {
+    let renewed = sqlx::query(
+        "UPDATE agent_task_dispatches
+         SET lease_expires_at_unix=?,updated_at_unix=?
+         WHERE id=? AND project_id=?
+           AND status IN ('claimed','running')
+           AND lease_expires_at_unix>=?"
+    ).bind(renewed_until).bind(now).bind(dispatch_id)
+     .bind(project_id).bind(now)
+     .execute(pool).await?;
+    Ok(renewed.rows_affected() == 1)
+}
+
 pub async fn claim_ready_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -889,16 +908,16 @@ pub async fn claim_ready_tasks(
                     let now = SystemTime::now().duration_since(UNIX_EPOCH)
                         .unwrap_or_default().as_secs() as i64;
                     let renewed_until = now.saturating_add(2 * 60 * 60);
-                    let renewed = sqlx::query(
-                        "UPDATE agent_task_dispatches
-                         SET lease_expires_at_unix=?,updated_at_unix=?
-                         WHERE id=? AND project_id=?
-                           AND status IN ('claimed','running')
-                           AND lease_expires_at_unix>=?"
-                    ).bind(renewed_until).bind(now).bind(&heartbeat_dispatch)
-                     .bind(&heartbeat_project).bind(now)
-                     .execute(&heartbeat_state.agent_db).await;
-                    if !renewed.is_ok_and(|result| result.rows_affected() == 1) {
+                    if !matches!(
+                        renew_dispatch_lease(
+                            &heartbeat_state.agent_db,
+                            &heartbeat_dispatch,
+                            &heartbeat_project,
+                            now,
+                            renewed_until
+                        ).await,
+                        Ok(true)
+                    ) {
                         break;
                     }
                 }
@@ -1026,6 +1045,32 @@ mod tests {
         assert_eq!(scheduler_available_capacity(4,4),0);
         assert_eq!(scheduler_available_capacity(2,9),0);
         assert_eq!(scheduler_available_capacity(4,-1),4);
+    }
+
+    #[tokio::test]
+    async fn dispatch_lease_renewal_only_extends_live_claims() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL
+            );
+             INSERT INTO agent_task_dispatches VALUES
+                ('live','p1','running',200,100),
+                ('expired','p1','running',99,90),
+                ('paused','p1','awaiting_approval',300,100);"
+        ).execute(&db).await.unwrap();
+
+        assert!(renew_dispatch_lease(&db,"live","p1",150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"expired","p1",150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"paused","p1",150,900).await.unwrap());
+        let renewed_until: i64 = sqlx::query_scalar(
+            "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='live'"
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(renewed_until,900);
+        db.close().await;
     }
 
     #[tokio::test]
