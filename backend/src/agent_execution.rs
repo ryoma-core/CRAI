@@ -1475,6 +1475,7 @@ async fn run_tool_followup(
     let (status,body) = await_agent_run_request(
         &state.agent_db,project_id,run_id,Duration::from_secs(timeout_seconds),request
     ).await?;
+    require_execution_stage_budget(&state.agent_db,project_id,run_id).await?;
     if !status.is_success() {
         return Err(format!("Tool feedback completion returned HTTP {}", status.as_u16()));
     }
