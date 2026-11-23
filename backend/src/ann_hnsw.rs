@@ -210,6 +210,81 @@ pub fn search_batch_after_reload(
     Ok(all)
 }
 
+
+/// Paired exact-vs-HNSW execution. Every query vector is consumed unchanged by
+/// both indexes; query embedding is deliberately outside this function.
+pub fn paired_search_after_reload(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    embedding_model_id: &str,
+    query_ids: &[String],
+    query_vectors: &[Vec<f32>],
+    k: usize,
+) -> Result<Vec<crate::ann_evaluation::AnnQueryMeasurement>, String> {
+    use crate::vector_search::{VectorDocument, VectorIndex};
+    if query_ids.len() != query_vectors.len() || query_ids.is_empty() || k == 0 {
+        return Err("Paired benchmark requires matching non-empty query IDs/vectors and k > 0".into());
+    }
+    let (mut vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
+    vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
+    if vectors.is_empty() { return Err("Embedding source is empty".into()); }
+    let dimensions = vectors[0].embedding.len();
+    if query_vectors.iter().any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite())) {
+        return Err("Paired benchmark query vector dimension/value validation failed".into());
+    }
+    let manifest: AnnArtifactManifest = serde_json::from_slice(
+        &fs::read(artifact_path.join("manifest.json"))
+            .map_err(|error| format!("ANN manifest read failed: {error}"))?
+    ).map_err(|error| format!("ANN manifest parse failed: {error}"))?;
+    let expected = AnnArtifactExpectation {
+        backend: ANN_BACKEND_HNSW,
+        generation_id,
+        embedding_model_id,
+        dimensions,
+        vector_count: vectors.len(),
+        source_embedding_sha256: &source_hash,
+    };
+    manifest.validate(&expected)?;
+    manifest.verify_payloads(&artifact_path.join("index.hnsw.graph"), &artifact_path.join("index.hnsw.data"))?;
+
+    let mut exact = VectorIndex::new();
+    exact.add_documents(vectors.iter().map(|v| VectorDocument {
+        id: v.chunk_id.clone(), embedding: v.embedding.clone()
+    }).collect())?;
+
+    let mut io_owner = HnswIo::new(artifact_path, "index");
+    let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+        .map_err(|error| format!("HNSW reload failed: {error}"))?;
+    if hnsw.get_nb_point() != vectors.len() {
+        return Err("Reloaded HNSW point count does not match source embeddings".into());
+    }
+
+    let mut measurements = Vec::with_capacity(query_vectors.len());
+    for (index, query) in query_vectors.iter().enumerate() {
+        let exact_started = Instant::now();
+        let exact_ids = exact.search(query, k).into_iter().map(|hit| hit.document_id).collect();
+        let exact_latency_us = exact_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+
+        let ann_started = Instant::now();
+        let ann_ids = hnsw.search(query, k, HNSW_EF_SEARCH.max(k)).into_iter()
+            .filter_map(|hit| vectors.get(hit.d_id).map(|vector| vector.chunk_id.clone()))
+            .collect();
+        let ann_latency_us = ann_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        measurements.push(crate::ann_evaluation::AnnQueryMeasurement {
+            query_id: query_ids[index].clone(),
+            exact_ids,
+            ann_ids,
+            relevant_ids: Vec::new(),
+            exact_latency_us,
+            ann_latency_us,
+        });
+    }
+    drop(hnsw);
+    drop(io_owner);
+    Ok(measurements)
+}
+
 fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceVector>, String), String> {
     let file = File::open(path)
         .map_err(|error| format!("Embedding source open failed: {error}"))?;
