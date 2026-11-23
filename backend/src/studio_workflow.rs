@@ -198,6 +198,11 @@ fn task_priority_from_json(task: &Value) -> i64 {
 
 // Build a deterministic, declarative DAG for Agent planning. This does not
 // dispatch work: only the existing lifecycle/permission/approval paths may do so.
+fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
+    const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
+    requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active.max(0) as usize))
+}
+
 fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
     let by_id: BTreeMap<&str, &TaskRecord> = tasks.iter()
         .map(|task| (task.id.as_str(), task)).collect();
@@ -276,7 +281,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         let current = std::mem::take(&mut frontier);
         let wave = current.iter().filter_map(|id| {
             let task = by_id.get(id.as_str())?;
-            if matches!(task.status.as_str(), "planned" | "in_progress")
+            if task.status == "planned"
                 && !task.details_parse_error
                 && !lifecycle_blocked_nodes.contains(id)
             {
@@ -769,9 +774,8 @@ pub async fn claim_ready_tasks(
     ).bind(&project_id).bind(now).fetch_one(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
-    let available_capacity = PROJECT_MAX_PARALLEL_AGENT_TASKS
-        .saturating_sub(active_count.max(0) as usize);
-    let effective_parallelism = requested.min(available_capacity);
+    let available_capacity = scheduler_available_capacity(PROJECT_MAX_PARALLEL_AGENT_TASKS,active_count);
+    let effective_parallelism = scheduler_available_capacity(requested,active_count);
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM project_tasks
          WHERE project_id=? ORDER BY updated_at,id"
@@ -985,6 +989,15 @@ mod tests {
             details: json!({"depends_on":depends_on,"priority":priority}),
             details_parse_error: false,
         }
+    }
+
+    #[test]
+    fn scheduler_capacity_is_bounded_across_repeated_dispatch_requests() {
+        assert_eq!(scheduler_available_capacity(3,0),3);
+        assert_eq!(scheduler_available_capacity(4,2),2);
+        assert_eq!(scheduler_available_capacity(4,4),0);
+        assert_eq!(scheduler_available_capacity(2,9),0);
+        assert_eq!(scheduler_available_capacity(4,-1),4);
     }
 
     #[tokio::test]
