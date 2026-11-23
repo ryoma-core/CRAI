@@ -2185,6 +2185,8 @@ async fn run_tool_followup_inner(
     if let Some(object)=payload.as_object_mut() {
         object.remove("crai_agent_runtime_urls");
         object.remove("crai_active_task_id");
+        object.remove("crai_task_id");
+        object.remove("crai_task_dispatch_id");
     }
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
