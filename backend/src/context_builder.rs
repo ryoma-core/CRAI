@@ -302,11 +302,13 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
     } else if citations.is_empty() {
         "no_retrieved_sources"
     } else {
-        "references_validated"
+        "citation_ids_validated"
     };
 
     response["crai_grounding"] = json!({
         "status": status,
+        "validation_scope": "citation_id_membership_only",
+        "semantic_grounding": "not_evaluated",
         "citations": citation_metadata,
         "invalid_citations": invalid_ids
     });
@@ -452,6 +454,32 @@ mod citation_tests {
         assert_eq!(text, "Windows API [K1]");
         assert!(used.contains("K1"));
         assert!(invalid.is_empty());
+    }
+
+    #[test]
+    fn citation_validation_reports_identifier_check_not_semantic_grounding() {
+        let mut response = json!({
+            "choices": [{
+                "message": { "content": "A claim that may not be supported [K1]" }
+            }]
+        });
+        let citations = vec![CitationSource {
+            id: "K1".to_string(),
+            chunk_id: "chunk-1".to_string(),
+            document_id: "doc-1".to_string(),
+            source_path: "Security/Identity/kerberos.md".to_string(),
+            chunk_index: 0,
+            score: 0.01,
+        }];
+
+        validate_response(&mut response, &citations);
+
+        assert_eq!(response["crai_grounding"]["status"], "citation_ids_validated");
+        assert_eq!(
+            response["crai_grounding"]["validation_scope"],
+            "citation_id_membership_only"
+        );
+        assert_eq!(response["crai_grounding"]["semantic_grounding"], "not_evaluated");
     }
 
     #[test]
