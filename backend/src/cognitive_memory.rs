@@ -119,6 +119,34 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
     Ok(Json(json!({"items":items,"limit":limit})))
 }
 
+fn experience_outcome_class(outcome: &str) -> &'static str {
+    let value = outcome.trim().to_lowercase();
+    if value.is_empty() { return "unknown"; }
+    let failure_markers = [
+        "failed","failure","rejected","regression","unresolved","not fixed",
+        "not resolved","crash","broken","error","실패","오류","미해결","거부","회귀","중단"
+    ];
+    if failure_markers.iter().any(|marker|value.contains(marker)) {
+        return "failure_or_unresolved";
+    }
+    let success_markers = [
+        "succeeded","success","passed","resolved","fixed","verified","completed",
+        "성공","해결","통과","검증","완료"
+    ];
+    if success_markers.iter().any(|marker|value.contains(marker)) {
+        return "verified_success";
+    }
+    "unknown"
+}
+
+fn experience_reuse_policy(outcome_class: &str) -> &'static str {
+    match outcome_class {
+        "verified_success" => "reuse_only_when_the_current_context_and_preconditions_match",
+        "failure_or_unresolved" => "treat_as_an_anti_pattern_and_do_not_repeat_without_new_evidence",
+        _ => "contextual_example_only; independently_verify_before_reuse",
+    }
+}
+
 /// Rank experiences by lexical relevance, confidence and age.
 fn experience_relevance_score(
     terms: &[String], category: &str, situation: &str, decision: &str,
@@ -187,14 +215,17 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 let tags: String = row.get("tags_json");
                 let confidence: f64 = row.get("confidence");
                 let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+                let outcome_class = experience_outcome_class(&outcome);
                 let score = experience_relevance_score(
                     &terms, &category, &situation, &decision, &rationale, &outcome,
                     &tags, confidence, age_days
                 );
-                if score > 0.0 {
+                if score > 0.0 && confidence >= 0.2 {
                     let example = json!({
                         "category":category, "situation":situation, "decision":decision,
-                        "rationale":rationale, "outcome":outcome, "confidence":confidence,
+                        "rationale":rationale, "outcome":outcome, "outcome_class":outcome_class,
+                        "reuse_policy":experience_reuse_policy(outcome_class),
+                        "confidence":confidence,
                         "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
                     });
                     ranked.push((score, id, example.to_string()));
@@ -203,7 +234,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
             ranked.sort_by(|a,b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
             let examples: Vec<String> = ranked.into_iter().take(3).map(|(_,_,v)|v).collect();
             if !examples.is_empty() {
-                sections.push(format!("Relevant recorded experiences (examples, not rules): {}", examples.join("\n")));
+                sections.push(format!("Relevant recorded experiences (examples, not rules; successful outcomes are reusable only when preconditions match, failed outcomes are anti-patterns): {}", examples.join("\n")));
             }
         }
     }
@@ -235,6 +266,15 @@ mod context_tests {
         assert_eq!(super::experience_relevance_score(
             &terms, "misc", "unrelated", "unrelated", "", "", "[]", 0.8, 1.0
         ), 0.0);
+    }
+
+    #[test]
+    fn experience_outcomes_separate_reusable_success_from_anti_patterns() {
+        assert_eq!(super::experience_outcome_class("Build verified and tests passed"),"verified_success");
+        assert_eq!(super::experience_outcome_class("Build failed with unresolved linker error"),"failure_or_unresolved");
+        assert_eq!(super::experience_outcome_class("Investigated a possible approach"),"unknown");
+        assert!(super::experience_reuse_policy("failure_or_unresolved").contains("anti_pattern"));
+        assert!(super::experience_reuse_policy("verified_success").contains("preconditions"));
     }
 
     #[test]
