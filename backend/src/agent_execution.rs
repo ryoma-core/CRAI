@@ -1340,6 +1340,25 @@ async fn run_tool_followup(
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
     let omitted_history_messages = bound_followup_history(messages)?;
+    let current_question = messages.iter().rev()
+        .find(|message| message["role"].as_str() == Some("user"))
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+    let experience_query = format!("{} {}", current_question, previous_answer);
+    let experience_context = build_project_experience_context(
+        &state.agent_db,project_id,&experience_query
+    ).await;
+    if !experience_context.is_empty() {
+        if let Some(system) = messages.iter_mut()
+            .find(|message| message["role"].as_str() == Some("system")) {
+            let existing = system["content"].as_str().unwrap_or_default();
+            system["content"] = json!(format!(
+                "{existing}\n[CRAI_CONTEXT:PROJECT_EXPERIENCE]\n{experience_context}\n[/CRAI_CONTEXT:PROJECT_EXPERIENCE]"
+            ));
+        } else {
+            messages.insert(0,json!({"role":"system","content":experience_context}));
+        }
+    }
     let remaining_action_budget = MAX_TOTAL_ACTIONS.saturating_sub(current_action_count);
     let followup_instruction = if allow_one_more_action_round {
         format!(
