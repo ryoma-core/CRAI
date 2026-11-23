@@ -1006,6 +1006,13 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
+    // A retried job must not inherit successful artifacts from an earlier attempt.
+    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","glb-validation.json"] {
+        let stale = work.join(filename);
+        if stale.exists() {
+            fs::remove_file(&stale).map_err(|error|format!("Remove stale asset artifact {filename}: {error}"))?;
+        }
+    }
     let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
     let output_glb=work.join("asset.glb");
     if job.job_type=="image_to_3d" {
