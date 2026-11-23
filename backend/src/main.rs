@@ -322,6 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
+    studio_workflow::spawn_persistent_dag_worker(state.clone());
 
     // CORS
     let cors = CorsLayer::new()
