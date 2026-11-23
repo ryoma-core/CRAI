@@ -101,50 +101,57 @@ pub struct ExperienceQuery {
 
 pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<ExperienceQuery>) -> ApiResult {
     let limit=q.limit.unwrap_or(50).clamp(1,100);
-    let rows=sqlx::query("SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at FROM cognitive_experiences WHERE (? IS NULL OR category=?) ORDER BY created_at DESC,id LIMIT ?")
-        .bind(q.category.as_deref()).bind(q.category.as_deref()).bind(limit as i64)
-        .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let needle=q.q.as_deref().unwrap_or("").trim().to_lowercase();
-    let items:Vec<Value>=rows.into_iter().filter_map(|r|{
-        let tags:String=r.get("tags_json");
+    let needle=q.q.as_deref().unwrap_or("").trim();
+    if needle.len()>512 {
+        return Err(err(StatusCode::BAD_REQUEST,"Experience search query exceeds 512 bytes"));
+    }
+    let terms: Vec<String> = needle.split_whitespace()
+        .map(|term|term.trim_matches(|character:char|!character.is_alphanumeric()).to_lowercase())
+        .filter(|term|term.chars().count()>=2).take(16).collect();
+    let rows=sqlx::query(
+        "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,
+                MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
+         FROM cognitive_experiences
+         WHERE (? IS NULL OR category=?)
+         ORDER BY created_at DESC,id LIMIT 500"
+    ).bind(q.category.as_deref()).bind(q.category.as_deref())
+     .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut ranked=Vec::<(f64,String,Value)>::new();
+    for row in rows {
+        let id:String=row.get("id");
+        let category:String=row.get("category");
+        let situation:String=row.get("situation");
+        let decision:String=row.get("decision");
+        let rationale:String=row.get("rationale");
+        let outcome:String=row.get("outcome");
+        let tags:String=row.get("tags_json");
+        let confidence:f64=row.get("confidence");
+        let age_days:f64=row.try_get("age_days").unwrap_or(3650.0);
+        let outcome_class=experience_outcome_class(&outcome);
+        let score=if terms.is_empty() { 0.0 } else {
+            experience_relevance_score(&terms,&category,&situation,&decision,&rationale,&outcome,&tags,confidence,age_days)
+        };
+        if !terms.is_empty() && score<=0.0 { continue; }
         let item=json!({
-            "id":r.get::<String,_>("id"), "category":r.get::<String,_>("category"),
-            "situation":r.get::<String,_>("situation"), "decision":r.get::<String,_>("decision"),
-            "rationale":r.get::<String,_>("rationale"), "outcome":r.get::<String,_>("outcome"),
+            "id":id,"category":category,"situation":situation,"decision":decision,
+            "rationale":rationale,"outcome":outcome,"outcome_class":outcome_class,
+            "reuse_policy":experience_reuse_policy(outcome_class),
             "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([])),
-            "confidence":r.get::<f64,_>("confidence"), "created_at":r.get::<String,_>("created_at")
+            "confidence":confidence,"created_at":row.get::<String,_>("created_at"),
+            "relevance_score":score
         });
-        if needle.is_empty() || item.to_string().to_lowercase().contains(&needle) {Some(item)} else {None}
-    }).collect();
-    Ok(Json(json!({"items":items,"limit":limit})))
-}
-
-fn experience_outcome_class(outcome: &str) -> &'static str {
-    let value = outcome.trim().to_lowercase();
-    if value.is_empty() { return "unknown"; }
-    let failure_markers = [
-        "failed","failure","rejected","regression","unresolved","not fixed",
-        "not resolved","crash","broken","error","실패","오류","미해결","거부","회귀","중단"
-    ];
-    if failure_markers.iter().any(|marker|value.contains(marker)) {
-        return "failure_or_unresolved";
+        ranked.push((score,id,item));
     }
-    let success_markers = [
-        "succeeded","success","passed","resolved","fixed","verified","completed",
-        "성공","해결","통과","검증","완료"
-    ];
-    if success_markers.iter().any(|marker|value.contains(marker)) {
-        return "verified_success";
+    if !terms.is_empty() {
+        ranked.sort_by(|a,b|b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(||a.1.cmp(&b.1)));
     }
-    "unknown"
-}
-
-fn experience_reuse_policy(outcome_class: &str) -> &'static str {
-    match outcome_class {
-        "verified_success" => "reuse_only_when_the_current_context_and_preconditions_match",
-        "failure_or_unresolved" => "treat_as_an_anti_pattern_and_do_not_repeat_without_new_evidence",
-        _ => "contextual_example_only; independently_verify_before_reuse",
-    }
+    let items:Vec<Value>=ranked.into_iter().take(limit).map(|(_,_,item)|item).collect();
+    Ok(Json(json!({
+        "items":items,"limit":limit,"candidate_limit":500,
+        "ranking":if terms.is_empty() {"recency"} else {"relevance_confidence_recency"},
+        "policy":"Failed outcomes are anti-patterns; successful outcomes are reusable only when preconditions match."
+    })))
 }
 
 pub async fn delete_experience(
