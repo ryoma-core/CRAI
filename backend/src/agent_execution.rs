@@ -169,7 +169,14 @@ fn execution_plan_document() -> Value {
         "version": 1,
         "mode": "bounded_checkpointed_sequential_roles",
         "role_orchestration": {
-            "execution_model":"sequential_role_calls_on_shared_local_llm",
+            "execution_model":"sequential_role_calls_with_persisted_per_role_runtime_routing",
+            "runtime_overrides":[
+                "CRAI_AGENT_ARCHITECT_URL",
+                "CRAI_AGENT_DEVELOPER_URL",
+                "CRAI_AGENT_REVIEWER_URL",
+                "CRAI_AGENT_TESTER_URL"
+            ],
+            "runtime_routes_persisted_with_agent_run":true,
             "sequence":[
                 {"role":"Architect","stage":"initial_analysis"},
                 {"role":"Developer","stage":"first_tool_feedback"},
