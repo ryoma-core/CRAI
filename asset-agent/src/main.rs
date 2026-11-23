@@ -313,7 +313,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         .canonicalize().map_err(|e| format!("Resolve project root: {e}"))?;
 
     let mut command = match job.job_type.as_str() {
-        "cargo_test" | "cargo_build" | "cargo_run" => {
+        "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e" => {
             let manifest = fs::read_to_string(root.join("Cargo.toml"))
                 .map_err(|e| format!("Read project Cargo.toml: {e}"))?;
             if !manifest.contains("[package]") && !manifest.contains("[workspace]") {
@@ -325,6 +325,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
             let mut command = AsyncCommand::new("cargo");
             match job.job_type.as_str() {
                 "cargo_test" => { command.args(["test", "--locked", "--workspace"]); }
+                "game_e2e" => { command.args(["test", "--locked", "--workspace", "--test", "crai_e2e", "--", "--nocapture"]); }
                 "cargo_build" => { command.args(["build", "--locked", "--workspace"]); }
                 "cargo_run" => {
                     let binary = job.parameters.get("binary").and_then(Value::as_str)
@@ -380,6 +381,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
 
     let command_description = match job.job_type.as_str() {
         "cargo_test" => "cargo test --locked --workspace".to_string(),
+        "game_e2e" => "cargo test --locked --workspace --test crai_e2e -- --nocapture".to_string(),
         "cargo_build" => "cargo build --locked --workspace".to_string(),
         "cargo_run" => "cargo run --locked --bin <validated-binary> -- <validated-arguments>".to_string(),
         "npm_build" => "npm run build".to_string(),
@@ -633,7 +635,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
 
 fn is_toolchain_job_type(job_type: &str) -> bool {
     matches!(job_type,
-        "cargo_test" | "cargo_build" | "cargo_run" |
+        "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e" |
         "npm_build" | "npm_lint" | "npm_test" | "python_test"
     )
 }
@@ -809,7 +811,7 @@ mod toolchain_policy_tests {
     #[test]
     fn toolchain_dispatch_is_an_explicit_allowlist() {
         for allowed in [
-            "cargo_test", "cargo_build", "cargo_run",
+            "cargo_test", "cargo_build", "cargo_run", "game_e2e",
             "npm_build", "npm_lint", "npm_test", "python_test",
         ] {
             assert!(is_toolchain_job_type(allowed), "{allowed} should be allowed");

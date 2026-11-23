@@ -835,7 +835,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
         AgentAction::InspectProjectArchitecture {} => {}
         AgentAction::RunCompilerCheck {} => {}
         AgentAction::RequestToolchainJob { job_type, title, brief } => {
-            if !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"npm_build"|"npm_lint"|"npm_test"|"python_test")
+            if !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test")
                 || title.trim().is_empty() || title.chars().count()>80
                 || brief.trim().is_empty() || brief.len()>16000 {
                 return Err("request_toolchain_job requires an allowlisted test/build job, a title up to 80 characters and a brief up to 16 KiB".into());
