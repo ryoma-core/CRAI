@@ -35,11 +35,13 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
 type ProjectTask = { id: string; title: string; status: string; allowed_transitions: string[]; details?: Record<string, unknown> | null; updated_at: string }
-type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number; round_count?: number; execution_stage?: string | null; execution_round?: number | null; execution_action_index?: number | null; resume_available?: boolean; repair_attempted?: boolean; cancel_requested?: boolean }
+type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number; round_count?: number; execution_stage?: string | null; execution_round?: number | null; execution_action_index?: number | null; resume_available?: boolean; repair_attempted?: boolean; repair_attempt_count?: number; cancel_requested?: boolean }
 
 function agentRunRepairLabel(run: AgentRunSummary): string {
-  if (run.repair_attempted) return 'used'
-  if ((run.status === 'failed' || run.status === 'awaiting_approval') && run.resume_available && !run.cancel_requested) return 'not attempted'
+  const attempts = run.repair_attempt_count ?? (run.repair_attempted ? 1 : 0)
+  if (attempts >= 3) return 'budget exhausted (3/3)'
+  if (attempts > 0) return `${attempts}/3 attempts`
+  if ((run.status === 'failed' || run.status === 'awaiting_approval') && run.resume_available && !run.cancel_requested) return '0/3 available'
   if (run.status === 'failed') return 'unavailable'
   return 'not applicable'
 }
