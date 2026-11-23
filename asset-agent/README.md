@@ -55,7 +55,9 @@ Supported initial jobs:
 
 - Asset Project creation, pairing-code issuance, job creation, and approval currently follow CRAI's existing API access boundary. This slice does not add a separate user-authentication layer. Keep the CRAI API behind your trusted private access/reverse-proxy authentication boundary; do not expose these management routes to an untrusted public network.
 
-- The agent accepts only the fixed `static_prop` and `humanoid_character` job types and their bundled reviewed scripts.
+- Blender generation uses fixed reviewed job types and bundled scripts. Toolchain jobs use a separate explicit allowlist: `cargo test --locked --workspace`, `cargo build --locked --workspace`, validated `cargo run`, `npm run build`, `npm run lint`, `npm test`, and `python -m pytest -q`. Arbitrary shell commands and user-supplied executable arguments are not accepted.
+- Cargo jobs require an existing `Cargo.lock`; npm jobs require an existing `package-lock.json` or `npm-shrinkwrap.json`. CRAI does not install or update dependencies as part of these jobs.
+- Every job is created in `awaiting_approval` and must be explicitly approved before the paired worker executes it. Toolchain jobs run under the paired workstation account with a 15-minute timeout, cancellation polling, process-tree termination, bounded log tails, and a JSON report artifact.
 - The agent requires HTTPS for non-localhost backend URLs.
 - The registered path is stored only on the workstation. The backend stores an opaque directory ID and display label.
 - Jobs are created as `awaiting_approval`; only explicit approval moves them to the queue.

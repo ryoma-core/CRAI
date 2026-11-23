@@ -444,7 +444,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
     } else {
         None
     };
-    let report_filename = format!("{}-report.json", job.job_type.replace('_', "-"));
+    let report_filename = "toolchain-report.json";
     let report_path = work.join(&report_filename);
     let report = json!({
         "schema_version": 1,
