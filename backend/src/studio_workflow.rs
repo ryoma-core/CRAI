@@ -195,6 +195,126 @@ fn task_priority_from_json(task: &Value) -> i64 {
     task["priority"].as_i64().unwrap_or(3)
 }
 
+// Build a deterministic, declarative DAG for Agent planning. This does not
+// dispatch work: only the existing lifecycle/permission/approval paths may do so.
+fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
+    let by_id: BTreeMap<&str, &TaskRecord> = tasks.iter()
+        .map(|task| (task.id.as_str(), task)).collect();
+    let mut indegree = BTreeMap::<String, usize>::new();
+    let mut dependents = BTreeMap::<String, Vec<String>>::new();
+    let mut edges = Vec::new();
+    let mut invalid_nodes = Vec::new();
+
+    for task in tasks {
+        indegree.insert(task.id.clone(), 0);
+    }
+    for task in tasks {
+        let dependencies = task_dependencies(&task.details);
+        let mut seen = std::collections::BTreeSet::new();
+        let duplicate = dependencies.iter().any(|dependency| !seen.insert(dependency.clone()));
+        let missing = dependencies.iter().any(|dependency| !by_id.contains_key(dependency.as_str()));
+        if task.details_parse_error || duplicate || missing {
+            invalid_nodes.push(task.id.clone());
+            continue;
+        }
+        for dependency in dependencies {
+            edges.push(json!({"from":dependency,"to":task.id}));
+            *indegree.entry(task.id.clone()).or_default() += 1;
+            dependents.entry(dependency).or_default().push(task.id.clone());
+        }
+    }
+
+    let mut remaining = indegree.clone();
+    let mut frontier: Vec<String> = remaining.iter()
+        .filter_map(|(id, degree)| (*degree == 0).then_some(id.clone()))
+        .collect();
+    let mut waves = Vec::new();
+    let mut ordered = Vec::new();
+    while !frontier.is_empty() {
+        frontier.sort();
+        let current = std::mem::take(&mut frontier);
+        let wave = current.iter().filter_map(|id| {
+            let task = by_id.get(id.as_str())?;
+            if matches!(task.status.as_str(), "planned" | "in_progress")
+                && !task.details_parse_error
+            {
+                Some(json!({
+                    "task_id":id,
+                    "title":task.title,
+                    "status":task.status,
+                    "priority":task_priority(&task.details),
+                    "agent_role":task.details.get("agent_role")
+                        .and_then(Value::as_str)
+                        .filter(|role| matches!(*role, "Architect" | "Developer" | "Reviewer" | "Tester"))
+                        .unwrap_or("Developer"),
+                    "dispatch_policy":"approval_gated_patch_batch"
+                }))
+            } else {
+                None
+            }
+        }).collect::<Vec<_>>();
+        if !wave.is_empty() {
+            waves.push(Value::Array(wave));
+        }
+        for id in current {
+            ordered.push(id.clone());
+            if let Some(children) = dependents.get(&id) {
+                for child in children {
+                    if let Some(degree) = remaining.get_mut(child) {
+                        *degree = degree.saturating_sub(1);
+                        if *degree == 0 {
+                            frontier.push(child.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let cycle_or_downstream: Vec<String> = remaining.into_iter()
+        .filter_map(|(id, degree)| (degree > 0).then_some(id))
+        .collect();
+    let immediate_ready: Vec<Value> = tasks.iter()
+        .filter(|task| matches!(task.status.as_str(), "planned" | "in_progress"))
+        .filter(|task| !task.details_parse_error)
+        .filter(|task| task_dependencies(&task.details).iter().all(|dependency| {
+            by_id.get(dependency.as_str())
+                .is_some_and(|record| is_dependency_satisfied(Some(record.status.as_str())))
+        }))
+        .map(|task| json!({
+            "task_id":task.id,
+            "agent_role":task.details.get("agent_role")
+                .and_then(Value::as_str)
+                .filter(|role| matches!(*role, "Architect" | "Developer" | "Reviewer" | "Tester"))
+                .unwrap_or("Developer")
+        }))
+        .collect();
+
+    json!({
+        "schema_version":1,
+        "mode":"declarative_plan_only",
+        "nodes":tasks.iter().map(|task| json!({
+            "task_id":task.id,
+            "status":task.status,
+            "agent_role":task.details.get("agent_role")
+                .and_then(Value::as_str)
+                .filter(|role| matches!(*role, "Architect" | "Developer" | "Reviewer" | "Tester"))
+                .unwrap_or("Developer")
+        })).collect::<Vec<_>>(),
+        "edges":edges,
+        "topological_waves":waves,
+        "immediately_runnable_parallel_group":immediate_ready,
+        "invalid_task_ids":invalid_nodes,
+        "cycle_or_cycle_dependent_task_ids":cycle_or_downstream,
+        "topological_order":ordered,
+        "execution_policy":{
+            "parallelism":"planning_only",
+            "patch_application":"existing_user_approval_required",
+            "task_completion":"verified_or_completed_only_unlocks_dependents"
+        }
+    })
+}
+
 fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     let states: BTreeMap<&str, &str> = tasks
         .iter()
@@ -368,7 +488,8 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
         "unknown_status_tasks": unknown_status,
         "dependency_errors": dependency_errors,
         "execution_queue": ready,
-        "attention_tasks": attention
+        "attention_tasks": attention,
+        "agent_task_dag": build_agent_task_dag(tasks)
     })
 }
 
@@ -868,6 +989,45 @@ mod tests {
         assert_eq!(queue[1]["id"], "high-impact");
         assert_eq!(queue[1]["unblocks_count"], 2);
         assert_eq!(queue[2]["id"], "low-impact");
+    }
+
+    #[test]
+    fn agent_task_dag_builds_parallel_waves_and_validates_role_assignments() {
+        let tasks = vec![
+            TaskRecord {
+                id:"a".into(), title:"Architecture".into(), status:"planned".into(),
+                details:json!({"depends_on":[],"agent_role":"Architect"}), details_parse_error:false
+            },
+            TaskRecord {
+                id:"b".into(), title:"Gameplay".into(), status:"planned".into(),
+                details:json!({"depends_on":[],"agent_role":"Developer"}), details_parse_error:false
+            },
+            TaskRecord {
+                id:"c".into(), title:"Integration".into(), status:"planned".into(),
+                details:json!({"depends_on":["a","b"],"agent_role":"UntrustedRole"}), details_parse_error:false
+            },
+        ];
+        let dag=build_agent_task_dag(&tasks);
+        assert_eq!(dag["topological_waves"].as_array().unwrap().len(),2);
+        assert_eq!(dag["topological_waves"][0].as_array().unwrap().len(),2);
+        assert_eq!(dag["topological_waves"][1][0]["task_id"],"c");
+        assert_eq!(dag["topological_waves"][1][0]["agent_role"],"Developer");
+        assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),2);
+        assert_eq!(dag["mode"],"declarative_plan_only");
+    }
+
+    #[test]
+    fn agent_task_dag_surfaces_cycles_and_missing_dependencies_without_dispatch() {
+        let tasks = vec![
+            task("a","planned",&["b"],3),
+            task("b","planned",&["a"],3),
+            task("c","planned",&["missing"],3),
+        ];
+        let dag=build_agent_task_dag(&tasks);
+        assert_eq!(dag["cycle_or_cycle_dependent_task_ids"].as_array().unwrap().len(),2);
+        assert_eq!(dag["invalid_task_ids"][0],"c");
+        assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),0);
+        assert_eq!(dag["execution_policy"]["patch_application"],"existing_user_approval_required");
     }
 
     #[test]
