@@ -658,6 +658,9 @@ button:disabled {
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .project-evidence-panel {

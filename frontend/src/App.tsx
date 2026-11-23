@@ -217,7 +217,11 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
 
   let response: Response
   try {
-    response = await fetch(url, { ...init, headers })
+    const requestBody = typeof init?.body === 'string' &&
+      headers.get('Content-Type')?.toLowerCase().startsWith('application/json')
+      ? new TextEncoder().encode(init.body)
+      : init?.body
+    response = await fetch(url, { ...init, headers, body: requestBody })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new Error(error instanceof Error
@@ -227,11 +231,12 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
 
   let raw: string
   try {
-    raw = await response.text()
+    const bytes = await response.arrayBuffer()
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch (error) {
     throw new Error(error instanceof Error
-      ? `Backend 응답 수신 중 연결이 끊겼습니다: ${error.message}`
-      : 'Backend 응답 수신 중 연결이 끊겼습니다.', { cause: error })
+      ? `Backend 응답 UTF-8 디코딩에 실패했습니다: ${error.message}`
+      : 'Backend 응답 UTF-8 디코딩에 실패했습니다.', { cause: error })
   }
   let body: unknown = null
   if (raw.trim()) {

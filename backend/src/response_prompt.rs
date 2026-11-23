@@ -103,14 +103,17 @@ pub fn apply_to_payload(payload: &mut Value, plan: &ResponsePlan) -> Result<(), 
 
 
     response_prompt.push_str(
-        "\n\n[COMPACT OUTPUT FORMATTING]\n\
-         - Keep related information in compact paragraphs; do not put every sentence on a separate line.\n\
-         - Use at most one blank line between paragraphs or sections.\n\
-         - Avoid decorative spacing, repeated headings, and unnecessarily fragmented bullet lists.\n\
-         - Keep lists concise and group closely related points together.\n\
-         - Preserve readability and all requested details; compact formatting must never omit substance.\n",
+        "\n\n[READABLE OUTPUT CONTRACT]\n\\
+         - Start with a short direct conclusion in one compact paragraph.\n\\
+         - Prefer short paragraphs of two to four sentences.\n\\
+         - Use headings only when they materially improve navigation.\n\\
+         - Avoid decorative Markdown, repeated headings, excessive bold text, and long bullet lists.\n\\
+         - Do not prefix ordinary paragraphs with '#', '*', or '-'.\n\\
+         - Use a list only for genuinely enumerable steps, alternatives, or properties.\n\\
+         - Preserve code blocks, commands, exact technical identifiers, and requested structure.\n\\
+         - Apply the same readability rules in Korean and English.\n\\
+         - Never shorten an answer by omitting a requested requirement.\n",
     );
-
     system_message["content"] = json!(format!(
         "{existing_prompt}\n\n[CRAI RESPONSE PLANNER]\n{response_prompt}"
     ));
