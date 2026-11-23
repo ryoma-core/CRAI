@@ -282,7 +282,7 @@ fn lexical_evidence_signal(claim: &str, evidence: &str) -> f64 {
     let claim_chars = normalized_chars(claim);
     let evidence_chars = normalized_chars(evidence);
     if claim_chars.len() < 2 || evidence_chars.len() < 2 { return 0.0; }
-    let claim_grams = claim_chars.windows(2).map(|pair| pair.iter().collect::<String>().to_lowercase()).collect::<HashSet<_>>();
+    let claim_grams = claim_chars.windows(2).map(|pair| pair.iter().copied().collect::<String>().to_lowercase()).collect::<HashSet<_>>();
     let evidence_grams = evidence_chars.windows(2).map(|pair| pair.iter().collect::<String>().to_lowercase()).collect::<HashSet<_>>();
     if claim_grams.is_empty() { return 0.0; }
     claim_grams.intersection(&evidence_grams).count() as f64 / claim_grams.len() as f64
