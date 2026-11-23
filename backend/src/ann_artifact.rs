@@ -91,8 +91,10 @@ impl AnnArtifactManifest {
                 .map_err(|error| format!("ANN manifest write failed: {error}"))?;
             file.sync_all()
                 .map_err(|error| format!("ANN manifest sync failed: {error}"))?;
-            fs::rename(&temp, path)
-                .map_err(|error| format!("ANN manifest atomic publish failed: {error}"))?;
+            fs::hard_link(&temp, path)
+                .map_err(|error| format!("ANN manifest no-clobber publish failed: {error}"))?;
+            fs::remove_file(&temp)
+                .map_err(|error| format!("ANN manifest temp cleanup failed: {error}"))?;
             Ok::<(), String>(())
         })();
         if result.is_err() {
@@ -142,6 +144,9 @@ mod tests {
         }
     }
 
+    const SOURCE_HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SOURCE_HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
     fn expected<'a>() -> AnnArtifactExpectation<'a> {
         AnnArtifactExpectation {
             backend: ANN_BACKEND_HNSW,
@@ -149,7 +154,7 @@ mod tests {
             embedding_model_id: "embedding-model-v1",
             dimensions: 3,
             vector_count: 2,
-            source_embedding_sha256: &"a".repeat(64),
+            source_embedding_sha256: SOURCE_HASH_A,
         }
     }
 
@@ -174,7 +179,7 @@ mod tests {
         e.vector_count = 3;
         assert!(m.validate(&e).is_err());
         e.vector_count = 2;
-        e.source_embedding_sha256 = "b".repeat(64).leak();
+        e.source_embedding_sha256 = SOURCE_HASH_B;
         assert!(m.validate(&e).is_err());
         m.schema_version += 1;
         assert!(m.validate(&expected()).is_err());
