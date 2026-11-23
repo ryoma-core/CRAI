@@ -189,9 +189,37 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     // the glTF exporter and MPFB for humanoid jobs.
     command.arg("--background").arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
         .current_dir(&work).stdout(Stdio::from(stdout_file)).stderr(Stdio::from(stderr_file)).kill_on_drop(true);
-    let status=timeout(Duration::from_secs(900),command.status()).await
-        .map_err(|_|"Blender job exceeded the 15-minute execution timeout".to_string())?
-        .map_err(|e|format!("Launch Blender: {e}"))?;
+    let mut child=command.spawn().map_err(|e|format!("Launch Blender: {e}"))?;
+    let mut cancelled=false;
+    let monitored=timeout(Duration::from_secs(900),async {
+        loop {
+            tokio::select! {
+                result=child.wait()=>break result.map_err(|e|format!("Wait for Blender: {e}"))?,
+                _=sleep(Duration::from_secs(2))=>{
+                    let status_response=api(client,config,&format!("/api/asset-agent/jobs/{}/cancel-status",job.id)).send().await;
+                    if let Ok(response)=status_response {
+                        if response.status().is_success() {
+                            if let Ok(state)=response.json::<Value>().await {
+                                if state.get("cancelled").and_then(Value::as_bool)==Some(true) {
+                                    cancelled=true;
+                                    let _=child.kill().await;
+                                    break child.wait().await.map_err(|e|format!("Wait after Blender cancellation: {e}"))?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }).await;
+    let status=match monitored {
+        Ok(result)=>result?,
+        Err(_)=>{
+            let _=child.kill().await;
+            let _=child.wait().await;
+            return Err("Blender job exceeded the 15-minute execution timeout".into());
+        }
+    };
     let mut log=read_tail(&stdout_path,6000);
     log.push_str(&read_tail(&stderr_path,6000));
     let blender_success=status.success()&&output_blend.is_file()&&output_glb.is_file()&&output_preview.is_file();
@@ -207,14 +235,14 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
             }
         }
     }
-    let success=blender_success&&artifact_error.is_none();
+    let success=blender_success&&artifact_error.is_none()&&!cancelled;
     let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
         "success":success,"output_files":([rel_blend,rel_glb].into_iter().flatten().collect::<Vec<_>>()),
         "blender_version":blender_version(),"exit_code":status.code(),
         "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
-        "error":if success{Value::Null}else{json!(artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string()))}
+        "error":if success{Value::Null}else{json!(if cancelled{"cancelled by user".to_string()}else{artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string())})}
     })).await?;
     if success {
         println!("Asset job {} completed. GLB: {}",job.id,output_glb.display());
