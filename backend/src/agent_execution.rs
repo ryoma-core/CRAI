@@ -60,6 +60,16 @@ impl AgentRole {
         }
     }
 
+    fn runtime_url_for_request(self, request_payload: &Value, fallback: &str) -> String {
+        let persisted = self.runtime_key()
+            .and_then(|key|request_payload.pointer("/crai_agent_runtime_urls").and_then(|routes|routes.get(key)))
+            .and_then(Value::as_str)
+            .map(|value|value.trim().trim_end_matches('/').to_string())
+            .filter(|value|(value.starts_with("http://")||value.starts_with("https://"))
+                && !value.chars().any(char::is_whitespace));
+        persisted.unwrap_or_else(||self.runtime_url(fallback))
+    }
+
     fn runtime_url(self, fallback: &str) -> String {
         let configured = self.runtime_env_key()
             .and_then(|key|std::env::var(key).ok())
@@ -247,12 +257,15 @@ async fn set_execution_stage(
          SET current_stage=?,
              current_round=CASE WHEN ?='action_round_1' THEN 1 WHEN ?='action_round_2' THEN 2 ELSE current_round END,
              current_action_index=CASE WHEN ? IN ('action_round_1','action_round_2') THEN 0 ELSE current_action_index END,
-             stage_budget_seconds=?,stage_started_at_unix=?,
-             deadline_at_unix=?,updated_at_unix=?,revision=revision+1
+             stage_budget_seconds=CASE WHEN current_stage<>? THEN ? ELSE stage_budget_seconds END,
+             stage_started_at_unix=CASE WHEN current_stage<>? THEN ? ELSE stage_started_at_unix END,
+             deadline_at_unix=CASE WHEN current_stage<>? THEN ? ELSE deadline_at_unix END,
+             updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?"
     )
     .bind(stage).bind(stage).bind(stage).bind(stage)
-    .bind(budget).bind(now).bind(now.saturating_add(budget))
+    .bind(stage).bind(budget).bind(stage).bind(now)
+    .bind(stage).bind(now.saturating_add(budget))
     .bind(now).bind(run_id).bind(project_id)
     .execute(pool).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
@@ -1765,13 +1778,7 @@ async fn run_tool_followup(
     if remaining <= 0 {
         return Err(format!("Agent Run {stage} stage budget exhausted"));
     }
-    let persisted_runtime_url = role.runtime_key()
-        .and_then(|key|request_payload.pointer("/crai_agent_runtime_urls").and_then(|routes|routes.get(key)))
-        .and_then(Value::as_str)
-        .map(|value|value.trim().trim_end_matches('/').to_string())
-        .filter(|value|(value.starts_with("http://")||value.starts_with("https://"))
-            && !value.chars().any(char::is_whitespace));
-    let runtime_url = persisted_runtime_url.unwrap_or_else(||role.runtime_url(&state.runtime_url));
+    let runtime_url = role.runtime_url_for_request(request_payload,&state.runtime_url);
     let mut payload = request_payload.clone();
     if let Some(object)=payload.as_object_mut() {
         object.remove("crai_agent_runtime_urls");
@@ -2047,6 +2054,11 @@ async fn append_round_two_actions(
     Ok((combined_round,combined_all))
 }
 
+fn parallel_specialist_consultation_enabled(request_payload: &Value, fallback_runtime_url: &str) -> bool {
+    AgentRole::Reviewer.runtime_url_for_request(request_payload,fallback_runtime_url)
+        != AgentRole::Tester.runtime_url_for_request(request_payload,fallback_runtime_url)
+}
+
 async fn run_additional_action_cycles(
     state: &Arc<AppState>,
     project_id: &str,
@@ -2070,15 +2082,66 @@ async fn run_additional_action_cycles(
             stopped_early = true;
             break;
         }
-        let (analysis,next_actions,deferred,budget_metadata) = run_tool_followup(
-            state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
-            AgentRole::additional_cycle(cycle),true
-        ).await?;
+        let parallel_consultation = cycle==0
+            && parallel_specialist_consultation_enabled(request_payload,&state.runtime_url);
+        let (analysis,next_actions,deferred,budget_metadata) = if parallel_consultation {
+            let (reviewer_result,tester_result)=tokio::join!(
+                run_tool_followup(
+                    state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                    AgentRole::Reviewer,false
+                ),
+                run_tool_followup(
+                    state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                    AgentRole::Tester,false
+                )
+            );
+            let reviewer_feedback=match reviewer_result {
+                Ok((text,_,_,budget)) => {
+                    if !budget.is_null(){context_budgets.push(budget);}
+                    record_agent_role_step(results,AgentRole::Reviewer,"parallel_consultation",Some(cycle+1),&text);
+                    text
+                }
+                Err(error) => {
+                    results.push(json!({"type":"agent_role_step","status":"failed","result":{
+                        "role":"Reviewer","stage":"parallel_consultation","cycle":cycle+1,
+                        "error":truncate_text(&error,1200)
+                    }}));
+                    format!("Reviewer consultation unavailable: {error}")
+                }
+            };
+            let tester_feedback=match tester_result {
+                Ok((text,_,_,budget)) => {
+                    if !budget.is_null(){context_budgets.push(budget);}
+                    record_agent_role_step(results,AgentRole::Tester,"parallel_consultation",Some(cycle+1),&text);
+                    text
+                }
+                Err(error) => {
+                    results.push(json!({"type":"agent_role_step","status":"failed","result":{
+                        "role":"Tester","stage":"parallel_consultation","cycle":cycle+1,
+                        "error":truncate_text(&error,1200)
+                    }}));
+                    format!("Tester consultation unavailable: {error}")
+                }
+            };
+            let specialist_feedback=format!(
+                "[Independent Reviewer findings]\n{reviewer_feedback}\n\n[Independent Tester findings]\n{tester_feedback}"
+            );
+            run_tool_followup(
+                state,project_id,run_id,request_payload,&specialist_feedback,results,all_actions.len(),
+                AgentRole::Developer,true
+            ).await?
+        } else {
+            run_tool_followup(
+                state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                AgentRole::additional_cycle(cycle),true
+            ).await?
+        };
         if !budget_metadata.is_null() {
             context_budgets.push(budget_metadata);
         }
         *feedback = analysis;
-        record_agent_role_step(results,AgentRole::additional_cycle(cycle),"tool_feedback",Some(cycle+1),feedback);
+        let summary_role=if parallel_consultation { AgentRole::Developer } else { AgentRole::additional_cycle(cycle) };
+        record_agent_role_step(results,summary_role,"tool_feedback",Some(cycle+1),feedback);
         *deferred_actions |= deferred;
         if next_actions.is_empty() {
             persist_run_feedback(state,project_id,run_id,feedback).await?;
@@ -4866,6 +4929,14 @@ mod tests {
         assert_eq!(AgentRole::Reviewer.runtime_env_key(),Some("CRAI_AGENT_REVIEWER_URL"));
         assert_eq!(AgentRole::AssetAgent.runtime_env_key(),None);
         assert_eq!(AgentRole::Tester.runtime_url("http://127.0.0.1:8081"),"http://127.0.0.1:8081");
+        let routes=json!({"crai_agent_runtime_urls":{
+            "reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"
+        }});
+        assert!(parallel_specialist_consultation_enabled(&routes,"http://127.0.0.1:8081"));
+        let shared_routes=json!({"crai_agent_runtime_urls":{
+            "reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"
+        }});
+        assert!(!parallel_specialist_consultation_enabled(&shared_routes,"http://127.0.0.1:8081"));
         let mut role_results = Vec::new();
         record_agent_role_step(&mut role_results,AgentRole::Reviewer,"tool_feedback",Some(1),"reviewed");
         assert_eq!(role_results[0]["type"],"agent_role_step");
