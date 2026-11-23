@@ -205,6 +205,9 @@ fn parse_agent_arbitration(content: &str) -> Value {
         }) {
             return json!({"status":"invalid","reason":"Evidence references exceed the supported shape"});
         }
+        if decision != "defer" && evidence.is_empty() {
+            return json!({"status":"invalid","reason":"Accept/reject decisions require at least one evidence reference"});
+        }
         match decision {
             "accept" => accepted += 1,
             "reject" => rejected += 1,
@@ -4168,6 +4171,31 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "file_count":batch.get::<i64,_>("file_count"),
         "total_bytes":batch.get::<i64,_>("total_bytes")
     })).collect();
+    let role_state_rows = sqlx::query(
+        "SELECT role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix
+         FROM agent_run_role_states WHERE run_id=? AND project_id=?
+         ORDER BY started_at_unix,role,stage,cycle"
+    ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let role_states: Vec<Value> = role_state_rows.into_iter().map(|role_state| {
+        let output = serde_json::from_str::<Value>(&role_state.get::<String,_>("output_json"))
+            .unwrap_or(Value::Null);
+        let summary = output.get("summary").and_then(Value::as_str)
+            .or_else(||output.get("error").and_then(Value::as_str))
+            .unwrap_or_default();
+        json!({
+            "role":role_state.get::<String,_>("role"),
+            "stage":role_state.get::<String,_>("stage"),
+            "cycle":role_state.get::<i64,_>("cycle"),
+            "status":role_state.get::<String,_>("status"),
+            "task_id":output.get("task_id"),
+            "summary":truncate_text(summary,1200),
+            "arbitration":output.get("arbitration"),
+            "revision":role_state.get::<i64,_>("revision"),
+            "started_at_unix":role_state.get::<i64,_>("started_at_unix"),
+            "updated_at_unix":role_state.get::<i64,_>("updated_at_unix")
+        })
+    }).collect();
     let round_rows = sqlx::query(
         "SELECT action_round,action_count,status,created_at_unix,updated_at_unix
          FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round"
@@ -4227,6 +4255,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "actions": actions,
         "results": results,
         "rounds": rounds,
+        "role_states": role_states,
         "execution_state": execution_state,
         "patch_batches": patch_batches,
         "checkpoints": checkpoints,
@@ -5544,6 +5573,10 @@ mod tests {
         assert_eq!(valid["status"],"validated");
         assert_eq!(valid["summary"]["accepted"],1);
         assert_eq!(valid["summary"]["deferred"],1);
+        let unsupported_accept = parse_agent_arbitration(
+            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-2","decision":"accept","rationale":"Looks right","evidence_refs":[]}]}</crai_arbitration>"#
+        );
+        assert_eq!(unsupported_accept["status"],"invalid");
 
         let duplicate = parse_agent_arbitration(
             r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"A","evidence_refs":[]},{"finding_id":"R-1","decision":"reject","rationale":"B","evidence_refs":[]}]}</crai_arbitration>"#
