@@ -21,10 +21,25 @@ if ($tag.object.type -eq "tag") {
 $tree = Invoke-RestMethod -Headers $headers -Uri "$repo/git/trees/$commitSha?recursive=1"
 if ($tree.truncated) { throw "GitHub tree response was truncated; refusing an incomplete source collection." }
 
-$pattern = '^README\.md$|^docs/cargo_features\.md$|^examples/(animation|gltf|3d|asset|ecs)/.*\.rs$|^crates/bevy_animation/src/.*\.rs$|^crates/bevy_asset/src/.*\.rs$|^crates/bevy_gltf/src/.*\.rs$|^crates/bevy_scene/src/.*\.rs$'
-$selected = @($tree.tree | Where-Object {
-    $_.type -eq "blob" -and $_.path -match $pattern
-} | Sort-Object path | Select-Object -First 100)
+$selected = @()
+$selected += $tree.tree | Where-Object { $_.type -eq "blob" -and $_.path -match '^README\.md$|^docs/cargo_features\.md$' }
+$categories = @(
+    @{ Name = "bevy_animation"; Pattern = '^crates/bevy_animation/src/.*\.rs$'; Limit = 15 },
+    @{ Name = "bevy_asset"; Pattern = '^crates/bevy_asset/src/.*\.rs$'; Limit = 15 },
+    @{ Name = "bevy_gltf"; Pattern = '^crates/bevy_gltf/src/.*\.rs$'; Limit = 15 },
+    @{ Name = "bevy_scene"; Pattern = '^crates/bevy_scene/src/.*\.rs$'; Limit = 10 },
+    @{ Name = "animation_examples"; Pattern = '^examples/animation/.*\.rs$'; Limit = 15 },
+    @{ Name = "gltf_examples"; Pattern = '^examples/gltf/.*\.rs$'; Limit = 15 },
+    @{ Name = "3d_examples"; Pattern = '^examples/3d/.*\.rs$'; Limit = 15 },
+    @{ Name = "asset_examples"; Pattern = '^examples/asset/.*\.rs$'; Limit = 10 },
+    @{ Name = "ecs_examples"; Pattern = '^examples/ecs/.*\.rs$'; Limit = 10 }
+)
+foreach ($category in $categories) {
+    $selected += $tree.tree | Where-Object {
+        $_.type -eq "blob" -and $_.path -match $category.Pattern
+    } | Sort-Object path | Select-Object -First $category.Limit
+}
+$selected = @($selected | Sort-Object path -Unique)
 if ($selected.Count -eq 0) { throw "No official Bevy sources matched the collection policy." }
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
