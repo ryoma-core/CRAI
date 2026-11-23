@@ -4040,12 +4040,18 @@ mod tests {
             "log_tail":"x".repeat(8000),
             "quality_report":{
                 "passed":true,"mesh_count":1,"armature_count":1,"weighted_mesh_count":1,
+                "weighted_vertex_count":850,"rigged_vertex_count":1000,
+                "skin_weight_coverage":0.85,"deform_group_count":20,
                 "animation_actions":["CRAI_Idle","CRAI_Walk","CRAI_Run"],
                 "issues":[{"severity":"warning","code":"missing_uv","message":"UV warning"}]
             }
         }));
         assert_eq!(compact["quality_report"]["passed"],true);
         assert_eq!(compact["quality_report"]["weighted_mesh_count"],1);
+        assert_eq!(compact["quality_report"]["weighted_vertex_count"],850);
+        assert_eq!(compact["quality_report"]["rigged_vertex_count"],1000);
+        assert_eq!(compact["quality_report"]["skin_weight_coverage"],0.85);
+        assert_eq!(compact["quality_report"]["deform_group_count"],20);
         assert_eq!(compact["quality_report"]["animation_actions"].as_array().unwrap().len(),3);
         assert!(compact["log_tail"].as_str().unwrap().len()<=2400);
     }
