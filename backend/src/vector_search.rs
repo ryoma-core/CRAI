@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    cmp::Ordering,
+    collections::{BinaryHeap, HashMap},
+};
 
 /// A document embedding keyed by the stable Chunk ID.
 #[derive(Debug, Clone, PartialEq)]
@@ -12,6 +15,31 @@ pub struct VectorDocument {
 pub struct VectorSearchResult {
     pub document_id: String,
     pub score: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct HeapEntry {
+    document_id: String,
+    score: f32,
+}
+
+// BinaryHeap is a max-heap. Reverse the ordering so its head is the
+// worst retained candidate (lowest score, then lexicographically largest ID).
+impl Eq for HeapEntry {}
+
+impl PartialOrd for HeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| other.document_id.cmp(&self.document_id))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -89,26 +117,52 @@ impl VectorIndex {
             return Vec::new();
         }
 
-        let mut results: Vec<VectorSearchResult> = self
-            .embeddings
-            .iter()
-            .filter_map(|(document_id, embedding)| {
-                let score = cosine_similarity(query, query_norm, embedding)?;
-                Some(VectorSearchResult {
+        // Keep only the best K candidates while scanning. Materializing and
+        // sorting every vector result makes memory usage proportional to the
+        // entire corpus (millions of IDs) even though callers need only K.
+        let mut best = BinaryHeap::with_capacity(top_k.min(self.embeddings.len()));
+
+        for (document_id, embedding) in &self.embeddings {
+            let Some(score) = cosine_similarity(query, query_norm, embedding) else {
+                continue;
+            };
+
+            let should_insert = if best.len() < top_k {
+                true
+            } else {
+                best.peek().is_some_and(|worst| {
+                    score.total_cmp(&worst.score) == Ordering::Greater
+                        || (score.total_cmp(&worst.score) == Ordering::Equal
+                            && document_id < &worst.document_id)
+                })
+            };
+
+            if should_insert {
+                if best.len() == top_k {
+                    best.pop();
+                }
+                best.push(HeapEntry {
                     document_id: document_id.clone(),
                     score,
-                })
-            })
-            .collect();
+                });
+            }
+        }
 
+        let mut results = best.into_vec();
         results.sort_by(|left, right| {
             right
                 .score
                 .total_cmp(&left.score)
                 .then_with(|| left.document_id.cmp(&right.document_id))
         });
-        results.truncate(top_k);
+
         results
+            .into_iter()
+            .map(|entry| VectorSearchResult {
+                document_id: entry.document_id,
+                score: entry.score,
+            })
+            .collect()
     }
 }
 
@@ -201,6 +255,25 @@ mod tests {
         assert_eq!(results[0].document_id, "aligned");
         assert_eq!(results[1].document_id, "diagonal");
         assert_eq!(results[2].document_id, "opposite");
+    }
+
+    #[test]
+    fn search_keeps_only_top_k_and_uses_deterministic_tie_breaking() {
+        let mut index = VectorIndex::new();
+        index
+            .add_documents(vec![
+                document("z-tie", &[1.0, 0.0]),
+                document("b-best", &[0.9, 0.1]),
+                document("a-tie", &[1.0, 0.0]),
+                document("low", &[0.0, 1.0]),
+            ])
+            .unwrap();
+
+        let results = index.search(&[1.0, 0.0], 2);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].document_id, "a-tie");
+        assert_eq!(results[1].document_id, "z-tie");
     }
 
     #[test]
