@@ -782,6 +782,18 @@ async fn claim_ready_tasks_impl(
     let expires = now.saturating_add(2 * 60 * 60);
     let mut tx = state.agent_db.begin().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if enforce_user_permission {
+        sqlx::query(
+            "INSERT INTO agent_project_dag_schedulers
+             (project_id,enabled,max_parallelism,worker_id,created_at_unix,updated_at_unix)
+             VALUES(?,1,?,?,?,?)
+             ON CONFLICT(project_id) DO UPDATE SET
+                enabled=1,max_parallelism=excluded.max_parallelism,
+                worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix"
+        ).bind(&project_id).bind(requested as i64).bind(&lease_owner)
+         .bind(now).bind(now).execute(&mut *tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    }
 
     // Expired leases are not silently replayed. Their task is returned to planned
     // only when it is still in_progress and the lease is the sole active owner.
@@ -971,6 +983,7 @@ async fn claim_ready_tasks_impl(
     Ok(Json(json!({
         "project_id":project_id,
         "scheduler":"durable_dag_parallel_agent_v1",
+        "scheduler_enabled":true,
         "requested_parallelism":requested,
         "max_parallelism":PROJECT_MAX_PARALLEL_AGENT_TASKS,
         "active_count_before_claim":active_count,
@@ -1005,9 +1018,24 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
 
         loop {
             ticker.tick().await;
+            let _ = sqlx::query(
+                "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
+                 WHERE enabled=1 AND NOT EXISTS (
+                    SELECT 1 FROM project_tasks
+                    WHERE project_tasks.project_id=agent_project_dag_schedulers.project_id
+                      AND project_tasks.status IN ('planned','in_progress')
+                 )"
+            ).bind(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64)
+             .execute(&state.agent_db).await;
             let projects = sqlx::query_scalar::<_, String>(
-                "SELECT DISTINCT project_id FROM project_tasks
-                 WHERE status='planned' ORDER BY project_id LIMIT 256"
+                "SELECT scheduler.project_id FROM agent_project_dag_schedulers AS scheduler
+                 WHERE scheduler.enabled=1
+                   AND EXISTS (
+                     SELECT 1 FROM project_tasks
+                     WHERE project_tasks.project_id=scheduler.project_id
+                       AND project_tasks.status='planned'
+                   )
+                 ORDER BY scheduler.updated_at_unix LIMIT 256"
             )
             .fetch_all(&state.agent_db)
             .await;
@@ -1041,6 +1069,61 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             }
         }
     });
+}
+
+pub async fn get_dag_scheduler_status(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let row = sqlx::query(
+        "SELECT enabled,max_parallelism,worker_id,updated_at_unix
+         FROM agent_project_dag_schedulers WHERE project_id=?"
+    ).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let active_dispatches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
+         AND status IN ('claimed','running') AND lease_expires_at_unix<9223372036854775807"
+    ).bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let planned_tasks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'"
+    ).bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({
+        "project_id":project_id,
+        "enabled":row.as_ref().is_some_and(|row|row.get::<i64,_>("enabled")==1),
+        "max_parallelism":row.as_ref().map(|row|row.get::<i64,_>("max_parallelism")).unwrap_or(4),
+        "worker_id":row.as_ref().map(|row|row.get::<String,_>("worker_id")).unwrap_or_default(),
+        "updated_at_unix":row.as_ref().map(|row|row.get::<i64,_>("updated_at_unix")),
+        "active_dispatches":active_dispatches,
+        "planned_tasks":planned_tasks
+    })))
+}
+
+pub async fn stop_dag_scheduler(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let updated = sqlx::query(
+        "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
+         WHERE project_id=?"
+    ).bind(now).bind(&project_id).execute(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let active_dispatches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
+         AND status IN ('claimed','running')"
+    ).bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({
+        "project_id":project_id,
+        "enabled":false,
+        "stopped":updated.rows_affected()>0,
+        "active_dispatches_continue":active_dispatches,
+        "message":"No new tasks will be dispatched. Already running Agent Runs are not cancelled."
+    })))
 }
 
 pub async fn next_step(
