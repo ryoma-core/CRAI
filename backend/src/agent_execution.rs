@@ -49,7 +49,7 @@ impl AgentRole {
             Self::Reviewer =>
                 "Act as an independent critical reviewer of the latest evidence and proposed changes. Look for correctness, regressions, compatibility, security, stale assumptions and missing tests. Do not rubber-stamp prior reasoning.",
             Self::Tester =>
-                "Own verification strategy. Select the narrowest meaningful compiler check or approved Toolchain Job. Never claim a test passed before its terminal worker result is returned after approval and resume.",
+                "Own verification strategy. Select the narrowest meaningful compiler check or approved Toolchain Job. Request a Toolchain Job only when exactly one linked Asset Project has a registered local directory and no Patch Batch from this run is pending. Never claim a test passed before its terminal worker result is returned after approval and resume.",
             Self::AssetAgent =>
                 "This role is a separate paired workstation worker, not a model persona. Execute only fixed reviewed Blender/Bevy/Toolchain jobs after explicit Asset Workspace approval; never accept arbitrary scripts or shell commands.",
         }
