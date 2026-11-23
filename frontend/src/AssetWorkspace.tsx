@@ -41,6 +41,8 @@ export default function AssetWorkspace() {
   const [clothingAsset, setClothingAsset] = useState('')
   const [hairAsset, setHairAsset] = useState('')
   const [referenceImage, setReferenceImage] = useState('')
+  const [cargoBinary, setCargoBinary] = useState('')
+  const [cargoArgs, setCargoArgs] = useState('[]')
   const [pairingCodes, setPairingCodes] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -136,7 +138,11 @@ export default function AssetWorkspace() {
             ? { shape, scale: 1.0 }
             : jobType === 'humanoid_character'
               ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim() }
-              : { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 },
+              : jobType === 'image_to_3d'
+                ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 }
+                : jobType === 'cargo_run'
+                  ? { binary: cargoBinary.trim(), args: (() => { const parsed: unknown = JSON.parse(cargoArgs); if (!Array.isArray(parsed) || !parsed.every((value) => typeof value === 'string')) throw new Error('Cargo Run arguments must be a JSON string array, e.g. ["--help"]'); return parsed })() }
+                  : {},
         }),
       })
       setBriefs((current) => ({ ...current, [project.id]: '' }))
@@ -216,19 +222,23 @@ export default function AssetWorkspace() {
                 <h3>Asset Generation Job</h3>
                 <textarea rows={3} value={briefs[project.id] ?? ''} onChange={(event) => setBriefs((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="예: TEA TIME의 오래된 찻집 나무 상자. 게임용 low-poly prop." />
                 <div className="asset-job-controls">
-                  <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option></select></label>
+                  <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option><option value="cargo_test">Cargo Test · Workspace</option><option value="cargo_run">Cargo Run · Binary</option></select></label>
                   {jobType === 'static_prop'
                     ? <label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label>
                     : jobType === 'humanoid_character'
                       ? <><label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label><label>MPFB Clothing Asset (optional)<input value={clothingAsset} onChange={(event) => setClothingAsset(event.target.value)} placeholder="jeans/jeans.mhclo" /></label><label>MPFB Hair Asset (optional)<input value={hairAsset} onChange={(event) => setHairAsset(event.target.value)} placeholder="short/short.mhclo" /></label></>
-                      : <label>Reference image path<input value={referenceImage} onChange={(event) => setReferenceImage(event.target.value)} placeholder="references/teapot.png" /></label>}
-                  <button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent || (jobType === 'image_to_3d' && !referenceImage.trim())}>작업 계획 생성</button>
+                      : jobType === 'image_to_3d'
+                        ? <label>Reference image path<input value={referenceImage} onChange={(event) => setReferenceImage(event.target.value)} placeholder="references/teapot.png" /></label>
+                        : jobType === 'cargo_run'
+                          ? <><label>Cargo binary name<input value={cargoBinary} onChange={(event) => setCargoBinary(event.target.value)} placeholder="teatime" /></label><label>Arguments (JSON string array)<input value={cargoArgs} onChange={(event) => setCargoArgs(event.target.value)} placeholder='["--help"]' /></label></>
+                          : <p className="asset-hint">Runs cargo test --locked --workspace. This executes project build scripts and tests, so the job requires explicit approval.</p>}
+                  <button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent || (jobType === 'image_to_3d' && !referenceImage.trim()) || (jobType === 'cargo_run' && !cargoBinary.trim())}>작업 계획 생성</button>
                 </div>
-                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 Blender 4.2+와 MPFB Extension이 필요합니다. 설치된 MPFB Asset Library의 .mhclo 경로 조각으로 의상·헤어를 장착할 수 있습니다. Image to 3D는 Linux/WSL TRELLIS.2 서비스와 NVIDIA GPU 24 GiB 이상이 필요하며, 등록된 Asset Project 내부의 이미지 경로를 사용합니다.</p>
+                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 Blender 4.2+와 MPFB Extension이 필요합니다. 설치된 MPFB Asset Library의 .mhclo 경로 조각으로 의상·헤어를 장착할 수 있습니다. Image to 3D는 Linux/WSL TRELLIS.2 서비스와 NVIDIA GPU 24 GiB 이상이 필요합니다. Cargo Test와 Cargo Run은 기존 Cargo.lock을 --locked로 보호하며, 프로젝트 코드를 실행하므로 별도 승인 후 실행합니다.</p>
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
-                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
+                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'cargo-test-report.json' || artifact.filename === 'cargo-run-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Cargo Report · {artifact.filename}</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
                 ))}
               </div>
             </article>
