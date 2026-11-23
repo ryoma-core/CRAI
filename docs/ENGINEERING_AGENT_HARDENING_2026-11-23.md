@@ -63,6 +63,7 @@ Implemented:
 - An independent GLB 2.0 validator checks the container length, JSON/BIN chunk layout, JSON asset version, buffer and bufferView bounds, embedded image references, texture source indexes, and material texture indexes.
 - Every validated GLB receives a SHA-256 content identity and is stored under `.crai/assets/sha256`. Existing content is reused through a filesystem hard link when supported, with a verified copy fallback.
 - GLB validation reports are uploaded and carried into Bevy reload evidence. Retries clear stale output artifacts before generation.
+- Internal `.crai` directories are excluded from project semantic scans, evidence collection, snapshots, and source indexing so the content store does not become project source input.
 - The report exposes geometry/transform/texture counters and explicitly states that visual quality and target-engine import are not established by Blender scene QA alone.
 - Existing Asset Action idempotency keys prevent a resumed Agent Run from creating duplicate jobs for the same action key. This is action-level idempotency, not global content-addressed deduplication.
 
@@ -89,7 +90,7 @@ Remaining:
 
 ## Verification record
 
-- Added/updated unit tests for DAG priority ordering, cycle propagation, retry backoff, lease-owner fencing, stale-run dispatch recovery, independent post-change review verdicts, completion-gate outcomes, transitive impact, GLB structural validation/content reuse, and outcome-aware memory ranking.
+- Added/updated unit tests for DAG priority ordering, cycle propagation, retry backoff, lease-owner fencing, unique active dispatch constraints, stale-run dispatch recovery, independent post-change review verdicts, completion-gate outcomes, transitive impact, GLB structural validation/content reuse, internal-directory exclusion, and outcome-aware memory ranking.
 - Updated Blender QA logic but did not run it inside Blender.
 - GitLab commits were made directly to master; commit messages include [skip ci] as requested.
 - CI pipelines were intentionally skipped. Rust tests, formatter, Python checks, Blender execution, GLB validator tests, Bevy reload, and Windows process-restart fault injection have not been run on this revision.
