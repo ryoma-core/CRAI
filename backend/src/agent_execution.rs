@@ -271,6 +271,28 @@ fn parse_agent_arbitration(content: &str) -> Value {
     })
 }
 
+fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str) -> Value {
+    if findings.get("status").and_then(Value::as_str) != Some("validated") {
+        return findings;
+    }
+    for finding in findings.get("findings").and_then(Value::as_array).into_iter().flatten() {
+        let refs = finding.get("evidence_refs").and_then(Value::as_array).cloned().unwrap_or_default();
+        let grounded = refs.iter().filter_map(Value::as_str)
+            .any(|reference| evidence_context.contains(reference));
+        if !grounded {
+            return json!({
+                "status":"invalid",
+                "role":findings.get("role"),
+                "reason":"Finding cites no evidence reference present in the supplied tool feedback",
+                "finding_id":finding.get("id"),
+                "evidence_refs":refs,
+                "findings":[]
+            });
+        }
+    }
+    findings
+}
+
 fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> Value {
     if arbitration.get("status").and_then(Value::as_str) != Some("validated") {
         return arbitration;
@@ -2382,8 +2404,13 @@ async fn run_tool_followup_inner(
         Value::Null
     };
     let specialist_findings = match role {
-        AgentRole::Reviewer => parse_specialist_findings(&content,"Reviewer"),
-        AgentRole::Tester => parse_specialist_findings(&content,"Tester"),
+        AgentRole::Reviewer | AgentRole::Tester => {
+            let role_name = if role==AgentRole::Reviewer { "Reviewer" } else { "Tester" };
+            let parsed = parse_specialist_findings(&content,role_name);
+            let result_evidence = serde_json::to_string(results).unwrap_or_default();
+            let evidence_context = format!("{}\n{}",previous_answer,result_evidence);
+            validate_specialist_finding_evidence(parsed,&evidence_context)
+        },
         _ => Value::Null
     };
     persist_agent_role_state(
@@ -6378,6 +6405,21 @@ mod tests {
         );
         assert_eq!(invalid_decision["status"],"invalid");
         assert_eq!(parse_agent_arbitration("no arbitration block")["status"],"missing");
+    }
+
+    #[test]
+    fn reviewer_tester_findings_must_reference_tool_feedback() {
+        let parsed = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"null dereference","severity":"high","claim":"Potential null dereference exists.","evidence_refs":["backend/src/agent.rs:42"]}]}</crai_findings>"#,
+            "Reviewer"
+        );
+        assert_eq!(
+            validate_specialist_finding_evidence(parsed.clone(),"Tool output backend/src/agent.rs:42").get("status"),
+            Some(&json!("validated"))
+        );
+        let unsupported = validate_specialist_finding_evidence(parsed,"No matching file or tool evidence exists");
+        assert_eq!(unsupported["status"],"invalid");
+        assert_eq!(unsupported["findings"].as_array().unwrap().len(),0);
     }
 
     #[test]
