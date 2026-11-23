@@ -313,6 +313,7 @@ enum AgentAction {
     InspectProjectArchitecture {},
     RunCompilerCheck {},
     RequestToolchainJob { job_type: String, title: String, brief: String },
+    RequestAssetJob { job_type: String, title: String, brief: String, #[serde(default)] parameters: Value },
     ProposePatchBatch {
         title: String,
         task_id: Option<String>,
@@ -623,6 +624,33 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 return Err("request_toolchain_job requires an allowlisted test/build job, a title up to 80 characters and a brief up to 16 KiB".into());
             }
         }
+        AgentAction::RequestAssetJob { job_type,title,brief,parameters } => {
+            if !matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"bevy_reload_check")
+                || title.trim().is_empty() || title.chars().count()>80
+                || brief.trim().is_empty() || brief.len()>16000
+                || !parameters.is_object() || parameters.to_string().len()>16*1024 {
+                return Err("request_asset_job requires an allowlisted Blender/Bevy job, bounded title and brief, and an object of parameters up to 16 KiB".into());
+            }
+            if job_type=="image_to_3d" {
+                let reference=parameters.get("reference_image").and_then(Value::as_str)
+                    .ok_or("image_to_3d requires a relative reference_image path")?;
+                let extension=std::path::Path::new(reference).extension().and_then(|value|value.to_str()).unwrap_or("").to_ascii_lowercase();
+                if reference.trim().is_empty() || reference.len()>260 || reference.contains("..")
+                    || reference.contains('\\') || reference.starts_with('/') || reference.contains(':')
+                    || !matches!(extension.as_str(),"png"|"jpg"|"jpeg"|"webp") {
+                    return Err("image_to_3d reference_image must be a safe relative PNG/JPG/WebP path".into());
+                }
+            }
+            if job_type=="bevy_reload_check" {
+                let path=parameters.get("asset_path").and_then(Value::as_str)
+                    .ok_or("bevy_reload_check requires a relative asset_path")?;
+                if path.trim().is_empty() || path.len()>260 || path.contains("..")
+                    || path.contains('\\') || path.starts_with('/') || path.contains(':')
+                    || !path.to_ascii_lowercase().ends_with(".glb") {
+                    return Err("bevy_reload_check asset_path must be a safe relative GLB path".into());
+                }
+            }
+        }
 
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             if title.trim().is_empty() || title.chars().count() > 160 || files.is_empty() || files.len() > 20 {
@@ -789,7 +817,7 @@ async fn dispatch_action(
     idempotency_key: Option<&str>,
 ) -> Result<Value, String> {
     if action_round == 1 && matches!(action,
-        AgentAction::RunCompilerCheck {} | AgentAction::RequestToolchainJob { .. }
+        AgentAction::RunCompilerCheck {} | AgentAction::RequestToolchainJob { .. } | AgentAction::RequestAssetJob { .. }
     ) {
         return Err("Compiler execution and Toolchain Job requests are only allowed after the initial read-only evidence round".into());
     }
@@ -912,6 +940,95 @@ async fn dispatch_action(
                 "message":"The job is queued for explicit approval in Asset Workspace; no command has executed yet."
             }))
         }
+        AgentAction::RequestAssetJob { job_type, title, brief, parameters } => {
+            let action_key = action_key.ok_or_else(||"Asset Job requests require a stable Agent Action idempotency key".to_string())?.to_string();
+            let existing = sqlx::query(
+                "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
+                 WHERE project_id=? AND run_id=? AND action_key=?"
+            ).bind(project_id).bind(run_id).bind(&action_key)
+                .fetch_optional(&state.agent_db).await.map_err(|error|error.to_string())?;
+            if let Some(existing) = existing {
+                let job_id: String = existing.get("job_id");
+                let asset_project_id: String = existing.get("asset_project_id");
+                let row = sqlx::query(
+                    "SELECT status,job_type,result_json FROM asset_jobs
+                     WHERE id=? AND asset_project_id=?"
+                ).bind(&job_id).bind(&asset_project_id)
+                    .fetch_optional(&state.agent_db).await.map_err(|error|error.to_string())?
+                    .ok_or_else(||"Previously requested Asset Job no longer exists".to_string())?;
+                let status: String = row.get("status");
+                let job_type: String = row.get("job_type");
+                let raw_result: Option<String> = row.get("result_json");
+                let job_result = raw_result.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).unwrap_or(Value::Null);
+                let terminal = matches!(status.as_str(),"succeeded"|"failed"|"cancelled");
+                let mut output = json!({
+                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
+                    "status":status.clone(),"approval_required":!terminal,
+                    "message":if terminal {"The previously requested Asset Job has completed."} else {"The previously requested Asset Job is still awaiting approval or execution."}
+                });
+                if terminal {
+                    output["asset_execution"] = json!({
+                        "status":status.clone(),"job_type":job_type.clone(),
+                        "success":status=="succeeded",
+                        "exit_code":job_result.get("exit_code"),
+                        "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
+                        "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
+                        "output_files":job_result.get("output_files")
+                    });
+                }
+                return Ok(output);
+            }
+
+            let (_,pending_patch,_,_) = agent_run_patch_state(&state.agent_db,project_id,run_id).await?;
+            if pending_patch {
+                return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
+            }
+            let linked_projects: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
+            ).bind(project_id).fetch_all(&state.agent_db).await.map_err(|error|error.to_string())?;
+            let asset_project_id = match linked_projects.as_slice() {
+                [id] => id.clone(),
+                [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
+                _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Asset Job.".into()),
+            };
+            let directory_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?"
+            ).bind(&asset_project_id).fetch_one(&state.agent_db).await.map_err(|error|error.to_string())?;
+            if directory_count == 0 {
+                return Err("Register a local Asset Project directory before requesting a Asset Job".into());
+            }
+            agent_control::require_permission(state,project_id,"workspace.write","project").await
+                .map_err(|(_,Json(error))|error.get("error").and_then(Value::as_str)
+                    .unwrap_or("workspace.write permission is required to create a Asset Job").to_string())?;
+            let now = now_unix();
+            let job_id = Uuid::new_v4().to_string();
+            let mut tx = state.agent_db.begin().await.map_err(|error|error.to_string())?;
+            sqlx::query(
+                "INSERT INTO asset_jobs
+                 (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
+                 VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
+            ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(&title).bind(&brief)
+                .bind(serde_json::to_string(parameters).map_err(|error|error.to_string())?).bind(now).bind(now)
+                .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+            sqlx::query(
+                "INSERT INTO agent_run_asset_jobs
+                 (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+                 VALUES(?,?,?,?,?,?,?)"
+            ).bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id)
+                .bind(&action_key).bind(&asset_project_id).bind(&job_id).bind(now)
+                .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+            agent_control::record_event_in_transaction(
+                &mut *tx,project_id,"agent.asset_job.requested",Some(run_id),
+                json!({"job_id":job_id.clone(),"asset_project_id":asset_project_id.clone(),"job_type":job_type.clone(),"action_key":action_key.clone()})
+            ).await.map_err(|error|error.to_string())?;
+            tx.commit().await.map_err(|error|error.to_string())?;
+            Ok(json!({
+                "job_id":job_id,"asset_project_id":asset_project_id,
+                "job_type":job_type,"status":"awaiting_approval",
+                "approval_required":true,
+                "message":"The job is queued for explicit approval in Asset Workspace; no command has executed yet."
+            }))
+        }
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             let payload = workspace::CreatePatchBatch {
                 title: title.clone(),
@@ -971,6 +1088,7 @@ fn action_name(action: &AgentAction) -> &'static str {
         AgentAction::InspectProjectArchitecture {} => "inspect_project_architecture",
         AgentAction::RunCompilerCheck {} => "run_compiler_check",
         AgentAction::RequestToolchainJob { .. } => "request_toolchain_job",
+        AgentAction::RequestAssetJob { .. } => "request_asset_job",
         AgentAction::ProposePatchBatch { .. } => "propose_patch_batch",
         AgentAction::RequestVerification { .. } => "request_verification",
     }
@@ -985,6 +1103,7 @@ fn describe_action(action: &AgentAction) -> String {
         AgentAction::InspectProjectArchitecture {} => "Inspected project architecture and semantic index".to_string(),
         AgentAction::RunCompilerCheck {} => "Ran the permission-gated Cargo compiler check".to_string(),
         AgentAction::RequestToolchainJob { job_type, title, .. } => format!("Requested approval for Toolchain Job {title} ({job_type})"),
+        AgentAction::RequestAssetJob { job_type, title, .. } => format!("Requested approval for Blender/Bevy Asset Job {title} ({job_type})"),
         AgentAction::ProposePatchBatch { title, files, .. } => format!("Proposed Patch Batch {title} touching {} files", files.len()),
         AgentAction::RequestVerification { reason } => format!("Requested user-controlled verification: {reason}"),
     }
@@ -2803,7 +2922,7 @@ async fn hydrate_toolchain_job_results(
     let mut found_jobs = false;
     let mut all_terminal = true;
     for item in results.iter_mut().filter(|item|
-        item.get("type").and_then(Value::as_str)==Some("request_toolchain_job")
+        matches!(item.get("type").and_then(Value::as_str),Some("request_toolchain_job"|"request_asset_job"))
     ) {
         found_jobs = true;
         let Some(job_id) = item.pointer("/result/job_id").and_then(Value::as_str) else {
@@ -2852,7 +2971,12 @@ async fn hydrate_toolchain_job_results(
         if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
             details.insert("status".into(),json!(status));
             details.insert("approval_required".into(),json!(false));
-            details.insert("toolchain_execution".into(),execution);
+            let execution_key=if item.get("type").and_then(Value::as_str)==Some("request_asset_job") {
+                "asset_execution"
+            } else {
+                "toolchain_execution"
+            };
+            details.insert(execution_key.into(),execution);
         }
     }
     Ok((found_jobs,all_terminal))
