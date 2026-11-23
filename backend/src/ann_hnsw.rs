@@ -285,6 +285,56 @@ pub fn paired_search_after_reload(
     Ok(measurements)
 }
 
+
+/// Embeds each Query Set entry exactly once, then feeds the resulting vectors
+/// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
+/// benchmark metrics; unreviewed synthetic questions contribute agreement only.
+pub async fn run_query_set_benchmark(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    query_set: &crate::ann_dataset::AnnQuerySet,
+    provider: &dyn crate::embedding::EmbeddingProvider,
+) -> Result<crate::ann_evaluation::AnnBenchmarkReport, String> {
+    if query_set.generation_id != generation_id {
+        return Err("Query Set Generation ID does not match active Generation".into());
+    }
+    if query_set.embedding_model_id != provider.model_id() {
+        return Err("Query Set Embedding Model ID does not match configured provider".into());
+    }
+    let query_ids = query_set.cases.iter().map(|case| case.query_id.clone()).collect::<Vec<_>>();
+    let query_texts = query_set.cases.iter().map(|case| case.query.clone()).collect::<Vec<_>>();
+    let query_vectors = provider.embed(&query_texts).await?;
+    if query_vectors.len() != query_texts.len() {
+        return Err("Embedding provider returned a mismatched query vector count".into());
+    }
+    if query_vectors.iter().any(|vector| vector.len() != query_set.dimensions) {
+        return Err("Query embedding dimensions do not match Query Set metadata".into());
+    }
+    let mut measurements = paired_search_after_reload(
+        artifact_path,
+        embeddings_path,
+        generation_id,
+        provider.model_id(),
+        &query_ids,
+        &query_vectors,
+        query_set.k,
+    )?;
+    for (measurement, case) in measurements.iter_mut().zip(query_set.cases.iter()) {
+        if case.label_status == crate::ann_dataset::RelevanceLabelStatus::Reviewed {
+            measurement.relevant_ids = case.relevant_chunk_ids.clone();
+        }
+    }
+    crate::ann_evaluation::evaluate(crate::ann_evaluation::AnnBenchmarkInput {
+        generation_id: generation_id.into(),
+        k: query_set.k,
+        queries: measurements,
+        build_duration_ms: None,
+        resident_memory_bytes: None,
+        artifact_size_bytes: None,
+    })
+}
+
 fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceVector>, String), String> {
     let file = File::open(path)
         .map_err(|error| format!("Embedding source open failed: {error}"))?;
