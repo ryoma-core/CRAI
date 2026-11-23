@@ -179,7 +179,7 @@ export default function AssetWorkspace() {
     try {
       await request(`/asset-projects/${encodeURIComponent(project.id)}/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' })
       await load()
-      setNotice('작업 취소를 요청했습니다. 실행 중인 Blender 프로세스는 Agent가 취소 상태를 확인한 뒤 종료합니다.')
+      setNotice('작업 취소를 요청했습니다. Agent가 취소 상태를 확인하고 실행 중인 프로세스를 종료합니다. TRELLIS.2의 현재 GPU 추론은 완료될 수 있습니다.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Job cancellation failed') }
     finally { setBusy(false) }
   }
