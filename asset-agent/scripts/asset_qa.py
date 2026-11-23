@@ -97,8 +97,9 @@ def inspect_animation_playback(armatures, actions):
                             stride = max(1, math.ceil(len(vertices) / 2048))
                             coordinates = []
                             for vertex in vertices[::stride]:
-                                world_vertex = evaluated_mesh_obj.matrix_world @ vertex.co
-                                values = (float(world_vertex.x), float(world_vertex.y), float(world_vertex.z))
+                                # Compare evaluated mesh-local coordinates so root/object motion
+                                # cannot masquerade as skin deformation.
+                                values = (float(vertex.co.x), float(vertex.co.y), float(vertex.co.z))
                                 if not all(math.isfinite(value) for value in values):
                                     non_finite_mesh = True
                                 coordinates.extend(values)
@@ -146,6 +147,7 @@ def inspect_animation_playback(armatures, actions):
                 "skinned_mesh_count": len(skinned_meshes),
                 "sampled_vertex_count": sampled_vertex_count,
                 "mesh_deformed": mesh_deformed,
+                "deformation_coordinate_space": "evaluated_mesh_local",
                 "non_finite_transform": non_finite_pose,
                 "non_finite_mesh_vertex": non_finite_mesh
             })
