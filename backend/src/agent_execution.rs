@@ -3126,7 +3126,7 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
         item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/log_tail").and_then(Value::as_str).unwrap_or_default(),
-        item.pointer("/result/asset_execution/quality_report/issues").map(Value::to_string).unwrap_or_default(),
+        item.pointer("/result/asset_execution/quality_report/issues").map(Value::to_string).unwrap_or_default().as_str(),
         item.pointer("/result/asset_execution/verification_report/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/verification_report/scene_spawn_summary").and_then(Value::as_str).unwrap_or_default(),
         if item.pointer("/result/timed_out").and_then(Value::as_bool)==Some(true)
