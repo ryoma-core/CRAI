@@ -2886,10 +2886,10 @@ pub async fn resume_run(
     if has_toolchain_jobs && !toolchain_jobs_terminal {
         return Err(api_error(StatusCode::CONFLICT,"A requested Toolchain Job is still awaiting approval, queued, or running"));
     }
-    let can_resume_approval = if current_status == "awaiting_approval" && has_toolchain_jobs && toolchain_jobs_terminal {
-        let (_,pending_patch,_,_) = agent_run_patch_state(&state.agent_db,&project_id,&run_id).await
+    let can_resume_approval = if current_status == "awaiting_approval" {
+        let (_,pending_patch,applied_patch,_) = agent_run_patch_state(&state.agent_db,&project_id,&run_id).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        !pending_patch
+        !pending_patch && ((has_toolchain_jobs && toolchain_jobs_terminal) || applied_patch)
     } else { false };
     if current_status != "failed" && !can_resume_approval {
         return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or completed approval-gated Toolchain Jobs can be resumed"));
