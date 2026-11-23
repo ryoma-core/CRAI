@@ -1040,11 +1040,6 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 "SELECT scheduler.project_id,scheduler.max_parallelism
                  FROM agent_project_dag_schedulers AS scheduler
                  WHERE scheduler.enabled=1
-                   AND EXISTS (
-                     SELECT 1 FROM project_tasks
-                     WHERE project_tasks.project_id=scheduler.project_id
-                       AND project_tasks.status='planned'
-                   )
                  ORDER BY scheduler.updated_at_unix LIMIT 256"
             )
             .fetch_all(&state.agent_db)
