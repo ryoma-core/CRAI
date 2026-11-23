@@ -200,24 +200,40 @@ fn task_priority_from_json(task: &Value) -> i64 {
 fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
     let by_id: BTreeMap<&str, &TaskRecord> = tasks.iter()
         .map(|task| (task.id.as_str(), task)).collect();
-    let mut indegree = BTreeMap::<String, usize>::new();
     let mut dependents = BTreeMap::<String, Vec<String>>::new();
     let mut edges = Vec::new();
-    let mut invalid_nodes = Vec::new();
+    let mut invalid_nodes: std::collections::BTreeSet<String> = tasks.iter()
+        .filter(|task| {
+            let dependencies = task_dependencies(&task.details);
+            let mut seen = std::collections::BTreeSet::new();
+            task.details_parse_error
+                || dependencies.iter().any(|dependency| !seen.insert(dependency.clone()))
+                || dependencies.iter().any(|dependency| !by_id.contains_key(dependency.as_str()))
+        })
+        .map(|task| task.id.clone())
+        .collect();
 
+    // A task depending on malformed metadata cannot be scheduled either.
+    loop {
+        let newly_invalid: Vec<String> = tasks.iter()
+            .filter(|task| !invalid_nodes.contains(&task.id))
+            .filter(|task| task_dependencies(&task.details).iter()
+                .any(|dependency| invalid_nodes.contains(dependency)))
+            .map(|task| task.id.clone())
+            .collect();
+        if newly_invalid.is_empty() { break; }
+        invalid_nodes.extend(newly_invalid);
+    }
+
+    let mut indegree = BTreeMap::<String, usize>::new();
     for task in tasks {
-        indegree.insert(task.id.clone(), 0);
+        if !invalid_nodes.contains(&task.id) {
+            indegree.insert(task.id.clone(), 0);
+        }
     }
     for task in tasks {
-        let dependencies = task_dependencies(&task.details);
-        let mut seen = std::collections::BTreeSet::new();
-        let duplicate = dependencies.iter().any(|dependency| !seen.insert(dependency.clone()));
-        let missing = dependencies.iter().any(|dependency| !by_id.contains_key(dependency.as_str()));
-        if task.details_parse_error || duplicate || missing {
-            invalid_nodes.push(task.id.clone());
-            continue;
-        }
-        for dependency in dependencies {
+        if invalid_nodes.contains(&task.id) { continue; }
+        for dependency in task_dependencies(&task.details) {
             edges.push(json!({"from":dependency,"to":task.id}));
             *indegree.entry(task.id.clone()).or_default() += 1;
             dependents.entry(dependency).or_default().push(task.id.clone());
@@ -276,6 +292,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         .collect();
     let immediate_ready: Vec<Value> = tasks.iter()
         .filter(|task| matches!(task.status.as_str(), "planned" | "in_progress"))
+        .filter(|task| !invalid_nodes.contains(&task.id))
         .filter(|task| !task.details_parse_error)
         .filter(|task| {
             let dependencies = task_dependencies(&task.details);
@@ -310,7 +327,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         "edges":edges,
         "topological_waves":waves,
         "immediately_runnable_parallel_group":immediate_ready,
-        "invalid_task_ids":invalid_nodes,
+        "invalid_task_ids":invalid_nodes.into_iter().collect::<Vec<_>>(),
         "cycle_or_cycle_dependent_task_ids":cycle_or_downstream,
         "topological_order":ordered,
         "execution_policy":{
@@ -1029,10 +1046,13 @@ mod tests {
             task("a","planned",&["b"],3),
             task("b","planned",&["a"],3),
             task("c","planned",&["missing"],3),
+            task("d","planned",&["c"],3),
         ];
         let dag=build_agent_task_dag(&tasks);
         assert_eq!(dag["cycle_or_cycle_dependent_task_ids"].as_array().unwrap().len(),2);
-        assert_eq!(dag["invalid_task_ids"][0],"c");
+        assert_eq!(dag["invalid_task_ids"].as_array().unwrap().len(),2);
+        assert!(dag["invalid_task_ids"].as_array().unwrap().iter().any(|id| id == "c"));
+        assert!(dag["invalid_task_ids"].as_array().unwrap().iter().any(|id| id == "d"));
         assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),0);
         assert_eq!(dag["execution_policy"]["patch_application"],"existing_user_approval_required");
     }
