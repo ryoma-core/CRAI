@@ -277,10 +277,16 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
     let immediate_ready: Vec<Value> = tasks.iter()
         .filter(|task| matches!(task.status.as_str(), "planned" | "in_progress"))
         .filter(|task| !task.details_parse_error)
-        .filter(|task| task_dependencies(&task.details).iter().all(|dependency| {
-            by_id.get(dependency.as_str())
-                .is_some_and(|record| is_dependency_satisfied(Some(record.status.as_str())))
-        }))
+        .filter(|task| {
+            let dependencies = task_dependencies(&task.details);
+            let unique: std::collections::BTreeSet<&str> =
+                dependencies.iter().map(String::as_str).collect();
+            unique.len() == dependencies.len()
+                && dependencies.iter().all(|dependency| {
+                    by_id.get(dependency.as_str())
+                        .is_some_and(|record| is_dependency_satisfied(Some(record.status.as_str())))
+                })
+        })
         .map(|task| json!({
             "task_id":task.id,
             "agent_role":task.details.get("agent_role")

@@ -5515,8 +5515,8 @@ mod tests {
                 PRIMARY KEY(run_id,role,stage,cycle)
             );
             INSERT INTO agent_run_role_states VALUES
-            ('r','p','Reviewer','parallel_consultation',1,'completed','{"summary":"Found a null dereference"}',1,1,10),
-            ('r','p','Tester','parallel_consultation',1,'warning','{"error":"Test worker timed out"}',1,1,11),
+            ('r','p','Reviewer','parallel_consultation',1,'completed','{"summary":"Found a null dereference","task_id":"task-42"}',1,1,10),
+            ('r','p','Tester','parallel_consultation',1,'warning','{"error":"Test worker timed out","task_id":"task-42"}',1,1,11),
             ('other-run','p','Architect','initial_analysis',0,'completed','{"summary":"Must not leak"}',1,1,12);
             "#
         ).execute(&db).await.unwrap();
@@ -5525,6 +5525,7 @@ mod tests {
         ).await;
         assert!(context.contains("Found a null dereference"));
         assert!(context.contains("Test worker timed out"));
+        assert!(context.contains("\"task_id\":\"task-42\""));
         assert!(!context.contains("Must not leak"));
         assert!(context.contains("\"status\":\"warning\""));
         let excluded = build_agent_role_state_context(
