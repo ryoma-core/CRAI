@@ -585,6 +585,19 @@ fn normalize_source(source: &str) -> String {
 mod tests {
     use super::*;
 
+    struct FixtureEmbeddingProvider;
+
+    impl crate::embedding::EmbeddingProvider for FixtureEmbeddingProvider {
+        fn model_id(&self) -> &str { "evaluation-test-model" }
+
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+            Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
+        }
+    }
+
     fn case(expected_sources: &[&str]) -> EvaluationCase {
         EvaluationCase {
             id: "case-1".to_string(),
@@ -616,6 +629,64 @@ mod tests {
         );
         assert_eq!(RetrievalMode::default(), RetrievalMode::Hybrid);
         assert!(serde_json::from_str::<RetrievalMode>(r#""unknown""#).is_err());
+    }
+
+    #[tokio::test]
+    async fn four_retrieval_modes_use_the_same_golden_dataset_and_generation() {
+        use crate::embedding::{EmbeddingRecord, EmbeddingStore};
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!("crai-four-mode-eval-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+        std::fs::write(&chunks_path, concat!(
+            r#"{"chunk_id":"alpha","document_id":"doc-a","source_path":"docs/alpha.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"alpha authentication evidence"}"#, "\n",
+            r#"{"chunk_id":"beta","document_id":"doc-b","source_path":"docs/beta.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"beta network evidence"}"#, "\n"
+        )).unwrap();
+
+        let mut store = EmbeddingStore::new("evaluation-test-model").unwrap();
+        store.upsert([
+            EmbeddingRecord { chunk_id: "alpha".into(), model_id: "evaluation-test-model".into(), dimensions: 2, embedding: vec![0.0, 1.0] },
+            EmbeddingRecord { chunk_id: "beta".into(), model_id: "evaluation-test-model".into(), dimensions: 2, embedding: vec![1.0, 0.0] },
+        ]).unwrap();
+        store.save(&embeddings_path).unwrap();
+
+        let retriever = Retriever::load_generation(
+            &chunks_path,
+            &embeddings_path,
+            Some(Arc::new(FixtureEmbeddingProvider)),
+        ).unwrap();
+        let dataset = EvaluationDataset {
+            version: "same-golden-fixture-v1".into(),
+            cases: vec![EvaluationCase {
+                id: "alpha-case".into(),
+                question: "alpha authentication".into(),
+                expected_sources: vec!["docs/alpha.md".into()],
+            }],
+        };
+
+        let modes = [
+            RetrievalMode::Bm25,
+            RetrievalMode::VectorOnly,
+            RetrievalMode::Hybrid,
+            RetrievalMode::PlannedHybrid,
+        ];
+        let mut reports = Vec::new();
+        for mode in modes {
+            reports.push(run(&retriever, dataset.clone(), 1, mode).await.unwrap());
+        }
+
+        let fingerprint = &reports[0].dataset_fingerprint;
+        for (report, expected_mode) in reports.iter().zip(modes) {
+            assert_eq!(report.retrieval_mode, expected_mode);
+            assert_eq!(&report.dataset_fingerprint, fingerprint);
+            assert_eq!(report.dataset_version, "same-golden-fixture-v1");
+            assert_eq!(report.generation_id.as_deref(), chunks_path.parent().and_then(|path| path.file_name()).and_then(|name| name.to_str()));
+            assert_eq!(report.case_count, 1);
+        }
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
