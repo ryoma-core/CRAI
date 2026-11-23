@@ -2563,7 +2563,8 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
     } else if text.contains("blender") || text.contains("armature") || text.contains("skin weight")
         || text.contains("animation clip") || text.contains("missing_skin_weights")
         || text.contains("animation_no_pose_motion") || text.contains("animation_non_finite_pose")
-        || text.contains("animation_not_bound_to_armature") || text.contains("missing_animation_clips") {
+        || text.contains("animation_not_bound_to_armature") || text.contains("animation_mesh_not_deforming")
+        || text.contains("missing_animation_clips") {
         "blender_scene_or_animation_validation"
     } else if text.contains("bevy") || text.contains("gltf") || text.contains("glb")
         || text.contains("asset load") || text.contains("scene spawn") {

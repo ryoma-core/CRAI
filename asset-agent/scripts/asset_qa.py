@@ -55,6 +55,7 @@ def inspect_animation_playback(armatures, actions):
                     pose_samples.append(pose_snapshot)
 
                     mesh_snapshot = {}
+                    frame_sampled_vertex_count = 0
                     for mesh_obj in skinned_meshes:
                         evaluated_mesh_obj = mesh_obj.evaluated_get(depsgraph)
                         evaluated_mesh = evaluated_mesh_obj.to_mesh()
@@ -68,10 +69,11 @@ def inspect_animation_playback(armatures, actions):
                                 if not all(math.isfinite(value) for value in values):
                                     non_finite_mesh = True
                                 coordinates.extend(values)
-                            sampled_vertex_count = max(sampled_vertex_count, len(coordinates) // 3)
+                            frame_sampled_vertex_count += len(coordinates) // 3
                             mesh_snapshot[mesh_obj.name] = tuple(coordinates)
                         finally:
                             evaluated_mesh_obj.to_mesh_clear()
+                    sampled_vertex_count = max(sampled_vertex_count, frame_sampled_vertex_count)
                     mesh_samples.append(mesh_snapshot)
             finally:
                 animation_data.action = previous_action
