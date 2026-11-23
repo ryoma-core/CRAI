@@ -867,8 +867,10 @@ async fn persist_action_experiences(
         let result = results.iter().rev()
             .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
             .cloned().unwrap_or_else(|| json!({"status":"unknown"}));
-        let outcome = result.pointer("/result/status").and_then(Value::as_str)
-            .filter(|status| matches!(*status,"failed"|"timed_out"|"output_limited"|"unavailable"))
+        let outcome = result.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
+            .filter(|status| matches!(*status,"failed"|"cancelled"))
+            .or_else(||result.pointer("/result/status").and_then(Value::as_str)
+                .filter(|status| matches!(*status,"failed"|"timed_out"|"output_limited"|"unavailable")))
             .or_else(||result.get("status").and_then(Value::as_str)).unwrap_or("unknown");
         let detail = describe_action(action);
         let summary = if outcome == "failed" || outcome == "rejected" {
@@ -1188,6 +1190,7 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
             "file_count","total_bytes","approval_required","awaiting_apply","applied","execution_started",
             "reason","query","scanned_files","truncated","scan_id","source","summary",
             "root_path","scanned_at_unix","total_files","total_bytes","hashed_files",
+            "job_id","asset_project_id","job_type","toolchain_execution",
             "skipped_hash_files","scan_errors","semantic_index","scan",
             "index","limitations","symbol","top_level_directories"
         ] {
@@ -1472,6 +1475,8 @@ async fn run_tool_followup(
                 "result":{
                     "path":result.get("path").and_then(Value::as_str).map(|value|truncate_text(value,512)),
                     "batch_id":result.get("batch_id"),
+                    "job_id":result.get("job_id"),"job_type":result.get("job_type"),
+                    "toolchain_execution":result.get("toolchain_execution"),
                     "status":result.get("status"),"approval_required":result.get("approval_required"),
                     "awaiting_apply":result.get("awaiting_apply"),
                     "sha256":result.get("sha256"),
@@ -1760,7 +1765,9 @@ fn has_repairable_failure(results: &[Value]) -> bool {
     let action_failure = results.iter().any(|item| {
         let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
             || matches!(item.pointer("/result/status").and_then(Value::as_str),
-                Some("failed"|"timed_out"|"output_limited"|"unavailable"));
+                Some("failed"|"timed_out"|"output_limited"|"unavailable"))
+            || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
+                Some("failed"|"cancelled"));
         if !failed { return false; }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         !matches!(kind,
@@ -2325,6 +2332,8 @@ pub async fn process_chat_response(
             matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
                 || matches!(item.pointer("/result/status").and_then(Value::as_str),
                     Some("failed"|"timed_out"|"output_limited"|"unavailable"))
+                || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
+                    Some("failed"|"cancelled"))
         });
     let status = if cancellation_requested { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification && !has_failure { "awaiting_user_verification" } else if has_failure { "failed" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
@@ -2333,6 +2342,11 @@ pub async fn process_chat_response(
     } else { parse_error.clone().or_else(|| results.iter().find_map(|item| {
         if matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected")) {
             item.get("error").and_then(Value::as_str).map(str::to_string)
+        } else if matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
+            Some("failed"|"cancelled")) {
+            item.pointer("/result/toolchain_execution/error").and_then(Value::as_str)
+                .or_else(||item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str))
+                .map(str::to_string)
         } else if matches!(item.pointer("/result/status").and_then(Value::as_str),
             Some("failed"|"timed_out"|"output_limited"|"unavailable")) {
             item.pointer("/result/stderr").and_then(Value::as_str)
@@ -2637,6 +2651,57 @@ async fn agent_run_patch_summaries(
     })).collect())
 }
 
+async fn hydrate_toolchain_job_results(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    results: &mut [Value],
+) -> Result<(bool,bool),String> {
+    let mut found_jobs = false;
+    let mut all_terminal = true;
+    for item in results.iter_mut().filter(|item|
+        item.get("type").and_then(Value::as_str)==Some("request_toolchain_job")
+    ) {
+        found_jobs = true;
+        let Some(job_id) = item.pointer("/result/job_id").and_then(Value::as_str) else {
+            all_terminal = false;
+            continue;
+        };
+        let row = sqlx::query(
+            "SELECT j.status,j.job_type,j.result_json
+             FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
+             WHERE j.id=? AND p.target_project_id=?"
+        ).bind(job_id).bind(project_id).fetch_optional(pool).await
+            .map_err(|error|error.to_string())?;
+        let Some(row) = row else {
+            all_terminal = false;
+            continue;
+        };
+        let status: String = row.get("status");
+        if !matches!(status.as_str(),"succeeded"|"failed"|"cancelled") {
+            all_terminal = false;
+            continue;
+        }
+        let job_type: String = row.get("job_type");
+        let raw_result: Option<String> = row.get("result_json");
+        let result = raw_result.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).unwrap_or(Value::Null);
+        let execution = json!({
+            "status":status,
+            "job_type":job_type,
+            "success":status=="succeeded",
+            "exit_code":result.get("exit_code"),
+            "log_tail":result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
+            "error":result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
+            "output_files":result.get("output_files")
+        });
+        if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
+            details.insert("status".into(),json!(status));
+            details.insert("approval_required".into(),json!(false));
+            details.insert("toolchain_execution".into(),execution);
+        }
+    }
+    Ok((found_jobs,all_terminal))
+}
+
 async fn claim_agent_run_resume(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -2646,7 +2711,7 @@ async fn claim_agent_run_resume(
     let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
-         WHERE id=? AND project_id=? AND status='failed' AND cancel_requested_at_unix IS NULL"
+         WHERE id=? AND project_id=? AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
     ).bind(now_unix()).bind(run_id).bind(project_id)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
@@ -2811,8 +2876,23 @@ pub async fn resume_run(
     if cancel_requested_at.is_some() {
         return Err(api_error(StatusCode::CONFLICT,"A cancelled Agent Run cannot be resumed"));
     }
-    if current_status != "failed" {
-        return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs can be resumed"));
+    let results_raw: String = row.get("result_json");
+    let mut stored_results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
+    if !stored_results.is_array() { stored_results = json!([]); }
+    let mut results = stored_results.as_array().cloned().unwrap_or_default();
+    let (has_toolchain_jobs,toolchain_jobs_terminal) = hydrate_toolchain_job_results(
+        &state.agent_db,&project_id,&mut results
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if has_toolchain_jobs && !toolchain_jobs_terminal {
+        return Err(api_error(StatusCode::CONFLICT,"A requested Toolchain Job is still awaiting approval, queued, or running"));
+    }
+    let can_resume_approval = if current_status == "awaiting_approval" && has_toolchain_jobs && toolchain_jobs_terminal {
+        let (_,pending_patch,_,_) = agent_run_patch_state(&state.agent_db,&project_id,&run_id).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        !pending_patch
+    } else { false };
+    if current_status != "failed" && !can_resume_approval {
+        return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or completed approval-gated Toolchain Jobs can be resumed"));
     }
     let request_payload_raw: String = row.get("request_payload_json");
     if request_payload_raw == "{}" {
@@ -2828,10 +2908,6 @@ pub async fn resume_run(
     let actions_raw: String = row.get("actions_json");
     let mut all_actions = serde_json::from_str::<Vec<AgentAction>>(&actions_raw)
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored Agent actions are invalid: {error}")))?;
-    let results_raw: String = row.get("result_json");
-    let mut results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
-    if !results.is_array() { results = json!([]); }
-    let mut results = results.as_array().cloned().unwrap_or_default();
     let patch_summaries = agent_run_patch_summaries(&state.agent_db,&project_id,&run_id).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if !patch_summaries.is_empty() {
@@ -3108,7 +3184,9 @@ pub async fn resume_run(
         || results.iter().any(|item| {
             let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
                 || matches!(item.pointer("/result/status").and_then(Value::as_str),
-                    Some("failed"|"timed_out"|"output_limited"|"unavailable"));
+                    Some("failed"|"timed_out"|"output_limited"|"unavailable"))
+                || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
+                    Some("failed"|"cancelled"));
             let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
             failed && kind != "controlled_verification"
         });
@@ -3128,6 +3206,11 @@ pub async fn resume_run(
     } else { execution_error.clone().or_else(|| results.iter().find_map(|item|
         if item.get("status").and_then(Value::as_str) == Some("failed") {
             item.get("error").and_then(Value::as_str).map(str::to_string)
+        } else if matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
+            Some("failed"|"cancelled")) {
+            item.pointer("/result/toolchain_execution/error").and_then(Value::as_str)
+                .or_else(||item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str))
+                .map(str::to_string)
         } else if matches!(item.pointer("/result/status").and_then(Value::as_str),
             Some("failed"|"timed_out"|"output_limited"|"unavailable")) {
             item.pointer("/result/stderr").and_then(Value::as_str)
