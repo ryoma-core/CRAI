@@ -4796,11 +4796,19 @@ pub(crate) async fn resume_run_impl(
             resume_lease_owner.as_deref()
         ) {
             let now = now_unix();
-            let _ = sqlx::query(
+            let reset = sqlx::query(
                 "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?
                  WHERE id=? AND project_id=? AND lease_owner=? AND status='running'"
             ).bind(now).bind(now).bind(dispatch_id).bind(&project_id).bind(lease_owner)
              .execute(&state.agent_db).await;
+            if matches!(reset,Ok(result) if result.rows_affected()==1) {
+                let _ = sqlx::query(
+                    "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                     WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                       AND project_id=? AND status='in_progress'"
+                ).bind(dispatch_id).bind(&project_id).bind(&project_id)
+                 .execute(&state.agent_db).await;
+            }
         }
         return Err(api_error(StatusCode::CONFLICT,"Agent Run was resumed by another request or cancelled"));
     }
