@@ -299,7 +299,12 @@ fn store_content_addressed_glb(root: &Path, work: &Path, asset: &Path, validatio
     let stored = canonical_store_dir.join(format!("{digest}.glb"));
     let existed = stored.exists();
     if existed {
-        let existing_validation = validate_glb_file(&stored)?;
+        let canonical_stored = fs::canonicalize(&stored)
+            .map_err(|error|format!("Resolve existing content-addressed GLB: {error}"))?;
+        if !canonical_stored.starts_with(&canonical_root) || !canonical_stored.is_file() {
+            return Err("Existing content-addressed GLB resolves outside the registered project".into());
+        }
+        let existing_validation = validate_glb_file(&canonical_stored)?;
         if existing_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
             return Err("Existing content-addressed GLB failed digest verification".into());
         }
@@ -307,15 +312,20 @@ fn store_content_addressed_glb(root: &Path, work: &Path, asset: &Path, validatio
         fs::copy(asset,&stored).map_err(|error|format!("Store content-addressed GLB: {error}"))?;
     }
 
+    let stored_source = fs::canonicalize(&stored)
+        .map_err(|error|format!("Resolve stored GLB source: {error}"))?;
+    if !stored_source.starts_with(&canonical_root) {
+        return Err("Stored GLB source resolves outside the registered project".into());
+    }
     let replacement = work.join(format!(".asset-{digest}.tmp"));
     let _ = fs::remove_file(&replacement);
-    let linked = fs::hard_link(&stored,&replacement).is_ok();
+    let linked = fs::hard_link(&stored_source,&replacement).is_ok();
     if !linked {
-        fs::copy(&stored,&replacement).map_err(|error|format!("Prepare deduplicated GLB: {error}"))?;
+        fs::copy(&stored_source,&replacement).map_err(|error|format!("Prepare deduplicated GLB: {error}"))?;
     }
     fs::remove_file(asset).map_err(|error|format!("Replace generated GLB with content-addressed asset: {error}"))?;
     if let Err(error) = fs::rename(&replacement,asset) {
-        let _ = fs::copy(&stored,asset);
+        let _ = fs::copy(&stored_source,asset);
         let _ = fs::remove_file(&replacement);
         return Err(format!("Finalize content-addressed GLB: {error}"));
     }
