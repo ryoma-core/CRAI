@@ -74,7 +74,11 @@ pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_
         eprintln!("WARNING: llama.cpp /props n_ctx unavailable; using fallback n_ctx={FALLBACK_CONTEXT_TOKENS}");
         FALLBACK_CONTEXT_TOKENS
     });
+    // The runtime receives payload.max_tokens, not this estimator's local
+    // reserve. Cap the actual request to the same reserve so prompt + requested
+    // completion cannot exceed the discovered context window by construction.
     let response_reserve = max_tokens.min((n_ctx / 2).max(512));
+    payload["max_tokens"] = json!(response_reserve);
     let prompt_budget = n_ctx.saturating_sub(response_reserve).saturating_sub(SAFETY_MARGIN_TOKENS);
     let (mut prompt_tokens, estimate_method) = estimate_prompt_tokens(client, runtime_url, payload).await;
     let mut trims = Vec::new();
@@ -99,6 +103,7 @@ pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_
         "prompt_token_estimator": estimate_method,
         "response_reserve_tokens": response_reserve,
         "max_tokens_policy": max_tokens,
+        "effective_max_tokens": response_reserve,
         "prompt_budget_tokens": prompt_budget,
         "within_budget": prompt_tokens <= prompt_budget,
         "trimmed_blocks": trims.iter().map(|record| json!({"block":record.block,"removed_chars":record.removed_chars})).collect::<Vec<_>>(),
@@ -160,6 +165,8 @@ mod tests {
         assert_eq!(metadata["n_ctx"], 8192);
         assert_eq!(metadata["response_reserve_tokens"], 4096);
         assert_eq!(metadata["max_tokens_policy"], 24_576);
+        assert_eq!(metadata["effective_max_tokens"], 4096);
+        assert_eq!(payload["max_tokens"], 4096);
         assert_eq!(metadata["trimmed_blocks"][0]["block"], "PROJECT_EVIDENCE");
         assert!(metadata["within_budget"].as_bool().unwrap());
         assert!(!payload["messages"][0]["content"].as_str().unwrap().contains("large-project-evidence"));
