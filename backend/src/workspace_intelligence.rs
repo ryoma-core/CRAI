@@ -31,8 +31,9 @@ fn resolve_dependency_file(
     let normalized = target.trim()
         .trim_matches(|character:char|matches!(character,'<'|'>'|'"'))
         .replace('\\',"/");
+    let normalized = normalized.trim_start_matches("./").trim_start_matches("../").to_string();
     let direct: BTreeSet<String> = all_paths.iter().filter(|candidate| {
-        candidate.as_str()==normalized
+        candidate.as_str()==normalized.as_str()
             || candidate.ends_with(&format!("/{normalized}"))
             || (kind=="mod" && (
                 candidate.ends_with(&format!("/{normalized}.rs"))
