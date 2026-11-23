@@ -248,7 +248,20 @@ pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Resu
     } else {Ok(Json(json!({"job":null})))}
 }
 #[derive(Deserialize)]
-pub struct JobResult { success:bool, output_files:Vec<String>, blender_version:Option<String>, exit_code:Option<i32>, log_tail:Option<String>, error:Option<String> }
+pub struct JobResult {
+    success:bool,
+    output_files:Vec<String>,
+    blender_version:Option<String>,
+    #[serde(default)] bevy_version:Option<String>,
+    #[serde(default)] asset_path:Option<String>,
+    #[serde(default)] quality_report:Option<Value>,
+    #[serde(default)] verification_report:Option<Value>,
+    #[serde(default)] timed_out:Option<bool>,
+    #[serde(default)] cancelled:Option<bool>,
+    exit_code:Option<i32>,
+    log_tail:Option<String>,
+    error:Option<String>
+}
 pub async fn upload_artifact(
     State(state):State<Arc<AppState>>,
     Path((job_id,filename)):Path<(String,String)>,
@@ -312,7 +325,22 @@ pub async fn get_artifact(
 pub async fn report_job_result(State(state):State<Arc<AppState>>,Path(job_id):Path<String>,headers:HeaderMap,Json(p):Json<JobResult>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,_)=authenticate_agent(&state,&headers).await?;
     if p.output_files.len()>32 || p.log_tail.as_ref().is_some_and(|v|v.len()>16000){return Err(err(StatusCode::BAD_REQUEST,"Result payload exceeds limits"));}
-    let result=json!({"output_files":p.output_files,"blender_version":p.blender_version,"exit_code":p.exit_code,"log_tail":p.log_tail,"error":p.error});
+    let result=json!({
+        "output_files":p.output_files,
+        "blender_version":p.blender_version,
+        "bevy_version":p.bevy_version,
+        "asset_path":p.asset_path,
+        "quality_report":p.quality_report,
+        "verification_report":p.verification_report,
+        "timed_out":p.timed_out,
+        "cancelled":p.cancelled,
+        "exit_code":p.exit_code,
+        "log_tail":p.log_tail,
+        "error":p.error
+    });
+    if result.to_string().len()>64*1024 {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE,"Structured worker result exceeds the 64 KiB limit"));
+    }
     let changed=sqlx::query("UPDATE asset_jobs SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE ? END,result_json=?,updated_at_unix=? WHERE id=? AND agent_id=? AND status IN ('running','cancelled')")
         .bind(if p.success{"succeeded"}else{"failed"}).bind(result.to_string()).bind(now()).bind(&job_id).bind(&device_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if changed.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Running job not found for this agent"));}
