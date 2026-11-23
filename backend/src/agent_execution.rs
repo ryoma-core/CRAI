@@ -3663,8 +3663,14 @@ pub async fn process_chat_response(
         ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(project_id).bind(&run_id)
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if matches!(dispatch_status,"completed"|"failed") {
-            let task_status = if dispatch_status == "completed" { "implemented" } else { "failed" };
+        let task_status = if status == "failed" {
+            Some("failed")
+        } else if status == "awaiting_user_verification" {
+            Some("implemented")
+        } else {
+            None
+        };
+        if let Some(task_status) = task_status {
             sqlx::query(
                 "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
                  WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
@@ -4657,8 +4663,14 @@ pub async fn resume_run(
         ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(&project_id).bind(&run_id)
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if matches!(dispatch_status,"completed"|"failed") {
-            let task_status = if dispatch_status == "completed" { "implemented" } else { "failed" };
+        let task_status = if status == "failed" {
+            Some("failed")
+        } else if status == "awaiting_user_verification" {
+            Some("implemented")
+        } else {
+            None
+        };
+        if let Some(task_status) = task_status {
             sqlx::query(
                 "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
                  WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
