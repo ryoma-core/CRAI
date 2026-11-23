@@ -184,6 +184,26 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_runs_project_started
             ON agent_runs(project_id, started_at_unix DESC);
 
+        -- Durable orchestration cursor. This is additive so existing run history
+        -- and legacy two-round records remain readable during the transition.
+        CREATE TABLE IF NOT EXISTS agent_run_execution_state (
+            run_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            plan_json TEXT NOT NULL,
+            current_stage TEXT NOT NULL,
+            current_round INTEGER NOT NULL DEFAULT 0 CHECK(current_round >= 0),
+            current_action_index INTEGER NOT NULL DEFAULT 0 CHECK(current_action_index >= 0),
+            stage_budget_seconds INTEGER NOT NULL CHECK(stage_budget_seconds >= 0),
+            stage_started_at_unix INTEGER NOT NULL,
+            deadline_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_execution_state_project
+            ON agent_run_execution_state(project_id, current_stage, updated_at_unix DESC);
+
         CREATE TABLE IF NOT EXISTS agent_run_checkpoints (
             id TEXT PRIMARY KEY,
             run_id TEXT NOT NULL,

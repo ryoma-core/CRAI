@@ -14,6 +14,10 @@ use crate::{agent_control, workspace, AppState};
 
 const MAX_ACTIONS: usize = 8;
 const MAX_TOTAL_ACTIONS: usize = 12;
+const DEFAULT_EXECUTION_STAGE_BUDGET_SECONDS: i64 = 600;
+const TOOL_FEEDBACK_STAGE_BUDGET_SECONDS: i64 = 240;
+const FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS: i64 = 180;
+const MAX_AGENT_RUN_DURATION_SECONDS: i64 = 3600;
 const MAX_RESUME_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FOLLOWUP_HISTORY_BYTES: usize = 96 * 1024;
 const MAX_FOLLOWUP_HISTORY_MESSAGES: usize = 30;
@@ -60,6 +64,79 @@ fn utf8_chunk_bounds(content: &str, offset: u64, max_bytes: usize) -> Result<(us
 
 fn now_unix() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|v| v.as_secs() as i64).unwrap_or(0)
+}
+
+fn execution_plan_document() -> Value {
+    json!({
+        "version": 1,
+        "mode": "bounded_checkpointed",
+        "stages": [
+            {"id":"action_round_1","budget_seconds":DEFAULT_EXECUTION_STAGE_BUDGET_SECONDS},
+            {"id":"tool_feedback","budget_seconds":TOOL_FEEDBACK_STAGE_BUDGET_SECONDS},
+            {"id":"action_round_2","budget_seconds":DEFAULT_EXECUTION_STAGE_BUDGET_SECONDS},
+            {"id":"repair","budget_seconds":TOOL_FEEDBACK_STAGE_BUDGET_SECONDS},
+            {"id":"final_synthesis","budget_seconds":FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS}
+        ],
+        "limits": {
+            "max_actions_per_model_response": MAX_ACTIONS,
+            "max_total_actions": MAX_TOTAL_ACTIONS,
+            "max_run_duration_seconds": MAX_AGENT_RUN_DURATION_SECONDS
+        },
+        "termination": [
+            "user_cancelled",
+            "stage_budget_exhausted",
+            "run_deadline_exceeded",
+            "action_budget_exhausted",
+            "awaiting_approval",
+            "awaiting_user_verification",
+            "completed",
+            "failed"
+        ]
+    })
+}
+
+fn execution_stage_budget_seconds(stage: &str) -> i64 {
+    match stage {
+        "tool_feedback" | "repair" | "resume_recovery" => TOOL_FEEDBACK_STAGE_BUDGET_SECONDS,
+        "final_synthesis" => FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS,
+        "completed" | "failed" | "awaiting_approval" | "awaiting_user_verification" | "cancelled" => 0,
+        _ => DEFAULT_EXECUTION_STAGE_BUDGET_SECONDS,
+    }
+}
+
+async fn set_execution_stage(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    stage: &str,
+) -> Result<(),String> {
+    let now = now_unix();
+    let budget = execution_stage_budget_seconds(stage);
+    let updated = sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_stage=?,stage_budget_seconds=?,stage_started_at_unix=?,
+             deadline_at_unix=?,updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?"
+    )
+    .bind(stage).bind(budget).bind(now).bind(now.saturating_add(budget))
+    .bind(now).bind(run_id).bind(project_id)
+    .execute(pool).await.map_err(|error|error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run execution state is missing".into());
+    }
+    Ok(())
+}
+
+async fn execution_stage_budget_remaining(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Option<i64>,String> {
+    let deadline: Option<i64> = sqlx::query_scalar(
+        "SELECT deadline_at_unix FROM agent_run_execution_state WHERE run_id=? AND project_id=?"
+    ).bind(run_id).bind(project_id).fetch_optional(pool).await
+        .map_err(|error|error.to_string())?;
+    Ok(deadline.map(|value|value.saturating_sub(now_unix())))
 }
 
 fn valid_relative_path(value: &str) -> bool {
@@ -1221,6 +1298,13 @@ async fn run_tool_followup(
     allow_one_more_action_round: bool,
 ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
     if action_results.is_empty() { return Ok((previous_answer.to_string(), Vec::new(), false, Value::Null)); }
+    let stage = if allow_one_more_action_round { "tool_feedback" } else { "final_synthesis" };
+    set_execution_stage(&state.agent_db,project_id,run_id,stage).await?;
+    let remaining = execution_stage_budget_remaining(&state.agent_db,project_id,run_id).await?
+        .ok_or_else(||"Agent Run execution state is missing".to_string())?;
+    if remaining <= 0 {
+        return Err(format!("Agent Run {stage} stage budget exhausted"));
+    }
     let mut payload = request_payload.clone();
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
@@ -1557,6 +1641,15 @@ async fn finalize_agent_run(
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting finalization".into());
     }
+    let terminal_stage = if cancelled { "cancelled" } else { status.as_str() };
+    sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_stage=?,stage_budget_seconds=0,stage_started_at_unix=?,
+             deadline_at_unix=?,updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?"
+    )
+    .bind(terminal_stage).bind(now).bind(now).bind(now).bind(run_id).bind(project_id)
+    .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,project_id,"agent_run.finalized",Some(run_id),
         json!({
@@ -1636,6 +1729,23 @@ async fn persist_action_checkpoint(
     if round_update.rows_affected() != 1 {
         return Err("Agent action checkpoint has no persisted round plan".into());
     }
+    let stage = if action_round == 1 { "action_round_1" } else { "action_round_2" };
+    let stage_budget = execution_stage_budget_seconds(stage);
+    let stage_now = now_unix();
+    sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_stage=?,current_round=?,current_action_index=?,
+             stage_budget_seconds=CASE WHEN current_stage=? THEN stage_budget_seconds ELSE ? END,
+             stage_started_at_unix=CASE WHEN current_stage=? THEN stage_started_at_unix ELSE ? END,
+             deadline_at_unix=CASE WHEN current_stage=? THEN deadline_at_unix ELSE ? END,
+             updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?"
+    )
+    .bind(stage).bind(action_round as i64).bind((action_index+1) as i64)
+    .bind(stage).bind(stage_budget).bind(stage).bind(stage_now)
+    .bind(stage).bind(stage_now.saturating_add(stage_budget))
+    .bind(stage_now).bind(run_id).bind(project_id)
+    .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if action_index + 1 > action_count {
         return Err("Agent action index exceeds the persisted round plan".into());
     }
@@ -1784,6 +1894,19 @@ pub async fn process_chat_response(
         .bind(&request_payload_json).bind(&clean_content).bind(&initial_actions_json)
         .bind(now).bind(now).execute(&mut *run_tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
+    let initial_stage = if actions.is_empty() { "final_synthesis" } else { "action_round_1" };
+    let initial_budget = execution_stage_budget_seconds(initial_stage);
+    sqlx::query(
+        "INSERT INTO agent_run_execution_state
+         (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+          stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+         VALUES(?,?,?,?,0,0,?,?,?,?,1)"
+    )
+    .bind(&run_id).bind(project_id).bind(execution_plan_document().to_string())
+    .bind(initial_stage).bind(initial_budget).bind(now)
+    .bind(now.saturating_add(initial_budget.min(MAX_AGENT_RUN_DURATION_SECONDS)))
+    .bind(now).execute(&mut *run_tx).await
+    .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not persist Agent execution plan: {error}")))?;
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *run_tx,project_id,"agent_run.started",Some(&run_id),
         json!({
@@ -2520,6 +2643,8 @@ pub async fn resume_run(
     if !claimed {
         return Err(api_error(StatusCode::CONFLICT,"Agent Run was resumed by another request or cancelled"));
     }
+    set_execution_stage(&state.agent_db,&project_id,&run_id,"resume_recovery").await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let mut execution_error: Option<String> = None;
     let mut followup_context_budgets = Vec::<Value>::new();
@@ -2844,6 +2969,26 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "created_at_unix":round.get::<i64,_>("created_at_unix"),
         "updated_at_unix":round.get::<i64,_>("updated_at_unix")
     })).collect();
+    let execution_state = sqlx::query(
+        "SELECT plan_json,current_stage,current_round,current_action_index,stage_budget_seconds,
+                stage_started_at_unix,deadline_at_unix,updated_at_unix,revision
+         FROM agent_run_execution_state WHERE run_id=? AND project_id=?"
+    ).bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let execution_state = execution_state.map(|state| {
+        let plan = serde_json::from_str::<Value>(&state.get::<String,_>("plan_json")).unwrap_or(Value::Null);
+        json!({
+            "plan":plan,
+            "current_stage":state.get::<String,_>("current_stage"),
+            "current_round":state.get::<i64,_>("current_round"),
+            "current_action_index":state.get::<i64,_>("current_action_index"),
+            "stage_budget_seconds":state.get::<i64,_>("stage_budget_seconds"),
+            "stage_started_at_unix":state.get::<i64,_>("stage_started_at_unix"),
+            "deadline_at_unix":state.get::<i64,_>("deadline_at_unix"),
+            "updated_at_unix":state.get::<i64,_>("updated_at_unix"),
+            "revision":state.get::<i64,_>("revision")
+        })
+    });
     let checkpoint_rows = sqlx::query(
         "SELECT action_round,action_index,action_type,action_json,result_json,created_at_unix
          FROM agent_run_checkpoints WHERE run_id=? AND project_id=?
@@ -2871,6 +3016,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "actions": actions,
         "results": results,
         "rounds": rounds,
+        "execution_state": execution_state,
         "patch_batches": patch_batches,
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
@@ -3615,6 +3761,19 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn execution_plan_has_bounded_stage_budgets_and_terminal_conditions() {
+        let plan = execution_plan_document();
+        assert_eq!(plan["version"], 1);
+        assert_eq!(plan["limits"]["max_actions_per_model_response"], MAX_ACTIONS);
+        assert_eq!(plan["limits"]["max_total_actions"], MAX_TOTAL_ACTIONS);
+        assert!(plan["limits"]["max_run_duration_seconds"].as_i64().unwrap() > 0);
+        assert!(plan["termination"].as_array().unwrap().iter().any(|v| v == "stage_budget_exhausted"));
+        assert_eq!(execution_stage_budget_seconds("tool_feedback"), TOOL_FEEDBACK_STAGE_BUDGET_SECONDS);
+        assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
+        assert_eq!(execution_stage_budget_seconds("completed"), 0);
     }
 
     #[test]
