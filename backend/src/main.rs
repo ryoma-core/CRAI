@@ -335,6 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Router
     let app = Router::new()
         .route("/api/studio/catalog", get(studio_workflow::catalog))
+        .route("/api/projects/{project_id}/agent-task-scheduler/claim", post(studio_workflow::claim_ready_tasks))
         .route("/health", get(health))
         .route("/api/embedding/status", get(embedding_status))
         .route("/api/embedding/test", post(test_embedding_provider))

@@ -203,6 +203,29 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_role_states_project
             ON agent_run_role_states(project_id,run_id,updated_at_unix DESC);
 
+        -- Durable DAG dispatch leases. A task can have only one active lease,
+        -- while completed/failed attempts remain available for audit and recovery.
+        CREATE TABLE IF NOT EXISTS agent_task_dispatches (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            agent_role TEXT NOT NULL CHECK(agent_role IN ('Architect','Developer','Reviewer','Tester')),
+            status TEXT NOT NULL CHECK(status IN ('claimed','running','completed','failed','cancelled','expired')),
+            attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt >= 1),
+            lease_owner TEXT NOT NULL,
+            lease_expires_at_unix INTEGER NOT NULL,
+            agent_run_id TEXT,
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY(agent_run_id) REFERENCES agent_runs(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_project
+            ON agent_task_dispatches(project_id,status,updated_at_unix DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_task_dispatches_active_task
+            ON agent_task_dispatches(task_id) WHERE status IN ('claimed','running');
+
         -- Durable orchestration cursor. This is additive so existing run history
         -- and legacy two-round records remain readable during the transition.
         CREATE TABLE IF NOT EXISTS agent_run_execution_state (

@@ -2,7 +2,8 @@ use axum::{extract::{Path, State}, http::StatusCode, Json};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use uuid::Uuid;
 
 use crate::{agent_control, workspace::{allowed_task_transitions, TASK_STATUSES}, AppState};
 
@@ -701,6 +702,124 @@ pub(crate) async fn build_agent_work_context(
         "latest_scan": scan_summary,
         "task_lifecycle": task_lifecycle_catalog()
     }))
+}
+
+pub async fn claim_ready_tasks(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let requested = payload.get("max_parallelism").and_then(Value::as_u64).unwrap_or(3) as usize;
+    if !(1..=4).contains(&requested) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "max_parallelism must be between 1 and 4"));
+    }
+    let lease_owner = payload.get("worker_id").and_then(Value::as_str)
+        .map(str::trim).filter(|value| !value.is_empty() && value.len() <= 128)
+        .unwrap_or("crai-project-engineering").to_string();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let expires = now.saturating_add(30 * 60);
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    // Expired leases are not silently replayed. Their task is returned to planned
+    // only when it is still in_progress and the lease is the sole active owner.
+    let expired = sqlx::query(
+        "UPDATE agent_task_dispatches SET status='expired',updated_at_unix=?
+         WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?"
+    ).bind(now).bind(&project_id).bind(now).execute(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if expired.rows_affected() > 0 {
+        sqlx::query(
+            "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+             WHERE project_id=? AND status='in_progress'
+             AND id IN (SELECT task_id FROM agent_task_dispatches
+                        WHERE project_id=? AND status='expired' AND updated_at_unix=?)"
+        ).bind(&project_id).bind(&project_id).bind(now).execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+
+    let rows = sqlx::query(
+        "SELECT id,title,status,details_json FROM project_tasks
+         WHERE project_id=? ORDER BY updated_at,id"
+    ).bind(&project_id).fetch_all(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
+        let raw: Option<String> = row.get("details_json");
+        let (details, details_parse_error) = match raw {
+            Some(value) => match serde_json::from_str::<Value>(&value) {
+                Ok(value) => (value,false),
+                Err(_) => (json!({}),true)
+            },
+            None => (json!({}),false)
+        };
+        TaskRecord {
+            id:row.get("id"), title:row.get("title"), status:row.get("status"),
+            details, details_parse_error
+        }
+    }).collect();
+    let dag = build_agent_task_dag(&tasks);
+    let ready = dag["immediately_runnable_parallel_group"].as_array()
+        .cloned().unwrap_or_default();
+    let mut claimed = Vec::new();
+    for candidate in ready {
+        if claimed.len() >= requested { break; }
+        let task_id = candidate["task_id"].as_str().unwrap_or_default();
+        let Some(task) = tasks.iter().find(|task| task.id == task_id) else { continue; };
+        let role = task.details.get("agent_role").and_then(Value::as_str)
+            .filter(|role| matches!(*role,"Architect"|"Developer"|"Reviewer"|"Tester"))
+            .unwrap_or("Developer");
+        let updated = sqlx::query(
+            "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
+             WHERE id=? AND project_id=? AND status='planned'"
+        ).bind(task_id).bind(&project_id).execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if updated.rows_affected() != 1 { continue; }
+        let prior_attempt: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE task_id=?"
+        ).bind(task_id).fetch_one(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let dispatch_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches(
+                id,project_id,task_id,agent_role,status,attempt,lease_owner,
+                lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
+             ) VALUES(?,?,?,?,'claimed',?,?,?,NULL,?,?)"
+        ).bind(&dispatch_id).bind(&project_id).bind(task_id).bind(role)
+         .bind(prior_attempt.saturating_add(1)).bind(&lease_owner).bind(expires)
+         .bind(now).bind(now).execute(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        agent_control::record_event_in_transaction(
+            &mut tx,&project_id,"agent_task.dispatched",Some(task_id),
+            json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":prior_attempt+1,"lease_expires_at_unix":expires})
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let task_value = json!({
+            "id":task.id,"title":task.title,"status":"in_progress",
+            "priority":task_priority(&task.details),
+            "depends_on":task_dependencies(&task.details),
+            "details":task.details
+        });
+        claimed.push(json!({
+            "dispatch_id":dispatch_id,
+            "task_id":task_id,
+            "agent_role":role,
+            "attempt":prior_attempt+1,
+            "lease_owner":lease_owner,
+            "lease_expires_at_unix":expires,
+            "work_package":build_work_package(&project_id,"",Some(&task_value))
+        }));
+    }
+    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "project_id":project_id,
+        "scheduler":"durable_dag_lease_v1",
+        "max_parallelism":requested,
+        "lease_seconds":1800,
+        "claimed_count":claimed.len(),
+        "claims":claimed,
+        "dag":dag,
+        "execution_note":"Claims reserve independent ready tasks. Each claim must be bound to a task-scoped Agent Run before model execution; no task is marked completed by dispatch."
+    })))
 }
 
 pub async fn next_step(
