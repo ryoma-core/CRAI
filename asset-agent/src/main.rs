@@ -1197,6 +1197,41 @@ mod toolchain_policy_tests {
     }
 
     #[test]
+    fn content_addressed_glb_store_reuses_existing_digest() {
+        let root = std::env::temp_dir().join(format!("crai-glb-store-{}",Uuid::new_v4()));
+        let first_work = root.join(".crai/jobs/first");
+        let second_work = root.join(".crai/jobs/second");
+        std::fs::create_dir_all(&first_work).unwrap();
+        std::fs::create_dir_all(&second_work).unwrap();
+        let json = br#"{"asset":{"version":"2.0"}}"#;
+        let padding = (4 - (json.len() % 4)) % 4;
+        let mut chunk = json.to_vec();
+        chunk.extend(std::iter::repeat(b' ').take(padding));
+        let total = 12 + 8 + chunk.len();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        bytes.extend_from_slice(&chunk);
+        let first_asset = first_work.join("asset.glb");
+        std::fs::write(&first_asset,&bytes).unwrap();
+        let first_validation = validate_glb_file(&first_asset).unwrap();
+        let first_report = store_content_addressed_glb(&root,&first_work,&first_asset,&first_validation).unwrap();
+        assert_eq!(first_report["content_store_hit"],false);
+
+        let second_asset = second_work.join("asset.glb");
+        std::fs::write(&second_asset,&bytes).unwrap();
+        let second_validation = validate_glb_file(&second_asset).unwrap();
+        let second_report = store_content_addressed_glb(&root,&second_work,&second_asset,&second_validation).unwrap();
+        assert_eq!(second_report["content_store_hit"],true);
+        assert_eq!(second_report["sha256"],first_report["sha256"]);
+        assert!(validate_glb_file(&second_asset).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn glb_validator_rejects_truncated_and_unaligned_chunks() {
         let mut bytes = b"glTF".to_vec();
         bytes.extend_from_slice(&2u32.to_le_bytes());
