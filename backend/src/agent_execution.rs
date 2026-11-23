@@ -4095,7 +4095,7 @@ mod tests {
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id='resume-audit-project' AND event_type='agent_run.resumed'"
         ).fetch_one(&databases.agent).await.unwrap();
-        assert_eq!(audit_count,1);
+        assert_eq!(audit_count,3);
 
         databases.user.close().await;
         databases.agent.close().await;
@@ -4145,7 +4145,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repair_attempt_claim_is_atomic_and_single_use() {
+    async fn repair_attempt_claim_is_atomic_deduplicated_and_bounded() {
         let directory = std::env::temp_dir().join(format!("crai-agent-repair-{}",Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let user_path = directory.join("user.db");
@@ -4209,6 +4209,10 @@ mod tests {
             "SELECT repair_attempted FROM agent_runs WHERE id='repair-audit-run'"
         ).fetch_one(&databases.agent).await.unwrap();
         assert_eq!(attempted,0);
+        let repair_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE run_id='repair-audit-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(repair_rows,0);
 
         databases.user.close().await;
         databases.agent.close().await;
