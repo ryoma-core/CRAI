@@ -2969,6 +2969,55 @@ async fn run_additional_action_cycles(
     Ok(())
 }
 
+fn completion_gate_failure(results: &[Value]) -> Option<&'static str> {
+    if latest_verification_failed(results) {
+        return Some("Executable verification failed; Agent Run cannot be marked completed.");
+    }
+
+    let review = results.iter().rev().find(|item|
+        item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
+    );
+    if review.is_some_and(|item|
+        item.get("status").and_then(Value::as_str) != Some("evidence_consistent")
+    ) {
+        return Some("Independent post-change review is missing valid evidence or reports conflicts.");
+    }
+
+    let patch_applied = results.iter().any(|item| {
+        item.get("type").and_then(Value::as_str) == Some("patch_lifecycle")
+            && (matches!(item.get("status").and_then(Value::as_str),Some("applied"|"completed"))
+                || item.pointer("/result/applied").and_then(Value::as_bool) == Some(true))
+    });
+    if patch_applied {
+        let review_passed = review.is_some_and(|item|
+            item.get("status").and_then(Value::as_str) == Some("evidence_consistent")
+        );
+        let executable_passed = results.iter().any(|item|
+            item.get("type").and_then(Value::as_str) == Some("controlled_verification")
+                && item.get("passed").and_then(Value::as_bool) == Some(true)
+                && item.get("status").and_then(Value::as_str) != Some("failed")
+        );
+        if !review_passed || !executable_passed {
+            return Some("Applied project changes require a consistent independent review and successful executable verification.");
+        }
+    }
+
+    for item in results {
+        let toolchain = item.pointer("/result/toolchain_execution");
+        let asset = item.pointer("/result/asset_execution");
+        for execution in [toolchain,asset].into_iter().flatten() {
+            let status = execution.get("status").and_then(Value::as_str);
+            if status.is_some_and(|value| value != "succeeded" && value != "completed") {
+                return Some("A requested Toolchain or Asset execution did not complete successfully.");
+            }
+            if execution.get("success").and_then(Value::as_bool) == Some(false) {
+                return Some("A requested Toolchain or Asset execution reported failure.");
+            }
+        }
+    }
+    None
+}
+
 fn latest_verification_failed(results: &[Value]) -> bool {
     results.iter().rev().find(|item|
         item.get("type").and_then(Value::as_str) == Some("controlled_verification")
@@ -3397,7 +3446,20 @@ async fn finalize_agent_run(
     let cancel_requested = cancel_requested
         .ok_or_else(||"Agent Run stopped before finalization".to_string())?;
     let cancelled = cancel_requested.is_some();
-    let status = if cancelled { "failed" } else { requested_status }.to_string();
+    let mut status = if cancelled { "failed" } else { requested_status }.to_string();
+    if !cancelled && requested_status == "completed" {
+        if let Some(reason) = completion_gate_failure(results) {
+            status = "failed".to_string();
+            *error_text = Some(reason.to_string());
+            *final_answer = format!("Agent Run did not pass the completion gate. {reason}");
+            results.push(json!({
+                "type":"completion_gate",
+                "status":"blocked",
+                "reason":reason,
+                "required_evidence":["independent_post_change_review","controlled_verification"]
+            }));
+        }
+    }
     if cancelled {
         if !results.iter().any(|item|item.get("type").and_then(Value::as_str)==Some("agent_run_cancelled")) {
             results.push(json!({"type":"agent_run_cancelled","status":"cancelled","reason":"Cancellation requested by user; completed checkpoints were preserved"}));
@@ -6786,6 +6848,44 @@ mod tests {
         let rejected = validate_arbitration_evidence(parsed,"Reviewer finding R-1 evidence: src/agent.rs:43");
         assert_eq!(rejected["status"],"invalid");
         assert_eq!(rejected["finding_id"],"R-1");
+    }
+
+    #[test]
+    fn completion_gate_blocks_failed_review_and_failed_execution() {
+        let failed_review = json!([{
+            "type":"independent_post_change_review","status":"not_verified"
+        }]);
+        assert!(completion_gate_failure(failed_review.as_array().unwrap()).is_some());
+
+        let failed_toolchain = json!([{
+            "type":"llm_tool_followup",
+            "result":{"toolchain_execution":{"status":"failed","success":false}}
+        }]);
+        assert!(completion_gate_failure(failed_toolchain.as_array().unwrap()).is_some());
+
+        let passed = json!([{
+            "type":"independent_post_change_review","status":"evidence_consistent"
+        },{
+            "type":"controlled_verification","status":"passed","passed":true
+        }]);
+        assert_eq!(completion_gate_failure(passed.as_array().unwrap()),None);
+    }
+
+    #[test]
+    fn completion_gate_requires_review_and_executable_proof_for_applied_patches() {
+        let applied_without_proof = json!([{
+            "type":"patch_lifecycle","status":"applied"
+        }]);
+        assert!(completion_gate_failure(applied_without_proof.as_array().unwrap()).is_some());
+
+        let complete = json!([{
+            "type":"patch_lifecycle","status":"applied"
+        },{
+            "type":"independent_post_change_review","status":"evidence_consistent"
+        },{
+            "type":"controlled_verification","status":"passed","passed":true
+        }]);
+        assert_eq!(completion_gate_failure(complete.as_array().unwrap()),None);
     }
 
     #[test]
