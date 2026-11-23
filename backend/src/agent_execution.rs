@@ -4283,7 +4283,7 @@ pub async fn resume_run(
              lease_expires_at_unix=?,updated_at_unix=?
              WHERE id=? AND project_id=? AND agent_run_id=?
                AND status IN ('failed','awaiting_approval','running')"
-        ).bind(now.saturating_add(1800)).bind(now).bind(dispatch_id)
+        ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id)
          .bind(&project_id).bind(&run_id).execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         if linked.rows_affected() != 1 {
