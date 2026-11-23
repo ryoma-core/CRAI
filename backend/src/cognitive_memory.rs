@@ -1,4 +1,4 @@
-use axum::{extract::{Query, State}, http::StatusCode, Json};
+use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -147,6 +147,26 @@ fn experience_reuse_policy(outcome_class: &str) -> &'static str {
     }
 }
 
+pub async fn delete_experience(
+    State(state): State<Arc<AppState>>,
+    Path(experience_id): Path<String>,
+) -> ApiResult {
+    if experience_id.trim().is_empty() || experience_id.len() > 128 {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid experience id"));
+    }
+    let deleted = sqlx::query("DELETE FROM cognitive_experiences WHERE id=?")
+        .bind(&experience_id).execute(&state.agent_db).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if deleted.rows_affected() == 0 {
+        return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));
+    }
+    Ok(Json(json!({
+        "id":experience_id,
+        "deleted":true,
+        "policy":"Explicit per-record deletion. No automatic deletion or silent preference inference."
+    })))
+}
+
 /// Rank experiences by lexical relevance, confidence and age.
 fn experience_relevance_score(
     terms: &[String], category: &str, situation: &str, decision: &str,
@@ -273,7 +293,7 @@ mod context_tests {
         assert_eq!(super::experience_outcome_class("Build verified and tests passed"),"verified_success");
         assert_eq!(super::experience_outcome_class("Build failed with unresolved linker error"),"failure_or_unresolved");
         assert_eq!(super::experience_outcome_class("Investigated a possible approach"),"unknown");
-        assert!(super::experience_reuse_policy("failure_or_unresolved").contains("anti_pattern"));
+        assert!(super::experience_reuse_policy("failure_or_unresolved").contains("anti-pattern"));
         assert!(super::experience_reuse_policy("verified_success").contains("preconditions"));
     }
 
