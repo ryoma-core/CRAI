@@ -4757,17 +4757,18 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     })).collect();
     let role_state_rows = sqlx::query(
         "SELECT role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix
-         FROM agent_run_role_states WHERE run_id=? AND project_id=?
+         FROM agent_run_role_states WHERE run_id=? AND project_id=? AND stage NOT LIKE 'task:%'
          ORDER BY started_at_unix,role,stage,cycle"
     ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let role_states: Vec<Value> = role_state_rows.into_iter().map(|role_state| {
+    let mut role_states: Vec<Value> = role_state_rows.into_iter().map(|role_state| {
         let output = serde_json::from_str::<Value>(&role_state.get::<String,_>("output_json"))
             .unwrap_or(Value::Null);
         let summary = output.get("summary").and_then(Value::as_str)
             .or_else(||output.get("error").and_then(Value::as_str))
             .unwrap_or_default();
         json!({
+            "scope":"run",
             "role":role_state.get::<String,_>("role"),
             "stage":role_state.get::<String,_>("stage"),
             "cycle":role_state.get::<i64,_>("cycle"),
@@ -4780,6 +4781,46 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
             "updated_at_unix":role_state.get::<i64,_>("updated_at_unix")
         })
     }).collect();
+    let task_role_rows = sqlx::query(
+        "SELECT task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix
+         FROM agent_task_role_states WHERE run_id=? AND project_id=?
+         ORDER BY task_id,started_at_unix,role,stage,cycle"
+    ).bind(&run_id).bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    for role_state in task_role_rows {
+        let output = serde_json::from_str::<Value>(&role_state.get::<String,_>("output_json"))
+            .unwrap_or(Value::Null);
+        let summary = output.get("summary").and_then(Value::as_str)
+            .or_else(||output.get("error").and_then(Value::as_str)).unwrap_or_default();
+        role_states.push(json!({
+            "scope":"task",
+            "task_id":role_state.get::<String,_>("task_id"),
+            "role":role_state.get::<String,_>("role"),
+            "stage":role_state.get::<String,_>("stage"),
+            "cycle":role_state.get::<i64,_>("cycle"),
+            "status":role_state.get::<String,_>("status"),
+            "summary":truncate_text(summary,1200),
+            "arbitration":output.get("arbitration"),
+            "specialist_findings":output.get("specialist_findings"),
+            "revision":role_state.get::<i64,_>("revision"),
+            "started_at_unix":role_state.get::<i64,_>("started_at_unix"),
+            "updated_at_unix":role_state.get::<i64,_>("updated_at_unix")
+        }));
+    }
+    let dispatch = sqlx::query(
+        "SELECT id,task_id,agent_role,status,attempt,lease_owner,lease_expires_at_unix
+         FROM agent_task_dispatches WHERE agent_run_id=? AND project_id=?"
+    ).bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .map(|dispatch|json!({
+            "dispatch_id":dispatch.get::<String,_>("id"),
+            "task_id":dispatch.get::<String,_>("task_id"),
+            "agent_role":dispatch.get::<String,_>("agent_role"),
+            "status":dispatch.get::<String,_>("status"),
+            "attempt":dispatch.get::<i64,_>("attempt"),
+            "lease_owner":dispatch.get::<String,_>("lease_owner"),
+            "lease_expires_at_unix":dispatch.get::<i64,_>("lease_expires_at_unix")
+        }));
     let round_rows = sqlx::query(
         "SELECT action_round,action_count,status,created_at_unix,updated_at_unix
          FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round"
@@ -4840,6 +4881,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "results": results,
         "rounds": rounds,
         "role_states": role_states,
+        "task_dispatch": dispatch,
         "execution_state": execution_state,
         "patch_batches": patch_batches,
         "checkpoints": checkpoints,
