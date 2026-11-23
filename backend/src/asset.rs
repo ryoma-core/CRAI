@@ -154,7 +154,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             return Err(err(StatusCode::BAD_REQUEST,"image_to_3d requires a relative reference_image path"));
         };
         let reference=reference.trim();
-        let extension=Path::new(reference).extension().and_then(|value|value.to_str()).unwrap_or("").to_ascii_lowercase();
+        let extension=std::path::Path::new(reference).extension().and_then(|value|value.to_str()).unwrap_or("").to_ascii_lowercase();
         if reference.is_empty() || reference.len()>260 || reference.contains("..")
             || reference.contains('\\') || reference.starts_with('/') || reference.contains(':')
             || !matches!(extension.as_str(),"png"|"jpg"|"jpeg"|"webp") {
