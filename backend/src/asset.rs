@@ -147,7 +147,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
-    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="bevy_reload_check" && job_type!="cargo_test" && job_type!="cargo_run" { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
+    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="bevy_reload_check" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
     if job_type=="cargo_run" {
         let Some(binary)=params.get("binary").and_then(Value::as_str) else {

@@ -307,76 +307,117 @@ fn terminate_cargo_tree(child: &mut tokio::process::Child, process_id: Option<u3
     let _ = child.start_kill();
 }
 
-async fn run_cargo_project_job(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
+async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
     let root = PathBuf::from(config.directories.get(&config.asset_project_id)
         .ok_or("No local directory registered for this Asset Project")?)
         .canonicalize().map_err(|e| format!("Resolve project root: {e}"))?;
-    let manifest = fs::read_to_string(root.join("Cargo.toml"))
-        .map_err(|e| format!("Read project Cargo.toml: {e}"))?;
-    if !manifest.contains("[package]") {
-        return Err("Cargo execution requires a package root; register the package directory instead of a workspace-only root".into());
-    }
-    if !root.join("Cargo.lock").is_file() {
-        return Err("Cargo execution requires an existing Cargo.lock; CRAI will not create or modify it".into());
-    }
-    let mut command = AsyncCommand::new("cargo");
-    let command_description;
-    if job.job_type == "cargo_test" {
-        command.args(["test", "--locked", "--workspace"]);
-        command_description = "cargo test --locked --workspace".to_string();
-    } else if job.job_type == "cargo_run" {
-        let binary = job.parameters.get("binary").and_then(Value::as_str)
-            .ok_or("cargo_run job has no binary name")?;
-        if binary.is_empty() || binary.len() > 64 || !binary.chars().all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-') {
-            return Err("Invalid cargo_run binary name".into());
-        }
-        let args = job.parameters.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
-        if args.len() > 16 {
-            return Err("cargo_run accepts at most 16 arguments".into());
-        }
-        let mut parsed_args = Vec::new();
-        for value in args {
-            let argument = value.as_str().ok_or("cargo_run arguments must be strings")?;
-            if argument.len() > 256 {
-                return Err("cargo_run argument exceeds 256 bytes".into());
+
+    let mut command = match job.job_type.as_str() {
+        "cargo_test" | "cargo_build" | "cargo_run" => {
+            let manifest = fs::read_to_string(root.join("Cargo.toml"))
+                .map_err(|e| format!("Read project Cargo.toml: {e}"))?;
+            if !manifest.contains("[package]") && !manifest.contains("[workspace]") {
+                return Err("Cargo execution requires a package or workspace Cargo.toml".into());
             }
-            parsed_args.push(argument.to_string());
+            if !root.join("Cargo.lock").is_file() {
+                return Err("Cargo execution requires an existing Cargo.lock; CRAI will not create or modify it".into());
+            }
+            let mut command = AsyncCommand::new("cargo");
+            match job.job_type.as_str() {
+                "cargo_test" => { command.args(["test", "--locked", "--workspace"]); }
+                "cargo_build" => { command.args(["build", "--locked", "--workspace"]); }
+                "cargo_run" => {
+                    let binary = job.parameters.get("binary").and_then(Value::as_str)
+                        .ok_or("cargo_run job has no binary name")?;
+                    if binary.is_empty() || binary.len() > 64 || !binary.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                        return Err("Invalid cargo_run binary name".into());
+                    }
+                    let args = job.parameters.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
+                    if args.len() > 16 { return Err("cargo_run accepts at most 16 arguments".into()); }
+                    let mut parsed_args = Vec::new();
+                    for value in args {
+                        let argument = value.as_str().ok_or("cargo_run arguments must be strings")?;
+                        if argument.len() > 256 { return Err("cargo_run argument exceeds 256 bytes".into()); }
+                        parsed_args.push(argument.to_string());
+                    }
+                    command.arg("run").arg("--locked").arg("--bin").arg(binary).arg("--");
+                    command.args(parsed_args.iter().map(String::as_str));
+                }
+                _ => unreachable!(),
+            }
+            command
         }
-        command.arg("run").arg("--locked").arg("--bin").arg(binary).arg("--");
-        command.args(parsed_args.iter().map(String::as_str));
-        command_description = format!("cargo run --locked --bin {binary} -- [approved arguments]");
-    } else {
-        return Err(format!("Unsupported Cargo execution job: {}", job.job_type));
-    }
+        "npm_build" | "npm_lint" | "npm_test" => {
+            if !root.join("package.json").is_file() {
+                return Err("npm jobs require package.json at the registered project root".into());
+            }
+            if !root.join("package-lock.json").is_file() && !root.join("npm-shrinkwrap.json").is_file() {
+                return Err("npm jobs require package-lock.json or npm-shrinkwrap.json; dependency installation is not performed by CRAI".into());
+            }
+            let mut command = AsyncCommand::new("npm");
+            match job.job_type.as_str() {
+                "npm_build" => { command.args(["run", "build"]); }
+                "npm_lint" => { command.args(["run", "lint"]); }
+                "npm_test" => { command.args(["test"]); }
+                _ => unreachable!(),
+            }
+            command
+        }
+        "python_test" => {
+            if !root.join("pyproject.toml").is_file()
+                && !root.join("pytest.ini").is_file()
+                && !root.join("setup.cfg").is_file()
+                && !root.join("tests").is_dir()
+            {
+                return Err("Python test jobs require pyproject.toml, pytest.ini, setup.cfg, or a tests directory".into());
+            }
+            let mut command = AsyncCommand::new("python");
+            command.args(["-m", "pytest", "-q"]);
+            command
+        }
+        _ => return Err(format!("Unsupported toolchain job: {}", job.job_type)),
+    };
+
+    let command_description = match job.job_type.as_str() {
+        "cargo_test" => "cargo test --locked --workspace".to_string(),
+        "cargo_build" => "cargo build --locked --workspace".to_string(),
+        "cargo_run" => "cargo run --locked --bin <validated-binary> -- <validated-arguments>".to_string(),
+        "npm_build" => "npm run build".to_string(),
+        "npm_lint" => "npm run lint".to_string(),
+        "npm_test" => "npm test".to_string(),
+        "python_test" => "python -m pytest -q".to_string(),
+        _ => unreachable!(),
+    };
 
     let work = safe_job_dir(&root, &job.id)?;
-    let stdout_path = work.join("cargo.stdout.log");
-    let stderr_path = work.join("cargo.stderr.log");
+    let stdout_path = work.join("toolchain.stdout.log");
+    let stderr_path = work.join("toolchain.stderr.log");
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
     command.current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
+        .env("CI", "1")
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command.spawn().map_err(|e| format!("Launch approved Cargo command: {e}"))?;
-    let cargo_pid = child.id();
+    let mut child = command.spawn().map_err(|e| format!("Launch approved toolchain command: {e}"))?;
+    let process_id = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
     let mut timed_out = false;
     let status = loop {
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
-            terminate_cargo_tree(&mut child, cargo_pid);
-            break child.wait().await.map_err(|e| format!("Wait for timed-out Cargo process: {e}"))?;
+            terminate_cargo_tree(&mut child, process_id);
+            break child.wait().await.map_err(|e| format!("Wait for timed-out toolchain process: {e}"))?;
         }
         let completed = tokio::select! {
             result = child.wait() => Some(result),
             _ = sleep(Duration::from_secs(2)) => None,
         };
         if let Some(result) = completed {
-            let status = result.map_err(|e| format!("Wait for Cargo: {e}"))?;
-            terminate_cargo_tree(&mut child, cargo_pid);
+            let status = result.map_err(|e| format!("Wait for toolchain process: {e}"))?;
+            terminate_cargo_tree(&mut child, process_id);
             break status;
         }
         let response = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await;
@@ -385,8 +426,8 @@ async fn run_cargo_project_job(client: &Client, config: &Config, job: AgentJob) 
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
-                        terminate_cargo_tree(&mut child, cargo_pid);
-                        break child.wait().await.map_err(|e| format!("Wait after Cargo cancellation: {e}"))?;
+                        terminate_cargo_tree(&mut child, process_id);
+                        break child.wait().await.map_err(|e| format!("Wait after toolchain cancellation: {e}"))?;
                     }
                 }
             }
@@ -395,16 +436,16 @@ async fn run_cargo_project_job(client: &Client, config: &Config, job: AgentJob) 
     let log = format!("{}{}", read_tail(&stdout_path, 6000), read_tail(&stderr_path, 10000));
     let success = status.success() && !cancelled && !timed_out;
     let error = if cancelled {
-        Some("Cargo command cancelled by user".to_string())
+        Some("Toolchain command cancelled by user".to_string())
     } else if timed_out {
-        Some("Cargo command exceeded the 15-minute timeout".to_string())
+        Some("Toolchain command exceeded the 15-minute timeout".to_string())
     } else if !success {
-        Some("Cargo command exited with a non-zero status".to_string())
+        Some("Toolchain command exited with a non-zero status".to_string())
     } else {
         None
     };
-    let report_filename = if job.job_type == "cargo_test" { "cargo-test-report.json" } else { "cargo-run-report.json" };
-    let report_path = work.join(report_filename);
+    let report_filename = format!("{}-report.json", job.job_type.replace('_', "-"));
+    let report_path = work.join(&report_filename);
     let report = json!({
         "schema_version": 1,
         "job_id": job.id,
@@ -418,9 +459,9 @@ async fn run_cargo_project_job(client: &Client, config: &Config, job: AgentJob) 
         "error": error
     });
     fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Write Cargo execution report: {e}"))?;
+        .map_err(|e| format!("Write toolchain execution report: {e}"))?;
     if !cancelled {
-        upload_artifact(client, config, &job.id, &report_path, report_filename, "application/json").await?;
+        upload_artifact(client, config, &job.id, &report_path, &report_filename, "application/json").await?;
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
@@ -584,8 +625,10 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     if job.job_type=="bevy_reload_check" {
         return run_bevy_reload_check(client,config,job).await;
     }
-    if job.job_type=="cargo_test" || job.job_type=="cargo_run" {
-        return run_cargo_project_job(client,config,job).await;
+    if matches!(job.job_type.as_str(),
+        "cargo_test"|"cargo_build"|"cargo_run"|"npm_build"|"npm_lint"|"npm_test"|"python_test"
+    ) {
+        return run_toolchain_project_job(client,config,job).await;
     }
     if job.job_type!="static_prop" && job.job_type!="humanoid_character" && job.job_type!="image_to_3d" {return Err(format!("Unsupported job type: {}",job.job_type));}
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
