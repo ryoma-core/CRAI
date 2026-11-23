@@ -219,3 +219,10 @@ This module is a metric calculation foundation, not an ANN implementation or a b
 The `hnsw_rs` documentation confirms Cosine distance and graph/data dump-reload support. However, docs.rs' latest 0.3.5 build metadata shows a Rust 1.101 nightly build, and the crate's 0.3.2 changelog records a dependency update including `rand 0.9`. This does not by itself prove the crate cannot build on Rust 1.88, but it is insufficient evidence to approve it for CRAI's reported Rust 1.88 offline environment. A controlled `cargo check --locked --offline` and lockfile generation in a matching Rust 1.88 environment are required before integration. No dependency was added and `backend/Cargo.lock` remains unchanged.
 
 IVF-PQ remains unimplemented and separate: it needs deterministic training samples, centroid/codebook metadata, quantization and reconstruction validation, and its own exact-neighbor and relevance evaluation.
+
+
+## 10. ANN artifact provenance contract
+
+`backend/src/ann_artifact.rs` defines a versioned manifest contract for a future HNSW artifact. It binds the artifact to backend, Generation ID, Embedding Model ID, dimensions, vector count, source `embeddings.jsonl` SHA-256, and explicit build parameters. Validation rejects any mismatch. `write_new_atomic` creates a new manifest through a unique temporary file and refuses to overwrite an existing manifest. It is a metadata/provenance layer only: no graph payload is built, loaded, or published by this module. The source embeddings and active-generation pointer are never modified.
+
+A complete publisher must stage graph and data files in a separate directory, validate them, write this manifest last, and atomically rename the staging directory into a new immutable artifact location. Replacing an existing valid artifact is deliberately not implemented here.
