@@ -1,9 +1,13 @@
 param(
-    [string]$Destination = (Join-Path $env:CRAI_HOME "Knowledge\Sources\Bevy\0.20.1"),
-    [string]$Version = "v0.20.1"
+    [string]$Version = "v0.20.1",
+    [string]$Destination
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($Destination)) {
+    $home = if (-not [string]::IsNullOrWhiteSpace($env:CRAI_HOME)) { $env:CRAI_HOME } else { Join-Path $env:USERPROFILE "CRAI" }
+    $Destination = Join-Path $home "Knowledge\Sources\Bevy\$($Version.TrimStart('v'))"
+}
 $repo = "https://api.github.com/repos/bevyengine/bevy"
 $headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "CRAI-Bevy-Knowledge-Collector" }
 
@@ -17,22 +21,10 @@ if ($tag.object.type -eq "tag") {
 $tree = Invoke-RestMethod -Headers $headers -Uri "$repo/git/trees/$commitSha?recursive=1"
 if ($tree.truncated) { throw "GitHub tree response was truncated; refusing an incomplete source collection." }
 
-$patterns = @(
-    '^README\.md$',
-    '^docs/cargo_features\.md$',
-    '^examples/(animation|gltf|3d|asset|ecs)/.*\.rs$',
-    '^crates/bevy_animation/src/.*\.rs$',
-    '^crates/bevy_asset/src/.*\.rs$',
-    '^crates/bevy_gltf/src/.*\.rs$',
-    '^crates/bevy_scene/src/.*\.rs$'
-)
+$pattern = '^README\.md$|^docs/cargo_features\.md$|^examples/(animation|gltf|3d|asset|ecs)/.*\.rs$|^crates/bevy_animation/src/.*\.rs$|^crates/bevy_asset/src/.*\.rs$|^crates/bevy_gltf/src/.*\.rs$|^crates/bevy_scene/src/.*\.rs$'
 $selected = @($tree.tree | Where-Object {
-    $_.type -eq "blob" -and $_.path -match '\.(rs|md)$' -and
-    ($patterns | Where-Object { $_ -and $_.Length -gt 0 -and $_ -match 'NEVER_MATCH' }).Count -ge 0 -and
-    (@($patterns | Where-Object { $_ -and $_.Length -gt 0 -and $_ -match '^' -and $_ -and $_ -ne '' } | Where-Object { $_ -and $_ -ne '' -and $_ -ne ' ' } | Where-Object { $_ -and $_ -ne $null } | Where-Object { $_ -and $_.Length -gt 0 } | ForEach-Object { $_ }) -contains '__none__') -or
-    ($_.path -match '^README\.md$|^docs/cargo_features\.md$|^examples/(animation|gltf|3d|asset|ecs)/.*\.rs$|^crates/bevy_animation/src/.*\.rs$|^crates/bevy_asset/src/.*\.rs$|^crates/bevy_gltf/src/.*\.rs$|^crates/bevy_scene/src/.*\.rs$')
-})
-$selected = @($selected | Sort-Object path | Select-Object -First 100)
+    $_.type -eq "blob" -and $_.path -match $pattern
+} | Sort-Object path | Select-Object -First 100)
 if ($selected.Count -eq 0) { throw "No official Bevy sources matched the collection policy." }
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
