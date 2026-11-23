@@ -2375,7 +2375,8 @@ async fn run_tool_followup_inner(
     let arbitration = if role == AgentRole::Developer
         && previous_answer.contains("[Independent Reviewer findings]") {
         let parsed = parse_agent_arbitration(&content);
-        let evidence_context = format!("{}\n{}",previous_answer,results);
+        let result_evidence = serde_json::to_string(results).unwrap_or_default();
+        let evidence_context = format!("{}\n{}",previous_answer,result_evidence);
         validate_arbitration_evidence(parsed,&evidence_context)
     } else {
         Value::Null
