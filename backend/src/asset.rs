@@ -201,7 +201,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             return Err(err(StatusCode::BAD_REQUEST,"reference_image must be a safe relative PNG/JPG/JPEG/WebP path inside the Asset Project"));
         }
     }
-    if job_type=="humanoid_character" {
+    if job_type=="humanoid_character" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("humanoid_character")) {
         for key in ["clothing_asset","hair_asset"] {
             if let Some(raw)=params.get(key) {
                 let Some(value)=raw.as_str() else {

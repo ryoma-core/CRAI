@@ -1090,6 +1090,19 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d") {
                     return Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d".into());
                 }
+                if kind=="humanoid_character" {
+                    for key in ["clothing_asset","hair_asset"] {
+                        if let Some(raw)=parameters.get(key) {
+                            let value=raw.as_str().ok_or_else(||format!("{key} must be a string"))?;
+                            let fragment=value.trim();
+                            if fragment.len()>160 || fragment.contains("..") || fragment.contains('\\')
+                                || fragment.starts_with('/') || fragment.contains(':')
+                                || (!fragment.is_empty() && !fragment.to_ascii_lowercase().ends_with(".mhclo")) {
+                                return Err(format!("{key} must be a safe relative MPFB .mhclo fragment"));
+                            }
+                        }
+                    }
+                }
                 if kind=="image_to_3d" {
                     let reference=parameters.get("reference_image").and_then(Value::as_str)
                         .ok_or("asset_pipeline_e2e image_to_3d requires reference_image")?;
