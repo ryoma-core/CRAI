@@ -3859,6 +3859,12 @@ async fn chat(
     }
 
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+        payload["crai_agent_runtime_urls"] = json!({
+            "architect":chat_runtime_url,
+            "developer":configured_agent_runtime_url("CRAI_AGENT_DEVELOPER_URL",&state.runtime_url),
+            "reviewer":configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL",&state.runtime_url),
+            "tester":configured_agent_runtime_url("CRAI_AGENT_TESTER_URL",&state.runtime_url)
+        });
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         agent_execution::process_chat_response(&state, project_id, conversation_id, &question, &payload, &mut body).await?;
         // Tool-feedback completions replace the first model answer. Re-run all

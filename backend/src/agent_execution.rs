@@ -40,6 +40,16 @@ impl AgentRole {
         }
     }
 
+    fn runtime_key(self) -> Option<&'static str> {
+        match self {
+            Self::Architect => Some("architect"),
+            Self::Developer => Some("developer"),
+            Self::Reviewer => Some("reviewer"),
+            Self::Tester => Some("tester"),
+            Self::AssetAgent => None,
+        }
+    }
+
     fn runtime_env_key(self) -> Option<&'static str> {
         match self {
             Self::Architect => Some("CRAI_AGENT_ARCHITECT_URL"),
@@ -1688,7 +1698,17 @@ async fn run_tool_followup(
     if remaining <= 0 {
         return Err(format!("Agent Run {stage} stage budget exhausted"));
     }
+    let persisted_runtime_url = role.runtime_key()
+        .and_then(|key|request_payload.pointer("/crai_agent_runtime_urls").and_then(|routes|routes.get(key)))
+        .and_then(Value::as_str)
+        .map(|value|value.trim().trim_end_matches('/').to_string())
+        .filter(|value|(value.starts_with("http://")||value.starts_with("https://"))
+            && !value.chars().any(char::is_whitespace));
+    let runtime_url = persisted_runtime_url.unwrap_or_else(||role.runtime_url(&state.runtime_url));
     let mut payload = request_payload.clone();
+    if let Some(object)=payload.as_object_mut() {
+        object.remove("crai_agent_runtime_urls");
+    }
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
     let omitted_history_messages = bound_followup_history(messages)?;
@@ -1785,7 +1805,6 @@ async fn run_tool_followup(
     if let Some(object) = payload.as_object_mut() { object.remove("stream_options"); }
     let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(24_576).min(24_576);
     payload["max_tokens"] = json!(followup_tokens);
-    let runtime_url = role.runtime_url(&state.runtime_url);
     let budget = crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens).await;
     eprintln!("Agent follow-up context budget: {budget}");
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
@@ -4718,6 +4737,7 @@ mod tests {
         assert_eq!(AgentRole::additional_cycle(0),AgentRole::Reviewer);
         assert_eq!(AgentRole::additional_cycle(1),AgentRole::Developer);
         assert_eq!(AgentRole::additional_cycle(2),AgentRole::Tester);
+        assert_eq!(AgentRole::Architect.runtime_key(),Some("architect"));
         assert_eq!(AgentRole::Architect.runtime_env_key(),Some("CRAI_AGENT_ARCHITECT_URL"));
         assert_eq!(AgentRole::Reviewer.runtime_env_key(),Some("CRAI_AGENT_REVIEWER_URL"));
         assert_eq!(AgentRole::AssetAgent.runtime_env_key(),None);
