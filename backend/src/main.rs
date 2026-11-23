@@ -541,6 +541,11 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "vector_documents": retriever.vector_document_count(),
         "retriever_model": retriever.embedding_model_id(),
         "retrieval_mode": if retriever.has_vector_index() { "hybrid" } else { "bm25" },
+        "vector_index_state": retriever.vector_index_state(),
+        "vector_index_error": retriever.vector_index_error(),
+        "embedding_records": retriever.embedding_record_count(),
+        "matched_embedding_records": retriever.matched_embedding_record_count(),
+        "unmatched_embedding_records": retriever.unmatched_embedding_record_count(),
         "indexed_chunks": retriever.document_count(),
         "chunks_file": retriever.source_path().map(|path| path.to_string_lossy().to_string())
     }))

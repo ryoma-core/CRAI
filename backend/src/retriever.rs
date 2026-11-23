@@ -42,6 +42,11 @@ pub struct Retriever {
     chunks: Vec<RetrievedChunk>,
     chunk_lookup: HashMap<String, usize>,
     source_path: Option<PathBuf>,
+    vector_index_state: &'static str,
+    vector_index_error: Option<String>,
+    embedding_records: usize,
+    matched_embedding_records: usize,
+    unmatched_embedding_records: usize,
 }
 
 impl Retriever {
@@ -53,6 +58,11 @@ impl Retriever {
             chunks: Vec::new(),
             chunk_lookup: HashMap::new(),
             source_path: None,
+            vector_index_state: "provider_unconfigured",
+            vector_index_error: None,
+            embedding_records: 0,
+            matched_embedding_records: 0,
+            unmatched_embedding_records: 0,
         }
     }
 
@@ -116,11 +126,14 @@ impl Retriever {
         let store = match EmbeddingStore::load(embeddings_path, provider.model_id()) {
             Ok(store) => store,
             Err(error) => {
+                retriever.vector_index_state = "embedding_store_unavailable";
+                retriever.vector_index_error = Some(error.clone());
                 eprintln!("Hybrid retrieval disabled; embedding store unavailable: {error}");
                 return Ok(retriever);
             }
         };
 
+        retriever.embedding_records = store.len();
         let documents = store
             .into_records()
             .filter(|record| retriever.chunk_lookup.contains_key(&record.chunk_id))
@@ -130,20 +143,35 @@ impl Retriever {
             })
             .collect::<Vec<_>>();
 
+        retriever.matched_embedding_records = documents.len();
+        retriever.unmatched_embedding_records = retriever
+            .embedding_records
+            .saturating_sub(retriever.matched_embedding_records);
+
         if documents.is_empty() {
-            eprintln!("Hybrid retrieval disabled; no matching chunk embeddings were found.");
+            retriever.vector_index_state = "no_matching_embeddings";
+            retriever.vector_index_error = Some(format!(
+                "Embedding store contains {} records but none match the {} loaded chunks",
+                retriever.embedding_records,
+                retriever.document_count()
+            ));
+            eprintln!("Hybrid retrieval disabled; {}", retriever.vector_index_error.as_deref().unwrap_or("no matching embeddings"));
             return Ok(retriever);
         }
 
         let mut vector_index = VectorIndex::new();
         if let Err(error) = vector_index.add_documents(documents) {
+            retriever.vector_index_state = "vector_index_invalid";
+            retriever.vector_index_error = Some(error.clone());
             eprintln!("Hybrid retrieval disabled; vector index validation failed: {error}");
             return Ok(retriever);
         }
 
+        retriever.vector_index_state = "ready";
         eprintln!(
-            "Hybrid retrieval ready: {} vectors, model={}",
+            "Hybrid retrieval ready: {} vectors, {} unmatched embeddings, model={}",
             vector_index.document_count(),
+            retriever.unmatched_embedding_records,
             provider.model_id()
         );
         retriever.vector_index = Some(vector_index);
@@ -404,6 +432,26 @@ impl Retriever {
         self.embedding_provider
             .as_ref()
             .map(|provider| provider.model_id())
+    }
+
+    pub fn vector_index_state(&self) -> &'static str {
+        self.vector_index_state
+    }
+
+    pub fn vector_index_error(&self) -> Option<&str> {
+        self.vector_index_error.as_deref()
+    }
+
+    pub fn embedding_record_count(&self) -> usize {
+        self.embedding_records
+    }
+
+    pub fn matched_embedding_record_count(&self) -> usize {
+        self.matched_embedding_records
+    }
+
+    pub fn unmatched_embedding_record_count(&self) -> usize {
+        self.unmatched_embedding_records
     }
 
     pub fn document_count(&self) -> usize {
