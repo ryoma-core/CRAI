@@ -196,6 +196,15 @@ fn task_priority_from_json(task: &Value) -> i64 {
     task["priority"].as_i64().unwrap_or(3)
 }
 
+/// Count direct pending dependents as a bounded critical-path priority signal.
+fn task_unlock_impact(task_id: &str, tasks: &[TaskRecord]) -> usize {
+    tasks.iter()
+        .filter(|candidate| candidate.id != task_id)
+        .filter(|candidate| matches!(candidate.status.as_str(), "planned" | "in_progress"))
+        .filter(|candidate| task_dependencies(&candidate.details).iter().any(|dependency| dependency == task_id))
+        .count()
+}
+
 // Build a deterministic dependency graph and identify currently claimable tasks.
 // The lease-backed scheduler below performs dispatch through the normal Agent Run
 // and Patch Batch / Toolchain / Asset approval lifecycle.
@@ -301,6 +310,19 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
                 None
             }
         }).collect::<Vec<_>>();
+        let mut wave = wave;
+        wave.sort_by(|left, right| {
+            let left_task = left["task_id"].as_str().and_then(|id| by_id.get(id));
+            let right_task = right["task_id"].as_str().and_then(|id| by_id.get(id));
+            right_task.map(|task| task_priority(&task.details)).unwrap_or(3)
+                .cmp(&left_task.map(|task| task_priority(&task.details)).unwrap_or(3))
+                .then_with(|| {
+                    let left_id = left["task_id"].as_str().unwrap_or_default();
+                    let right_id = right["task_id"].as_str().unwrap_or_default();
+                    task_unlock_impact(right_id, tasks).cmp(&task_unlock_impact(left_id, tasks))
+                })
+                .then_with(|| left["task_id"].as_str().cmp(&right["task_id"].as_str()))
+        });
         if !wave.is_empty() {
             waves.push(Value::Array(wave));
         }
@@ -339,12 +361,23 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         })
         .map(|task| json!({
             "task_id":task.id,
+            "priority":task_priority(&task.details),
+            "unlock_impact":task_unlock_impact(&task.id, tasks),
             "agent_role":task.details.get("agent_role")
                 .and_then(Value::as_str)
                 .filter(|role| matches!(*role, "Architect" | "Developer" | "Reviewer" | "Tester"))
                 .unwrap_or("Developer")
         }))
         .collect();
+
+    // Prefer high-priority work, then work that unlocks more downstream tasks.
+    immediate_ready.sort_by(|left, right| {
+        right["priority"].as_i64().unwrap_or(3)
+            .cmp(&left["priority"].as_i64().unwrap_or(3))
+            .then_with(|| right["unlock_impact"].as_u64().unwrap_or(0)
+                .cmp(&left["unlock_impact"].as_u64().unwrap_or(0)))
+            .then_with(|| left["task_id"].as_str().cmp(&right["task_id"].as_str()))
+    });
 
     json!({
         "schema_version":1,

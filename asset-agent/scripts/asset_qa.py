@@ -190,7 +190,41 @@ def inspect_scene(require_rig=False, require_animation=False):
     rigged_vertex_count = 0
     deform_group_count = 0
     issues = []
+    non_finite_vertex_count = 0
+    non_finite_object_transform_count = 0
+    degenerate_polygon_count = 0
+    texture_images = {}
+    missing_texture_files = []
+    for material in bpy.data.materials:
+        if not material.use_nodes or material.node_tree is None:
+            continue
+        for node in material.node_tree.nodes:
+            if node.type != "TEX_IMAGE" or node.image is None:
+                continue
+            image = node.image
+            texture_images[image.name] = image
+            if image.source == "GENERATED":
+                continue
+            packed_files = list(getattr(image, "packed_files", []))
+            if image.packed_file is not None or packed_files:
+                continue
+            if not image.filepath:
+                missing_texture_files.append({"image": image.name, "path": ""})
+                continue
+            resolved_path = bpy.path.abspath(image.filepath, library=image.library)
+            if not os.path.isfile(resolved_path):
+                missing_texture_files.append({"image": image.name, "path": image.filepath})
     for obj in meshes:
+        if not all(math.isfinite(float(value)) for row in obj.matrix_world for value in row):
+            non_finite_object_transform_count += 1
+            issues.append({"severity": "error", "code": "non_finite_object_transform",
+                           "message": f"Mesh object {obj.name} has a non-finite world transform."})
+        for vertex in obj.data.vertices:
+            if not all(math.isfinite(float(value)) for value in vertex.co):
+                non_finite_vertex_count += 1
+        for polygon in obj.data.polygons:
+            if not math.isfinite(float(polygon.area)) or polygon.area <= 1e-12:
+                degenerate_polygon_count += 1
         if obj.data.polygons:
             triangle_count += sum(max(1, len(poly.vertices) - 2) for poly in obj.data.polygons)
         if len(obj.data.uv_layers) > 0:
@@ -229,7 +263,16 @@ def inspect_scene(require_rig=False, require_animation=False):
             weighted_vertex_count += mesh_weighted_vertices
             if mesh_weighted_vertices > 0:
                 weighted_meshes += 1
-    valid_actions = [
+    if non_finite_vertex_count:
+        issues.append({"severity": "error", "code": "non_finite_mesh_vertices",
+                       "message": f"{non_finite_vertex_count} mesh vertices contain non-finite coordinates."})
+    if degenerate_polygon_count:
+        issues.append({"severity": "warning", "code": "degenerate_polygons",
+                       "message": f"{degenerate_polygon_count} polygons have zero or invalid area."})
+    if missing_texture_files:
+        issues.append({"severity": "error", "code": "missing_texture_files",
+                       "message": f"{len(missing_texture_files)} referenced image textures are not packed and cannot be found."})
+        valid_actions = [
         action for action in bpy.data.actions
         if action.frame_range[1] > action.frame_range[0]
         and action_has_keyframes(action)
@@ -283,6 +326,11 @@ def inspect_scene(require_rig=False, require_animation=False):
         "armature_count": len(armatures),
         "triangle_count": triangle_count,
         "uv_mesh_count": uv_meshes,
+        "non_finite_vertex_count": non_finite_vertex_count,
+        "non_finite_object_transform_count": non_finite_object_transform_count,
+        "degenerate_polygon_count": degenerate_polygon_count,
+        "texture_image_count": len(texture_images),
+        "missing_texture_files": missing_texture_files,
         "material_slot_count": material_slots,
         "weighted_mesh_count": weighted_meshes,
         "weighted_vertex_count": weighted_vertex_count,
@@ -298,7 +346,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         "missing_animation_clips": missing_clips,
         "issues": issues,
         "passed": not any(item["severity"] == "error" for item in issues),
-        "scope": "structural_scene_skin_weights_and_evaluated_armature_pose_and_skinned_mesh_deformation_at_sampled_frames_visual_quality_and_target_engine_import_not_assessed"
+        "scope": "structural_scene_geometry_transform_texture_reference_skin_weights_and_evaluated_armature_pose_and_skinned_mesh_deformation_at_sampled_frames_visual_quality_glb_binary_integrity_and_target_engine_import_not_assessed"
     }
     return report
 

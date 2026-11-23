@@ -119,6 +119,33 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
     Ok(Json(json!({"items":items,"limit":limit})))
 }
 
+/// Rank experiences by lexical relevance, confidence and age.
+fn experience_relevance_score(
+    terms: &[String], category: &str, situation: &str, decision: &str,
+    rationale: &str, outcome: &str, tags: &str, confidence: f64, age_days: f64,
+) -> f64 {
+    let category = category.to_lowercase();
+    let situation = situation.to_lowercase();
+    let decision = decision.to_lowercase();
+    let rationale = rationale.to_lowercase();
+    let outcome = outcome.to_lowercase();
+    let tags = tags.to_lowercase();
+    let mut score = 0.0;
+    for term in terms {
+        score += category.matches(term.as_str()).count() as f64 * 1.5;
+        score += situation.matches(term.as_str()).count() as f64;
+        score += decision.matches(term.as_str()).count() as f64 * 1.25;
+        score += rationale.matches(term.as_str()).count() as f64;
+        score += outcome.matches(term.as_str()).count() as f64 * 0.75;
+        score += tags.matches(term.as_str()).count() as f64 * 2.0;
+    }
+    if score <= 0.0 { return 0.0; }
+    let confidence_weight = 0.5 + confidence.clamp(0.0, 1.0);
+    let age = if age_days.is_finite() { age_days.max(0.0) } else { 3650.0 };
+    let recency_weight = 1.0 / (1.0 + age / 90.0);
+    score * confidence_weight * recency_weight
+}
+
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
 pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
     let mut sections = Vec::<String>::new();
@@ -145,7 +172,8 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
         .filter(|term| term.chars().count() >= 2).take(12).collect();
     if !terms.is_empty() {
         if let Ok(rows) = sqlx::query(
-            "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence
+            "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence,
+                    MAX(0.0, julianday('now') - julianday(created_at)) AS age_days
              FROM cognitive_experiences ORDER BY created_at DESC, id LIMIT 500"
         ).fetch_all(pool).await {
             let mut ranked = Vec::<(f64, String, String)>::new();
@@ -158,10 +186,12 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 let outcome: String = row.get("outcome");
                 let tags: String = row.get("tags_json");
                 let confidence: f64 = row.get("confidence");
-                let searchable = format!("{category} {situation} {decision} {rationale} {outcome} {tags}").to_lowercase();
-                let lexical_score = terms.iter().map(|term| searchable.matches(term.as_str()).count()).sum::<usize>();
-                if lexical_score > 0 {
-                    let score = lexical_score as f64 * (0.5 + confidence.clamp(0.0, 1.0));
+                let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+                let score = experience_relevance_score(
+                    &terms, &category, &situation, &decision, &rationale, &outcome,
+                    &tags, confidence, age_days
+                );
+                if score > 0.0 {
                     let example = json!({
                         "category":category, "situation":situation, "decision":decision,
                         "rationale":rationale, "outcome":outcome, "confidence":confidence,
@@ -186,6 +216,27 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
 
 #[cfg(test)]
 mod context_tests {
+    #[test]
+    fn experience_relevance_weights_tags_confidence_and_recency() {
+        let terms = vec!["rust".to_string(), "ownership".to_string()];
+        let recent = super::experience_relevance_score(
+            &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
+            "passed", "rust ownership", 0.9, 2.0
+        );
+        let old = super::experience_relevance_score(
+            &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
+            "passed", "rust ownership", 0.9, 365.0
+        );
+        let weak = super::experience_relevance_score(
+            &terms, "misc", "unrelated", "unrelated", "", "", "[]", 0.2, 1.0
+        );
+        assert!(recent > old);
+        assert!(recent > weak);
+        assert_eq!(super::experience_relevance_score(
+            &terms, "misc", "unrelated", "unrelated", "", "", "[]", 0.8, 1.0
+        ), 0.0);
+    }
+
     #[test]
     fn query_terms_keep_unicode_words() {
         let terms: Vec<String> = "Kerberos 인증 정책".split_whitespace()
