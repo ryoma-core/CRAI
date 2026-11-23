@@ -736,6 +736,10 @@ fn is_toolchain_job_type(job_type: &str) -> bool {
 }
 
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
+    run_job_internal(client,config,job,true).await
+}
+
+async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_result:bool)->Result<(),String>{
     if job.job_type=="asset_pipeline_e2e" {
         let blender_job_type = job.parameters.get("blender_job_type").and_then(Value::as_str)
             .unwrap_or("static_prop");
@@ -744,7 +748,7 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
         }
         let mut blender_job = job.clone();
         blender_job.job_type = blender_job_type.to_string();
-        run_job(client,config,blender_job).await?;
+        run_job_internal(client,config,blender_job,false).await?;
         let mut bevy_job = job.clone();
         bevy_job.job_type = "bevy_reload_check".into();
         bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
@@ -845,12 +849,20 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let rel_qa=output_qa.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let quality_report=fs::read(&output_qa).ok()
         .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
-    post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
-        "success":success,"output_files":([rel_blend,rel_glb,rel_qa].into_iter().flatten().collect::<Vec<_>>()),
-        "blender_version":blender_version(),"quality_report":quality_report,"exit_code":status.code(),
-        "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
-        "error":if success{Value::Null}else{json!(if cancelled{"cancelled by user".to_string()}else{artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string())})}
-    })).await?;
+    if report_result {
+        post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
+            "success":success,"output_files":([rel_blend,rel_glb,rel_qa].into_iter().flatten().collect::<Vec<_>>()),
+            "blender_version":blender_version(),"quality_report":quality_report,"exit_code":status.code(),
+            "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
+            "error":if success{Value::Null}else{json!(if cancelled{"cancelled by user".to_string()}else{artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string())})}
+        })).await?;
+    } else if !success {
+        return Err(if cancelled {
+            "Blender stage of asset_pipeline_e2e was cancelled".into()
+        } else {
+            artifact_error.unwrap_or_else(||"Blender stage of asset_pipeline_e2e failed QA or artifact upload".into())
+        });
+    }
     if success {
         println!("Asset job {} completed. GLB: {}",job.id,output_glb.display());
     } else {
