@@ -18,6 +18,10 @@ The project provides an image-to-3D API server, but its model is governed by the
 
 A provider adapter must declare provider/model/version, license identifier, runtime endpoint, and hardware profile; accept a user-approved reference image and bounded generation parameters; return a GLB plus generation metadata and optional preview; preserve prompt, input image SHA-256, model revision, seed, and output SHA-256; never write directly into the approved asset directory; hand intermediate GLB to Blender for structural QA, topology/UV cleanup, and export; and fail closed when provider identity, license metadata, or output format is missing.
 
-## Current implementation boundary
+## Current implementation
 
-The current Windows Agent supports local Blender/MPFB generation and deterministic scene QA. It does not yet ship a TRELLIS.2 or Hunyuan3D runtime, image upload flow, provider credentials, or image-to-3D adapter. Those integrations should be implemented only after target GPU VRAM and provider/license choice are confirmed. No model weights or new runtime dependencies are installed by CRAI.
+The Windows Agent now has an image-to-3D adapter contract and a TRELLIS.2 service implementation. Asset Studio accepts a relative reference image path inside the registered Asset Project; the Agent canonicalizes it and rejects paths that escape the project root. The Agent calls the configured provider endpoint, validates the binary GLB header/version/length and size limit, then asks Blender to import the GLB, run structural QA, render a preview, and save a .blend file.
+
+The provider service is separate from CRAI. It must be installed in the official TRELLIS.2 Linux/WSL environment, with at least 24 GiB NVIDIA VRAM. Configure CRAI_3D_PROVIDER_URL and CRAI_3D_PROVIDER_TOKEN for the Windows Agent. The provider endpoint binds to loopback by default and requires a token when bound to a non-loopback interface. CRAI does not install model weights or Python dependencies.
+
+Hunyuan3D remains a documented alternative, not an implemented adapter. Its Community License Agreement requires separate review.
