@@ -81,6 +81,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [planGoal, setPlanGoal] = useState('')
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
+  const [schedulerResult, setSchedulerResult] = useState<Record<string, unknown> | null>(null)
   const [studioState, setStudioState] = useState<{ projectId: string; status: 'loaded' | 'error'; data?: Record<string, unknown>; error?: string } | null>(null)
   const studioNext = studioState?.projectId === projectId && studioState.status === 'loaded' ? studioState.data ?? null : null
   const studioBusy = studioState?.projectId !== projectId
@@ -357,6 +358,25 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       await refreshTasksSafely(requestProjectId)
     } catch (err) {
       if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : '작업 생성에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
+  }
+
+  const dispatchReadyTasks = async () => {
+    const requestProjectId = projectId
+    setBusy(true); setError(''); setSchedulerResult(null)
+    try {
+      const result = await api<Record<string, unknown>>(
+        '/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-task-scheduler/claim',
+        { method: 'POST', body: JSON.stringify({ max_parallelism: 3, worker_id: 'project-engineering-ui' }) },
+      )
+      if (!isCurrentProject(requestProjectId)) return
+      setSchedulerResult(result)
+      await refreshTasksSafely(requestProjectId)
+      setAgentRuns(await loadAgentRuns())
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'DAG Agent 실행 요청에 실패했습니다.')
     } finally {
       if (isCurrentProject(requestProjectId)) setBusy(false)
     }
@@ -639,7 +659,19 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
               {studioNext.agent_task_dag && typeof studioNext.agent_task_dag === 'object' && (
                 <div className="studio-workflow-task-list">
                   <strong>Agent Task DAG · declarative planning</strong>
-                  <small>Planning only. Automatic DAG-wide dispatch is not enabled; every Patch Batch and Toolchain/Asset Job keeps its approval gate.</small>
+                  <small>Ready independent tasks can start separate Agent Runs. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>
+                    <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || !Array.isArray((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group) || ((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group as unknown[]).length === 0}>
+                      {busy ? 'Agent 실행 중...' : 'Ready DAG Tasks 병렬 실행'}
+                    </button>
+                    {schedulerResult && (
+                      <div>
+                        <strong>Scheduler: {String(schedulerResult.scheduler ?? 'unknown')}</strong>
+                        <small>Launched: {String(schedulerResult.launched_count ?? 0)} / Claimed: {String(schedulerResult.claimed_count ?? 0)}</small>
+                        {Array.isArray(schedulerResult.claims) && (schedulerResult.claims as Record<string, unknown>[]).map((claim) => (
+                          <small key={String(claim.dispatch_id)}>{String(claim.task_id)} · {String(claim.agent_role)} · {String(claim.dispatch_id)}</small>
+                        ))}
+                      </div>
+                    )}
                   {Array.isArray((studioNext.agent_task_dag as Record<string, unknown>).topological_waves) &&
                     ((studioNext.agent_task_dag as Record<string, unknown>).topological_waves as unknown[][]).map((wave, index) => (
                       <div key={index}>
