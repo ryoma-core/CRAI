@@ -50,8 +50,9 @@ fn available_chunk_ids(path: &Path) -> Result<HashSet<String>, String> {
             .map_err(|e| format!("Invalid Chunk JSON at line {}: {e}", index + 1))?;
         let id = value.get("chunk_id").and_then(Value::as_str)
             .ok_or_else(|| format!("Chunk ID missing at line {}", index + 1))?;
-        if id.trim().is_empty() || !ids.insert(id.to_string()) {
-            return Err(format!("Empty or duplicate Chunk ID at line {}", index + 1));
+        let normalized_id = id.trim().to_string();
+        if normalized_id.is_empty() || !ids.insert(normalized_id) {
+            return Err(format!("Empty or duplicate Chunk ID after whitespace normalization at line {}", index + 1));
         }
     }
     Ok(ids)

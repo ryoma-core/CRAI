@@ -267,7 +267,7 @@ pub fn paired_search_after_reload(
         let exact_latency_us = exact_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
 
         let ann_started = Instant::now();
-        let ann_ids = hnsw.search(query, k, HNSW_EF_SEARCH.max(k)).into_iter()
+        let ann_ids = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1))).into_iter()
             .filter_map(|hit| vectors.get(hit.d_id).map(|vector| vector.chunk_id.clone()))
             .collect();
         let ann_latency_us = ann_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
@@ -365,6 +365,9 @@ fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceV
         if record.chunk_id.trim().is_empty() || record.model_id != expected_model {
             return Err(format!("Embedding identity/model mismatch at line {line_number}"));
         }
+        // Match Retriever's canonical ID rule: trim surrounding Unicode whitespace,
+        // but preserve case and all interior characters.
+        let chunk_id = record.chunk_id.trim().to_string();
         if record.embedding.is_empty() || !record.embedding.iter().all(|v| v.is_finite()) {
             return Err(format!("Invalid embedding vector at line {line_number}"));
         }
@@ -377,7 +380,7 @@ fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceV
             None => dimensions = Some(record.dimensions),
             _ => {}
         }
-        vectors.push(SourceVector { chunk_id: record.chunk_id, embedding: record.embedding });
+        vectors.push(SourceVector { chunk_id, embedding: record.embedding });
     }
     vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
     for pair in vectors.windows(2) {
