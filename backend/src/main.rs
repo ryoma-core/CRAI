@@ -3443,6 +3443,48 @@ async fn chat(
 
         active_task_id = agent_work_context.pointer("/work_package/task/id")
             .and_then(Value::as_str).map(str::to_string);
+        let dispatch_id = payload.get("crai_task_dispatch_id").and_then(Value::as_str);
+        let requested_task_id = payload.get("crai_task_id").and_then(Value::as_str);
+        if dispatch_id.is_some() != requested_task_id.is_some() {
+            return Err((StatusCode::BAD_REQUEST,Json(json!({
+                "error":"crai_task_dispatch_id and crai_task_id must be supplied together"
+            }))));
+        }
+        if let (Some(dispatch_id),Some(task_id)) = (dispatch_id,requested_task_id) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_secs() as i64;
+            let dispatch = sqlx::query(
+                "SELECT status,task_id,lease_expires_at_unix FROM agent_task_dispatches
+                 WHERE id=? AND project_id=?"
+            ).bind(dispatch_id).bind(project_id).fetch_optional(&state.agent_db).await
+                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":error.to_string()}))))?
+                .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Task dispatch lease not found"}))))?;
+            let dispatch_status: String = sqlx::Row::get(&dispatch,"status");
+            let dispatch_task_id: String = sqlx::Row::get(&dispatch,"task_id");
+            let lease_expires: i64 = sqlx::Row::get(&dispatch,"lease_expires_at_unix");
+            if dispatch_status != "claimed" || dispatch_task_id != task_id || lease_expires < now {
+                return Err((StatusCode::CONFLICT,Json(json!({
+                    "error":"Task dispatch lease is not claimable",
+                    "dispatch_status":dispatch_status,
+                    "lease_expired":lease_expires < now
+                }))));
+            }
+            let task_package = studio_workflow::build_task_work_package(
+                &state.agent_db,project_id,&project_name,task_id
+            ).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":error.to_string()}))))?
+                .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Claimed project task no longer exists"}))))?;
+            if task_package["task"]["status"] != "in_progress" {
+                return Err((StatusCode::CONFLICT,Json(json!({"error":"Claimed task is not in_progress"}))));
+            }
+            agent_work_context["work_package"] = task_package;
+            agent_work_context["next"] = json!({
+                "stage":"implement","action":"execute_claimed_task",
+                "reason":"Task was explicitly claimed by the durable DAG scheduler"
+            });
+            active_task_id = Some(task_id.to_string());
+            payload["crai_task_dispatch_id"] = json!(dispatch_id);
+            payload["crai_task_id"] = json!(task_id);
+        }
         let mut project_context = format!(
             "\n\n[활성 프로젝트]\n프로젝트: {project_name}\n"
         );

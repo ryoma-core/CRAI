@@ -662,6 +662,25 @@ async fn load_latest_scan(
     }))
 }
 
+pub(crate) async fn build_task_work_package(
+    db: &SqlitePool,
+    project_id: &str,
+    project_name: &str,
+    task_id: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    let tasks = load_task_records(db,project_id).await?;
+    let Some(task) = tasks.iter().find(|task| task.id == task_id) else {
+        return Ok(None);
+    };
+    let value = json!({
+        "id":task.id,"title":task.title,"status":task.status,
+        "priority":task_priority(&task.details),
+        "depends_on":task_dependencies(&task.details),
+        "details":task.details
+    });
+    Ok(Some(build_work_package(project_id,project_name,Some(&value))))
+}
+
 pub(crate) async fn build_agent_work_context(
     db: &SqlitePool,
     project_id: &str,

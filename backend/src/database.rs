@@ -226,6 +226,26 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_task_dispatches_active_task
             ON agent_task_dispatches(task_id) WHERE status IN ('claimed','running');
 
+        CREATE TABLE IF NOT EXISTS agent_task_role_states (
+            run_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('Architect','Developer','Reviewer','Tester')),
+            stage TEXT NOT NULL,
+            cycle INTEGER NOT NULL DEFAULT 0 CHECK(cycle >= 0),
+            status TEXT NOT NULL CHECK(status IN ('running','completed','warning','failed')),
+            output_json TEXT NOT NULL DEFAULT '{}',
+            revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+            started_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            PRIMARY KEY(run_id,task_id,role,stage,cycle),
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_task_role_states_task
+            ON agent_task_role_states(project_id,task_id,updated_at_unix DESC);
+
         -- Durable orchestration cursor. This is additive so existing run history
         -- and legacy two-round records remain readable during the transition.
         CREATE TABLE IF NOT EXISTS agent_run_execution_state (
