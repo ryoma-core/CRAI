@@ -385,6 +385,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/acquisition/artifacts/{artifact_id}", get(get_knowledge_artifact))
         .route("/api/knowledge/acquisition/search-sources", post(search_knowledge_sources))
         .route("/api/cognitive/profile", get(cognitive_memory::get_profile).put(cognitive_memory::update_profile))
+        .route("/api/cognitive/experiences", get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience))
+        .route("/api/cognitive/experiences/{experience_id}", axum::routing::delete(cognitive_memory::delete_experience))
         .route("/api/projects/{id}/permission-grants", get(agent_control::list_grants).post(agent_control::create_grant))
         .route("/api/projects/{project_id}/permission-grants/{grant_id}", axum::routing::delete(agent_control::revoke_grant))
         .route("/api/projects/{id}/execution-audit", get(agent_control::list_audit))
