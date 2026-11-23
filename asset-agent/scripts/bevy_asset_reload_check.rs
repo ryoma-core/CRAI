@@ -15,6 +15,8 @@ struct PendingGltf {
 struct PendingScene {
     instance: InstanceId,
     started: Instant,
+    gltf_mesh_count: usize,
+    animation_clip_count: usize,
 }
 
 fn begin_load(
@@ -50,6 +52,12 @@ fn verify_load(
             eprintln!("CRAI_BEvy_RELOAD_FAILED: GLB load completed without a Gltf asset");
             std::process::exit(1);
         };
+        let gltf_mesh_count = gltf.meshes.len();
+        let animation_clip_count = gltf.animations.len();
+        if gltf_mesh_count == 0 {
+            eprintln!("CRAI_BEVY_RELOAD_FAILED: GLB contains no mesh assets");
+            std::process::exit(1);
+        }
         let scene_handle = gltf.default_scene.clone()
             .or_else(|| gltf.scenes.first().cloned());
         let Some(scene_handle) = scene_handle else {
@@ -60,6 +68,8 @@ fn verify_load(
         commands.insert_resource(PendingScene {
             instance,
             started: Instant::now(),
+            gltf_mesh_count,
+            animation_clip_count,
         });
         return;
     }
@@ -91,20 +101,25 @@ fn verify_scene(
                     || !transform.scale.to_array().iter().all(|value| value.is_finite())
             })
             .count();
-        if entities.is_empty() || transformed_entities == 0 || invalid_transform_entities > 0 {
+        if entities.is_empty() || transformed_entities == 0
+            || invalid_transform_entities > 0 || pending.gltf_mesh_count == 0 {
             eprintln!(
-                "CRAI_BEVY_SCENE_SPAWN_FAILED: entities={} transformed_entities={} invalid_transform_entities={}",
+                "CRAI_BEVY_SCENE_SPAWN_FAILED: entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={} animation_clips={}",
                 entities.len(),
                 transformed_entities,
-                invalid_transform_entities
+                invalid_transform_entities,
+                pending.gltf_mesh_count,
+                pending.animation_clip_count
             );
             std::process::exit(1);
         }
         println!(
-            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={} invalid_transform_entities={}",
+            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={} animation_clips={}",
             entities.len(),
             transformed_entities,
-            invalid_transform_entities
+            invalid_transform_entities,
+            pending.gltf_mesh_count,
+            pending.animation_clip_count
         );
         std::process::exit(0);
     }
