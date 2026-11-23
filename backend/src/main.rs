@@ -554,6 +554,10 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "embedding_records": retriever.embedding_record_count(),
         "matched_embedding_records": retriever.matched_embedding_record_count(),
         "unmatched_embedding_records": retriever.unmatched_embedding_record_count(),
+        "sample_unmatched_embedding_ids": retriever.sample_unmatched_embedding_ids(),
+        "sample_missing_chunk_ids": retriever.sample_missing_chunk_ids(),
+        "retrieval_capability": if retriever.has_vector_index() { "hybrid_available" } else { "bm25_only" },
+        "retrieval_fallback_note": if retriever.has_vector_index() { "Per-query embedding or dimension failures may still fall back to BM25." } else { "Vector retrieval is unavailable; requests use BM25." },
         "indexed_chunks": retriever.document_count(),
         "chunks_file": retriever.source_path().map(|path| path.to_string_lossy().to_string())
     }))

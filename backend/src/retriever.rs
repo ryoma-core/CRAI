@@ -47,6 +47,8 @@ pub struct Retriever {
     embedding_records: usize,
     matched_embedding_records: usize,
     unmatched_embedding_records: usize,
+    sample_unmatched_embedding_ids: Vec<String>,
+    sample_missing_chunk_ids: Vec<String>,
 }
 
 impl Retriever {
@@ -63,6 +65,8 @@ impl Retriever {
             embedding_records: 0,
             matched_embedding_records: 0,
             unmatched_embedding_records: 0,
+            sample_unmatched_embedding_ids: Vec::new(),
+            sample_missing_chunk_ids: Vec::new(),
         }
     }
 
@@ -134,14 +138,25 @@ impl Retriever {
         };
 
         retriever.embedding_records = store.len();
-        let documents = store
-            .into_records()
-            .filter(|record| retriever.chunk_lookup.contains_key(&record.chunk_id))
-            .map(|record| VectorDocument {
-                id: record.chunk_id,
-                embedding: record.embedding,
-            })
-            .collect::<Vec<_>>();
+        let mut documents = Vec::new();
+        for record in store.into_records() {
+            let normalized_id = normalize_chunk_id(&record.chunk_id);
+            if retriever.chunk_lookup.contains_key(&normalized_id) {
+                documents.push(VectorDocument {
+                    id: normalized_id,
+                    embedding: record.embedding,
+                });
+            } else if retriever.sample_unmatched_embedding_ids.len() < 5 {
+                retriever.sample_unmatched_embedding_ids.push(record.chunk_id);
+            }
+        }
+        let matched_ids: std::collections::HashSet<&str> =
+            documents.iter().map(|document| document.id.as_str()).collect();
+        retriever.sample_missing_chunk_ids = retriever.chunks.iter()
+            .filter(|chunk| !matched_ids.contains(chunk.chunk_id.as_str()))
+            .take(5)
+            .map(|chunk| chunk.chunk_id.clone())
+            .collect();
 
         retriever.matched_embedding_records = documents.len();
         retriever.unmatched_embedding_records = retriever
@@ -202,19 +217,23 @@ impl Retriever {
             let record: ChunkRecord = serde_json::from_str(&line)
                 .map_err(|e| format!("Invalid Chunk JSON at line {}: {e}", line_number + 1))?;
 
-            if lookup.contains_key(&record.chunk_id) {
-                continue;
+            let chunk_id = normalize_chunk_id(&record.chunk_id);
+            if chunk_id.is_empty() {
+                return Err(format!("Chunk ID is empty after normalization at line {}", line_number + 1));
+            }
+            if lookup.contains_key(&chunk_id) {
+                return Err(format!("Duplicate Chunk ID after whitespace normalization at line {}", line_number + 1));
             }
 
             let index = chunks.len();
             documents.push(Bm25Document {
-                id: record.chunk_id.clone(),
+                id: chunk_id.clone(),
                 content: record.content.clone(),
             });
-            lookup.entry(record.chunk_id.clone()).or_insert(index);
+            lookup.insert(chunk_id.clone(), index);
 
             chunks.push(RetrievedChunk {
-                chunk_id: record.chunk_id,
+                chunk_id,
                 document_id: record.document_id,
                 source_path: record.source_path,
                 extension: record.extension,
@@ -483,9 +502,24 @@ impl Retriever {
         self.unmatched_embedding_records
     }
 
+    pub fn sample_unmatched_embedding_ids(&self) -> &[String] {
+        &self.sample_unmatched_embedding_ids
+    }
+
+    pub fn sample_missing_chunk_ids(&self) -> &[String] {
+        &self.sample_missing_chunk_ids
+    }
+
     pub fn document_count(&self) -> usize {
         self.index.document_count()
     }
+}
+
+
+/// Chunk IDs are opaque identifiers. The only safe canonicalization is removing
+/// surrounding Unicode whitespace; case and path separators remain significant.
+fn normalize_chunk_id(value: &str) -> String {
+    value.trim().to_string()
 }
 
 impl Default for Retriever {
