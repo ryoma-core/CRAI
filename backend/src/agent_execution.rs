@@ -746,7 +746,7 @@ async fn dispatch_action(
             Ok(value)
         }
         AgentAction::RequestToolchainJob { job_type, title, brief } => {
-            let action_key = action_key.map(str::to_string).unwrap_or_else(||Uuid::new_v4().to_string());
+            let action_key = action_key.ok_or_else(||"Toolchain Job requests require a stable Agent Action idempotency key".to_string())?.to_string();
             let existing = sqlx::query(
                 "SELECT job_id,asset_project_id FROM agent_run_toolchain_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?"
