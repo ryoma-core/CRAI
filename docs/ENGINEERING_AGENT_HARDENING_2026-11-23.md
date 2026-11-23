@@ -1,0 +1,83 @@
+# Engineering Agent Hardening: 2026-11-23
+
+This record describes implementation work on the CRAI master branch. It is a code-change record, not a claim of runtime verification.
+
+## A. DAG Scheduler
+
+Implemented:
+- Ready tasks are ordered deterministically by configured priority (descending), then direct pending downstream unlock impact (descending), then task ID.
+- Topological waves use the same deterministic priority ordering.
+- Existing dependency validation continues to reject malformed metadata, duplicate/missing dependencies, and tasks downstream of invalid nodes. Kahn's topological pass reports cycle members and cycle-dependent tasks.
+- Active capacity accounting now counts every live running dispatch, including runs whose lease expiry is set to the non-expiring sentinel. Live claimed dispatches count only while their lease is valid.
+- Expired claims that never created an Agent Run receive bounded retry backoff: 30, 60, then 120 seconds. Their task can be returned to planned only under the existing bounded-attempt policy.
+- Expired dispatches linked to an Agent Run are not replayed as new work; the persisted Agent Run resume/checkpoint path remains the recovery mechanism.
+- Expiration transition, retry timestamp, task requeue/failure, and dispatch history updates execute in the existing SQLite transaction.
+
+Remaining:
+- Validate the lease/restart/retry behavior with process-kill and concurrent-worker fault injection.
+- Add explicit scheduler metrics and operational visibility for starvation, lease churn, and retry exhaustion.
+- The retry delay is intentionally bounded and currently fixed rather than user-configurable.
+
+## B. Multi-Agent Collaboration
+
+Implemented:
+- Reviewer and Tester retain separate role-scoped requests and durable role-state records.
+- Their structured findings are parsed independently and combined through the existing cross-role consensus logic.
+- After Developer follow-up actions, CRAI now runs a second Reviewer and Tester pass against the post-change state.
+- The post-change pass is read-only: it cannot emit workspace write actions.
+- The review verdict is evidence_consistent only when both roles return validated, non-empty findings and the consensus has no conflicting topics. Missing, empty, invalid, or conflicting findings produce not_verified.
+- The result is appended to Agent Run feedback and persisted with the other execution evidence.
+
+Remaining:
+- Reviewer/Tester model/runtime separation is configurable and identity-observed, but the user must configure genuinely distinct model endpoints to obtain model-level independence.
+- The Tester consultation is not itself a compiler or runtime test. Actual execution evidence must still come from the permission-gated compiler/toolchain/asset verification paths.
+- Add a final approval policy that explicitly blocks completion when required executable verification is absent or failed.
+
+## C. Project Engineering
+
+Implemented:
+- Existing project manifest, semantic scan, symbol/dependency graph, impact query, compiler-check, multi-file Patch Batch, approval, hash validation, audit, and rollback paths remain the underlying engineering workflow.
+- Symbol impact now includes a heuristic risk tier (low, medium, high, critical) based on bounded incoming-reference and impacted-file counts.
+- Ambiguous symbol definitions and high/critical fan-out explicitly require manual review.
+- The response states that the assessment is based on static references and is not compiler-grade resolution or a guaranteed blast-radius estimate.
+
+Remaining:
+- Static analysis still cannot fully resolve dynamic dispatch, macros, conditional compilation, generated code, or all package/build-system aliases.
+- Broaden language/build-system semantic coverage and add real project fixtures for impact precision/recall.
+- Keep explicit approval and rollback requirements for workspace writes.
+
+## D. Asset Agent
+
+Implemented:
+- Existing Blender structural QA continues to inspect mesh geometry, UVs, material slots, skin weights, armature binding, and sampled animation deformation.
+- QA now detects non-finite mesh vertex coordinates and non-finite world transforms.
+- Degenerate polygons are reported as warnings.
+- Material image-texture references are inspected. Missing external image files that are neither packed nor generated are reported as errors.
+- The report exposes geometry/transform/texture counters and explicitly states that visual quality, GLB binary integrity, and target-engine import are not established by Blender scene QA alone.
+- Existing Asset Action idempotency keys prevent a resumed Agent Run from creating duplicate jobs for the same action key. This is action-level idempotency, not global content-addressed deduplication.
+
+Remaining:
+- Add an independent GLB container/chunk/asset-size validator after export.
+- Add content-hash/revision-aware deduplication across distinct jobs.
+- Validate mesh/material/texture budgets and Bevy import behavior against actual generated assets.
+
+## E. Experience Memory and Cognitive Core
+
+Implemented:
+- Project memory search now weights memory type, memory key, and content separately, then applies a bounded 90-day recency decay.
+- Cognitive experience recall now weights category, decision, tags, situation, rationale, outcome, confidence, and age rather than using raw token frequency alone.
+- Existing project-scoped repair strategy memory continues to retain failure classes, attempted strategies, and verified/unresolved outcomes.
+- Existing user-authored Personality, Philosophy, Communication, and Boundaries profile remains explicit and takes precedence over inferred experience examples.
+
+Remaining:
+- Add evaluation fixtures proving successful strategies are recalled for relevant tasks and rejected strategies are not blindly repeated.
+- Improve project/task/run linkage for every learned experience and provide retention/deletion controls.
+- Avoid converting one-off outcomes into permanent user preferences without explicit confirmation or repeated evidence.
+
+## Verification record
+
+- Added/updated unit tests for DAG priority ordering, cycle propagation, retry backoff, independent post-change review verdicts, impact-risk thresholds, and recency-aware memory ranking.
+- Updated Blender QA logic but did not run it inside Blender.
+- GitLab commits were made directly to master; commit messages include [skip ci] as requested.
+- CI pipelines were intentionally skipped. Rust tests, formatter, Python checks, Blender execution, GLB validation, Bevy reload, and Windows process-restart fault injection have not been run on this revision.
+- Treat all new behavior as implemented but unverified until the corresponding tests are executed.
