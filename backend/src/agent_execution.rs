@@ -2970,11 +2970,28 @@ async fn run_additional_action_cycles(
 }
 
 fn completion_gate_block(results: &[Value]) -> Option<(&'static str,&'static str)> {
-    if latest_verification_failed(results) {
-        return Some(("failed","Executable verification failed; Agent Run cannot be marked completed."));
+    let last_applied_patch_index = results.iter().enumerate().filter_map(|(index,item)| {
+        let applied = item.get("type").and_then(Value::as_str) == Some("patch_lifecycle")
+            && (matches!(item.get("status").and_then(Value::as_str),Some("applied"|"completed"))
+                || item.pointer("/result/applied").and_then(Value::as_bool) == Some(true)
+                || item.pointer("/result/batches").and_then(Value::as_array).is_some_and(|batches|
+                    batches.iter().any(|batch|
+                        matches!(batch.get("status").and_then(Value::as_str),Some("applied"|"completed"))
+                    )
+                ));
+        applied.then_some(index)
+    }).last();
+
+    // Evidence from before the most recent patch cannot approve the changed source tree.
+    let evidence_scope = last_applied_patch_index
+        .map(|index|&results[index+1..])
+        .unwrap_or(results);
+
+    if latest_verification_failed(evidence_scope) {
+        return Some(("failed","Executable verification failed after the latest applied project change."));
     }
 
-    let review = results.iter().rev().find(|item|
+    let review = evidence_scope.iter().rev().find(|item|
         item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
     );
     if let Some(review) = review {
@@ -2989,32 +3006,17 @@ fn completion_gate_block(results: &[Value]) -> Option<(&'static str,&'static str
         }
     }
 
-    let last_applied_patch_index = results.iter().enumerate().filter_map(|(index,item)| {
-        let applied = item.get("type").and_then(Value::as_str) == Some("patch_lifecycle")
-            && (matches!(item.get("status").and_then(Value::as_str),Some("applied"|"completed"))
-                || item.pointer("/result/applied").and_then(Value::as_bool) == Some(true)
-                || item.pointer("/result/batches").and_then(Value::as_array).is_some_and(|batches|
-                    batches.iter().any(|batch|
-                        matches!(batch.get("status").and_then(Value::as_str),Some("applied"|"completed"))
-                    )
-                ));
-        applied.then_some(index)
-    }).last();
-    if let Some(patch_index) = last_applied_patch_index {
-        let review_passed = results.iter().enumerate().rev().any(|(index,item)|
-            index>patch_index
-                && item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
-                && item.get("status").and_then(Value::as_str) == Some("evidence_consistent")
+    if last_applied_patch_index.is_some() {
+        let review_passed = review.is_some_and(|item|
+            item.get("status").and_then(Value::as_str) == Some("evidence_consistent")
         );
-        let controlled_check_passed = results.iter().enumerate().any(|(index,item)|
-            index>patch_index
-                && item.get("type").and_then(Value::as_str) == Some("controlled_verification")
+        let controlled_check_passed = evidence_scope.iter().any(|item|
+            item.get("type").and_then(Value::as_str) == Some("controlled_verification")
                 && item.get("passed").and_then(Value::as_bool) == Some(true)
                 && item.get("status").and_then(Value::as_str) == Some("succeeded")
         );
-        let toolchain_check_passed = results.iter().enumerate().any(|(index,item)|
-            index>patch_index
-                && item.pointer("/result/toolchain_execution/status").and_then(Value::as_str) == Some("succeeded")
+        let toolchain_check_passed = evidence_scope.iter().any(|item|
+            item.pointer("/result/toolchain_execution/status").and_then(Value::as_str) == Some("succeeded")
                 && item.pointer("/result/toolchain_execution/success").and_then(Value::as_bool) == Some(true)
         );
         if !review_passed || !(controlled_check_passed || toolchain_check_passed) {
@@ -3022,18 +3024,17 @@ fn completion_gate_block(results: &[Value]) -> Option<(&'static str,&'static str
         }
     }
 
-    for item in results {
-        let toolchain = item.pointer("/result/toolchain_execution");
-        let asset = item.pointer("/result/asset_execution");
-        for execution in [toolchain,asset].into_iter().flatten() {
+    for execution_name in ["toolchain_execution","asset_execution"] {
+        let latest_execution = evidence_scope.iter().rev()
+            .find_map(|item|item.pointer(&format!("/result/{execution_name}")));
+        if let Some(execution) = latest_execution {
             let execution_status = execution.get("status").and_then(Value::as_str);
-            if matches!(execution_status,Some("failed"|"cancelled"|"timed_out"|"output_limited")) {
+            if matches!(execution_status,Some("failed"|"cancelled"|"timed_out"|"output_limited"))
+                || execution.get("success").and_then(Value::as_bool)==Some(false)
+            {
                 return Some(("failed","A requested Toolchain or Asset execution failed."));
             }
-            if execution.get("success").and_then(Value::as_bool) == Some(false) {
-                return Some(("failed","A requested Toolchain or Asset execution reported failure."));
-            }
-            if execution_status.is_some_and(|value| !matches!(value,"succeeded"|"completed")) {
+            if execution_status.is_some_and(|value|!matches!(value,"succeeded"|"completed")) {
                 return Some(("awaiting_user_verification","A requested Toolchain or Asset execution is not yet complete."));
             }
         }
