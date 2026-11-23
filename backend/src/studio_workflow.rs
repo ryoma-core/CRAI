@@ -208,7 +208,6 @@ fn task_unlock_impact(task_id: &str, tasks: &[TaskRecord]) -> usize {
 // Build a deterministic dependency graph and identify currently claimable tasks.
 // The lease-backed scheduler below performs dispatch through the normal Agent Run
 // and Patch Batch / Toolchain / Asset approval lifecycle.
-#[cfg(test)]
 fn scheduler_retry_backoff_seconds(attempt: i64) -> i64 {
     match attempt {
         i64::MIN..=1 => 30,
