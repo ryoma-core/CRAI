@@ -151,7 +151,10 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
     if job_type=="humanoid_character" {
         for key in ["clothing_asset","hair_asset"] {
-            if let Some(value)=params.get(key).and_then(Value::as_str) {
+            if let Some(raw)=params.get(key) {
+                let Some(value)=raw.as_str() else {
+                    return Err(err(StatusCode::BAD_REQUEST,format!("{key} must be a string")));
+                };
                 let fragment=value.trim();
                 if fragment.len()>160 || fragment.contains("..") || fragment.contains('\\')
                     || fragment.starts_with('/') || fragment.contains(':')
