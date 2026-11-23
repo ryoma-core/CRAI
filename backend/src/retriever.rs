@@ -342,24 +342,15 @@ impl Retriever {
             return Vec::new();
         }
 
-        let query_lower = query.to_ascii_lowercase();
-        let windows_query = [
-            "windows", "win32", "win64", "ntdll", "ntoskrnl", "ntquery", "ntstatus", "wow64",
-            "kisystem",
-        ]
-        .iter()
-        .any(|term| query_lower.contains(term));
-
-        let candidate_k = if windows_query {
-            top_k.saturating_mul(10)
-        } else {
-            top_k.saturating_mul(4).max(top_k)
-        };
+        // Retrieval must search the complete active generation. A lexical
+        // check such as "query contains windows" is not a reliable domain
+        // classifier and can discard useful Security, Network, or
+        // SystemSoftware evidence for cross-domain questions.
+        let candidate_k = top_k.saturating_mul(4).max(top_k);
 
         let bm25_results: Vec<SearchResult> = self.index.search(query, candidate_k);
         let bm25_ids = bm25_results
             .iter()
-            .filter(|result| self.is_allowed_chunk(&result.document_id, windows_query))
             .map(|result| result.document_id.clone())
             .collect::<Vec<_>>();
 
@@ -369,7 +360,6 @@ impl Retriever {
             .unwrap_or_default();
         let vector_ids = vector_results
             .iter()
-            .filter(|result| self.is_allowed_chunk(&result.document_id, windows_query))
             .map(|result| result.document_id.clone())
             .collect::<Vec<_>>();
 
@@ -396,28 +386,6 @@ impl Retriever {
             })
             .take(top_k)
             .collect()
-    }
-
-    fn is_allowed_chunk(&self, chunk_id: &str, windows_query: bool) -> bool {
-        if !windows_query {
-            return self.chunk_lookup.contains_key(chunk_id);
-        }
-        self.chunk_lookup
-            .get(chunk_id)
-            .and_then(|index| self.chunks.get(*index))
-            .map(|chunk| {
-                // Generation source paths are stored relative to the configured
-                // Knowledge Sources root and normalized to forward slashes by
-                // the pipeline. Match the directory component rather than an
-                // absolute Windows path fragment so this works on Windows and
-                // Linux and does not require a "Sources" prefix.
-                chunk
-                    .source_path
-                    .replace('\\', "/")
-                    .split('/')
-                    .any(|component| component.eq_ignore_ascii_case("windows"))
-            })
-            .unwrap_or(false)
     }
 
     pub fn has_vector_index(&self) -> bool {
@@ -490,33 +458,6 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
             Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
         }
-    }
-
-    #[test]
-    fn windows_filter_matches_knowledge_source_relative_paths() {
-        let root = std::env::temp_dir().join(format!("crai-windows-filter-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let chunks_path = root.join("chunks.jsonl");
-
-        std::fs::write(
-            &chunks_path,
-            concat!(
-                r#"{"chunk_id":"windows-forward","document_id":"doc-1","source_path":"Windows/Internals/process.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Windows process internals"}"#, "\n",
-                r#"{"chunk_id":"windows-backslash","document_id":"doc-2","source_path":"Windows\\Internals\\memory.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Windows memory internals"}"#, "\n",
-                r#"{"chunk_id":"linux","document_id":"doc-3","source_path":"Linux/kernel/process.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Linux process internals"}"#, "\n"
-            ),
-        )
-        .unwrap();
-
-        let mut retriever = Retriever::new();
-        retriever.load(&chunks_path).unwrap();
-
-        assert!(retriever.is_allowed_chunk("windows-forward", true));
-        assert!(retriever.is_allowed_chunk("windows-backslash", true));
-        assert!(!retriever.is_allowed_chunk("linux", true));
-        assert!(retriever.is_allowed_chunk("linux", false));
-
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
