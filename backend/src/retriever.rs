@@ -633,7 +633,7 @@ mod tests {
         let mut store = EmbeddingStore::new("test-model").unwrap();
         store
             .upsert([EmbeddingRecord {
-                chunk_id: "semantic".into(),
+                chunk_id: "  semantic  ".into(),
                 model_id: "test-model".into(),
                 dimensions: 2,
                 embedding: vec![1.0, 0.0],
