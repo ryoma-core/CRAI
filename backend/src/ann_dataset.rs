@@ -111,7 +111,7 @@ impl AnnQuerySet {
 
         Self {
             schema_version: ANN_QUERY_SET_SCHEMA_VERSION,
-            dataset_id: "crai-ann-starter-40-v1".into(),
+            dataset_id: format!("crai-ann-starter-40-{}", uuid::Uuid::new_v4()),
             generation_id: generation_id.into(),
             embedding_model_id: embedding_model_id.into(),
             dimensions,

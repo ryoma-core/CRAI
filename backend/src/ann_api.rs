@@ -170,6 +170,51 @@ pub async fn build_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
 }
 
 #[derive(Deserialize)]
+pub struct LabelRequest {
+    pub dataset_id: String,
+    pub query_id: String,
+    pub relevant_chunk_ids: Vec<String>,
+    pub rationale: String,
+}
+
+pub async fn label_query(State(state): State<Arc<AppState>>, Json(request): Json<LabelRequest>) -> ApiResult {
+    if request.dataset_id.trim().is_empty() || request.dataset_id.len()>128
+        || !request.dataset_id.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_') {
+        return Err(error(StatusCode::BAD_REQUEST,"dataset_id contains invalid characters"));
+    }
+    if request.query_id.trim().is_empty() || request.rationale.trim().is_empty()
+        || request.relevant_chunk_ids.is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST,"query_id, rationale and at least one relevant Chunk ID are required"));
+    }
+    let provider=state.embedding_provider.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"Embedding provider is not configured"))?;
+    let (generation,chunks,embeddings)=active_generation(&state.knowledge_root).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let ids=available_chunk_ids(&chunks).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let (_,dimensions,_)=ann_hnsw::inspect_source(&embeddings,provider.model_id()).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let expected=query_set_expectation(&generation,provider.model_id(),dimensions,&ids);
+    let source_path=evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{}.json",request.dataset_id));
+    let (mut dataset,_)=AnnQuerySet::load_validated(&source_path,&expected).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let case=dataset.cases.iter_mut().find(|case|case.query_id==request.query_id)
+        .ok_or_else(||error(StatusCode::NOT_FOUND,"query_id was not found in Query Set"))?;
+    let mut unique=HashSet::new();
+    let mut normalized=Vec::new();
+    for id in request.relevant_chunk_ids {
+        let id=id.trim().to_string();
+        if id.is_empty() || !ids.contains(&id) || !unique.insert(id.clone()) {
+            return Err(error(StatusCode::BAD_REQUEST,format!("Unknown, empty, or duplicate relevant Chunk ID: {id}")));
+        }
+        normalized.push(id);
+    }
+    case.relevant_chunk_ids=normalized;
+    case.label_status=crate::ann_dataset::RelevanceLabelStatus::Reviewed;
+    case.label_rationale=Some(request.rationale.trim().to_string());
+    dataset.dataset_id=format!("{}-review-{}",request.dataset_id,uuid::Uuid::new_v4());
+    let validation=dataset.validate(&expected).map_err(|e|error(StatusCode::BAD_REQUEST,e))?;
+    let output=evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{}.json",dataset.dataset_id));
+    dataset.write_new_atomic(&output,&expected).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"success":true,"dataset_id":dataset.dataset_id,"validation":validation,"source_dataset_id":request.dataset_id,"immutable_version":true})))
+}
+
+#[derive(Deserialize)]
 pub struct BenchmarkRequest { dataset_id: String }
 
 pub async fn run_benchmark(State(state): State<Arc<AppState>>, Json(request): Json<BenchmarkRequest>) -> ApiResult {
