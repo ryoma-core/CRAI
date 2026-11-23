@@ -908,12 +908,18 @@ async fn claim_ready_tasks_impl(
     }
 
     let active_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent_task_dispatches
-         WHERE project_id=? AND status IN ('claimed','running')
-           AND lease_expires_at_unix>=?
-           AND lease_expires_at_unix<9223372036854775807"
-    ).bind(&project_id).bind(now).fetch_one(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        "SELECT
+            (SELECT COUNT(*) FROM agent_task_dispatches
+             WHERE project_id=? AND status IN ('claimed','running')
+               AND lease_expires_at_unix>=?
+               AND lease_expires_at_unix<9223372036854775807)
+            +
+            (SELECT COUNT(*) FROM agent_task_dispatches
+             WHERE project_id=? AND status='failed' AND agent_run_id IS NOT NULL
+               AND attempt<3 AND retry_after_unix<=?)"
+    ).bind(&project_id).bind(now).bind(&project_id).bind(now)
+     .fetch_one(&mut *tx).await
+     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
     let available_capacity = scheduler_available_capacity(PROJECT_MAX_PARALLEL_AGENT_TASKS,active_count);
     let effective_parallelism = scheduler_available_capacity(requested,active_count);
@@ -1190,8 +1196,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             // Recover stale Agent Runs only after their durable dispatch lease expires.
             // The resume path re-checks approval gates and persisted run state before
             // doing any more work; a pending user approval is never bypassed.
-            let resumable = sqlx::query_as::<_,(String,String,i64)>(
-                "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
+            let resumable = sqlx::query_as::<_,(String,String,i64,i64)>(
+                "SELECT dispatch.id,dispatch.project_id,dispatch.attempt,scheduler.max_parallelism
                  FROM agent_task_dispatches AS dispatch
                  JOIN agent_project_dag_schedulers AS scheduler
                    ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
@@ -1210,9 +1216,24 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
             };
-            for (dispatch_id,project_id,attempt) in resumable {
+            for (dispatch_id,project_id,attempt,max_parallelism) in resumable {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)
                     .unwrap_or_default().as_secs() as i64;
+                let active_count:i64 = match sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM agent_task_dispatches
+                     WHERE project_id=? AND status IN ('claimed','running')
+                       AND lease_expires_at_unix>=?
+                       AND lease_expires_at_unix<9223372036854775807"
+                ).bind(&project_id).bind(now).fetch_one(&state.agent_db).await {
+                    Ok(count)=>count,
+                    Err(error)=>{
+                        eprintln!("Persistent DAG worker could not read active capacity for {project_id}: {error}");
+                        continue;
+                    }
+                };
+                if active_count >= max_parallelism.max(1) {
+                    continue;
+                }
                 let recovery_lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
                 let claimed = sqlx::query(
                     "UPDATE agent_task_dispatches
