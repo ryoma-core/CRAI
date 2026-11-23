@@ -161,11 +161,99 @@ async fn upload_artifact(client:&Client,config:&Config,job_id:&str,path:&Path,fi
     if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Artifact upload rejected").to_string());}
     Ok(())
 }
+async fn generate_image_to_3d(
+    client: &Client,
+    job: &AgentJob,
+    project_root: &Path,
+    output_glb: &Path,
+) -> Result<(), String> {
+    let provider = std::env::var("CRAI_3D_PROVIDER_URL")
+        .map_err(|_| "CRAI_3D_PROVIDER_URL is not configured. Start the TRELLIS.2 service and set its URL.".to_string())?;
+    let provider = provider.trim().trim_end_matches('/');
+    let token = std::env::var("CRAI_3D_PROVIDER_TOKEN").ok();
+    let relative = job.parameters.get("reference_image").and_then(Value::as_str)
+        .ok_or("image_to_3d job has no reference_image path")?;
+    let root = project_root.canonicalize().map_err(|e| format!("Resolve Asset Project root: {e}"))?;
+    let image_path = root.join(relative).canonicalize().map_err(|e| format!("Resolve reference image: {e}"))?;
+    if !image_path.starts_with(&root) {
+        return Err("Reference image resolves outside the registered Asset Project directory".into());
+    }
+    let metadata = fs::metadata(&image_path).map_err(|e| format!("Read reference image metadata: {e}"))?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 20 * 1024 * 1024 {
+        return Err("Reference image must be a non-empty file no larger than 20 MiB".into());
+    }
+    let extension = image_path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return Err("Reference image must be PNG, JPG, JPEG, or WebP".into()),
+    };
+    let image = fs::read(&image_path).map_err(|e| format!("Read reference image: {e}"))?;
+    let resolution = job.parameters.get("resolution").and_then(Value::as_u64).unwrap_or(512).clamp(512, 1024);
+    let decimation = job.parameters.get("decimation_target").and_then(Value::as_u64).unwrap_or(500_000).clamp(100_000, 1_000_000);
+
+    let mut health = client.get(format!("{provider}/health"));
+    if let Some(token) = token.as_deref() {
+        health = health.header("X-CRAI-Provider-Token", token);
+    }
+    let health_response = health.send().await.map_err(|e| format!("Connect to 3D provider health endpoint: {e}"))?;
+    if !health_response.status().is_success() {
+        return Err(format!("3D provider is not healthy: HTTP {}", health_response.status()));
+    }
+    let health_data = health_response.json::<Value>().await.map_err(|e| format!("Invalid 3D provider health response: {e}"))?;
+    if health_data.get("ready").and_then(Value::as_bool) != Some(true) {
+        return Err("3D provider reports that its model is not ready".into());
+    }
+
+    let mut request = client.post(format!("{provider}/generate"))
+        .header("Content-Type", mime)
+        .header("X-CRAI-Resolution", resolution.to_string())
+        .header("X-CRAI-Decimation-Target", decimation.to_string())
+        .header("X-CRAI-Request-Id", &job.id)
+        .body(image);
+    if let Some(token) = token.as_deref() {
+        request = request.header("X-CRAI-Provider-Token", token);
+    }
+    let mut response = request.send().await.map_err(|e| format!("3D generation request failed: {e}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let detail = response.text().await.unwrap_or_default();
+        return Err(format!("3D provider rejected generation (HTTP {status}): {}", detail.chars().take(1000).collect::<String>()));
+    }
+    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok()).unwrap_or("");
+    if !content_type.contains("model/gltf-binary") && !content_type.contains("application/octet-stream") {
+        return Err(format!("3D provider returned unexpected content type: {content_type}"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| format!("Read 3D provider output: {e}"))? {
+        if bytes.len().saturating_add(chunk.len()) > 128 * 1024 * 1024 {
+            return Err("Generated GLB exceeds the 128 MiB output limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() < 12 || &bytes[..4] != b"glTF" {
+        return Err("3D provider output is not a valid GLB header".into());
+    }
+    let version = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| "Invalid GLB version bytes")?);
+    let declared_length = u32::from_le_bytes(bytes[8..12].try_into().map_err(|_| "Invalid GLB length bytes")?) as usize;
+    if version != 2 || declared_length != bytes.len() {
+        return Err(format!("Invalid GLB header: version={version}, declared_length={declared_length}, actual_length={}", bytes.len()));
+    }
+    fs::write(output_glb, &bytes).map_err(|e| format!("Write generated GLB: {e}"))?;
+    Ok(())
+}
+
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
-    if job.job_type!="static_prop" && job.job_type!="humanoid_character" {return Err(format!("Unsupported job type: {}",job.job_type));}
+    if job.job_type!="static_prop" && job.job_type!="humanoid_character" && job.job_type!="image_to_3d" {return Err(format!("Unsupported job type: {}",job.job_type));}
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
+    let output_glb=work.join("asset.glb");
+    if job.job_type=="image_to_3d" {
+        generate_image_to_3d(client,&job,&root,&output_glb).await?;
+    }
     let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
     let (script_name,script_source)=match job.job_type.as_str() {
         "static_prop"=>("create_static_prop.py",include_str!("../scripts/create_static_prop.py")),
@@ -178,7 +266,6 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
         .map_err(|e|format!("Write embedded Asset QA module: {e}"))?;
     let manifest=work.join("manifest.json");
     let output_blend=work.join("asset.blend");
-    let output_glb=work.join("asset.glb");
     let output_preview=work.join("preview.png");
     let output_qa=work.join("quality-report.json");
     let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview,"output_qa":output_qa});
