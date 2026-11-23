@@ -728,7 +728,7 @@ fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
     { let _ = child; None }
 }
 
-fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
+fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>, force: bool) {
     #[cfg(unix)]
     unsafe {
         let _ = kill(-(child.id() as i32), 9);
@@ -737,7 +737,7 @@ fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
     {
         if let Some(job) = guard {
             job.terminate();
-        } else {
+        } else if force {
             windows_job::fallback_kill_tree(child);
         }
     }
@@ -781,13 +781,13 @@ fn run_bounded_command(
     let status: ExitStatus = loop {
         if output_exceeded.load(Ordering::Acquire) {
             output_limited = true;
-            terminate_process_tree(&mut child, process_tree.as_ref());
+            terminate_process_tree(&mut child, process_tree.as_ref(), true);
             break child.wait()?;
         }
 
         if started.elapsed() >= timeout {
             timed_out = true;
-            terminate_process_tree(&mut child);
+            terminate_process_tree(&mut child, process_tree.as_ref(), false);
             break child.wait()?;
         }
 
