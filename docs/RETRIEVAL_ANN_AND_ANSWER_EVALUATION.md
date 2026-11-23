@@ -277,3 +277,46 @@ metrics are unavailable while all labels are empty or unreviewed.
 Keep the Query Set and reviewed Golden Dataset as separate artifacts. This allows
 repeatable latency and neighbor-recall measurements immediately, while relevance
 evaluation grows only as labels are reviewed.
+
+## 12. HNSW 0.3.4 implementation gate and lifecycle
+
+The requested pinned candidate remains `hnsw_rs = 0.3.4`. Its published crate documentation
+describes cosine-distance support, parallel insertion/search, and a two-file dump/reload
+format (`.hnsw.graph` and `.hnsw.data`). CRAI must keep these crate payloads inside a
+private staging directory and publish the containing directory only after both files
+and the CRAI manifest have been flushed and verified.
+
+**Important upstream caveat:** the upstream Changes.md for 0.3.5 records a reverse-edge
+management fix in 0.3.5 and says it affected retrieval capacity through `Hnsw::search`.
+This does not silently change the requested pin, but it means 0.3.4 must pass a recall
+regression suite against the exact index before any production use. The 0.3.4 pin is an
+evaluation candidate, not a production recommendation.
+
+### Required build/reload lifecycle
+
+1. Open the active Generation's `embeddings.jsonl` read-only. Do not deserialize into
+   the existing mutable embedding cache and do not call any generation/checkpoint writer.
+2. Stream each record, validate unique Chunk ID, model ID, declared dimension, finite
+   vector values, and exact chunk coverage. Compute the source file SHA-256 during the
+   same read pass. Record only stable Chunk IDs as HNSW point IDs; keep an explicit
+   point-ID-to-Chunk-ID mapping if the crate requires integer point IDs.
+3. Build the HNSW graph in a new unique staging directory under the ANN artifact root.
+   Never place staging files under the active Generation or checkpoint directories.
+4. Dump the crate graph/data files. Compute SHA-256 for both payloads, create the
+   CRAI manifest, flush files, then publish the completed staging directory under a
+   unique immutable artifact name. A pre-existing artifact name is a hard error.
+5. On process startup, read the manifest first, validate Generation ID, model ID,
+   dimensions, vector count, source embedding fingerprint, crate version, distance,
+   and graph parameters. Verify both payload checksums before calling the crate reload
+   API. Keep the HNSW I/O owner alive for as long as the reloaded graph may borrow mmap
+   data; declaration/drop order is part of the safety contract.
+6. Embed each benchmark query exactly once. Pass the same `&[f32]` query vector to
+   Exact and HNSW. Exclude embedding latency from both retrieval timings, or include it
+   in both, never one only. Preserve the same Generation and K.
+7. Keep ANN opt-in. A failed checksum, stale manifest, failed reload, or failed
+   compatibility check disables ANN and leaves Exact retrieval untouched.
+
+The crate documentation explicitly notes that `HnswIo` may own mmap-backed data and
+must outlive the reloaded HNSW object. It also documents the graph/data two-file dump
+format. The implementation must preserve this lifetime ordering rather than returning
+a graph detached from its I/O owner.
