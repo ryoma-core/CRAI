@@ -2212,6 +2212,59 @@ async fn run_tool_followup(
     result
 }
 
+fn parse_runtime_model_identity(requested_model: Option<&str>, response: &Value) -> Value {
+    let models = response.get("data").and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|item| item.get("id").and_then(Value::as_str))
+            .map(str::to_string).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let selected = requested_model
+        .filter(|requested| models.iter().any(|model| model == requested))
+        .map(str::to_string)
+        .or_else(|| models.first().cloned());
+    let matches_requested = requested_model.map(|requested| models.iter().any(|model| model == requested));
+    json!({
+        "probe_status": if models.is_empty() { "unavailable" } else { "reported" },
+        "requested_model": requested_model,
+        "reported_models": models,
+        "selected_model": selected,
+        "matches_requested": matches_requested,
+        "identity_verified": matches_requested == Some(true)
+    })
+}
+
+async fn probe_runtime_model_identity(
+    client: &reqwest::Client,
+    runtime_url: &str,
+    requested_model: Option<&str>,
+) -> Value {
+    let url = format!("{}/v1/models", runtime_url.trim_end_matches('/'));
+    match client.get(url).timeout(Duration::from_secs(5)).send().await {
+        Ok(response) if response.status().is_success() => {
+            match response.json::<Value>().await {
+                Ok(body) => parse_runtime_model_identity(requested_model, &body),
+                Err(error) => json!({
+                    "probe_status":"invalid_response",
+                    "requested_model":requested_model,
+                    "identity_verified":false,
+                    "error":truncate_text(&error.to_string(),300)
+                })
+            }
+        }
+        Ok(response) => json!({
+            "probe_status":"http_error",
+            "requested_model":requested_model,
+            "identity_verified":false,
+            "http_status":response.status().as_u16()
+        }),
+        Err(error) => json!({
+            "probe_status":"unreachable",
+            "requested_model":requested_model,
+            "identity_verified":false,
+            "error":truncate_text(&error.to_string(),300)
+        })
+    }
+}
+
 async fn run_tool_followup_inner(
     state: &AppState,
     project_id: &str,
@@ -2365,7 +2418,20 @@ async fn run_tool_followup_inner(
     if let Some(object) = payload.as_object_mut() { object.remove("stream_options"); }
     let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(24_576).min(24_576);
     payload["max_tokens"] = json!(followup_tokens);
-    let budget = crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens).await;
+    let mut budget = crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens).await;
+    let requested_model = payload.get("model").and_then(Value::as_str);
+    let mut runtime_identity = probe_runtime_model_identity(
+        &state.client, &runtime_url, requested_model
+    ).await;
+    budget["runtime_identity"] = runtime_identity.clone();
+    let _ = persist_agent_role_state(
+        &state.agent_db,project_id,run_id,role,stage,current_action_count,
+        "running",&json!({
+            "dispatch":"model_request",
+            "task_id":request_payload.get("crai_active_task_id"),
+            "runtime_identity":runtime_identity
+        })
+    ).await;
     eprintln!("Agent follow-up context budget: {budget}");
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         return Err(format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}"));
@@ -2391,6 +2457,16 @@ async fn run_tool_followup_inner(
     require_execution_stage_budget(&state.agent_db,project_id,run_id).await?;
     if !status.is_success() {
         return Err(format!("Tool feedback completion returned HTTP {}", status.as_u16()));
+    }
+    if let Some(actual_model) = body.get("model").and_then(Value::as_str) {
+        runtime_identity["response_model"] = json!(actual_model);
+        let requested_matches = runtime_identity.get("requested_model").and_then(Value::as_str)
+            .map(|requested| requested == actual_model);
+        runtime_identity["response_matches_requested"] = json!(requested_matches);
+        if requested_matches == Some(true) {
+            runtime_identity["identity_verified"] = json!(true);
+        }
+        budget["runtime_identity"] = runtime_identity.clone();
     }
     let generated = body.pointer("/choices/0/message/content").and_then(Value::as_str)
         .ok_or_else(|| "Tool feedback completion has no assistant content".to_string())?;
@@ -6131,6 +6207,22 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn runtime_identity_requires_exact_reported_model_match() {
+        let response = json!({"data":[{"id":"qwen3-8b-q4_k_m"},{"id":"qwen3-14b"}]});
+        let matched = parse_runtime_model_identity(Some("qwen3-8b-q4_k_m"), &response);
+        assert_eq!(matched["identity_verified"], true);
+        assert_eq!(matched["selected_model"], "qwen3-8b-q4_k_m");
+
+        let mismatched = parse_runtime_model_identity(Some("qwen3-32b"), &response);
+        assert_eq!(mismatched["identity_verified"], false);
+        assert_eq!(mismatched["matches_requested"], false);
+
+        let unavailable = parse_runtime_model_identity(Some("qwen3-8b"), &json!({"data":[]}));
+        assert_eq!(unavailable["probe_status"], "unavailable");
+        assert_eq!(unavailable["identity_verified"], false);
     }
 
     #[test]
