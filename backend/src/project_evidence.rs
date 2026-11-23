@@ -167,7 +167,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         .filter_entry(|entry| {
             !matches!(
                 entry.file_name().to_str().unwrap_or(""),
-                ".git" | "target" | "node_modules" | "dist" | "build"
+                ".git" | ".crai" | "target" | "node_modules" | "dist" | "build"
                     | ".venv" | "venv" | ".next" | ".turbo" | "vendor"
             )
         });

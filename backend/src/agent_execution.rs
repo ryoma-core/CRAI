@@ -1299,7 +1299,7 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
     let mut matches = Vec::new();
     let walker = walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|entry| {
         let name = entry.file_name().to_string_lossy();
-        !entry.file_type().is_dir() || !matches!(name.as_ref(), ".git" | "target" | "node_modules" | ".venv" | "dist" | "build")
+        !entry.file_type().is_dir() || !matches!(name.as_ref(), ".git" | ".crai" | "target" | "node_modules" | ".venv" | "dist" | "build")
     });
     for entry in walker {
         let entry = entry.map_err(|error| error.to_string())?;

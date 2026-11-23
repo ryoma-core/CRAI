@@ -77,6 +77,7 @@ fn should_visit(entry: &DirEntry) -> bool {
     !matches!(
         name.to_ascii_lowercase().as_str(),
         ".git"
+            | ".crai"
             | "target"
             | "node_modules"
             | "build"

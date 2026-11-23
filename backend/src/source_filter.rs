@@ -3,6 +3,7 @@ use walkdir::DirEntry;
 
 const EXCLUDED_DIRS: &[&str] = &[
     ".git",
+    ".crai",
     "target",
     "node_modules",
     "build",
@@ -90,6 +91,12 @@ pub fn should_visit(entry: &DirEntry, source_root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_crai_directory_is_excluded_from_project_scans() {
+        assert!(is_excluded_relative_dir(Path::new(".crai/assets/sha256")));
+        assert!(is_excluded_relative_dir(Path::new("src/.crai/jobs")));
+    }
 
     #[test]
     fn catalog_extensions_include_document_formats() {
