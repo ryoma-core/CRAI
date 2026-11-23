@@ -1,0 +1,271 @@
+use crate::ann_artifact::{
+    publish_staged_directory, AnnArtifactExpectation, AnnArtifactManifest,
+    ANN_ARTIFACT_SCHEMA_VERSION, ANN_BACKEND_HNSW,
+};
+use crate::embedding::EmbeddingRecord;
+use hnsw_rs::prelude::{DistCosine, Hnsw, HnswIo};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+const HNSW_M: usize = 16;
+const HNSW_EF_CONSTRUCTION: usize = 200;
+const HNSW_MAX_LAYER: usize = 16;
+const HNSW_EF_SEARCH: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnBuildReport {
+    pub artifact_path: String,
+    pub generation_id: String,
+    pub embedding_model_id: String,
+    pub dimensions: usize,
+    pub vector_count: usize,
+    pub source_embedding_sha256: String,
+    pub build_duration_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnSearchHit {
+    pub chunk_id: String,
+    pub distance: f32,
+}
+
+#[derive(Debug, Clone)]
+struct SourceVector {
+    chunk_id: String,
+    embedding: Vec<f32>,
+}
+
+/// Builds a separate immutable HNSW artifact. The source embeddings JSONL is
+/// opened read-only and is never rewritten or moved.
+pub fn build_artifact(
+    embeddings_path: &Path,
+    artifact_root: &Path,
+    generation_id: &str,
+    embedding_model_id: &str,
+) -> Result<AnnBuildReport, String> {
+    if generation_id.trim().is_empty() || embedding_model_id.trim().is_empty() {
+        return Err("Generation ID and embedding model ID are required".into());
+    }
+    let started = Instant::now();
+    let (mut vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
+    if vectors.is_empty() {
+        return Err("Cannot build HNSW from an empty embedding source".into());
+    }
+    vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
+    let dimensions = vectors[0].embedding.len();
+    if vectors.iter().any(|v| v.embedding.len() != dimensions) {
+        return Err("Embedding source contains inconsistent dimensions".into());
+    }
+    if vectors.len() > u32::MAX as usize {
+        return Err("HNSW point ID capacity exceeded".into());
+    }
+
+    fs::create_dir_all(artifact_root)
+        .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
+    let artifact_name = format!("{}-{}", safe_component(generation_id), uuid::Uuid::new_v4());
+    let staging = artifact_root.join(format!(".staging-{artifact_name}"));
+    let destination = artifact_root.join(artifact_name);
+    fs::create_dir(&staging)
+        .map_err(|error| format!("ANN staging directory creation failed: {error}"))?;
+
+    let result = (|| {
+        let hnsw = Hnsw::new(
+            HNSW_M,
+            vectors.len(),
+            HNSW_MAX_LAYER,
+            HNSW_EF_CONSTRUCTION,
+            DistCosine {},
+        );
+        for (index, vector) in vectors.iter().enumerate() {
+            hnsw.insert((&vector.embedding, index));
+        }
+        hnsw.file_dump(&staging, "index")
+            .map_err(|error| format!("HNSW graph/data dump failed: {error}"))?;
+
+        let graph_path = staging.join("index.hnsw.graph");
+        let data_path = staging.join("index.hnsw.data");
+        let graph_hash = sha256_file(&graph_path)?;
+        let data_hash = sha256_file(&data_path)?;
+        let mut parameters = BTreeMap::new();
+        parameters.insert("hnsw_rs".into(), "0.3.4".into());
+        parameters.insert("distance".into(), "cosine".into());
+        parameters.insert("m".into(), HNSW_M.to_string());
+        parameters.insert("ef_construction".into(), HNSW_EF_CONSTRUCTION.to_string());
+        parameters.insert("max_layer".into(), HNSW_MAX_LAYER.to_string());
+        parameters.insert("point_id_mapping".into(), "chunk_id_sorted_lexicographically_v1".into());
+        let manifest = AnnArtifactManifest {
+            schema_version: ANN_ARTIFACT_SCHEMA_VERSION,
+            backend: ANN_BACKEND_HNSW.into(),
+            generation_id: generation_id.into(),
+            embedding_model_id: embedding_model_id.into(),
+            dimensions,
+            vector_count: vectors.len(),
+            source_embedding_sha256: source_hash.clone(),
+            graph_sha256: graph_hash,
+            data_sha256: data_hash,
+            parameters,
+        };
+        let expected = AnnArtifactExpectation {
+            backend: ANN_BACKEND_HNSW,
+            generation_id,
+            embedding_model_id,
+            dimensions,
+            vector_count: vectors.len(),
+            source_embedding_sha256: &source_hash,
+        };
+        manifest.validate(&expected)?;
+        manifest.verify_payloads(&graph_path, &data_path)?;
+        manifest.write_new_atomic(&staging.join("manifest.json"))?;
+        publish_staged_directory(&staging, &destination)?;
+        Ok::<(), String>(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result?;
+
+    Ok(AnnBuildReport {
+        artifact_path: destination.to_string_lossy().into_owned(),
+        generation_id: generation_id.into(),
+        embedding_model_id: embedding_model_id.into(),
+        dimensions,
+        vector_count: vectors.len(),
+        source_embedding_sha256: source_hash,
+        build_duration_ms: started.elapsed().as_millis(),
+    })
+}
+
+/// Reloads and verifies the immutable artifact on each batch invocation. The
+/// HnswIo owner remains alive while its mmap-backed HNSW graph is queried.
+pub fn search_batch_after_reload(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    embedding_model_id: &str,
+    query_vectors: &[Vec<f32>],
+    k: usize,
+) -> Result<Vec<Vec<AnnSearchHit>>, String> {
+    if k == 0 {
+        return Err("HNSW top-k must be greater than zero".into());
+    }
+    let (vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
+    let mut vectors = vectors;
+    vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
+    if vectors.is_empty() {
+        return Err("Embedding source is empty".into());
+    }
+    let dimensions = vectors[0].embedding.len();
+    let manifest: AnnArtifactManifest = serde_json::from_slice(
+        &fs::read(artifact_path.join("manifest.json"))
+            .map_err(|error| format!("ANN manifest read failed: {error}"))?,
+    ).map_err(|error| format!("ANN manifest parse failed: {error}"))?;
+    let expected = AnnArtifactExpectation {
+        backend: ANN_BACKEND_HNSW,
+        generation_id,
+        embedding_model_id,
+        dimensions,
+        vector_count: vectors.len(),
+        source_embedding_sha256: &source_hash,
+    };
+    manifest.validate(&expected)?;
+    manifest.verify_payloads(
+        &artifact_path.join("index.hnsw.graph"),
+        &artifact_path.join("index.hnsw.data"),
+    )?;
+    if query_vectors.iter().any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite())) {
+        return Err("Query embedding contains invalid values or wrong dimensions".into());
+    }
+
+    let mut io_owner = HnswIo::new(artifact_path, "index");
+    let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+        .map_err(|error| format!("HNSW reload failed: {error}"))?;
+    if hnsw.get_nb_point() != vectors.len() {
+        return Err(format!(
+            "Reloaded HNSW point count mismatch: expected {}, got {}",
+            vectors.len(), hnsw.get_nb_point()
+        ));
+    }
+    let mut all = Vec::with_capacity(query_vectors.len());
+    for query in query_vectors {
+        let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k));
+        let hits = neighbours.into_iter().filter_map(|neighbour| {
+            vectors.get(neighbour.d_id).map(|vector| AnnSearchHit {
+                chunk_id: vector.chunk_id.clone(),
+                distance: neighbour.distance,
+            })
+        }).collect();
+        all.push(hits);
+    }
+    // Explicitly keep the owner in scope until after all HNSW searches finish.
+    drop(hnsw);
+    drop(io_owner);
+    Ok(all)
+}
+
+fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceVector>, String), String> {
+    let file = File::open(path)
+        .map_err(|error| format!("Embedding source open failed: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut reader = BufReader::new(file);
+    let mut vectors = Vec::new();
+    let mut dimensions = None;
+    let mut line_number = 0usize;
+    loop {
+        let mut line = String::new();
+        let bytes = reader.read_line(&mut line)
+            .map_err(|error| format!("Embedding source read failed: {error}"))?;
+        if bytes == 0 { break; }
+        hasher.update(line.as_bytes());
+        line_number += 1;
+        if line.trim().is_empty() { continue; }
+        let record: EmbeddingRecord = serde_json::from_str(&line)
+            .map_err(|error| format!("Invalid embedding JSON at line {line_number}: {error}"))?;
+        if record.chunk_id.trim().is_empty() || record.model_id != expected_model {
+            return Err(format!("Embedding identity/model mismatch at line {line_number}"));
+        }
+        if record.embedding.is_empty() || !record.embedding.iter().all(|v| v.is_finite()) {
+            return Err(format!("Invalid embedding vector at line {line_number}"));
+        }
+        if record.dimensions != record.embedding.len() {
+            return Err(format!("Declared embedding dimension mismatch at line {line_number}"));
+        }
+        match dimensions {
+            Some(expected) if expected != record.dimensions =>
+                return Err(format!("Embedding dimension mismatch at line {line_number}")),
+            None => dimensions = Some(record.dimensions),
+            _ => {}
+        }
+        vectors.push(SourceVector { chunk_id: record.chunk_id, embedding: record.embedding });
+    }
+    vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
+    for pair in vectors.windows(2) {
+        if pair[0].chunk_id == pair[1].chunk_id {
+            return Err(format!("Duplicate embedding Chunk ID: {}", pair[0].chunk_id));
+        }
+    }
+    Ok((vectors, hex::encode(hasher.finalize())))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|error| format!("ANN payload open failed: {error}"))?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| format!("ANN payload read failed: {error}"))?;
+        if read == 0 { break; }
+        hash.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+fn safe_component(value: &str) -> String {
+    value.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
