@@ -25,8 +25,9 @@ def inspect_scene(require_rig=False, require_animation=False):
         and any(len(curve.keyframe_points) > 0 for curve in action.fcurves)
     ]
     actions = [action.name for action in valid_actions]
+    available_clip_names = {name.removeprefix("CRAI_") for name in actions}
     expected_clips = ("Idle", "Walk", "Run")
-    missing_clips = [name for name in expected_clips if name not in actions] if require_animation else []
+    missing_clips = [name for name in expected_clips if name not in available_clip_names] if require_animation else []
     if not meshes:
         issues.append({"severity": "error", "code": "no_meshes", "message": "No mesh objects were found."})
     if triangle_count <= 0:
