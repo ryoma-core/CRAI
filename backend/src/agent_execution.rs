@@ -5867,9 +5867,18 @@ mod tests {
         sqlx::query("INSERT INTO projects(id,name) VALUES('recovery-project','Recovery')")
             .execute(&databases.agent).await.unwrap();
         let stale_time = now_unix() - 901;
+        sqlx::query("INSERT INTO project_tasks(id,project_id,status) VALUES('stale-task','recovery-project','in_progress')")
+            .execute(&databases.agent).await.unwrap();
         sqlx::query(
             "INSERT INTO agent_runs(id,project_id,status,request_text,actions_json,result_json,started_at_unix,updated_at_unix)
              VALUES('stale-run','recovery-project','running','recover','[]','[]',?,?)"
+        ).bind(stale_time).bind(stale_time).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches(
+                id,project_id,task_id,agent_role,status,attempt,lease_owner,lease_expires_at_unix,
+                agent_run_id,created_at_unix,updated_at_unix
+             ) VALUES('stale-dispatch','recovery-project','stale-task','Developer','running',1,'old-worker',
+                9223372036854775807,'stale-run',?,?)"
         ).bind(stale_time).bind(stale_time).execute(&databases.agent).await.unwrap();
         sqlx::query(
             "INSERT INTO agent_run_checkpoints(id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
@@ -5886,6 +5895,14 @@ mod tests {
         assert_eq!(status,"failed");
         assert!(error.contains("No action was automatically replayed"));
         assert_eq!(checkpoints,1);
+        let dispatch_status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_task_dispatches WHERE id='stale-dispatch'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        let task_status: String = sqlx::query_scalar(
+            "SELECT status FROM project_tasks WHERE id='stale-task'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(dispatch_status,"failed");
+        assert_eq!(task_status,"failed");
         let recovery_events: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit
              WHERE project_id='recovery-project' AND resource_id='stale-run'
