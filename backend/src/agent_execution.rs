@@ -2131,6 +2131,17 @@ async fn run_additional_action_cycles(
         let parallel_consultation = cycle==0
             && parallel_specialist_consultation_enabled(request_payload,&state.runtime_url);
         let (analysis,next_actions,deferred,budget_metadata) = if parallel_consultation {
+            // Persist the dispatch before launching either specialist. If the
+            // process exits mid-flight, Resume can distinguish interrupted work
+            // from a role that was never scheduled.
+            persist_agent_role_state(
+                &state.agent_db,project_id,run_id,AgentRole::Reviewer,
+                "parallel_consultation",cycle+1,"running",&json!({"dispatch":"parallel"})
+            ).await?;
+            persist_agent_role_state(
+                &state.agent_db,project_id,run_id,AgentRole::Tester,
+                "parallel_consultation",cycle+1,"running",&json!({"dispatch":"parallel"})
+            ).await?;
             let (reviewer_result,tester_result)=tokio::join!(
                 run_tool_followup(
                     state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
@@ -5260,6 +5271,68 @@ mod tests {
     fn verification_action_is_only_a_request_not_execution() {
         let action = AgentAction::RequestVerification { reason: "Run the allowed check".into() };
         assert!(validate_action(&action).is_ok());
+    }
+
+    #[tokio::test]
+    async fn specialist_role_state_is_durable_revisioned_and_role_scoped() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE agent_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+            CREATE TABLE agent_run_role_states (
+                run_id TEXT NOT NULL, project_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('Architect','Developer','Reviewer','Tester')),
+                stage TEXT NOT NULL, cycle INTEGER NOT NULL DEFAULT 0 CHECK(cycle >= 0),
+                status TEXT NOT NULL CHECK(status IN ('running','completed','warning','failed')),
+                output_json TEXT NOT NULL DEFAULT '{}',
+                revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(run_id,role,stage,cycle)
+            );
+            INSERT INTO projects(id,name) VALUES('p','Project');
+            INSERT INTO agent_runs(id,project_id) VALUES('r','p');
+            "#
+        ).execute(&db).await.unwrap();
+
+        persist_agent_role_state(
+            &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,
+            "running",&json!({"dispatch":"parallel"})
+        ).await.unwrap();
+        persist_agent_role_state(
+            &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,
+            "completed",&json!({"summary":"review complete"})
+        ).await.unwrap();
+        persist_agent_role_state(
+            &db,"p","r",AgentRole::Tester,"parallel_consultation",1,
+            "completed",&json!({"summary":"tests assessed"})
+        ).await.unwrap();
+
+        let reviewer = sqlx::query(
+            "SELECT status,revision,output_json FROM agent_run_role_states
+             WHERE run_id='r' AND role='Reviewer'"
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(reviewer.get::<String,_>("status"),"completed");
+        assert_eq!(reviewer.get::<i64,_>("revision"),2);
+        let output: Value = serde_json::from_str(&reviewer.get::<String,_>("output_json")).unwrap();
+        assert_eq!(output["summary"],"review complete");
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_role_states WHERE run_id='r'"
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(count,2,"Reviewer and Tester must have independent durable records");
+
+        assert!(persist_agent_role_state(
+            &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,
+            "unknown",&json!({})
+        ).await.is_err());
+        assert!(persist_agent_role_state(
+            &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,
+            "completed",&json!({"oversized":"x".repeat(65*1024)})
+        ).await.is_err());
+        db.close().await;
     }
 
     #[test]
