@@ -163,6 +163,7 @@ async fn upload_artifact(client:&Client,config:&Config,job_id:&str,path:&Path,fi
 }
 async fn generate_image_to_3d(
     client: &Client,
+    config: &Config,
     job: &AgentJob,
     project_root: &Path,
     output_glb: &Path,
@@ -215,7 +216,26 @@ async fn generate_image_to_3d(
     if let Some(token) = token.as_deref() {
         request = request.header("X-CRAI-Provider-Token", token);
     }
-    let mut response = request.send().await.map_err(|e| format!("3D generation request failed: {e}"))?;
+    let mut send_future = Box::pin(request.send());
+    let mut response = loop {
+        tokio::select! {
+            result = &mut send_future => {
+                break result.map_err(|e| format!("3D generation request failed: {e}"))?;
+            }
+            _ = sleep(Duration::from_secs(2)) => {
+                let cancel_response = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await;
+                if let Ok(cancel_response) = cancel_response {
+                    if cancel_response.status().is_success() {
+                        if let Ok(state) = cancel_response.json::<Value>().await {
+                            if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                                return Err("Image-to-3D generation cancelled by user".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
     if !response.status().is_success() {
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
@@ -252,7 +272,7 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let work=safe_job_dir(&root,&job.id)?;
     let output_glb=work.join("asset.glb");
     if job.job_type=="image_to_3d" {
-        generate_image_to_3d(client,&job,&root,&output_glb).await?;
+        generate_image_to_3d(client,config,&job,&root,&output_glb).await?;
     }
     let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
     let (script_name,script_source)=match job.job_type.as_str() {
