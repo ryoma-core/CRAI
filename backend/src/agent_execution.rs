@@ -4636,7 +4636,7 @@ pub async fn resume_run(
     State(state): State<Arc<AppState>>,
     Path((project_id,run_id)): Path<(String,String)>,
 ) -> ApiResult {
-    resume_run_impl(state,project_id,run_id,true).await
+    resume_run_impl(state,project_id,run_id,true,None).await
 }
 
 pub(crate) async fn resume_run_impl(
@@ -4644,6 +4644,7 @@ pub(crate) async fn resume_run_impl(
     project_id: String,
     run_id: String,
     enforce_user_permission: bool,
+    recovery_lease_owner: Option<String>,
 ) -> ApiResult {
     if enforce_user_permission {
         agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
@@ -4714,20 +4715,32 @@ pub(crate) async fn resume_run_impl(
     }
     let request_payload = serde_json::from_str::<Value>(&request_payload_raw)
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored Agent Run context is invalid: {error}")))?;
-    let mut resume_lease_owner: Option<String> = None;
+    let mut resume_lease_owner = recovery_lease_owner;
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let now = now_unix();
-        let lease_owner = format!("resume:{}:{}",run_id,Uuid::new_v4());
         let mut dispatch_tx = state.agent_db.begin().await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        let linked = sqlx::query(
-            "UPDATE agent_task_dispatches SET status='running',lease_owner=?,
-             lease_expires_at_unix=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND agent_run_id=?
-               AND status IN ('failed','awaiting_approval')"
-        ).bind(&lease_owner).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id)
-         .bind(&project_id).bind(&run_id).execute(&mut *dispatch_tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let linked = if let Some(lease_owner) = resume_lease_owner.as_deref() {
+            sqlx::query(
+                "UPDATE agent_task_dispatches SET status='running',
+                 lease_expires_at_unix=?,updated_at_unix=?
+                 WHERE id=? AND project_id=? AND agent_run_id=?
+                   AND status='claimed' AND lease_owner=?"
+            ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id)
+             .bind(&project_id).bind(&run_id).bind(lease_owner)
+             .execute(&mut *dispatch_tx).await
+        } else {
+            let lease_owner = format!("resume:{}:{}",run_id,Uuid::new_v4());
+            let linked = sqlx::query(
+                "UPDATE agent_task_dispatches SET status='running',lease_owner=?,
+                 lease_expires_at_unix=?,updated_at_unix=?
+                 WHERE id=? AND project_id=? AND agent_run_id=?
+                   AND status IN ('failed','awaiting_approval')"
+            ).bind(&lease_owner).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id)
+             .bind(&project_id).bind(&run_id).execute(&mut *dispatch_tx).await;
+            resume_lease_owner = Some(lease_owner);
+            linked
+        }.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         if linked.rows_affected() != 1 {
             let _ = dispatch_tx.rollback().await;
             return Err(api_error(StatusCode::CONFLICT,"Task dispatch is already owned by another resume attempt or is bound to another Agent Run"));
@@ -4740,7 +4753,6 @@ pub(crate) async fn resume_run_impl(
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        resume_lease_owner = Some(lease_owner);
     }
     if request_payload.get("messages").and_then(Value::as_array).is_none() {
         return Err(api_error(StatusCode::CONFLICT,"Stored Agent Run context has no message history"));

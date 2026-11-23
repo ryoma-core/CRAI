@@ -1216,10 +1216,11 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 let recovery_lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
                 let claimed = sqlx::query(
                     "UPDATE agent_task_dispatches
-                     SET attempt=attempt+1,lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
-                     WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL"
+                     SET status='claimed',attempt=attempt+1,lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
+                     WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
+                       AND retry_after_unix<=?"
                 ).bind(&recovery_lease_owner).bind(now.saturating_add(2*60*60)).bind(now)
-                 .bind(&dispatch_id).bind(attempt).execute(&state.agent_db).await;
+                 .bind(&dispatch_id).bind(attempt).bind(now).execute(&state.agent_db).await;
                 if !matches!(claimed,Ok(result) if result.rows_affected()==1) {
                     continue;
                 }
@@ -1235,7 +1236,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     let failed = sqlx::query(
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                          retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
-                         WHERE id=? AND lease_owner=? AND status IN ('failed','running')"
+                         WHERE id=? AND lease_owner=? AND status IN ('claimed','running')"
                     ).bind(now).bind(now).bind(now).bind(&dispatch_id).bind(&recovery_lease_owner)
                      .execute(&state.agent_db).await;
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
