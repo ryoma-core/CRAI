@@ -798,7 +798,9 @@ async fn claim_ready_tasks_impl(
     // Expired leases are not silently replayed. Their task is returned to planned
     // only when it is still in_progress and the lease is the sole active owner.
     let expired = sqlx::query(
-        "UPDATE agent_task_dispatches SET status='expired',updated_at_unix=?
+        "UPDATE agent_task_dispatches
+         SET status=CASE WHEN agent_run_id IS NULL THEN 'expired' ELSE 'failed' END,
+             updated_at_unix=?
          WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?"
     ).bind(now).bind(&project_id).bind(now).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -807,7 +809,7 @@ async fn claim_ready_tasks_impl(
             "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
              WHERE project_id=? AND status='in_progress'
              AND id IN (SELECT task_id FROM agent_task_dispatches
-                        WHERE project_id=? AND status='expired' AND updated_at_unix=?)"
+                        WHERE project_id=? AND status IN ('expired','failed') AND updated_at_unix=?)"
         ).bind(&project_id).bind(&project_id).bind(now).execute(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
@@ -1024,6 +1026,13 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     SELECT 1 FROM project_tasks
                     WHERE project_tasks.project_id=agent_project_dag_schedulers.project_id
                       AND project_tasks.status IN ('planned','in_progress')
+                 )
+                 AND NOT EXISTS (
+                    SELECT 1 FROM agent_task_dispatches
+                    WHERE agent_task_dispatches.project_id=agent_project_dag_schedulers.project_id
+                      AND agent_task_dispatches.status='failed'
+                      AND agent_task_dispatches.agent_run_id IS NOT NULL
+                      AND agent_task_dispatches.attempt<3
                  )"
             ).bind(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64)
              .execute(&state.agent_db).await;
@@ -1064,6 +1073,59 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         "Persistent DAG worker could not dispatch project {}: HTTP {}: {}",
                         project_id,
                         status.as_u16(),
+                        error.get("error").and_then(Value::as_str).unwrap_or("unknown error")
+                    );
+                }
+            }
+
+            // Recover stale Agent Runs only after their durable dispatch lease expires.
+            // The resume path re-checks approval gates and persisted run state before
+            // doing any more work; a pending user approval is never bypassed.
+            let resumable = sqlx::query_as::<_,(String,String,i64)>(
+                "SELECT id,project_id,attempt FROM agent_task_dispatches
+                 WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<3
+                 ORDER BY updated_at_unix LIMIT 16"
+            ).fetch_all(&state.agent_db).await;
+            let resumable = match resumable {
+                Ok(rows) => rows,
+                Err(error) => {
+                    eprintln!("Persistent DAG worker recovery scan failed: {error}");
+                    continue;
+                }
+            };
+            for (dispatch_id,project_id,attempt) in resumable {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                    .unwrap_or_default().as_secs() as i64;
+                let claimed = sqlx::query(
+                    "UPDATE agent_task_dispatches
+                     SET attempt=attempt+1,lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
+                     WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL"
+                ).bind(&worker_id).bind(now.saturating_add(2*60*60)).bind(now)
+                 .bind(&dispatch_id).bind(attempt).execute(&state.agent_db).await;
+                if !matches!(claimed,Ok(result) if result.rows_affected()==1) {
+                    continue;
+                }
+                let run_id: Option<String> = sqlx::query_scalar(
+                    "SELECT agent_run_id FROM agent_task_dispatches WHERE id=?"
+                ).bind(&dispatch_id).fetch_optional(&state.agent_db).await.ok().flatten();
+                let Some(run_id) = run_id else { continue; };
+                if let Err((status,Json(error))) = crate::agent_execution::resume_run_impl(
+                    state.clone(),project_id.clone(),run_id,false
+                ).await {
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                        .unwrap_or_default().as_secs() as i64;
+                    let _ = sqlx::query(
+                        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?
+                         WHERE id=? AND status IN ('failed','running')"
+                    ).bind(now).bind(now).bind(&dispatch_id).execute(&state.agent_db).await;
+                    let _ = sqlx::query(
+                        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
+                           AND status='in_progress'"
+                    ).bind(&dispatch_id).execute(&state.agent_db).await;
+                    eprintln!(
+                        "Persistent DAG worker could not resume dispatch {}: HTTP {}: {}",
+                        dispatch_id,status.as_u16(),
                         error.get("error").and_then(Value::as_str).unwrap_or("unknown error")
                     );
                 }
