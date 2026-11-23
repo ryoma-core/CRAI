@@ -263,13 +263,6 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_repair_attempts_run
             ON agent_run_repair_attempts(project_id,run_id,attempt_number);
 
-        -- Preserve the historical one-shot repair marker as the first consumed slot.
-        INSERT OR IGNORE INTO agent_run_repair_attempts
-            (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
-        SELECT 'legacy-repair-' || id,project_id,id,1,'legacy-single-use',
-               'Migrated from the historical single-use repair marker',updated_at_unix
-        FROM agent_runs WHERE repair_attempted=1;
-
         CREATE TABLE IF NOT EXISTS agent_run_checkpoints (
             id TEXT PRIMARY KEY,
             run_id TEXT NOT NULL,
@@ -822,6 +815,16 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             sqlx::query(&statement).execute(pool).await?;
         }
     }
+
+    // Preserve historical one-shot repair markers after the compatibility
+    // migration has guaranteed that the column exists.
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_repair_attempts
+         (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
+         SELECT 'legacy-repair-' || id,project_id,id,1,'legacy-single-use',
+                'Migrated from the historical single-use repair marker',updated_at_unix
+         FROM agent_runs WHERE repair_attempted=1"
+    ).execute(pool).await?;
 
     // Backfill historical verification links once before the API starts
     // enforcing one-check-per-run. The migration marker and data writes share
