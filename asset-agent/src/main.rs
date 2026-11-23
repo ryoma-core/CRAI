@@ -141,13 +141,11 @@ fn read_tail(path:&Path, max_bytes:u64)->String {
     let _=file.take(max_bytes).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
-fn validate_glb_file(path: &Path) -> Result<Value,String> {
-    let metadata = fs::metadata(path).map_err(|error|format!("Read GLB metadata: {error}"))?;
-    if !metadata.is_file() || metadata.len() < 20 || metadata.len() > 128 * 1024 * 1024 {
-        return Err("GLB must be a regular file between 20 bytes and 128 MiB".into());
+fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
+    if bytes.len() < 20 || bytes.len() > 128 * 1024 * 1024 {
+        return Err("GLB must be between 20 bytes and 128 MiB".into());
     }
-    let bytes = fs::read(path).map_err(|error|format!("Read GLB bytes: {error}"))?;
-    if bytes.get(0..4) != Some(b"glTF") {
+    if bytes.get(0..4) != Some(&b"glTF"[..]) {
         return Err("GLB magic header is invalid".into());
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_|"GLB version header is truncated")?);
@@ -155,12 +153,13 @@ fn validate_glb_file(path: &Path) -> Result<Value,String> {
     if version != 2 || declared_length != bytes.len() {
         return Err(format!("GLB header mismatch: version={version}, declared={declared_length}, actual={}",bytes.len()));
     }
-
     const JSON_CHUNK: u32 = 0x4E4F534A;
     const BIN_CHUNK: u32 = 0x004E4942;
     let mut cursor = 12usize;
     let mut json_document: Option<Value> = None;
+    let mut json_chunk_bytes = 0usize;
     let mut binary_chunk_bytes = 0usize;
+    let mut seen_binary_chunk = false;
     let mut chunk_count = 0usize;
     while cursor < bytes.len() {
         if bytes.len().saturating_sub(cursor) < 8 {
@@ -180,12 +179,14 @@ fn validate_glb_file(path: &Path) -> Result<Value,String> {
             if json_document.is_some() {
                 return Err("GLB contains multiple JSON chunks".into());
             }
+            json_chunk_bytes = chunk_length;
             json_document = Some(serde_json::from_slice(&bytes[cursor..end])
                 .map_err(|error|format!("GLB JSON chunk is invalid: {error}"))?);
         } else if chunk_type == BIN_CHUNK {
-            if json_document.is_none() || binary_chunk_bytes > 0 {
+            if json_document.is_none() || seen_binary_chunk {
                 return Err("GLB BIN chunk is duplicated or precedes JSON".into());
             }
+            seen_binary_chunk = true;
             binary_chunk_bytes = chunk_length;
         }
         cursor = end;
@@ -203,24 +204,27 @@ fn validate_glb_file(path: &Path) -> Result<Value,String> {
     if let Some(buffer) = buffers.first() {
         if buffer.get("uri").is_none() {
             let required = buffer.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
-            if binary_chunk_bytes == 0 || required > binary_chunk_bytes as u64 {
+            if !seen_binary_chunk || required > binary_chunk_bytes as u64 {
                 return Err("GLB embedded buffer byteLength exceeds or lacks its BIN chunk".into());
             }
         }
     }
-    let digest = format!("{:x}",Sha256::digest(&bytes));
+    let digest = format!("{:x}",Sha256::digest(bytes));
     Ok(json!({
-        "valid":true,
-        "container":"glTF Binary",
-        "version":version,
-        "asset_version":asset_version,
-        "byte_length":bytes.len(),
-        "json_chunk_bytes":document.to_string().len(),
-        "binary_chunk_bytes":binary_chunk_bytes,
-        "chunk_count":chunk_count,
-        "buffer_count":buffers.len(),
-        "sha256":digest
+        "valid":true,"container":"glTF Binary","version":version,"asset_version":asset_version,
+        "byte_length":bytes.len(),"json_chunk_bytes":json_chunk_bytes,
+        "binary_chunk_bytes":binary_chunk_bytes,"chunk_count":chunk_count,
+        "buffer_count":buffers.len(),"sha256":digest
     }))
+}
+
+fn validate_glb_file(path: &Path) -> Result<Value,String> {
+    let metadata = fs::metadata(path).map_err(|error|format!("Read GLB metadata: {error}"))?;
+    if !metadata.is_file() || metadata.len() < 20 || metadata.len() > 128 * 1024 * 1024 {
+        return Err("GLB must be a regular file between 20 bytes and 128 MiB".into());
+    }
+    let bytes = fs::read(path).map_err(|error|format!("Read GLB bytes: {error}"))?;
+    validate_glb_bytes(&bytes)
 }
 
 fn store_content_addressed_glb(root: &Path, work: &Path, asset: &Path, validation: &Value) -> Result<Value,String> {
@@ -1038,12 +1042,14 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_qa=output_qa.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
+    let rel_glb_validation=work.join("glb-validation.json").strip_prefix(&root).ok()
+        .map(|p|p.to_string_lossy().replace('\\',"/"));
     let quality_report=fs::read(&output_qa).ok()
         .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
     let glb_validation_report = glb_validation.as_ref().map(|(report,_)|report.clone()).unwrap_or(Value::Null);
     if report_result {
         post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
-            "success":success,"output_files":([rel_blend,rel_glb,rel_qa].into_iter().flatten().collect::<Vec<_>>()),
+            "success":success,"output_files":([rel_blend,rel_glb,rel_qa,rel_glb_validation].into_iter().flatten().collect::<Vec<_>>()),
             "blender_version":blender_version(),"quality_report":quality_report,
             "glb_validation":glb_validation_report,"exit_code":status.code(),
             "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
@@ -1165,6 +1171,39 @@ mod toolchain_policy_tests {
             "static_prop"
         );
         assert!(super::validated_pipeline_blender_job_type(&serde_json::json!({"blender_job_type":"powershell"})).is_err());
+    }
+
+    #[test]
+    fn glb_validator_accepts_valid_v2_json_container_and_rejects_length_mismatch() {
+        let json = br#"{"asset":{"version":"2.0"}}"#;
+        let padding = (4 - (json.len() % 4)) % 4;
+        let mut chunk = json.to_vec();
+        chunk.extend(std::iter::repeat(b' ').take(padding));
+        let total = 12 + 8 + chunk.len();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        bytes.extend_from_slice(&chunk);
+        let report = validate_glb_bytes(&bytes).unwrap();
+        assert_eq!(report["valid"],true);
+        assert_eq!(report["asset_version"],"2.0");
+        assert_eq!(report["byte_length"],total);
+        assert_eq!(report["chunk_count"],1);
+        bytes[8..12].copy_from_slice(&((total+4) as u32).to_le_bytes());
+        assert!(validate_glb_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn glb_validator_rejects_truncated_and_unaligned_chunks() {
+        let mut bytes = b"glTF".to_vec();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&20u32.to_le_bytes());
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        assert!(validate_glb_bytes(&bytes).is_err());
     }
 
     #[test]
