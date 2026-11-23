@@ -6314,6 +6314,25 @@ mod tests {
     }
 
     #[test]
+    fn role_model_overrides_are_independent_and_enable_model_level_parallelism() {
+        let payload = json!({
+            "model":"shared-default",
+            "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"},
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"}
+        });
+        assert_eq!(AgentRole::Reviewer.model_for_request(&payload,"shared-default"),"reviewer-model");
+        assert_eq!(AgentRole::Tester.model_for_request(&payload,"shared-default"),"tester-model");
+        assert!(parallel_specialist_consultation_enabled(&payload,"http://127.0.0.1:8081"));
+
+        let shared = json!({
+            "model":"shared-default",
+            "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"},
+            "crai_agent_runtime_models":{"reviewer":"same-model","tester":"same-model"}
+        });
+        assert!(!parallel_specialist_consultation_enabled(&shared,"http://127.0.0.1:8081"));
+    }
+
+    #[test]
     fn runtime_identity_requires_exact_reported_model_match() {
         let response = json!({"data":[{"id":"qwen3-8b-q4_k_m"},{"id":"qwen3-14b"}]});
         let matched = parse_runtime_model_identity(Some("qwen3-8b-q4_k_m"), &response);
