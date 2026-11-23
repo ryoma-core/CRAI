@@ -611,8 +611,15 @@ fn execution_plan_document() -> Value {
                 "CRAI_AGENT_REVIEWER_URL",
                 "CRAI_AGENT_TESTER_URL"
             ],
+            "runtime_model_overrides":[
+                "CRAI_AGENT_ARCHITECT_MODEL",
+                "CRAI_AGENT_DEVELOPER_MODEL",
+                "CRAI_AGENT_REVIEWER_MODEL",
+                "CRAI_AGENT_TESTER_MODEL"
+            ],
             "runtime_routes_persisted_with_agent_run":true,
-            "parallel_reviewer_tester_consultation":"enabled_when_runtime_urls_differ",
+            "runtime_models_persisted_with_agent_run":true,
+            "parallel_reviewer_tester_consultation":"enabled_when_runtime_urls_or_model_ids_differ",
             "parallel_reviewer_tester_default":false,
             "sequence":[
                 {"role":"Architect","stage":"initial_analysis"},
