@@ -156,13 +156,13 @@ async fn build_agent_role_state_context(
     }
     if let Some(task_id) = task_id {
         if let Ok(task_rows) = sqlx::query(
-            "SELECT role,stage,cycle,status,output_json
+            "SELECT run_id,role,stage,cycle,status,output_json
              FROM agent_task_role_states
-             WHERE project_id=? AND run_id=? AND task_id=?
-               AND NOT(role=? AND stage=? AND cycle=?)
+             WHERE project_id=? AND task_id=?
+               AND NOT(run_id=? AND role=? AND stage=? AND cycle=?)
                AND (?=0 OR role NOT IN ('Reviewer','Tester') OR role=?)
              ORDER BY updated_at_unix DESC,role,stage LIMIT 12"
-        ).bind(project_id).bind(run_id).bind(task_id).bind(exclude_role.as_str())
+        ).bind(project_id).bind(task_id).bind(run_id).bind(exclude_role.as_str())
          .bind(exclude_stage).bind(exclude_cycle as i64)
          .bind(exclude_peer_specialists as i64).bind(exclude_role.as_str()).fetch_all(pool).await {
             for row in task_rows {
@@ -176,7 +176,8 @@ async fn build_agent_role_state_context(
                     .or_else(|| output.get("error").and_then(Value::as_str))
                     .unwrap_or("No textual summary was recorded.");
                 entries.push(format!(
-                    "{{\"scope\":\"task\",\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"task_id\":{},\"summary\":{}}}",
+                    "{{\"scope\":\"task\",\"run_id\":{},\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"task_id\":{},\"summary\":{}}}",
+                    serde_json::to_string(&row.get::<String,_>("run_id")).unwrap_or_else(|_| "\"unknown\"".into()),
                     serde_json::to_string(&role).unwrap_or_else(|_| "\"unknown\"".into()),
                     serde_json::to_string(&stage).unwrap_or_else(|_| "\"unknown\"".into()),
                     cycle,
