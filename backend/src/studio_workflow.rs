@@ -827,7 +827,7 @@ pub async fn claim_ready_tasks(
          .bind(now).bind(now).execute(&mut *tx).await
          .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         agent_control::record_event_in_transaction(
-            &mut tx,&project_id,"agent_task.dispatched",Some(task_id),
+            &mut *tx,&project_id,"agent_task.dispatched",Some(task_id),
             json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":prior_attempt+1,"lease_expires_at_unix":expires})
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let task_value = json!({
@@ -900,7 +900,7 @@ pub async fn claim_ready_tasks(
                     ).bind(&task_id).bind(&project_for_task)
                      .execute(&mut *failure_tx).await;
                     let _ = agent_control::record_event_in_transaction(
-                        &mut failure_tx,&project_for_task,"agent_task.dispatch_failed",Some(&task_id),
+                        &mut *failure_tx,&project_for_task,"agent_task.dispatch_failed",Some(&task_id),
                         json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message})
                     ).await;
                 }
