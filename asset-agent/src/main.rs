@@ -174,11 +174,14 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     };
     let script=work.join(script_name);
     fs::write(&script, script_source).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
+    fs::write(work.join("asset_qa.py"), include_str!("../scripts/asset_qa.py"))
+        .map_err(|e|format!("Write embedded Asset QA module: {e}"))?;
     let manifest=work.join("manifest.json");
     let output_blend=work.join("asset.blend");
     let output_glb=work.join("asset.glb");
     let output_preview=work.join("preview.png");
-    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview});
+    let output_qa=work.join("quality-report.json");
+    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview,"output_qa":output_qa});
     fs::write(&manifest,serde_json::to_vec_pretty(&payload).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     let stdout_path=work.join("blender.stdout.log");
     let stderr_path=work.join("blender.stderr.log");
@@ -222,12 +225,13 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     };
     let mut log=read_tail(&stdout_path,6000);
     log.push_str(&read_tail(&stderr_path,6000));
-    let blender_success=status.success()&&output_blend.is_file()&&output_glb.is_file()&&output_preview.is_file();
+    let blender_success=status.success()&&output_blend.is_file()&&output_glb.is_file()&&output_preview.is_file()&&output_qa.is_file();
     let mut artifact_error=None;
     if blender_success {
         for (path,name,content_type) in [
             (&output_glb,"asset.glb","model/gltf-binary"),
             (&output_preview,"preview.png","image/png"),
+            (&output_qa,"quality-report.json","application/json"),
         ] {
             if let Err(error)=upload_artifact(client,config,&job.id,path,name,content_type).await {
                 artifact_error=Some(error);
@@ -238,8 +242,9 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let success=blender_success&&artifact_error.is_none()&&!cancelled;
     let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
+    let rel_qa=output_qa.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
-        "success":success,"output_files":([rel_blend,rel_glb].into_iter().flatten().collect::<Vec<_>>()),
+        "success":success,"output_files":([rel_blend,rel_glb,rel_qa].into_iter().flatten().collect::<Vec<_>>()),
         "blender_version":blender_version(),"exit_code":status.code(),
         "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
         "error":if success{Value::Null}else{json!(if cancelled{"cancelled by user".to_string()}else{artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string())})}

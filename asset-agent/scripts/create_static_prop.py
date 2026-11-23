@@ -101,6 +101,8 @@ def main():
         bpy.ops.object.shade_smooth()
     bpy.ops.object.select_all(action="SELECT")
     bpy.context.view_layer.objects.active = bpy.context.selected_objects[0]
+    from asset_qa import write_report
+    write_report(manifest["output_qa"], require_rig=False, require_animation=False)
     render_preview(manifest["output_preview"], (0, 0, 0))
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
     bpy.ops.export_scene.gltf(filepath=os.path.abspath(manifest["output_glb"]), export_format="GLB", export_apply=True, export_cameras=False, export_lights=False)

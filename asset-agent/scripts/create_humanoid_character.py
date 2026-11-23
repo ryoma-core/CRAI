@@ -53,6 +53,47 @@ def render_preview(output_path, target):
     bpy.data.objects.remove(camera, do_unlink=True)
     bpy.data.objects.remove(light, do_unlink=True)
 
+def create_basic_animation_clips(armature):
+    import math
+    scene = bpy.context.scene
+    pose_bones = list(armature.pose.bones)
+    if not pose_bones:
+        raise RuntimeError("Generated armature has no pose bones")
+    frames = (1, 13, 25, 37, 49)
+    clips = {
+        "Idle": (0.035, 0.035, 0.0),
+        "Walk": (0.42, 0.55, 0.035),
+        "Run": (0.78, 0.85, 0.07),
+    }
+    animation_data = armature.animation_data_create()
+    for clip_name, (leg_amplitude, arm_amplitude, root_bob) in clips.items():
+        action = bpy.data.actions.new("CRAI_" + clip_name)
+        track = animation_data.nla_tracks.new()
+        track.name = clip_name
+        strip = track.strips.new(clip_name, 1, action)
+        strip.name = clip_name
+        for frame_index, frame in enumerate(frames):
+            phase = (frame_index / 4.0) * math.tau
+            scene.frame_set(frame)
+            for bone in pose_bones:
+                name = bone.name.lower()
+                base_rotation = bone.rotation_euler.copy()
+                base_location = bone.location.copy()
+                if any(token in name for token in ("thigh", "upleg", "upper_leg", "calf", "shin", "foot", "leg")):
+                    side = -1.0 if any(token in name for token in ("left", ".l", "_l")) else 1.0
+                    bone.rotation_euler.x = base_rotation.x + math.sin(phase) * leg_amplitude * side
+                elif any(token in name for token in ("upperarm", "forearm", "hand", "arm")):
+                    side = 1.0 if any(token in name for token in ("left", ".l", "_l")) else -1.0
+                    bone.rotation_euler.x = base_rotation.x + math.sin(phase) * arm_amplitude * side
+                elif any(token in name for token in ("pelvis", "hips", "root")):
+                    bone.location.z = base_location.z + abs(math.sin(phase)) * root_bob
+                bone.keyframe_insert(data_path="rotation_euler", frame=frame, group=bone.name)
+                bone.keyframe_insert(data_path="location", frame=frame, group=bone.name)
+        strip.frame_end = frames[-1]
+    animation_data.action = None
+    scene.frame_set(1)
+    return list(clips.keys())
+
 def main():
     if bpy.app.version < (4, 2, 0):
         raise RuntimeError("MPFB2 requires Blender 4.2 or newer")
@@ -124,6 +165,13 @@ def main():
     result = bpy.ops.mpfb.add_standard_rig()
     if "FINISHED" not in result:
         raise RuntimeError("MPFB add_standard_rig operator did not finish")
+    armatures = [obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE"]
+    if not armatures:
+        raise RuntimeError("MPFB did not create a usable armature")
+    animation_clips = create_basic_animation_clips(armatures[0])
+
+    from asset_qa import write_report
+    write_report(manifest["output_qa"], require_rig=True, require_animation=True)
 
     output_blend = os.path.abspath(manifest["output_blend"])
     output_glb = os.path.abspath(manifest["output_glb"])
@@ -136,6 +184,7 @@ def main():
         export_format="GLB",
         export_skins=True,
         export_animations=True,
+        export_nla_strips=True,
         export_yup=True,
         export_apply=False,
         export_cameras=False,
@@ -146,6 +195,7 @@ def main():
         "glb": output_glb,
         "generator": "MPFB2",
         "rig": "game_engine",
+        "animation_clips": animation_clips,
         "phenotype": {key: params.get(key) for key in ALLOWED},
     }))
 
