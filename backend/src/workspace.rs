@@ -944,12 +944,34 @@ pub async fn update_project_task(
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let audit_recorded = true;
 
+    // A DAG wave advances only after the user explicitly verifies a task (or
+    // completes an already-verified task). Implemented/awaiting-verification
+    // tasks never unlock dependents. Reuse the durable lease/claim path rather
+    // than creating a second scheduler implementation.
+    let scheduler_dispatch = if matches!(payload.status.as_str(), "verified" | "completed") {
+        match crate::studio_workflow::claim_ready_tasks(
+            State(state.clone()),
+            Path(project_id.clone()),
+            Json(json!({"max_parallelism":3,"worker_id":"crai-auto-dag-worker"})),
+        ).await {
+            Ok(Json(result)) => result,
+            Err((status, Json(error))) => json!({
+                "status":"dispatch_error",
+                "http_status":status.as_u16(),
+                "error":error
+            }),
+        }
+    } else {
+        json!({"status":"not_triggered","reason":"Task has not reached a verified dependency state"})
+    };
+
     Ok(Json(json!({
         "id": task_id,
         "project_id": project_id,
         "status": payload.status,
         "verification_evidence": payload.verification_evidence.map(|value| value.trim().to_string()),
-        "audit_recorded": audit_recorded
+        "audit_recorded": audit_recorded,
+        "scheduler_dispatch": scheduler_dispatch
     })))
 }
 
