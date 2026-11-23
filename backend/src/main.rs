@@ -3386,6 +3386,13 @@ fn configured_agent_runtime_url(env_key: &str, fallback: &str) -> String {
         .unwrap_or_else(||fallback.trim_end_matches('/').to_string())
 }
 
+fn configured_agent_runtime_model(env_key: &str, fallback: &str) -> String {
+    std::env::var(env_key).ok()
+        .map(|value|value.trim().to_string())
+        .filter(|value|!value.is_empty() && value.len()<=256 && !value.chars().any(char::is_whitespace))
+        .unwrap_or_else(||fallback.trim().to_string())
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
@@ -3811,6 +3818,13 @@ async fn chat(
     } else {
         state.runtime_url.trim_end_matches('/').to_string()
     };
+    if payload.get("project_id").and_then(Value::as_str).is_some() {
+        let fallback_model = payload.get("model").and_then(Value::as_str).unwrap_or_default();
+        let architect_model = configured_agent_runtime_model("CRAI_AGENT_ARCHITECT_MODEL",fallback_model);
+        if !architect_model.is_empty() {
+            payload["model"] = json!(architect_model);
+        }
+    }
     let context_budget = context_budget::apply(&state.client, &chat_runtime_url, &mut payload, effective_tokens).await;
     let trimmed_blocks = context_budget.get("trimmed_blocks").and_then(Value::as_array).cloned().unwrap_or_default();
     let knowledge_was_trimmed = trimmed_blocks.iter().any(|item| item["block"] == "KNOWLEDGE");
@@ -3926,6 +3940,13 @@ async fn chat(
             "developer":configured_agent_runtime_url("CRAI_AGENT_DEVELOPER_URL",&state.runtime_url),
             "reviewer":configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL",&state.runtime_url),
             "tester":configured_agent_runtime_url("CRAI_AGENT_TESTER_URL",&state.runtime_url)
+        });
+        let fallback_model = payload.get("model").and_then(Value::as_str).unwrap_or_default();
+        payload["crai_agent_runtime_models"] = json!({
+            "architect":configured_agent_runtime_model("CRAI_AGENT_ARCHITECT_MODEL",fallback_model),
+            "developer":configured_agent_runtime_model("CRAI_AGENT_DEVELOPER_MODEL",fallback_model),
+            "reviewer":configured_agent_runtime_model("CRAI_AGENT_REVIEWER_MODEL",fallback_model),
+            "tester":configured_agent_runtime_model("CRAI_AGENT_TESTER_MODEL",fallback_model)
         });
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         agent_execution::process_chat_response(&state, project_id, conversation_id, &question, &payload, &mut body).await?;
