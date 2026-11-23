@@ -147,8 +147,20 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
-    if job_type!="static_prop" && job_type!="humanoid_character" { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
+    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
+    if job_type=="image_to_3d" {
+        let Some(reference)=params.get("reference_image").and_then(Value::as_str) else {
+            return Err(err(StatusCode::BAD_REQUEST,"image_to_3d requires a relative reference_image path"));
+        };
+        let reference=reference.trim();
+        let extension=Path::new(reference).extension().and_then(|value|value.to_str()).unwrap_or("").to_ascii_lowercase();
+        if reference.is_empty() || reference.len()>260 || reference.contains("..")
+            || reference.contains('\\') || reference.starts_with('/') || reference.contains(':')
+            || !matches!(extension.as_str(),"png"|"jpg"|"jpeg"|"webp") {
+            return Err(err(StatusCode::BAD_REQUEST,"reference_image must be a safe relative PNG/JPG/JPEG/WebP path inside the Asset Project"));
+        }
+    }
     if job_type=="humanoid_character" {
         for key in ["clothing_asset","hair_asset"] {
             if let Some(raw)=params.get(key) {
