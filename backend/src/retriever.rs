@@ -406,10 +406,16 @@ impl Retriever {
             .get(chunk_id)
             .and_then(|index| self.chunks.get(*index))
             .map(|chunk| {
+                // Generation source paths are stored relative to the configured
+                // Knowledge Sources root and normalized to forward slashes by
+                // the pipeline. Match the directory component rather than an
+                // absolute Windows path fragment so this works on Windows and
+                // Linux and does not require a "Sources" prefix.
                 chunk
                     .source_path
-                    .to_ascii_lowercase()
-                    .contains("\\sources\\windows\\")
+                    .replace('\\\\', "/")
+                    .split('/')
+                    .any(|component| component.eq_ignore_ascii_case("windows"))
             })
             .unwrap_or(false)
     }
@@ -484,6 +490,33 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
             Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
         }
+    }
+
+    #[test]
+    fn windows_filter_matches_knowledge_source_relative_paths() {
+        let root = std::env::temp_dir().join(format!("crai-windows-filter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+
+        std::fs::write(
+            &chunks_path,
+            concat!(
+                r#"{"chunk_id":"windows-forward","document_id":"doc-1","source_path":"Windows/Internals/process.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Windows process internals"}"#, "\n",
+                r#"{"chunk_id":"windows-backslash","document_id":"doc-2","source_path":"Windows\\Internals\\memory.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Windows memory internals"}"#, "\n",
+                r#"{"chunk_id":"linux","document_id":"doc-3","source_path":"Linux/kernel/process.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Linux process internals"}"#, "\n"
+            ),
+        )
+        .unwrap();
+
+        let mut retriever = Retriever::new();
+        retriever.load(&chunks_path).unwrap();
+
+        assert!(retriever.is_allowed_chunk("windows-forward", true));
+        assert!(retriever.is_allowed_chunk("windows-backslash", true));
+        assert!(!retriever.is_allowed_chunk("linux", true));
+        assert!(retriever.is_allowed_chunk("linux", false));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
