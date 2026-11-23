@@ -857,17 +857,29 @@ async fn claim_ready_tasks_impl(
 
     // Expired leases are not silently replayed. Their task is returned to planned
     // only when it is still in_progress and the lease is the sole active owner.
-    let expired = sqlx::query(
-        "UPDATE agent_task_dispatches
-         SET status=CASE WHEN agent_run_id IS NULL THEN 'expired' ELSE 'failed' END,
-             retry_after_unix=CASE WHEN agent_run_id IS NULL
-                 THEN ? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
-                 ELSE retry_after_unix END,
-             updated_at_unix=?
-         WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?"
-    ).bind(now).bind(now).bind(&project_id).bind(now).execute(&mut *tx).await
+    let expired_dispatches = sqlx::query(
+        "SELECT id,attempt,agent_run_id FROM agent_task_dispatches
+         WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?
+         ORDER BY created_at_unix,id"
+    ).bind(&project_id).bind(now).fetch_all(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if expired.rows_affected() > 0 {
+    for dispatch in &expired_dispatches {
+        let dispatch_id: String = dispatch.get("id");
+        let attempt: i64 = dispatch.get("attempt");
+        let agent_run_id: Option<String> = dispatch.get("agent_run_id");
+        let next_status = if agent_run_id.is_some() { "failed" } else { "expired" };
+        let retry_after = now.saturating_add(scheduler_retry_backoff_seconds(attempt));
+        sqlx::query(
+            "UPDATE agent_task_dispatches SET status=?,
+             retry_after_unix=CASE WHEN agent_run_id IS NULL THEN ? ELSE retry_after_unix END,
+             updated_at_unix=?
+             WHERE id=? AND project_id=? AND status IN ('claimed','running')
+               AND lease_expires_at_unix < ?"
+        ).bind(next_status).bind(retry_after).bind(now).bind(&dispatch_id)
+         .bind(&project_id).bind(now).execute(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    if !expired_dispatches.is_empty() {
         // A claim that never reached Agent Run creation has no external side
         // effects and can be safely returned to planned, with a bounded attempt
         // count. Once an Agent Run exists, recovery must use its persisted
