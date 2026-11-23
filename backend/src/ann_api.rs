@@ -152,9 +152,10 @@ pub async fn bootstrap_query_set(State(state): State<Arc<AppState>>) -> ApiResul
     let expected = query_set_expectation(&generation,provider.model_id(),dimensions,&ids);
     let validation = dataset.validate(&expected).map_err(|e|error(StatusCode::CONFLICT,e))?;
     let dataset_id = dataset.dataset_id.clone();
+    let query_ids = dataset.cases.iter().map(|case|case.query_id.clone()).collect::<Vec<_>>();
     let path = evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{dataset_id}.json"));
     dataset.write_new_atomic(&path,&expected).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"success":true,"dataset_id":dataset_id,"path":path.to_string_lossy(),"validation":validation,"note":"All starter queries are synthetic and unreviewed; they measure Exact/ANN agreement only, not relevance."})))
+    Ok(Json(json!({"success":true,"dataset_id":dataset_id,"path":path.to_string_lossy(),"validation":validation,"query_ids":query_ids,"note":"All starter queries are synthetic and unreviewed; they measure Exact/ANN agreement only, not relevance."})))
 }
 
 pub async fn build_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
@@ -209,9 +210,10 @@ pub async fn label_query(State(state): State<Arc<AppState>>, Json(request): Json
     case.label_rationale=Some(request.rationale.trim().to_string());
     dataset.dataset_id=format!("{}-review-{}",request.dataset_id,uuid::Uuid::new_v4());
     let validation=dataset.validate(&expected).map_err(|e|error(StatusCode::BAD_REQUEST,e))?;
+    let query_ids=dataset.cases.iter().map(|case|case.query_id.clone()).collect::<Vec<_>>();
     let output=evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{}.json",dataset.dataset_id));
     dataset.write_new_atomic(&output,&expected).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"success":true,"dataset_id":dataset.dataset_id,"validation":validation,"source_dataset_id":request.dataset_id,"immutable_version":true})))
+    Ok(Json(json!({"success":true,"dataset_id":dataset.dataset_id,"validation":validation,"query_ids":query_ids,"source_dataset_id":request.dataset_id,"immutable_version":true})))
 }
 
 #[derive(Deserialize)]

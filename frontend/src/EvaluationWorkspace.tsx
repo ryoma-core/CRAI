@@ -29,6 +29,7 @@ export default function EvaluationWorkspace() {
   const [annDatasetId, setAnnDatasetId] = useState('')
   const [annReport, setAnnReport] = useState<Record<string, unknown> | null>(null)
   const [annQueryId, setAnnQueryId] = useState('')
+  const [annQueryIds, setAnnQueryIds] = useState<string[]>([])
   const [annRelevantIds, setAnnRelevantIds] = useState('')
   const [annRationale, setAnnRationale] = useState('')
 
@@ -80,6 +81,7 @@ export default function EvaluationWorkspace() {
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'ANN Query Set 생성 실패')
     setAnnDatasetId(String(data.dataset_id || ''))
+    setAnnQueryIds(Array.isArray(data.query_ids) ? data.query_ids as string[] : [])
     setNotice(`40개 synthetic query 생성 완료 · ${String(data.dataset_id)} · 아직 relevance label은 없습니다.`)
   })
 
@@ -101,6 +103,7 @@ export default function EvaluationWorkspace() {
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Relevance label 저장 실패')
     setAnnDatasetId(String(data.dataset_id))
+    setAnnQueryIds(Array.isArray(data.query_ids) ? data.query_ids as string[] : annQueryIds)
     setAnnQueryId('')
     setAnnRelevantIds('')
     setAnnRationale('')
@@ -191,7 +194,7 @@ export default function EvaluationWorkspace() {
         </div>
         <label>Query Set ID<input value={annDatasetId} onChange={(event) => setAnnDatasetId(event.target.value)} placeholder="Create starter set first" /></label>
         <div className="evaluation-fields">
-          <label className="evaluation-field"><span>Query ID to review</span><input value={annQueryId} onChange={(event) => setAnnQueryId(event.target.value)} placeholder="e.g. ad-gc-001" /></label>
+          <label className="evaluation-field"><span>Query ID to review</span><select value={annQueryId} onChange={(event) => setAnnQueryId(event.target.value)}><option value="">Select a query</option>{annQueryIds.map(id => <option key={id} value={id}>{id}</option>)}</select></label>
           <label className="evaluation-field"><span>Relevant Chunk IDs · one per line</span><textarea rows={3} value={annRelevantIds} onChange={(event) => setAnnRelevantIds(event.target.value)} spellCheck={false} /></label>
           <label className="evaluation-field"><span>Human review rationale</span><textarea rows={2} value={annRationale} onChange={(event) => setAnnRationale(event.target.value)} /></label>
         </div>
