@@ -1232,15 +1232,18 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 ).await {
                     let now = SystemTime::now().duration_since(UNIX_EPOCH)
                         .unwrap_or_default().as_secs() as i64;
-                    let _ = sqlx::query(
+                    let failed = sqlx::query(
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?
-                         WHERE id=? AND status IN ('failed','running')"
-                    ).bind(now).bind(now).bind(&dispatch_id).execute(&state.agent_db).await;
-                    let _ = sqlx::query(
-                        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
-                           AND status='in_progress'"
-                    ).bind(&dispatch_id).execute(&state.agent_db).await;
+                         WHERE id=? AND lease_owner=? AND status IN ('failed','running')"
+                    ).bind(now).bind(now).bind(&dispatch_id).bind(&recovery_lease_owner)
+                     .execute(&state.agent_db).await;
+                    if matches!(failed,Ok(result) if result.rows_affected()==1) {
+                        let _ = sqlx::query(
+                            "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                             WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
+                               AND status='in_progress'"
+                        ).bind(&dispatch_id).execute(&state.agent_db).await;
+                    }
                     eprintln!(
                         "Persistent DAG worker could not resume dispatch {}: HTTP {}: {}",
                         dispatch_id,status.as_u16(),
