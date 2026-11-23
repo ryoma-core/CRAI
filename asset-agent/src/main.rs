@@ -553,25 +553,12 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         upload_artifact(client, config, &job.id, &report_path, &report_filename, "application/json").await?;
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
-    let mut output_files = vec![relative.to_string()];
-    for filename in ["asset.blend","preview.png","quality-report.json"] {
-        let path = blender_work.join(filename);
-        if path.is_file() {
-            if let Ok(relative_path) = path.strip_prefix(&root) {
-                output_files.push(relative_path.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    if let Some(path) = relative_report {
-        output_files.push(path);
-    }
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": success,
-        "output_files": if cancelled { Vec::<String>::new() } else { output_files },
-        "quality_report": quality_report,
-        "blender_version": blender_version,
-        "bevy_version": bevy_version,
-        "asset_path": relative,
+        "output_files": if cancelled { Vec::<String>::new() } else { relative_report.into_iter().collect::<Vec<_>>() },
+        "blender_version": Value::Null,
+        "bevy_version": Value::Null,
+        "asset_path": Value::Null,
         "verification_report": report.clone(),
         "timed_out": timed_out,
         "cancelled": cancelled,
@@ -732,12 +719,25 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         upload_artifact(client, config, &job.id, &report_path, "bevy-reload-report.json", "application/json").await?;
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
+    let mut output_files = vec![relative.to_string()];
+    for filename in ["asset.blend","preview.png","quality-report.json"] {
+        let path = blender_work.join(filename);
+        if path.is_file() {
+            if let Ok(relative_path) = path.strip_prefix(&root) {
+                output_files.push(relative_path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    if let Some(path) = relative_report {
+        output_files.push(path);
+    }
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": success,
-        "output_files": if cancelled { Vec::<String>::new() } else { relative_report.into_iter().collect::<Vec<_>>() },
-        "asset_path": relative,
-        "blender_version": Value::Null,
+        "output_files": if cancelled { Vec::<String>::new() } else { output_files },
+        "quality_report": quality_report,
+        "blender_version": blender_version,
         "bevy_version": bevy_version,
+        "asset_path": relative,
         "verification_report": report,
         "timed_out": timed_out,
         "cancelled": cancelled,
