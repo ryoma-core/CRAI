@@ -34,12 +34,12 @@ def load_pipeline():
     pipeline.cuda()
     return pipeline, props.name, total_vram
 
-PIPELINE, GPU_NAME, GPU_VRAM = load_pipeline()
 TOKEN = os.environ.get("CRAI_3D_PROVIDER_TOKEN", "")
 HOST = os.environ.get("CRAI_3D_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CRAI_3D_PORT", "8090"))
 if HOST not in ("127.0.0.1", "localhost", "::1") and not TOKEN:
     raise RuntimeError("Set CRAI_3D_PROVIDER_TOKEN when binding the TRELLIS.2 service to a non-loopback interface")
+PIPELINE, GPU_NAME, GPU_VRAM = load_pipeline()
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "CRAI-TRELLIS2/1"
