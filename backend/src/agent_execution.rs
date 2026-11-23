@@ -2084,30 +2084,13 @@ pub async fn process_chat_response(
             }
         }
         if !checkpoint_failed {
-            for (index, action) in actions.iter().enumerate() {
-                if let Err(error) = require_execution_stage_budget(&state.agent_db,project_id,&run_id).await {
-                    checkpoint_failed = true;
-                    results.push(json!({"type":"execution_stage_budget","status":"exhausted","error":error}));
-                    break;
-                }
-                if agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
-                    .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
-                    cancellation_requested = true;
-                    break;
-                }
-                let action_key = format!("{run_id}:1:{index}");
-                let result = match dispatch_action(state, project_id, &run_id, 1, index, action, Some(&action_key)).await {
-                    Ok(value) => json!({ "index": index, "status": "completed", "result": value }),
-                    Err(error) => json!({ "index": index, "status": "failed", "error": error }),
-                };
-                results.push(result);
-                if let Err(error) = persist_action_checkpoint(
-                    state, project_id, &run_id, 1, index, actions.len(), action, &actions, &results
-                ).await {
-                    checkpoint_failed = true;
-                    results.push(json!({"type":"checkpoint_persistence","status":"failed","error":error}));
-                    break;
-                }
+            if let Err(error) = execute_resumable_round(
+                state,project_id,&run_id,1,0,&actions,&actions,&mut results
+            ).await {
+                checkpoint_failed = true;
+                cancellation_requested |= agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
+                    .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+                results.push(json!({"type":"action_round_execution","status":"failed","error":error}));
             }
         }
     }
@@ -2706,6 +2689,7 @@ async fn execute_resumable_round(
             action,all_actions,results
         ).await?;
     }
+    require_execution_stage_budget(&state.agent_db,project_id,run_id).await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=?
          WHERE run_id=? AND project_id=? AND action_round=?"
