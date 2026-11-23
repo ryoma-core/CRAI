@@ -316,7 +316,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         .filter_map(|(id, degree)| (degree > 0).then_some(id))
         .collect();
     let immediate_ready: Vec<Value> = tasks.iter()
-        .filter(|task| matches!(task.status.as_str(), "planned" | "in_progress"))
+        .filter(|task| task.status == "planned")
         .filter(|task| !invalid_nodes.contains(&task.id))
         .filter(|task| !lifecycle_blocked_nodes.contains(&task.id))
         .filter(|task| !task.details_parse_error)
@@ -1078,6 +1078,7 @@ mod tests {
             task("wait-cancelled","planned",&["cancelled"],3),
             task("downstream","planned",&["wait-failed"],3),
             task("ready","planned",&[],3),
+            task("already-running","in_progress",&[],3),
         ];
         let dag=build_agent_task_dag(&tasks);
         let blocked=dag["lifecycle_blocked_task_ids"].as_array().unwrap();
@@ -1087,6 +1088,8 @@ mod tests {
         assert!(blocked.iter().any(|id|id=="downstream"));
         assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),1);
         assert_eq!(dag["immediately_runnable_parallel_group"][0]["task_id"],"ready");
+        assert!(!dag["immediately_runnable_parallel_group"].as_array().unwrap().iter()
+            .any(|item| item["task_id"] == "already-running"));
     }
 
     #[test]
