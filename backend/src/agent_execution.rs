@@ -5638,6 +5638,9 @@ mod tests {
             job_type:"npm_test".into(),title:"Frontend tests".into(),brief:"Run the approved test suite".into()
         }).is_ok());
         assert!(validate_action(&AgentAction::RequestToolchainJob {
+            job_type:"game_e2e".into(),title:"Game E2E".into(),brief:"Run tests/crai_e2e.rs".into()
+        }).is_ok());
+        assert!(validate_action(&AgentAction::RequestToolchainJob {
             job_type:"powershell".into(),title:"Unsafe".into(),brief:"Do not run".into()
         }).is_err());
     }
