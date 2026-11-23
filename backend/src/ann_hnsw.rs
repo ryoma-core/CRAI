@@ -344,3 +344,46 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 fn safe_component(value: &str) -> String {
     value.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_and_reload_keeps_source_embedding_jsonl_read_only() {
+        let root = std::env::temp_dir().join(format!("crai-ann-hnsw-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("embeddings.jsonl");
+        let artifact_root = root.join("ann");
+        let records = [
+            EmbeddingRecord { chunk_id: "chunk-a".into(), model_id: "test-model".into(), dimensions: 3, embedding: vec![1.0, 0.0, 0.0] },
+            EmbeddingRecord { chunk_id: "chunk-b".into(), model_id: "test-model".into(), dimensions: 3, embedding: vec![0.0, 1.0, 0.0] },
+            EmbeddingRecord { chunk_id: "chunk-c".into(), model_id: "test-model".into(), dimensions: 3, embedding: vec![0.0, 0.0, 1.0] },
+        ];
+        let mut bytes = Vec::new();
+        for record in &records {
+            serde_json::to_writer(&mut bytes, record).unwrap();
+            bytes.push(b'\\n');
+        }
+        fs::write(&source, &bytes).unwrap();
+        let original = fs::read(&source).unwrap();
+
+        let report = build_artifact(&source, &artifact_root, "generation-test", "test-model").unwrap();
+        assert_eq!(fs::read(&source).unwrap(), original);
+        let artifact = PathBuf::from(report.artifact_path);
+        let results = search_batch_after_reload(
+            &artifact, &source, "generation-test", "test-model", &[vec![1.0, 0.0, 0.0]], 2
+        ).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0][0].chunk_id, "chunk-a");
+
+        let paired = paired_search_after_reload(
+            &artifact, &source, "generation-test", "test-model",
+            &["q1".into()], &[vec![1.0, 0.0, 0.0]], 2
+        ).unwrap();
+        assert_eq!(paired.len(), 1);
+        assert_eq!(paired[0].exact_ids[0], "chunk-a");
+        assert_eq!(paired[0].ann_ids[0], "chunk-a");
+        let _ = fs::remove_dir_all(root);
+    }
+}
