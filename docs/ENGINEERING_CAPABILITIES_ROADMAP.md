@@ -216,7 +216,7 @@ Safety invariants:
 - Workspace file reads, scans, semantic/symbol graph views, impact analysis, dependency analysis and call-graph reads now require an explicit `workspace.read` grant.
 - Patch proposal, approval and rejection actions are recorded in the per-project audit chain.
 - Added an audit verification endpoint that recomputes SHA-256 links in chronological order and identifies the first invalid event.
-- Patch application continues to require `workspace.write`. The only process execution path is the explicit one-time `process.execute` grant consumed by the allowlisted Compiler Check endpoint; arbitrary command execution remains unavailable.
+- Patch application continues to require `workspace.write`. The backend `process.execute` capability is consumed only by the allowlisted Compiler Check endpoint. The paired Asset Agent has a separate per-job approval path for its fixed Cargo/npm/Python/Blender/Bevy allowlist; neither path exposes arbitrary shell execution.
 - Runtime/build validation remains pending.
 
 
