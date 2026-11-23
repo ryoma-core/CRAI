@@ -4932,10 +4932,13 @@ mod tests {
         assert_eq!(AgentRole::Architect.runtime_env_key(),Some("CRAI_AGENT_ARCHITECT_URL"));
         assert_eq!(AgentRole::Reviewer.runtime_env_key(),Some("CRAI_AGENT_REVIEWER_URL"));
         assert_eq!(AgentRole::AssetAgent.runtime_env_key(),None);
-        assert_eq!(AgentRole::Tester.runtime_url("http://127.0.0.1:8081"),"http://127.0.0.1:8081");
         let routes=json!({"crai_agent_runtime_urls":{
             "reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"
         }});
+        assert_eq!(
+            AgentRole::Tester.runtime_url_for_request(&routes,"http://127.0.0.1:8081"),
+            "http://127.0.0.1:8083"
+        );
         assert!(parallel_specialist_consultation_enabled(&routes,"http://127.0.0.1:8081"));
         let shared_routes=json!({"crai_agent_runtime_urls":{
             "reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"
