@@ -206,3 +206,16 @@ quantization metadata; it must not be conflated with HNSW.
 No ANN index, dependency, or artifact is enabled by this change. Exact search
 remains the only production vector backend. Exact-vs-ANN measurements remain
 unavailable until an isolated ANN prototype can be built and validated.
+
+
+## 9. Exact-vs-ANN benchmark evaluator foundation
+
+`backend/src/ann_evaluation.rs` now contains a dependency-free metric evaluator for paired per-query Exact and ANN result sets. It reports neighbor Recall@K (ANN overlap with Exact) separately from labeled retrieval Recall@K (relevant source coverage), plus p50/p95 query latency. Build duration, resident memory, and artifact size are optional measurements and remain null until the benchmark runner supplies measured values.
+
+This module is a metric calculation foundation, not an ANN implementation or a benchmark runner. It does not construct HNSW, access the active Generation, read embedding files, or claim measured performance. The next integration step is to run both indexes against the same embedded queries and pass their measured outputs into this evaluator.
+
+### HNSW compatibility gate
+
+The `hnsw_rs` documentation confirms Cosine distance and graph/data dump-reload support. However, docs.rs' latest 0.3.5 build metadata shows a Rust 1.101 nightly build, and the crate's 0.3.2 changelog records a dependency update including `rand 0.9`. This does not by itself prove the crate cannot build on Rust 1.88, but it is insufficient evidence to approve it for CRAI's reported Rust 1.88 offline environment. A controlled `cargo check --locked --offline` and lockfile generation in a matching Rust 1.88 environment are required before integration. No dependency was added and `backend/Cargo.lock` remains unchanged.
+
+IVF-PQ remains unimplemented and separate: it needs deterministic training samples, centroid/codebook metadata, quantization and reconstruction validation, and its own exact-neighbor and relevance evaluation.
