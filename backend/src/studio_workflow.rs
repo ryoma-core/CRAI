@@ -823,11 +823,28 @@ async fn claim_ready_tasks_impl(
     ).bind(now).bind(&project_id).bind(now).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if expired.rows_affected() > 0 {
+        // A claim that never reached Agent Run creation has no external side
+        // effects and can be safely returned to planned, with a bounded attempt
+        // count. Once an Agent Run exists, recovery must use its persisted
+        // checkpointed resume path instead of replaying the task from scratch.
+        sqlx::query(
+            "UPDATE project_tasks SET status='planned',updated_at=CURRENT_TIMESTAMP
+             WHERE project_id=? AND status='in_progress'
+               AND id IN (
+                 SELECT task_id FROM agent_task_dispatches
+                 WHERE project_id=? AND status='expired'
+                   AND agent_run_id IS NULL AND attempt<3 AND updated_at_unix=?
+               )"
+        ).bind(&project_id).bind(&project_id).bind(now).execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         sqlx::query(
             "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
              WHERE project_id=? AND status='in_progress'
-             AND id IN (SELECT task_id FROM agent_task_dispatches
-                        WHERE project_id=? AND status IN ('expired','failed') AND updated_at_unix=?)"
+               AND id IN (
+                 SELECT task_id FROM agent_task_dispatches
+                 WHERE project_id=? AND updated_at_unix=?
+                   AND (status='failed' OR (status='expired' AND attempt>=3))
+               )"
         ).bind(&project_id).bind(&project_id).bind(now).execute(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
