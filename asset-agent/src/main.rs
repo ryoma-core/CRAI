@@ -270,11 +270,11 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
+    let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
     let output_glb=work.join("asset.glb");
     if job.job_type=="image_to_3d" {
         generate_image_to_3d(client,config,&job,&root,&output_glb).await?;
     }
-    let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
     let (script_name,script_source)=match job.job_type.as_str() {
         "static_prop"=>("create_static_prop.py",include_str!("../scripts/create_static_prop.py")),
         "humanoid_character"=>("create_humanoid_character.py",include_str!("../scripts/create_humanoid_character.py")),
