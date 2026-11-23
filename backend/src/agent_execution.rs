@@ -2717,7 +2717,13 @@ async fn hydrate_toolchain_job_results(
     ) {
         found_jobs = true;
         let Some(job_id) = item.pointer("/result/job_id").and_then(Value::as_str) else {
-            all_terminal = false;
+            if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
+                details.insert("status".into(),json!("failed"));
+                details.insert("approval_required".into(),json!(false));
+                details.insert("toolchain_execution".into(),json!({
+                    "status":"failed","error":"The persisted Toolchain Job reference is missing"
+                }));
+            }
             continue;
         };
         let row = sqlx::query(
@@ -2727,7 +2733,13 @@ async fn hydrate_toolchain_job_results(
         ).bind(job_id).bind(project_id).fetch_optional(pool).await
             .map_err(|error|error.to_string())?;
         let Some(row) = row else {
-            all_terminal = false;
+            if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
+                details.insert("status".into(),json!("failed"));
+                details.insert("approval_required".into(),json!(false));
+                details.insert("toolchain_execution".into(),json!({
+                    "status":"failed","error":"The referenced Toolchain Job no longer exists or is no longer linked to this project"
+                }));
+            }
             continue;
         };
         let status: String = row.get("status");
