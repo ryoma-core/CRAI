@@ -156,13 +156,13 @@ async fn build_agent_role_state_context(
     }
     if let Some(task_id) = task_id {
         if let Ok(task_rows) = sqlx::query(
-            "SELECT run_id,role,stage,cycle,status,output_json
+            "SELECT role,stage,cycle,status,output_json
              FROM agent_task_role_states
-             WHERE project_id=? AND task_id=?
-               AND NOT(run_id=? AND role=? AND stage=? AND cycle=?)
+             WHERE project_id=? AND run_id=? AND task_id=?
+               AND NOT(role=? AND stage=? AND cycle=?)
                AND (?=0 OR role NOT IN ('Reviewer','Tester') OR role=?)
              ORDER BY updated_at_unix DESC,role,stage LIMIT 12"
-        ).bind(project_id).bind(task_id).bind(run_id).bind(exclude_role.as_str())
+        ).bind(project_id).bind(run_id).bind(task_id).bind(exclude_role.as_str())
          .bind(exclude_stage).bind(exclude_cycle as i64)
          .bind(exclude_peer_specialists as i64).bind(exclude_role.as_str()).fetch_all(pool).await {
             for row in task_rows {
@@ -176,8 +176,7 @@ async fn build_agent_role_state_context(
                     .or_else(|| output.get("error").and_then(Value::as_str))
                     .unwrap_or("No textual summary was recorded.");
                 entries.push(format!(
-                    "{{\"scope\":\"task\",\"run_id\":{},\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"task_id\":{},\"summary\":{}}}",
-                    serde_json::to_string(&row.get::<String,_>("run_id")).unwrap_or_else(|_| "\"unknown\"".into()),
+                    "{{\"scope\":\"task\",\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"task_id\":{},\"summary\":{}}}",
                     serde_json::to_string(&role).unwrap_or_else(|_| "\"unknown\"".into()),
                     serde_json::to_string(&stage).unwrap_or_else(|_| "\"unknown\"".into()),
                     cycle,
@@ -6241,6 +6240,32 @@ mod tests {
         assert_eq!(repair_outcome(&[], "awaiting_user_verification"),"awaiting_user_verification");
         assert_eq!(repair_outcome(&[], "completed"),"unverified");
         assert_eq!(repair_outcome(&[], "failed"),"unresolved");
+    }
+
+    #[test]
+    fn repair_verification_harness_requires_post_failure_build_and_regression_evidence() {
+        let injected_failure = vec![
+            json!({"type":"request_toolchain_job","status":"failed","error":"injected compile failure"})
+        ];
+        assert_eq!(repair_outcome(&injected_failure,"completed"),"unverified");
+
+        let repaired_and_verified = vec![
+            json!({"type":"request_toolchain_job","status":"failed","error":"injected compile failure"}),
+            json!({"result":{"toolchain_execution":{
+                "status":"succeeded","exit_code":0,"timed_out":false
+            }}}),
+            json!({"type":"controlled_verification","passed":true,"status":"succeeded"})
+        ];
+        assert_eq!(repair_outcome(&repaired_and_verified,"completed"),"verified_success");
+
+        let regression_failed_after_repair = vec![
+            json!({"type":"request_toolchain_job","status":"failed","error":"injected compile failure"}),
+            json!({"result":{"toolchain_execution":{
+                "status":"succeeded","exit_code":0,"timed_out":false
+            }}}),
+            json!({"type":"request_toolchain_job","status":"failed","error":"regression test failed"})
+        ];
+        assert_eq!(repair_outcome(&regression_failed_after_repair,"failed"),"unresolved");
     }
 
     #[test]
