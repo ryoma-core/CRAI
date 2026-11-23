@@ -646,6 +646,7 @@ mod windows_job {
         peak_job_memory_used: usize,
     }
 
+    #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
         fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, length: u32) -> i32;
