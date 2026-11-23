@@ -2505,7 +2505,7 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
     let text = results.iter().filter(|item| {
         item.get("status").and_then(Value::as_str)==Some("failed")
             || item.get("status").and_then(Value::as_str)==Some("rejected")
-            || item.pointer("/result/status").and_then(Value::as_str)==Some("failed")
+            || matches!(item.pointer("/result/status").and_then(Value::as_str),Some("failed"|"timed_out"|"output_limited"|"unavailable"))
             || item.pointer("/result/passed").and_then(Value::as_bool)==Some(false)
             || item.pointer("/result/quality_report/passed").and_then(Value::as_bool)==Some(false)
             || item.pointer("/result/asset_execution/quality_report/passed").and_then(Value::as_bool)==Some(false)
@@ -2514,8 +2514,12 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
             || matches!(
                 item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
                     .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
-                Some("failed"|"cancelled")
+                Some("failed"|"cancelled"|"timed_out"|"output_limited"|"unavailable")
             )
+            || item.pointer("/result/timed_out").and_then(Value::as_bool)==Some(true)
+            || item.pointer("/result/toolchain_execution/timed_out").and_then(Value::as_bool)==Some(true)
+            || item.pointer("/result/asset_execution/timed_out").and_then(Value::as_bool)==Some(true)
+            || item.pointer("/result/asset_execution/verification_report/timed_out").and_then(Value::as_bool)==Some(true)
     }).map(|item| [
         item.get("type").and_then(Value::as_str).unwrap_or_default(),
         item.get("error").and_then(Value::as_str).unwrap_or_default(),
@@ -2534,12 +2538,18 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
         item.pointer("/result/asset_execution/quality_report/issues").map(Value::to_string).unwrap_or_default(),
         item.pointer("/result/asset_execution/verification_report/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/verification_report/scene_spawn_summary").and_then(Value::as_str).unwrap_or_default(),
+        if item.pointer("/result/timed_out").and_then(Value::as_bool)==Some(true)
+            || item.pointer("/result/toolchain_execution/timed_out").and_then(Value::as_bool)==Some(true)
+            || item.pointer("/result/asset_execution/timed_out").and_then(Value::as_bool)==Some(true) { "timeout" } else { "" },
+        if item.pointer("/result/output_limited").and_then(Value::as_bool)==Some(true) { "output_limited" } else { "" },
         item.pointer("/result/verification_report/error").and_then(Value::as_str).unwrap_or_default()
     ].join(" ").to_lowercase()).collect::<Vec<_>>().join(" ");
     if text.contains("cancelled") || text.contains("canceled") {
         "cancelled"
     } else if text.contains("timed out") || text.contains("timeout") || text.contains("deadline exceeded") {
         "timeout"
+    } else if text.contains("output_limited") || text.contains("output limit exceeded") {
+        "resource_limit"
     } else if text.contains("permission denied") || text.contains("forbidden") || text.contains("unauthorized") {
         "permission_or_policy"
     } else if text.contains("blender") || text.contains("armature") || text.contains("skin weight")
@@ -5446,6 +5456,7 @@ mod tests {
         assert!(!repair_failure_is_actionable("permission_or_policy"));
         assert!(!repair_failure_is_actionable("cancelled"));
         assert!(!repair_failure_is_actionable("timeout"));
+        assert!(!repair_failure_is_actionable("resource_limit"));
         assert!(!repair_failure_is_actionable("unknown"));
     }
 
