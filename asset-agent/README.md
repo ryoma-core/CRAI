@@ -61,7 +61,7 @@ Supported initial jobs:
 - The agent requires HTTPS for non-localhost backend URLs.
 - The registered path is stored only on the workstation. The backend stores an opaque directory ID and display label.
 - Jobs are created as `awaiting_approval`; only explicit approval moves them to the queue.
-- Toolchain jobs are limited to fixed Cargo, npm and Python commands. Arbitrary shell commands and custom executable paths/arguments are not accepted.
+- Toolchain jobs are limited to fixed Cargo, npm and Python commands. Arbitrary shell commands and executable paths are not accepted. The optional Cargo Run job accepts only a validated binary name and up to 16 bounded string arguments, passed directly without a shell.
 - Outputs are isolated under `.crai\jobs\`. No existing project files are overwritten.
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
 - The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
