@@ -2507,7 +2507,10 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
             || item.get("status").and_then(Value::as_str)==Some("rejected")
             || item.pointer("/result/status").and_then(Value::as_str)==Some("failed")
             || item.pointer("/result/passed").and_then(Value::as_bool)==Some(false)
+            || item.pointer("/result/quality_report/passed").and_then(Value::as_bool)==Some(false)
+            || item.pointer("/result/asset_execution/quality_report/passed").and_then(Value::as_bool)==Some(false)
             || item.pointer("/result/verification_report/success").and_then(Value::as_bool)==Some(false)
+            || item.pointer("/result/asset_execution/verification_report/success").and_then(Value::as_bool)==Some(false)
             || matches!(
                 item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
                     .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
@@ -5419,8 +5422,8 @@ mod tests {
     fn repair_failure_classifier_separates_actionable_error_families() {
         let cases = [
             (vec![json!({"type":"run_compiler_check","status":"completed","result":{"status":"failed","diagnostics":[{"message":"error[E0308]: mismatched types"}]}})],"compile_or_type_error"),
-            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"issues":[{"code":"animation_no_pose_motion","message":"Blender Walk action has no evaluated pose change"}]}}})],"blender_scene_or_animation_validation"),
-            (vec![json!({"type":"request_asset_job","status":"completed","result":{"verification_report":{"success":false,"error":"Bevy scene spawn timed out"}}})],"timeout"),
+            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"passed":false,"issues":[{"code":"animation_no_pose_motion","message":"Blender Walk action has no evaluated pose change"}]}}})],"blender_scene_or_animation_validation"),
+            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"verification_report":{"success":false,"error":"Bevy scene spawn timed out"}}}})],"timeout"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed: expected 4"})],"test_assertion_or_panic"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Blender missing required animation clips"})],"blender_scene_or_animation_validation"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Bevy glTF scene load failed"})],"bevy_asset_or_scene_runtime"),
