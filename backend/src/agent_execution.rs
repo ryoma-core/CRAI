@@ -126,11 +126,15 @@ async fn set_execution_stage(
     .execute(pool).await.map_err(|error|error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_run_execution_state
-         SET current_stage=?,stage_budget_seconds=?,stage_started_at_unix=?,
+         SET current_stage=?,
+             current_round=CASE WHEN ?='action_round_1' THEN 1 WHEN ?='action_round_2' THEN 2 ELSE current_round END,
+             current_action_index=CASE WHEN ? IN ('action_round_1','action_round_2') THEN 0 ELSE current_action_index END,
+             stage_budget_seconds=?,stage_started_at_unix=?,
              deadline_at_unix=?,updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?"
     )
-    .bind(stage).bind(budget).bind(now).bind(now.saturating_add(budget))
+    .bind(stage).bind(stage).bind(stage).bind(stage)
+    .bind(budget).bind(now).bind(now.saturating_add(budget))
     .bind(now).bind(run_id).bind(project_id)
     .execute(pool).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
@@ -145,8 +149,11 @@ async fn execution_stage_budget_remaining(
     run_id: &str,
 ) -> Result<Option<i64>,String> {
     let deadline: Option<i64> = sqlx::query_scalar(
-        "SELECT deadline_at_unix FROM agent_run_execution_state WHERE run_id=? AND project_id=?"
-    ).bind(run_id).bind(project_id).fetch_optional(pool).await
+        "SELECT MIN(s.deadline_at_unix,r.started_at_unix+?)
+         FROM agent_run_execution_state s
+         JOIN agent_runs r ON r.id=s.run_id AND r.project_id=s.project_id
+         WHERE s.run_id=? AND s.project_id=?"
+    ).bind(MAX_AGENT_RUN_DURATION_SECONDS).bind(run_id).bind(project_id).fetch_optional(pool).await
         .map_err(|error|error.to_string())?;
     Ok(deadline.map(|value|value.saturating_sub(now_unix())))
 }
@@ -2946,7 +2953,7 @@ pub async fn resume_run(
 
 pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted,r.cancel_requested_at_unix FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
+    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted,r.cancel_requested_at_unix,(SELECT current_stage FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_stage,(SELECT current_round FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_round,(SELECT current_action_index FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_action_index FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
         .bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows.into_iter().map(|row| json!({
@@ -2960,7 +2967,10 @@ pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Pat
         "round_count": row.get::<i64,_>("round_count"),
         "resume_available": row.get::<bool,_>("resume_available"),
         "repair_attempted": row.get::<i64,_>("repair_attempted") != 0,
-        "cancel_requested": row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some()
+        "cancel_requested": row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
+        "execution_stage": row.get::<Option<String>,_>("execution_stage"),
+        "execution_round": row.get::<Option<i64>,_>("execution_round"),
+        "execution_action_index": row.get::<Option<i64>,_>("execution_action_index")
     })).collect();
     Ok(Json(json!({ "items": items })))
 }
