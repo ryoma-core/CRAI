@@ -748,7 +748,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         }
         let mut blender_job = job.clone();
         blender_job.job_type = blender_job_type.to_string();
-        run_job_internal(client,config,blender_job,false).await?;
+        Box::pin(run_job_internal(client,config,blender_job,false)).await?;
         let mut bevy_job = job.clone();
         bevy_job.job_type = "bevy_reload_check".into();
         bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
