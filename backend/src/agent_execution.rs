@@ -234,6 +234,7 @@ enum AgentAction {
     AnalyzeSymbolImpact { symbol: String, limit: Option<usize> },
     InspectProjectArchitecture {},
     RunCompilerCheck {},
+    RequestToolchainJob { job_type: String, title: String, brief: String },
     ProposePatchBatch {
         title: String,
         task_id: Option<String>,
@@ -537,6 +538,13 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
         }
         AgentAction::InspectProjectArchitecture {} => {}
         AgentAction::RunCompilerCheck {} => {}
+        AgentAction::RequestToolchainJob { job_type, title, brief } => {
+            if !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"npm_build"|"npm_lint"|"npm_test"|"python_test")
+                || title.trim().is_empty() || title.chars().count()>80
+                || brief.trim().is_empty() || brief.len()>16000 {
+                return Err("request_toolchain_job requires an allowlisted test/build job, a title up to 80 characters and a brief up to 16 KiB".into());
+            }
+        }
 
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             if title.trim().is_empty() || title.chars().count() > 160 || files.is_empty() || files.len() > 20 {
@@ -735,6 +743,41 @@ async fn dispatch_action(
             )?;
             Ok(value)
         }
+        AgentAction::RequestToolchainJob { job_type, title, brief } => {
+            agent_control::require_permission(state,project_id,"workspace.write","project").await
+                .map_err(|(_,Json(error))|error.get("error").and_then(Value::as_str)
+                    .unwrap_or("workspace.write permission is required to create a Toolchain Job").to_string())?;
+            let (_,pending_patch,_,_) = agent_run_patch_state(&state.agent_db,project_id,run_id).await?;
+            if pending_patch {
+                return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
+            }
+            let linked_projects: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
+            ).bind(project_id).fetch_all(&state.agent_db).await.map_err(|error|error.to_string())?;
+            let asset_project_id = match linked_projects.as_slice() {
+                [id] => id.clone(),
+                [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
+                _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Toolchain Job.".into()),
+            };
+            let request = crate::asset::CreateJob {
+                title: title.clone(),
+                brief: brief.clone(),
+                job_type: Some(job_type.clone()),
+                parameters: json!({})
+            };
+            let Json(created) = crate::asset::create_job(
+                State(state.clone()),Path(asset_project_id.clone()),Json(request)
+            ).await.map_err(|(_,Json(error))|error.get("error").and_then(Value::as_str)
+                .unwrap_or("Toolchain Job creation was rejected").to_string())?;
+            let job_id = created.get("id").and_then(Value::as_str)
+                .ok_or_else(||"Toolchain Job response did not include an ID".to_string())?;
+            Ok(json!({
+                "job_id":job_id,"asset_project_id":asset_project_id,
+                "job_type":job_type,"status":"awaiting_approval",
+                "approval_required":true,
+                "message":"The job is queued for explicit approval in Asset Workspace; no command has executed yet."
+            }))
+        }
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             let payload = workspace::CreatePatchBatch {
                 title: title.clone(),
@@ -793,6 +836,7 @@ fn action_name(action: &AgentAction) -> &'static str {
         AgentAction::AnalyzeSymbolImpact { .. } => "analyze_symbol_impact",
         AgentAction::InspectProjectArchitecture {} => "inspect_project_architecture",
         AgentAction::RunCompilerCheck {} => "run_compiler_check",
+        AgentAction::RequestToolchainJob { .. } => "request_toolchain_job",
         AgentAction::ProposePatchBatch { .. } => "propose_patch_batch",
         AgentAction::RequestVerification { .. } => "request_verification",
     }
@@ -806,6 +850,7 @@ fn describe_action(action: &AgentAction) -> String {
         AgentAction::AnalyzeSymbolImpact { symbol, .. } => format!("Analyzed symbol impact for {symbol}"),
         AgentAction::InspectProjectArchitecture {} => "Inspected project architecture and semantic index".to_string(),
         AgentAction::RunCompilerCheck {} => "Ran the permission-gated Cargo compiler check".to_string(),
+        AgentAction::RequestToolchainJob { job_type, title, .. } => format!("Requested approval for Toolchain Job {title} ({job_type})"),
         AgentAction::ProposePatchBatch { title, files, .. } => format!("Proposed Patch Batch {title} touching {} files", files.len()),
         AgentAction::RequestVerification { reason } => format!("Requested user-controlled verification: {reason}"),
     }

@@ -141,7 +141,7 @@ pub async fn complete_command(State(state):State<Arc<AppState>>,Path(command_id)
     Ok(Json(json!({"accepted":true})))
 }
 #[derive(Deserialize)]
-pub struct CreateJob { title:String, brief:String, job_type:Option<String>, #[serde(default)] parameters:Value }
+pub struct CreateJob { pub title:String, pub brief:String, pub job_type:Option<String>, #[serde(default)] pub parameters:Value }
 pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,Json(p):Json<CreateJob>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len()>16000{return Err(err(StatusCode::BAD_REQUEST,"A title and brief up to 16 KiB are required"));}
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
