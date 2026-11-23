@@ -877,9 +877,37 @@ pub async fn claim_ready_tasks(
                 "stream":false,
                 "chat_template_kwargs":{"enable_thinking":false}
             });
-            if let Err((status,Json(error))) = crate::chat(
+            // Keep the durable dispatch lease alive while the independent Agent Run
+            // is actively executing. Without renewal, a valid long-running run could
+            // be marked expired by another scheduler claim after the fixed lease.
+            let heartbeat_state = state_for_task.clone();
+            let heartbeat_dispatch = dispatch_id.clone();
+            let heartbeat_project = project_for_task.clone();
+            let heartbeat = tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                        .unwrap_or_default().as_secs() as i64;
+                    let renewed_until = now.saturating_add(2 * 60 * 60);
+                    let renewed = sqlx::query(
+                        "UPDATE agent_task_dispatches
+                         SET lease_expires_at_unix=?,updated_at_unix=?
+                         WHERE id=? AND project_id=?
+                           AND status IN ('claimed','running')
+                           AND lease_expires_at_unix>=?"
+                    ).bind(renewed_until).bind(now).bind(&heartbeat_dispatch)
+                     .bind(&heartbeat_project).bind(now)
+                     .execute(&heartbeat_state.agent_db).await;
+                    if !renewed.is_ok_and(|result| result.rows_affected() == 1) {
+                        break;
+                    }
+                }
+            });
+            let chat_result = crate::chat(
                 State(state_for_task.clone()),Json(request)
-            ).await {
+            ).await;
+            heartbeat.abort();
+            if let Err((status,Json(error))) = chat_result {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)
                     .unwrap_or_default().as_secs() as i64;
                 let message = error.get("error").and_then(Value::as_str)
