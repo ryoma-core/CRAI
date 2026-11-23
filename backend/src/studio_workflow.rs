@@ -1095,9 +1095,14 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             // The resume path re-checks approval gates and persisted run state before
             // doing any more work; a pending user approval is never bypassed.
             let resumable = sqlx::query_as::<_,(String,String,i64)>(
-                "SELECT id,project_id,attempt FROM agent_task_dispatches
-                 WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<3
-                 ORDER BY updated_at_unix LIMIT 16"
+                "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
+                 FROM agent_task_dispatches AS dispatch
+                 JOIN agent_project_dag_schedulers AS scheduler
+                   ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
+                 WHERE dispatch.status='failed'
+                   AND dispatch.agent_run_id IS NOT NULL
+                   AND dispatch.attempt<3
+                 ORDER BY dispatch.updated_at_unix LIMIT 16"
             ).fetch_all(&state.agent_db).await;
             let resumable = match resumable {
                 Ok(rows) => rows,
