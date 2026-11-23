@@ -3057,7 +3057,7 @@ async fn agent_run_patch_summaries(
     })).collect())
 }
 
-async fn hydrate_toolchain_job_results(
+async fn hydrate_approved_job_results(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     results: &mut [Value],
@@ -3305,14 +3305,14 @@ pub async fn resume_run(
     let mut stored_results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
     if !stored_results.is_array() { stored_results = json!([]); }
     let mut results = stored_results.as_array().cloned().unwrap_or_default();
-    let (has_toolchain_jobs,toolchain_jobs_terminal) = hydrate_toolchain_job_results(
+    let (has_approved_jobs,approved_jobs_terminal) = hydrate_approved_job_results(
         &state.agent_db,&project_id,&mut results
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if has_toolchain_jobs && !toolchain_jobs_terminal {
-        return Err(api_error(StatusCode::CONFLICT,"A requested Toolchain Job is still awaiting approval, queued, or running"));
+    if has_approved_jobs && !approved_jobs_terminal {
+        return Err(api_error(StatusCode::CONFLICT,"A requested Asset/Toolchain Job is still awaiting approval, queued, or running"));
     }
-    if has_toolchain_jobs {
-        let completed_asset_jobs: Vec<(String,String,bool)> = results.iter()
+    if has_approved_jobs {
+        let completed_worker_jobs: Vec<(String,String,bool)> = results.iter()
             .filter(|item|matches!(
                 item.get("type").and_then(Value::as_str),
                 Some("request_toolchain_job"|"request_asset_job")
@@ -3326,7 +3326,7 @@ pub async fn resume_run(
                     .unwrap_or("unknown").to_string();
                 (job_id,status,is_asset)
             }).collect();
-        for (job_id,status,is_asset) in completed_asset_jobs {
+        for (job_id,status,is_asset) in completed_worker_jobs {
             let role=if is_asset { AgentRole::AssetAgent } else { AgentRole::Tester };
             let kind=if is_asset { "Asset Job" } else { "Toolchain Job" };
             record_agent_role_step(
@@ -3338,7 +3338,7 @@ pub async fn resume_run(
     let can_resume_approval = if current_status == "awaiting_approval" {
         let (_,pending_patch,applied_patch,_) = agent_run_patch_state(&state.agent_db,&project_id,&run_id).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        !pending_patch && ((has_toolchain_jobs && toolchain_jobs_terminal) || applied_patch)
+        !pending_patch && ((has_approved_jobs && approved_jobs_terminal) || applied_patch)
     } else { false };
     if current_status != "failed" && !can_resume_approval {
         return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or awaiting-approval runs with completed Asset/Toolchain Jobs or applied Patch Batches can be resumed"));
@@ -3982,7 +3982,7 @@ mod tests {
                 }
             })
         ];
-        let (found,terminal) = hydrate_toolchain_job_results(
+        let (found,terminal) = hydrate_approved_job_results(
             &databases.agent,"toolchain-project",&mut results
         ).await.unwrap();
         assert!(found && terminal);
@@ -4029,7 +4029,7 @@ mod tests {
             "type":"request_toolchain_job","status":"completed",
             "result":{"job_id":"toolchain-job-duplicate","approval_required":true}
         })];
-        let (found,pending_terminal) = hydrate_toolchain_job_results(
+        let (found,pending_terminal) = hydrate_approved_job_results(
             &databases.agent,"toolchain-project",&mut pending_results
         ).await.unwrap();
         assert!(found && !pending_terminal);
@@ -4039,7 +4039,7 @@ mod tests {
             "type":"request_toolchain_job","status":"completed",
             "result":{"job_id":"deleted-job","approval_required":true}
         })];
-        let (found,missing_terminal) = hydrate_toolchain_job_results(
+        let (found,missing_terminal) = hydrate_approved_job_results(
             &databases.agent,"toolchain-project",&mut missing_results
         ).await.unwrap();
         assert!(found && missing_terminal);
