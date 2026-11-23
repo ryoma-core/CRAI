@@ -1,6 +1,91 @@
 import json
+import math
 import os
 import bpy
+
+def inspect_animation_playback(armatures, actions):
+    scene = bpy.context.scene
+    original_frame = scene.frame_current
+    original_subframe = scene.frame_subframe
+    playback = []
+    issues = []
+    for action in actions:
+        start, end = action.frame_range
+        sample_frames = sorted({int(round(start)), int(round((start + end) / 2)), int(round(end))})
+        matched_armatures = 0
+        for armature in armatures:
+            bone_names = [
+                bone.name for bone in armature.pose.bones
+                if any(curve.data_path.startswith('pose.bones["' + bone.name + '"].')
+                       and len(curve.keyframe_points) > 0 for curve in action.fcurves)
+            ]
+            if not bone_names:
+                continue
+            matched_armatures += 1
+            had_animation_data = armature.animation_data is not None
+            animation_data = armature.animation_data_create()
+            previous_action = animation_data.action
+            samples = []
+            non_finite = False
+            try:
+                animation_data.action = action
+                for frame in sample_frames:
+                    scene.frame_set(frame)
+                    bpy.context.view_layer.update()
+                    snapshot = {}
+                    for name in bone_names:
+                        matrix = armature.pose.bones[name].matrix
+                        values = tuple(float(component) for row in matrix for component in row)
+                        if not all(math.isfinite(value) for value in values):
+                            non_finite = True
+                        snapshot[name] = values
+                    samples.append(snapshot)
+            finally:
+                animation_data.action = previous_action
+                if not had_animation_data:
+                    armature.animation_data_clear()
+                scene.frame_set(original_frame, subframe=original_subframe)
+                bpy.context.view_layer.update()
+
+            pose_changed = False
+            if len(samples) > 1:
+                first = samples[0]
+                pose_changed = any(
+                    abs(first[name][index] - sample[name][index]) > 1e-5
+                    for sample in samples[1:]
+                    for name in first
+                    for index in range(len(first[name]))
+                )
+            clip_name = action.name.removeprefix("CRAI_")
+            playback.append({
+                "action": action.name,
+                "armature": armature.name,
+                "sample_frames": sample_frames,
+                "animated_bone_count": len(bone_names),
+                "pose_changed": pose_changed,
+                "non_finite_transform": non_finite
+            })
+            if non_finite:
+                issues.append({
+                    "severity": "error",
+                    "code": "animation_non_finite_pose",
+                    "message": f"Action {action.name} produced a non-finite evaluated bone transform."
+                })
+            if clip_name in ("Walk", "Run") and not pose_changed:
+                issues.append({
+                    "severity": "error",
+                    "code": "animation_no_pose_motion",
+                    "message": f"Action {action.name} has keyed deform-bone channels but no evaluated pose change across sampled frames."
+                })
+        if matched_armatures == 0:
+            issues.append({
+                "severity": "error",
+                "code": "animation_not_bound_to_armature",
+                "message": f"Action {action.name} has no keyed pose-bone channels matching a scene armature."
+            })
+    scene.frame_set(original_frame, subframe=original_subframe)
+    bpy.context.view_layer.update()
+    return playback, issues
 
 def inspect_scene(require_rig=False, require_animation=False):
     meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
@@ -61,6 +146,10 @@ def inspect_scene(require_rig=False, require_animation=False):
     available_clip_names = {name.removeprefix("CRAI_") for name in actions}
     expected_clips = ("Idle", "Walk", "Run")
     missing_clips = [name for name in expected_clips if name not in available_clip_names] if require_animation else []
+    animation_playback, animation_issues = (
+        inspect_animation_playback(armatures, valid_actions) if require_animation else ([], [])
+    )
+    issues.extend(animation_issues)
     if not meshes:
         issues.append({"severity": "error", "code": "no_meshes", "message": "No mesh objects were found."})
     if triangle_count <= 0:
@@ -112,11 +201,12 @@ def inspect_scene(require_rig=False, require_animation=False):
         ),
         "deform_group_count": deform_group_count,
         "animation_actions": actions,
+        "animation_playback": animation_playback,
         "required_animation_clips": list(expected_clips) if require_animation else [],
         "missing_animation_clips": missing_clips,
         "issues": issues,
         "passed": not any(item["severity"] == "error" for item in issues),
-        "scope": "structural_scene_and_skin_weight_checks_only_visual_quality_and_engine_import_not_evaluated"
+        "scope": "structural_scene_skin_weight_and_sampled_armature_animation_playback_checks_only_visual_quality_and_engine_import_not_evaluated"
     }
     return report
 
