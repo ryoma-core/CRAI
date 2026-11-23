@@ -216,6 +216,14 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
             return Err(format!("GLB buffer {index} has no embedded or data URI source"));
         }
     }
+    if seen_binary_chunk {
+        let Some(first_buffer) = buffers.first() else {
+            return Err("GLB contains a BIN chunk but declares no buffers".into());
+        };
+        if first_buffer.get("uri").is_some() {
+            return Err("GLB BIN chunk cannot accompany a URI-backed first buffer".into());
+        }
+    }
     let buffer_views = document.get("bufferViews").and_then(Value::as_array).cloned().unwrap_or_default();
     for (index,view) in buffer_views.iter().enumerate() {
         let buffer_index = view.get("buffer").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1332,6 +1340,27 @@ mod toolchain_policy_tests {
         assert_eq!(second_report["sha256"],first_report["sha256"]);
         assert!(validate_glb_file(&second_asset).is_ok());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn glb_validator_rejects_orphan_binary_chunk() {
+        let json = br#"{"asset":{"version":"2.0"}}"#;
+        let padding = (4 - (json.len() % 4)) % 4;
+        let mut json_chunk = json.to_vec();
+        json_chunk.extend(std::iter::repeat(b' ').take(padding));
+        let bin_chunk = [0u8;4];
+        let total = 12 + 8 + json_chunk.len() + 8 + bin_chunk.len();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        bytes.extend_from_slice(&(json_chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        bytes.extend_from_slice(&json_chunk);
+        bytes.extend_from_slice(&(bin_chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        bytes.extend_from_slice(&bin_chunk);
+        assert!(validate_glb_bytes(&bytes).unwrap_err().contains("declares no buffers"));
     }
 
     #[test]
