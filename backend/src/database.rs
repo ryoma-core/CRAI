@@ -214,6 +214,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt >= 1),
             lease_owner TEXT NOT NULL,
             lease_expires_at_unix INTEGER NOT NULL,
+            retry_after_unix INTEGER NOT NULL DEFAULT 0,
             agent_run_id TEXT,
             created_at_unix INTEGER NOT NULL,
             updated_at_unix INTEGER NOT NULL,
@@ -884,6 +885,15 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    let dispatch_columns = sqlx::query("PRAGMA table_info(agent_task_dispatches)")
+        .fetch_all(pool).await?;
+    let has_retry_after = dispatch_columns.iter()
+        .any(|row| row.get::<String,_>("name") == "retry_after_unix");
+    if !has_retry_after {
+        sqlx::query("ALTER TABLE agent_task_dispatches ADD COLUMN retry_after_unix INTEGER NOT NULL DEFAULT 0")
+            .execute(pool).await?;
+    }
 
     let patch_batch_columns = sqlx::query("PRAGMA table_info(project_patch_batches)")
         .fetch_all(pool).await?;

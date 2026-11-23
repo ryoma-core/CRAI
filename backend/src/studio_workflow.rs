@@ -208,6 +208,14 @@ fn task_unlock_impact(task_id: &str, tasks: &[TaskRecord]) -> usize {
 // Build a deterministic dependency graph and identify currently claimable tasks.
 // The lease-backed scheduler below performs dispatch through the normal Agent Run
 // and Patch Batch / Toolchain / Asset approval lifecycle.
+fn scheduler_retry_backoff_seconds(attempt: i64) -> i64 {
+    match attempt {
+        i64::MIN..=1 => 30,
+        2 => 60,
+        _ => 120,
+    }
+}
+
 fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
     requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active.max(0) as usize))
@@ -851,9 +859,12 @@ async fn claim_ready_tasks_impl(
     let expired = sqlx::query(
         "UPDATE agent_task_dispatches
          SET status=CASE WHEN agent_run_id IS NULL THEN 'expired' ELSE 'failed' END,
+             retry_after_unix=CASE WHEN agent_run_id IS NULL
+                 THEN ? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
+                 ELSE retry_after_unix END,
              updated_at_unix=?
          WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?"
-    ).bind(now).bind(&project_id).bind(now).execute(&mut *tx).await
+    ).bind(now).bind(now).bind(&project_id).bind(now).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if expired.rows_affected() > 0 {
         // A claim that never reached Agent Run creation has no external side
@@ -884,8 +895,11 @@ async fn claim_ready_tasks_impl(
 
     let active_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches
-         WHERE project_id=? AND status IN ('claimed','running')
-           AND lease_expires_at_unix>=? AND lease_expires_at_unix<9223372036854775807"
+         WHERE project_id=? AND (
+             status='running'
+             OR (status='claimed' AND lease_expires_at_unix>=?
+                 AND lease_expires_at_unix<9223372036854775807)
+         )"
     ).bind(&project_id).bind(now).fetch_one(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
@@ -893,8 +907,16 @@ async fn claim_ready_tasks_impl(
     let effective_parallelism = scheduler_available_capacity(requested,active_count);
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM project_tasks
-         WHERE project_id=? ORDER BY updated_at,id"
-    ).bind(&project_id).fetch_all(&mut *tx).await
+         WHERE project_id=?
+           AND NOT EXISTS (
+               SELECT 1 FROM agent_task_dispatches d
+               WHERE d.project_id=project_tasks.project_id
+                 AND d.task_id=project_tasks.id
+                 AND d.status IN ('expired','failed')
+                 AND d.retry_after_unix>?
+           )
+         ORDER BY updated_at,id"
+    ).bind(&project_id).bind(now).fetch_all(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
         let raw: Option<String> = row.get("details_json");
@@ -1354,6 +1376,14 @@ mod tests {
         assert!(blocked.iter().any(|id| id == "b"));
         assert!(blocked.iter().any(|id| id == "downstream"));
         assert_eq!(dag["immediately_runnable_parallel_group"][0]["task_id"], "independent");
+    }
+
+    #[test]
+    fn scheduler_retry_backoff_grows_and_is_bounded() {
+        assert_eq!(scheduler_retry_backoff_seconds(1),30);
+        assert_eq!(scheduler_retry_backoff_seconds(2),60);
+        assert_eq!(scheduler_retry_backoff_seconds(3),120);
+        assert_eq!(scheduler_retry_backoff_seconds(99),120);
     }
 
     #[test]
