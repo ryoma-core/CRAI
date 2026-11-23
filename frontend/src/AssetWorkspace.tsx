@@ -141,6 +141,17 @@ export default function AssetWorkspace() {
     finally { setBusy(false) }
   }
 
+  const cancelJob = async (project: AssetProject, job: AssetJob) => {
+    if (busy) return
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-projects/${encodeURIComponent(project.id)}/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' })
+      await load()
+      setNotice('작업 취소를 요청했습니다. 실행 중인 Blender 프로세스는 Agent가 취소 상태를 확인한 뒤 종료합니다.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Job cancellation failed') }
+    finally { setBusy(false) }
+  }
+
   const approve = async (project: AssetProject, job: AssetJob) => {
     setBusy(true); setNotice('')
     try {
@@ -189,7 +200,7 @@ export default function AssetWorkspace() {
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
-                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}</div>{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}</div>
+                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}</div>{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
                 ))}
               </div>
             </article>
