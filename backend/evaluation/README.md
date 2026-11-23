@@ -54,7 +54,7 @@ $body = @{
 $hybrid = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/evaluation/run" -ContentType "application/json" -Body $body
 ```
 
-The default mode is `hybrid`, preserving the previous API behavior. Each report
+The supported modes are `bm25`, `vector_only`, `hybrid`, and `planned_hybrid`. Run all four against the same dataset file, top_k, and active generation for a controlled comparison. Vector-only requires a ready vector index and never silently substitutes BM25. The default mode is `hybrid`, preserving the previous API behavior. Each report
 records its `retrieval_mode`, dataset version, generation ID, top-k, per-case
 rankings, Recall@K, Precision@K, MRR, and nDCG@K.
 
@@ -71,7 +71,7 @@ $compare = @{
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/evaluation/compare" -ContentType "application/json" -Body $compare
 ```
 
-The comparison response identifies both retrieval modes and reports metric deltas.
+The comparison response identifies both retrieval modes and reports metric deltas. Repeat comparisons with BM25-only as the baseline and each of Vector-only, Hybrid, and Planned Hybrid as candidates. Keep the dataset fingerprint, top_k, and generation identical across all four runs.
 A positive delta means the candidate improved that metric. A regression flag is
 raised if any tracked metric decreases.
 

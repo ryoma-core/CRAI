@@ -610,6 +610,10 @@ mod tests {
             serde_json::from_str::<RetrievalMode>(r#""vector_only""#).unwrap(),
             RetrievalMode::VectorOnly
         );
+        assert_eq!(
+            serde_json::from_str::<RetrievalMode>(r#""vector_only""#).unwrap(),
+            RetrievalMode::VectorOnly
+        );
         assert_eq!(RetrievalMode::default(), RetrievalMode::Hybrid);
         assert!(serde_json::from_str::<RetrievalMode>(r#""unknown""#).is_err());
     }

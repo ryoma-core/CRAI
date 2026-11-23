@@ -500,6 +500,20 @@ mod tests {
     use crate::embedding::EmbeddingRecord;
     use std::{future::Future, pin::Pin};
 
+    struct RecordingEmbeddingProvider {
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+
+    impl EmbeddingProvider for RecordingEmbeddingProvider {
+        fn model_id(&self) -> &str { "test-model" }
+        fn embed<'a>(&'a self, texts: &'a [String]) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push(texts.to_vec());
+                Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+            })
+        }
+    }
+
     struct FixedEmbeddingProvider;
 
     impl EmbeddingProvider for FixedEmbeddingProvider {
@@ -536,6 +550,36 @@ mod tests {
         let results = retriever.search("Windows Kerberos authentication", 2);
         assert!(results.iter().any(|chunk| chunk.chunk_id == "security-kerberos"));
 
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn planned_queries_are_embedded_as_one_batch_and_reach_both_retrievers() {
+        let root = std::env::temp_dir().join(format!("crai-planned-query-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+        std::fs::write(&chunks_path, concat!(
+            r#"{"chunk_id":"lex-alpha","document_id":"doc-a","source_path":"docs/alpha.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"alpha token lexical evidence"}"#, "\n",
+            r#"{"chunk_id":"lex-beta","document_id":"doc-b","source_path":"docs/beta.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"beta token lexical evidence"}"#, "\n",
+            r#"{"chunk_id":"vector-only","document_id":"doc-v","source_path":"docs/vector.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"semantic evidence with unrelated wording"}"#, "\n"
+        )).unwrap();
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store.upsert([
+            EmbeddingRecord { chunk_id: "lex-alpha".into(), model_id: "test-model".into(), dimensions: 2, embedding: vec![0.0, 1.0] },
+            EmbeddingRecord { chunk_id: "lex-beta".into(), model_id: "test-model".into(), dimensions: 2, embedding: vec![0.0, 1.0] },
+            EmbeddingRecord { chunk_id: "vector-only".into(), model_id: "test-model".into(), dimensions: 2, embedding: vec![1.0, 0.0] },
+        ]).unwrap();
+        store.save(&embeddings_path).unwrap();
+        let provider = Arc::new(RecordingEmbeddingProvider { calls: std::sync::Mutex::new(Vec::new()) });
+        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider.clone())).unwrap();
+        let queries = vec!["alpha token".to_string(), "beta token".to_string()];
+        let results = retriever.search_hybrid_queries(&queries, 3).await;
+        let ids = results.iter().map(|chunk| chunk.chunk_id.as_str()).collect::<std::collections::HashSet<_>>();
+        assert_eq!(provider.calls.lock().unwrap().as_slice(), &[queries.clone()]);
+        assert!(ids.contains("lex-alpha"), "first planned query must reach BM25");
+        assert!(ids.contains("lex-beta"), "second planned query must reach BM25");
+        assert!(ids.contains("vector-only"), "vector candidates must participate in planned fusion");
         std::fs::remove_dir_all(root).unwrap();
     }
 

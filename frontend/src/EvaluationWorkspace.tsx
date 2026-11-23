@@ -128,7 +128,7 @@ export default function EvaluationWorkspace() {
         </section>
         <section className="evaluation-panel evaluation-runs-panel">
           <h2>Evaluation Runs</h2>
-          <label>Retrieval mode<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="bm25">BM25</option><option value="hybrid">Hybrid</option><option value="planned_hybrid">Planned Hybrid</option></select></label>
+          <label>Retrieval mode<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="bm25">BM25-only</option><option value="vector_only">Vector-only</option><option value="hybrid">Hybrid</option><option value="planned_hybrid">Planned Hybrid</option></select></label>
           <label>Top K<input type="number" min={1} max={100} value={topK} onChange={(event) => setTopK(Math.max(1, Math.min(100, Number(event.target.value) || 1)))} /></label>
           <h3>Reports · {reports.length}</h3>
           {reports.map((report) => <article className="knowledge-result" key={report.file_name}>
