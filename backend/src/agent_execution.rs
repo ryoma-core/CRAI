@@ -412,8 +412,13 @@ fn parse_specialist_findings(content: &str, role: &str) -> Value {
 }
 
 fn independent_review_verdict(reviewer: &Value, tester: &Value, consensus: &Value) -> &'static str {
+    let reviewer_has_findings = reviewer.get("findings").and_then(Value::as_array)
+        .is_some_and(|findings| !findings.is_empty());
+    let tester_has_findings = tester.get("findings").and_then(Value::as_array)
+        .is_some_and(|findings| !findings.is_empty());
     if reviewer.get("status").and_then(Value::as_str) == Some("validated")
         && tester.get("status").and_then(Value::as_str) == Some("validated")
+        && reviewer_has_findings && tester_has_findings
         && consensus.pointer("/summary/conflict_topics").and_then(Value::as_u64) == Some(0)
     {
         "evidence_consistent"
