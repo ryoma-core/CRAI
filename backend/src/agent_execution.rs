@@ -2989,31 +2989,36 @@ fn completion_gate_block(results: &[Value]) -> Option<(&'static str,&'static str
         }
     }
 
-    let patch_applied = results.iter().any(|item| {
-        item.get("type").and_then(Value::as_str) == Some("patch_lifecycle")
+    let last_applied_patch_index = results.iter().enumerate().filter_map(|(index,item)| {
+        let applied = item.get("type").and_then(Value::as_str) == Some("patch_lifecycle")
             && (matches!(item.get("status").and_then(Value::as_str),Some("applied"|"completed"))
                 || item.pointer("/result/applied").and_then(Value::as_bool) == Some(true)
                 || item.pointer("/result/batches").and_then(Value::as_array).is_some_and(|batches|
                     batches.iter().any(|batch|
                         matches!(batch.get("status").and_then(Value::as_str),Some("applied"|"completed"))
                     )
-                ))
-    });
-    if patch_applied {
-        let review_passed = review.is_some_and(|item|
-            item.get("status").and_then(Value::as_str) == Some("evidence_consistent")
+                ));
+        applied.then_some(index)
+    }).last();
+    if let Some(patch_index) = last_applied_patch_index {
+        let review_passed = results.iter().enumerate().rev().any(|(index,item)|
+            index>patch_index
+                && item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
+                && item.get("status").and_then(Value::as_str) == Some("evidence_consistent")
         );
-        let controlled_check_passed = results.iter().any(|item|
-            item.get("type").and_then(Value::as_str) == Some("controlled_verification")
+        let controlled_check_passed = results.iter().enumerate().any(|(index,item)|
+            index>patch_index
+                && item.get("type").and_then(Value::as_str) == Some("controlled_verification")
                 && item.get("passed").and_then(Value::as_bool) == Some(true)
                 && item.get("status").and_then(Value::as_str) == Some("succeeded")
         );
-        let toolchain_check_passed = results.iter().any(|item|
-            item.pointer("/result/toolchain_execution/status").and_then(Value::as_str) == Some("succeeded")
+        let toolchain_check_passed = results.iter().enumerate().any(|(index,item)|
+            index>patch_index
+                && item.pointer("/result/toolchain_execution/status").and_then(Value::as_str) == Some("succeeded")
                 && item.pointer("/result/toolchain_execution/success").and_then(Value::as_bool) == Some(true)
         );
         if !review_passed || !(controlled_check_passed || toolchain_check_passed) {
-            return Some(("awaiting_user_verification","Applied project changes require a consistent independent review and successful executable verification."));
+            return Some(("awaiting_user_verification","Applied project changes require a post-change independent review and executable verification performed after the latest Patch Batch."));
         }
     }
 
