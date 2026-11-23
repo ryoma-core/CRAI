@@ -15,6 +15,7 @@ mod embedding;
 mod embedding_pipeline;
 mod evaluation;
 mod answer_evaluation;
+mod intent_evaluation;
 mod knowledge_acquisition;
 mod knowledge_diff;
 mod knowledge_acquisition_eval;
@@ -344,6 +345,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
+        .route("/api/evaluation/intent-top-k/run", post(run_intent_top_k_evaluation))
         .route("/api/evaluation/workspace/score", post(workspace_evaluation::run_workspace_evaluation))
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
         .route("/api/knowledge/acquisition/requests/{request_id}/candidates", get(list_knowledge_research_candidates))
@@ -2901,6 +2903,26 @@ fn evaluation_dataset_dir() -> PathBuf {
 struct AnswerEvaluationRunRequest {
     dataset: answer_evaluation::AnswerEvaluationDataset,
     responses: Vec<answer_evaluation::AnswerResponse>,
+}
+
+#[derive(Deserialize)]
+struct IntentTopKEvaluationRequest {
+    dataset: evaluation::EvaluationDataset,
+    profiles: Vec<intent_evaluation::IntentTopKProfile>,
+}
+
+async fn run_intent_top_k_evaluation(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<IntentTopKEvaluationRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let retriever = state.retriever.read().await.clone();
+    let report = intent_evaluation::run_profiles(&retriever, request.dataset, request.profiles)
+        .await
+        .map_err(|error| (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Intent Top-K evaluation failed", "details": error })),
+        ))?;
+    Ok(Json(json!({ "success": true, "report": report })))
 }
 
 async fn run_answer_evaluation(

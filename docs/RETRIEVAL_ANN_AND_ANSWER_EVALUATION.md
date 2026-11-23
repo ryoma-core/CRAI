@@ -121,3 +121,88 @@ has been independently checked.
 
 No test pass, benchmark result, ANN recall, or answer-quality score is claimed by this
 design document.
+
+
+## 7. Implemented evaluation endpoints
+
+### Answer Evaluation Engine
+
+`POST /api/evaluation/answers/run` accepts a reviewed answer dataset and per-case
+response annotations. Expected claims map to required source paths. Observed claims
+carry citation IDs, and the response carries the citation registry (ID to source path).
+The engine reports expected-claim coverage, citation-source precision, citation-ID
+validity, unsupported-claim rate, and completeness. Reports are persisted under
+`Data/Evaluations/AnswerReports`.
+
+Important limitation: observed claims must currently be supplied as structured
+annotations. The engine uses deterministic token-set Jaccard similarity as a
+candidate claim matcher. This is a lexical heuristic, not semantic entailment or
+proof that a source supports a claim. The report explicitly marks semantic
+correctness as not evaluated. Human-reviewed claim annotations remain the quality
+ground truth; an independent judge model is a future optional evaluator.
+
+### Intent-specific Top-K profile evaluation
+
+`POST /api/evaluation/intent-top-k/run` runs the same retrieval dataset against
+one or more explicit Top-K profiles. Each profile must define all five current
+intent keys: `troubleshooting`, `code_engineering`, `technical_analysis`,
+`knowledge_lookup`, and `general_conversation`. Every case is assigned using
+the current deterministic Cognitive Core classifier, then evaluated with the
+profile's value for that intent using Planned Hybrid retrieval. The report
+includes the dataset fingerprint, generation ID, per-case intent and selected
+Top-K, and aggregate retrieval metrics. This makes candidate profiles comparable
+without changing production policy values.
+
+Example request profile:
+
+```json
+{
+  "dataset": {
+    "version": "golden-v1",
+    "cases": [
+      {
+        "id": "case-1",
+        "question": "Windows service error diagnosis",
+        "expected_sources": ["Windows/Services/troubleshooting.md"]
+      }
+    ]
+  },
+  "profiles": [
+    {
+      "name": "current",
+      "values": {
+        "troubleshooting": 32,
+        "code_engineering": 28,
+        "technical_analysis": 24,
+        "knowledge_lookup": 16,
+        "general_conversation": 8
+      }
+    },
+    {
+      "name": "compact",
+      "values": {
+        "troubleshooting": 16,
+        "code_engineering": 16,
+        "technical_analysis": 12,
+        "knowledge_lookup": 8,
+        "general_conversation": 4
+      }
+    }
+  ]
+}
+```
+
+## 8. HNSW dependency assessment
+
+The current repository does not include an ANN dependency in `Cargo.toml` or
+`Cargo.lock`. The first HNSW candidate is `hnsw_rs`, which documents HNSW
+construction, search, graph dump/reload, and optional memory-mapped vector data.
+Before integration, CRAI must verify the selected crate version against the
+project's pinned Rust toolchain, offline dependency cache, cosine distance
+semantics, serialization compatibility, and peak build memory. IVF-PQ remains
+a separate candidate because it requires deterministic centroid training and
+quantization metadata; it must not be conflated with HNSW.
+
+No ANN index, dependency, or artifact is enabled by this change. Exact search
+remains the only production vector backend. Exact-vs-ANN measurements remain
+unavailable until an isolated ANN prototype can be built and validated.
