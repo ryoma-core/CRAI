@@ -3372,6 +3372,16 @@ fn validate_acquisition_citations(response: &mut Value, citations: &[Value]) {
     });
 }
 
+fn configured_agent_runtime_url(env_key: &str, fallback: &str) -> String {
+    std::env::var(env_key).ok()
+        .map(|value|value.trim().trim_end_matches('/').to_string())
+        .filter(|value| {
+            (value.starts_with("http://") || value.starts_with("https://"))
+                && !value.chars().any(char::is_whitespace)
+        })
+        .unwrap_or_else(||fallback.trim_end_matches('/').to_string())
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
@@ -3747,7 +3757,12 @@ async fn chat(
         )
     })?;
 
-    let context_budget = context_budget::apply(&state.client, &state.runtime_url, &mut payload, effective_tokens).await;
+    let chat_runtime_url = if payload.get("project_id").and_then(Value::as_str).is_some() {
+        configured_agent_runtime_url("CRAI_AGENT_ARCHITECT_URL",&state.runtime_url)
+    } else {
+        state.runtime_url.trim_end_matches('/').to_string()
+    };
+    let context_budget = context_budget::apply(&state.client, &chat_runtime_url, &mut payload, effective_tokens).await;
     let trimmed_blocks = context_budget.get("trimmed_blocks").and_then(Value::as_array).cloned().unwrap_or_default();
     let knowledge_was_trimmed = trimmed_blocks.iter().any(|item| item["block"] == "KNOWLEDGE");
     if knowledge_was_trimmed {
@@ -3775,7 +3790,7 @@ async fn chat(
         ));
     }
 
-    let url = format!("{}/v1/chat/completions", state.runtime_url);
+    let url = format!("{chat_runtime_url}/v1/chat/completions");
 
     let response = state
         .client

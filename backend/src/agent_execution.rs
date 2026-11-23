@@ -40,6 +40,27 @@ impl AgentRole {
         }
     }
 
+    fn runtime_env_key(self) -> Option<&'static str> {
+        match self {
+            Self::Architect => Some("CRAI_AGENT_ARCHITECT_URL"),
+            Self::Developer => Some("CRAI_AGENT_DEVELOPER_URL"),
+            Self::Reviewer => Some("CRAI_AGENT_REVIEWER_URL"),
+            Self::Tester => Some("CRAI_AGENT_TESTER_URL"),
+            Self::AssetAgent => None,
+        }
+    }
+
+    fn runtime_url(self, fallback: &str) -> String {
+        let configured = self.runtime_env_key()
+            .and_then(|key|std::env::var(key).ok())
+            .map(|value|value.trim().trim_end_matches('/').to_string())
+            .filter(|value| {
+                (value.starts_with("http://") || value.starts_with("https://"))
+                    && !value.chars().any(char::is_whitespace)
+            });
+        configured.unwrap_or_else(||fallback.trim_end_matches('/').to_string())
+    }
+
     fn instruction(self) -> &'static str {
         match self {
             Self::Architect =>
@@ -1764,12 +1785,13 @@ async fn run_tool_followup(
     if let Some(object) = payload.as_object_mut() { object.remove("stream_options"); }
     let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(24_576).min(24_576);
     payload["max_tokens"] = json!(followup_tokens);
-    let budget = crate::context_budget::apply(&state.client, &state.runtime_url, &mut payload, followup_tokens).await;
+    let runtime_url = role.runtime_url(&state.runtime_url);
+    let budget = crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens).await;
     eprintln!("Agent follow-up context budget: {budget}");
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         return Err(format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}"));
     }
-    let url = format!("{}/v1/chat/completions", state.runtime_url.trim_end_matches('/'));
+    let url = format!("{runtime_url}/v1/chat/completions");
     let configured_timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
         .ok().and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=240).contains(value)).unwrap_or(180);
@@ -4696,6 +4718,10 @@ mod tests {
         assert_eq!(AgentRole::additional_cycle(0),AgentRole::Reviewer);
         assert_eq!(AgentRole::additional_cycle(1),AgentRole::Developer);
         assert_eq!(AgentRole::additional_cycle(2),AgentRole::Tester);
+        assert_eq!(AgentRole::Architect.runtime_env_key(),Some("CRAI_AGENT_ARCHITECT_URL"));
+        assert_eq!(AgentRole::Reviewer.runtime_env_key(),Some("CRAI_AGENT_REVIEWER_URL"));
+        assert_eq!(AgentRole::AssetAgent.runtime_env_key(),None);
+        assert_eq!(AgentRole::Tester.runtime_url("http://127.0.0.1:8081"),"http://127.0.0.1:8081");
         let mut role_results = Vec::new();
         record_agent_role_step(&mut role_results,AgentRole::Reviewer,"tool_feedback",Some(1),"reviewed");
         assert_eq!(role_results[0]["type"],"agent_role_step");
