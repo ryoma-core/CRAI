@@ -32,7 +32,7 @@ Implemented:
 - The review verdict is evidence_consistent only when both roles return validated, non-empty findings and the consensus has no conflicting topics. Missing, empty, invalid, or conflicting findings produce not_verified.
 - The result is appended to Agent Run feedback and persisted with the other execution evidence.
 - Finalization now blocks `completed` when an applied Patch Batch lacks a consistent independent review or executable proof. Missing evidence leaves the run at `awaiting_user_verification`; explicit conflicting findings or failed execution leave it `failed`.
-- Successful attached compiler verification or a successful Toolchain execution can satisfy the executable-proof requirement for applied project changes.
+- A successful Toolchain execution is accepted as executable proof at finalization. An attached Compiler Check is persisted as post-run evidence but does not silently mark the task verified or completed.
 
 Remaining:
 - Reviewer/Tester model/runtime separation is configurable and identity-observed, but the user must configure genuinely distinct model endpoints to obtain model-level independence.
