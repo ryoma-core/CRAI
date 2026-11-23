@@ -219,6 +219,23 @@ pub async fn create_plan(
 }
 
 
+fn project_memory_relevance_score(
+    terms: &[String], memory_type: &str, memory_key: &str, content: &str, age_days: f64,
+) -> f64 {
+    let memory_type = memory_type.to_lowercase();
+    let memory_key = memory_key.to_lowercase();
+    let content = content.to_lowercase();
+    let mut score = 0.0;
+    for term in terms {
+        score += memory_type.matches(term.as_str()).count() as f64 * 1.5;
+        score += memory_key.matches(term.as_str()).count() as f64 * 2.5;
+        score += content.matches(term.as_str()).count() as f64;
+    }
+    if score <= 0.0 { return 0.0; }
+    let age = if age_days.is_finite() { age_days.max(0.0) } else { 3650.0 };
+    score / (1.0 + age / 90.0)
+}
+
 #[derive(Deserialize)]
 pub struct MemorySearchQuery {
     pub q: String,
@@ -249,20 +266,21 @@ pub async fn search_memory(
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
     let rows = sqlx::query(
-        "SELECT id, memory_type, memory_key, content_json, source_scan_id, created_at, updated_at
+        "SELECT id, memory_type, memory_key, content_json, source_scan_id, created_at, updated_at,
+                MAX(0.0, julianday('now') - julianday(updated_at)) AS age_days
          FROM project_memory WHERE project_id = ? ORDER BY updated_at DESC, id LIMIT 2000"
     ).bind(&project_id).fetch_all(&state.agent_db).await
       .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let mut ranked: Vec<(usize, String, Value)> = Vec::new();
+    let mut ranked: Vec<(f64, String, Value)> = Vec::new();
     for row in rows {
         let id: String = row.get("id");
         let memory_type: String = row.get("memory_type");
         let memory_key: String = row.get("memory_key");
         let raw: String = row.get("content_json");
-        let haystack = format!("{} {} {}", memory_type, memory_key, raw).to_lowercase();
-        let score = terms.iter().map(|term| haystack.matches(term.as_str()).count()).sum::<usize>();
-        if score == 0 { continue; }
+        let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+        let score = project_memory_relevance_score(&terms,&memory_type,&memory_key,&raw,age_days);
+        if score <= 0.0 { continue; }
         let content = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
         ranked.push((score, id.clone(), json!({
             "id": id,
@@ -286,6 +304,22 @@ pub async fn search_memory(
         "query": query.q,
         "items": items,
         "pagination": {"total_matches": total, "limit": limit, "candidate_limit": 2000},
-        "ranking": "case-insensitive token occurrence count; bounded heuristic, not BM25"
+        "ranking": "weighted memory-type/key/content lexical score with 90-day recency decay; bounded heuristic, not BM25"
     })))
+}
+
+#[cfg(test)]
+mod memory_ranking_tests {
+    use super::*;
+
+    #[test]
+    fn project_memory_search_prefers_matching_keys_and_recent_records() {
+        let terms = vec!["repair".to_string(), "cargo".to_string()];
+        let recent = project_memory_relevance_score(&terms,"failure","cargo-build-repair","cargo repair succeeded",1.0);
+        let old = project_memory_relevance_score(&terms,"failure","cargo-build-repair","cargo repair succeeded",365.0);
+        let weak = project_memory_relevance_score(&terms,"misc","unrelated","nothing relevant",1.0);
+        assert!(recent > old);
+        assert!(recent > weak);
+        assert_eq!(project_memory_relevance_score(&terms,"misc","unrelated","nothing relevant",1.0),0.0);
+    }
 }
