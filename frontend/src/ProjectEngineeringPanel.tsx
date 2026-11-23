@@ -662,7 +662,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
           {selectedAgentRun.status === 'running' && selectedAgentRun.cancel_requested !== true &&
             <button onClick={() => void cancelAgentRun()} disabled={busy}>실행 중단 요청</button>}
           {(selectedAgentRun.status === 'failed' || selectedAgentRun.status === 'awaiting_approval') && selectedAgentRun.resume_available === true && selectedAgentRun.cancel_requested !== true &&
-            <button onClick={() => void resumeAgentRun()} disabled={busy}>{selectedAgentRun.status === 'awaiting_approval' ? 'Toolchain Job 승인 및 완료 후 Agent Run 이어서 실행' : '중단된 Agent Run 이어서 실행'}</button>}
+            <button onClick={() => void resumeAgentRun()} disabled={busy}>{selectedAgentRun.status === 'awaiting_approval' ? '승인된 Patch/Toolchain Job 이후 Agent Run 이어서 실행' : '중단된 Agent Run 이어서 실행'}</button>}
           <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>
         </>}
         <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
