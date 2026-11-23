@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 pub const ANN_QUERY_SET_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RelevanceLabelStatus {
     Unreviewed,
