@@ -3550,6 +3550,12 @@ mod tests {
         assert_eq!(results[0]["result"]["approval_required"],false);
         assert_eq!(results[0]["result"]["toolchain_execution"]["exit_code"],0);
         assert_eq!(results[0]["result"]["toolchain_execution"]["log_tail"],"test suite passed");
+        sqlx::query("DELETE FROM asset_jobs WHERE id='toolchain-job'")
+            .execute(&databases.agent).await.unwrap();
+        let retained_mapping: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_toolchain_jobs WHERE job_id='toolchain-job'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(retained_mapping,1);
 
         let duplicate_job_result = sqlx::query(
             "INSERT INTO asset_jobs
