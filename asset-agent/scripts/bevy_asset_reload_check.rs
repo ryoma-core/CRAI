@@ -78,8 +78,8 @@ fn verify_scene(
     let Some(pending) = pending else {
         return;
     };
-    if scene_spawner.instance_is_ready(pending.instance) {
-        let entities: Vec<Entity> = scene_spawner.iter_instance_entities(pending.instance).collect();
+    if scene_spawner.instance_is_ready(pending.instance.clone()) {
+        let entities: Vec<Entity> = scene_spawner.iter_instance_entities(pending.instance.clone()).collect();
         let transformed_entities = entities.iter()
             .filter(|entity| transforms.get(**entity).is_ok())
             .count();
