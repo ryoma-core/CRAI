@@ -74,7 +74,7 @@ pub struct AppState {
     runtime_url: String,
     system_prompt: String,
     retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
-    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
     pipeline_lock: tokio::sync::Mutex<()>,

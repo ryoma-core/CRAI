@@ -1,0 +1,194 @@
+use crate::{
+    ann_dataset::{AnnQuerySet, AnnQuerySetExpectation},
+    ann_hnsw,
+    embedding::EmbeddingProvider,
+    AppState,
+};
+use axum::{extract::State, http::StatusCode, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+type ApiError = (StatusCode, Json<Value>);
+type ApiResult = Result<Json<Value>, ApiError>;
+
+fn error(status: StatusCode, message: impl ToString) -> ApiError {
+    (status, Json(json!({"error": message.to_string()})))
+}
+
+fn active_generation(root: &Path) -> Result<(String, PathBuf, PathBuf), String> {
+    let pointer = root.join("State").join("active-generation.txt");
+    let generation = fs::read_to_string(&pointer)
+        .map_err(|e| format!("Active Generation pointer unavailable: {e}"))?;
+    let generation = generation.trim();
+    if generation.is_empty() || generation.contains('/') || generation.contains('\\') || generation.contains("..") {
+        return Err("Active Generation ID is invalid".into());
+    }
+    let dir = root.join("Generations").join(generation);
+    let chunks = dir.join("chunks.jsonl");
+    let embeddings = dir.join("embeddings.jsonl");
+    if !chunks.is_file() || !embeddings.is_file() {
+        return Err("Active Generation is missing chunks.jsonl or embeddings.jsonl".into());
+    }
+    Ok((generation.to_string(), chunks, embeddings))
+}
+
+fn available_chunk_ids(path: &Path) -> Result<HashSet<String>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("Chunk source open failed: {e}"))?;
+    let reader = std::io::BufReader::new(file);
+    let mut ids = HashSet::new();
+    for (index, line) in std::io::BufRead::lines(reader).enumerate() {
+        let line = line.map_err(|e| format!("Chunk source read failed at line {}: {e}", index + 1))?;
+        if line.trim().is_empty() { continue; }
+        let value: Value = serde_json::from_str(&line)
+            .map_err(|e| format!("Invalid Chunk JSON at line {}: {e}", index + 1))?;
+        let id = value.get("chunk_id").and_then(Value::as_str)
+            .ok_or_else(|| format!("Chunk ID missing at line {}", index + 1))?;
+        if id.trim().is_empty() || !ids.insert(id.to_string()) {
+            return Err(format!("Empty or duplicate Chunk ID at line {}", index + 1));
+        }
+    }
+    Ok(ids)
+}
+
+fn evaluation_dir(root: &Path) -> PathBuf {
+    root.parent().unwrap_or(root).join("Evaluations").join("ANN")
+}
+
+fn atomic_new_json(path: &Path, value: &impl serde::Serialize) -> Result<(), String> {
+    let parent = path.parent().ok_or("Artifact path has no parent")?;
+    fs::create_dir_all(parent).map_err(|e| format!("Create artifact directory: {e}"))?;
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("Serialize artifact: {e}"))?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)
+            .map_err(|e| format!("Create temporary artifact: {e}"))?;
+        file.write_all(&bytes).map_err(|e| format!("Write temporary artifact: {e}"))?;
+        file.sync_all().map_err(|e| format!("Sync temporary artifact: {e}"))?;
+        fs::hard_link(&temp, path).map_err(|e| format!("Publish immutable artifact: {e}"))?;
+        fs::remove_file(&temp).map_err(|e| format!("Remove temporary artifact: {e}"))?;
+        Ok::<(), String>(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result
+}
+
+fn latest_generation_artifact(root: &Path, generation_id: &str) -> Result<PathBuf, String> {
+    let artifacts = root.join("ANNArtifacts");
+    let mut candidates = fs::read_dir(&artifacts)
+        .map_err(|e| format!("ANN artifact directory unavailable: {e}"))?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .map(|entry| entry.path())
+        .filter(|path| path.join("manifest.json").is_file())
+        .filter(|path| {
+            fs::read(path.join("manifest.json")).ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|manifest| manifest.get("generation_id").and_then(Value::as_str).map(str::to_string))
+                .as_deref() == Some(generation_id)
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok());
+    candidates.pop().ok_or_else(|| "No HNSW artifact exists for the active Generation. Build one first.".into())
+}
+
+fn query_set_expectation<'a>(
+    generation: &'a str,
+    model: &'a str,
+    dimensions: usize,
+    ids: &'a HashSet<String>,
+) -> AnnQuerySetExpectation<'a> {
+    AnnQuerySetExpectation {
+        generation_id: generation,
+        embedding_model_id: model,
+        dimensions,
+        available_chunk_ids: ids,
+    }
+}
+
+pub async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let provider = state.embedding_provider.as_ref();
+    let active = active_generation(&state.knowledge_root);
+    let (generation_id, chunks_path, embeddings_path) = match active {
+        Ok(value) => value,
+        Err(error) => return Json(json!({"ready":false,"error":error,"provider_configured":provider.is_some()})),
+    };
+    let Some(provider) = provider else {
+        return Json(json!({"ready":false,"generation_id":generation_id,"error":"Embedding provider is not configured"}));
+    };
+    let metadata = ann_hnsw::inspect_source(&embeddings_path, provider.model_id());
+    let (vector_count, dimensions, fingerprint) = match metadata {
+        Ok(value) => value,
+        Err(error) => return Json(json!({"ready":false,"generation_id":generation_id,"error":error})),
+    };
+    let chunk_count = available_chunk_ids(&chunks_path).map(|ids| ids.len()).unwrap_or(0);
+    let artifact_count = fs::read_dir(state.knowledge_root.join("ANNArtifacts")).ok()
+        .map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.path().join("manifest.json").is_file()).count())
+        .unwrap_or(0);
+    Json(json!({
+        "ready":true,"generation_id":generation_id,"embedding_model_id":provider.model_id(),
+        "dimensions":dimensions,"embedding_vector_count":vector_count,"chunk_count":chunk_count,
+        "source_embedding_sha256":fingerprint,"artifact_count":artifact_count,
+        "default_retrieval":"exact_hybrid_or_bm25","ann_is_opt_in":true
+    }))
+}
+
+pub async fn bootstrap_query_set(State(state): State<Arc<AppState>>) -> ApiResult {
+    let provider = state.embedding_provider.as_ref().ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE,"Embedding provider is not configured"))?;
+    let (generation, chunks, embeddings) = active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT,e))?;
+    let (count, dimensions, _) = ann_hnsw::inspect_source(&embeddings,provider.model_id()).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let ids = available_chunk_ids(&chunks).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    if count != ids.len() {
+        return Err(error(StatusCode::CONFLICT,format!("Embedding/Chunk count mismatch: {count} embeddings vs {} chunks",ids.len())));
+    }
+    let dataset = AnnQuerySet::bootstrap_synthetic(generation.clone(),provider.model_id().to_string(),dimensions,10);
+    let expected = query_set_expectation(&generation,provider.model_id(),dimensions,&ids);
+    let validation = dataset.validate(&expected).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let dataset_id = dataset.dataset_id.clone();
+    let path = evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{dataset_id}.json"));
+    dataset.write_new_atomic(&path,&expected).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"success":true,"dataset_id":dataset_id,"path":path.to_string_lossy(),"validation":validation,"note":"All starter queries are synthetic and unreviewed; they measure Exact/ANN agreement only, not relevance."})))
+}
+
+pub async fn build_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
+    let provider = state.embedding_provider.as_ref().ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE,"Embedding provider is not configured"))?;
+    let (generation, _chunks, embeddings) = active_generation(&state.knowledge_root).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let root = state.knowledge_root.join("ANNArtifacts");
+    let generation_for_build = generation.clone();
+    let model = provider.model_id().to_string();
+    let report = tokio::task::spawn_blocking(move || ann_hnsw::build_artifact(&embeddings,&root,&generation_for_build,&model))
+        .await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .map_err(|e|error(StatusCode::CONFLICT,e))?;
+    Ok(Json(json!({"success":true,"artifact":report,"default_retrieval_unchanged":true})))
+}
+
+#[derive(Deserialize)]
+pub struct BenchmarkRequest { dataset_id: String }
+
+pub async fn run_benchmark(State(state): State<Arc<AppState>>, Json(request): Json<BenchmarkRequest>) -> ApiResult {
+    if request.dataset_id.trim().is_empty() || request.dataset_id.len()>128
+        || !request.dataset_id.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_') {
+        return Err(error(StatusCode::BAD_REQUEST,"dataset_id contains invalid characters"));
+    }
+    let provider = state.embedding_provider.clone().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"Embedding provider is not configured"))?;
+    let (generation,chunks,embeddings) = active_generation(&state.knowledge_root).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let ids = available_chunk_ids(&chunks).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let (count,dimensions,_) = ann_hnsw::inspect_source(&embeddings,provider.model_id()).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    if count!=ids.len(){return Err(error(StatusCode::CONFLICT,"Embedding and Chunk counts do not match"));}
+    let expected=query_set_expectation(&generation,provider.model_id(),dimensions,&ids);
+    let query_path=evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{}.json",request.dataset_id));
+    let (dataset,validation)=AnnQuerySet::load_validated(&query_path,&expected).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let artifact=latest_generation_artifact(&state.knowledge_root,&generation).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let report=ann_hnsw::run_query_set_benchmark(&artifact,&embeddings,&generation,&dataset,provider.as_ref()).await
+        .map_err(|e|error(StatusCode::BAD_GATEWAY,e))?;
+    let report_id=uuid::Uuid::new_v4().to_string();
+    let report_path=evaluation_dir(&state.knowledge_root).join("Reports").join(format!("{report_id}.json"));
+    atomic_new_json(&report_path,&report).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"success":true,"report_id":report_id,"report_path":report_path.to_string_lossy(),"dataset_validation":validation,"report":report,"default_retrieval_unchanged":true})))
+}
