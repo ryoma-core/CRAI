@@ -146,6 +146,27 @@ export default function AssetWorkspace() {
     finally { setBusy(false) }
   }
 
+  const createBevyReloadCheck = async (project: AssetProject, job: AssetJob) => {
+    if (busy) return
+    const assetPath = job.result?.output_files?.find((path) => path.toLowerCase().endsWith('asset.glb'))
+    if (!assetPath) { setNotice('원본 Job 결과에서 asset.glb 경로를 찾지 못했습니다.'); return }
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-projects/${encodeURIComponent(project.id)}/jobs`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: `Bevy reload check: ${job.title}`.slice(0, 80),
+          brief: 'Run an approved, version-locked Bevy AssetServer GLB load check for the generated asset. This executes the project example harness.',
+          job_type: 'bevy_reload_check',
+          parameters: { asset_path: assetPath },
+        }),
+      })
+      await load()
+      setNotice('Bevy reload 검사를 별도 승인 대기 작업으로 등록했습니다. Cargo 실행이 포함되므로 내용을 확인하고 Approve를 눌러야 합니다.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Bevy reload check creation failed') }
+    finally { setBusy(false) }
+  }
+
   const cancelJob = async (project: AssetProject, job: AssetJob) => {
     if (busy) return
     setBusy(true); setNotice('')
@@ -207,7 +228,7 @@ export default function AssetWorkspace() {
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
-                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}</div>{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
+                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
                 ))}
               </div>
             </article>
