@@ -4384,7 +4384,18 @@ pub async fn resume_run(
     State(state): State<Arc<AppState>>,
     Path((project_id,run_id)): Path<(String,String)>,
 ) -> ApiResult {
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    resume_run_impl(state,project_id,run_id,true).await
+}
+
+pub(crate) async fn resume_run_impl(
+    state: Arc<AppState>,
+    project_id: String,
+    run_id: String,
+    enforce_user_permission: bool,
+) -> ApiResult {
+    if enforce_user_permission {
+        agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    }
     recover_stale_agent_runs(&state.agent_db,&project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
