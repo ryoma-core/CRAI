@@ -2026,8 +2026,11 @@ fn has_repairable_failure(results: &[Value]) -> bool {
         let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
             || matches!(item.pointer("/result/status").and_then(Value::as_str),
                 Some("failed"|"timed_out"|"output_limited"|"unavailable"))
-            || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
-                Some("failed"));
+            || matches!(
+                item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
+                    .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
+                Some("failed")
+            );
         if !failed { return false; }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         !matches!(kind,
@@ -3261,20 +3264,26 @@ pub async fn resume_run(
         return Err(api_error(StatusCode::CONFLICT,"A requested Toolchain Job is still awaiting approval, queued, or running"));
     }
     if has_toolchain_jobs {
-        let completed_asset_jobs: Vec<(String,String)> = results.iter()
-            .filter(|item|item.get("type").and_then(Value::as_str)==Some("request_toolchain_job"))
+        let completed_asset_jobs: Vec<(String,String,bool)> = results.iter()
+            .filter(|item|matches!(
+                item.get("type").and_then(Value::as_str),
+                Some("request_toolchain_job"|"request_asset_job")
+            ))
             .map(|item| {
+                let is_asset = item.get("type").and_then(Value::as_str)==Some("request_asset_job");
                 let job_id = item.pointer("/result/job_id").and_then(Value::as_str).unwrap_or("unknown").to_string();
-                let status = item.pointer("/result/toolchain_execution/status")
-                    .and_then(Value::as_str)
+                let execution_path = if is_asset { "/result/asset_execution/status" } else { "/result/toolchain_execution/status" };
+                let status = item.pointer(execution_path).and_then(Value::as_str)
                     .or_else(||item.pointer("/result/status").and_then(Value::as_str))
                     .unwrap_or("unknown").to_string();
-                (job_id,status)
+                (job_id,status,is_asset)
             }).collect();
-        for (job_id,status) in completed_asset_jobs {
+        for (job_id,status,is_asset) in completed_asset_jobs {
+            let role=if is_asset { AgentRole::AssetAgent } else { AgentRole::Tester };
+            let kind=if is_asset { "Asset Job" } else { "Toolchain Job" };
             record_agent_role_step(
-                &mut results,AgentRole::AssetAgent,"approved_worker_execution",None,
-                &format!("Toolchain Job {job_id} reached terminal status {status}")
+                &mut results,role,"approved_worker_execution",None,
+                &format!("{kind} {job_id} reached terminal status {status}")
             );
         }
     }
@@ -3284,7 +3293,7 @@ pub async fn resume_run(
         !pending_patch && ((has_toolchain_jobs && toolchain_jobs_terminal) || applied_patch)
     } else { false };
     if current_status != "failed" && !can_resume_approval {
-        return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or awaiting-approval runs with completed Toolchain Jobs or applied Patch Batches can be resumed"));
+        return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or awaiting-approval runs with completed Asset/Toolchain Jobs or applied Patch Batches can be resumed"));
     }
     let request_payload_raw: String = row.get("request_payload_json");
     if request_payload_raw == "{}" {
