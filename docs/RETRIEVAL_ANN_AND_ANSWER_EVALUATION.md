@@ -226,3 +226,54 @@ IVF-PQ remains unimplemented and separate: it needs deterministic training sampl
 `backend/src/ann_artifact.rs` defines a versioned manifest contract for a future HNSW artifact. It binds the artifact to backend, Generation ID, Embedding Model ID, dimensions, vector count, source `embeddings.jsonl` SHA-256, and explicit build parameters. Validation rejects any mismatch. `write_new_atomic` creates a new manifest through a unique temporary file and refuses to overwrite an existing manifest. It is a metadata/provenance layer only: no graph payload is built, loaded, or published by this module. The source embeddings and active-generation pointer are never modified.
 
 A complete publisher must stage graph and data files in a separate directory, validate them, write this manifest last, and atomically rename the staging directory into a new immutable artifact location. Replacing an existing valid artifact is deliberately not implemented here.
+
+## 11. Golden Dataset bootstrap when no reviewed dataset exists
+
+A reviewed Golden Dataset is not assumed to exist. The initial bootstrap must not label
+Exact results as ground truth. Use a two-stage process:
+
+1. **Unlabeled paired Query Set:** create a versioned, immutable list of representative
+   questions from actual CRAI usage domains (Windows/AD, Linux, Rust/C++, networking,
+   security, and general knowledge). Run every query against the same active Generation
+   and the same query embedding. Persist the query text, stable query ID, Generation ID,
+   Embedding Model ID, dimensions, K, and query-set fingerprint. This is sufficient for
+   ANN-vs-Exact neighbor agreement and latency comparisons, but not relevance claims.
+2. **Human-reviewed relevance labels:** for each query, inspect candidate source chunks
+   and record relevant stable Chunk IDs with a short rationale. Keep labels separate
+   from retrieval output so Exact is not treated as the oracle for relevance. Track
+   label status (unreviewed, reviewed, disputed) and reviewer timestamp.
+
+The initial Query Set may be small (for example, 30-50 queries) and should cover Korean
+and English, short and long questions, exact error strings, conceptual questions, code
+implementation requests, and ambiguous/low-frequency terminology. Do not fabricate
+queries as if they were user history. Synthetic cases must be marked as synthetic.
+
+Suggested JSONL case shape:
+
+```json
+{
+  "schema_version": 1,
+  "query_id": "rust-ownership-001",
+  "query": "Rust에서 Vec의 소유권과 realloc 동작을 설명해줘",
+  "language": "ko",
+  "domain": "rust",
+  "origin": "synthetic",
+  "generation_id": "immutable-generation-id",
+  "embedding_model_id": "configured-model-id",
+  "dimensions": 1024,
+  "k": 10,
+  "relevant_chunk_ids": [],
+  "label_status": "unreviewed",
+  "label_rationale": null
+}
+```
+
+The dimensions and identifiers above are illustrative placeholders, not CRAI runtime
+values. A dataset validator must reject mixed generations/models/dimensions, duplicate
+query IDs, empty questions, malformed labels, and references to Chunk IDs absent from
+the bound generation. The first benchmark report must explicitly state that relevance
+metrics are unavailable while all labels are empty or unreviewed.
+
+Keep the Query Set and reviewed Golden Dataset as separate artifacts. This allows
+repeatable latency and neighbor-recall measurements immediately, while relevance
+evaluation grows only as labels are reviewed.

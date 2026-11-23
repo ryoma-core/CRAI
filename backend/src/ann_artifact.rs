@@ -2,11 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::Path,
 };
+use sha2::{Digest, Sha256};
 
-pub const ANN_ARTIFACT_SCHEMA_VERSION: u32 = 1;
+pub const ANN_ARTIFACT_SCHEMA_VERSION: u32 = 2;
 pub const ANN_BACKEND_HNSW: &str = "hnsw";
 
 /// Provenance contract for an ANN index. The graph/data payload is stored
@@ -21,6 +22,9 @@ pub struct AnnArtifactManifest {
     pub vector_count: usize,
     /// SHA-256 of the exact source embeddings artifact, not the graph.
     pub source_embedding_sha256: String,
+    /// SHA-256 checksums of the serialized HNSW graph and vector data payloads.
+    pub graph_sha256: String,
+    pub data_sha256: String,
     pub parameters: BTreeMap<String, String>,
 }
 
@@ -63,8 +67,25 @@ impl AnnArtifactManifest {
         {
             return Err("ANN artifact source embedding fingerprint mismatch or invalid SHA-256".into());
         }
+        if !is_sha256_hex(&self.graph_sha256) || !is_sha256_hex(&self.data_sha256) {
+            return Err("ANN graph/data payload checksum is missing or invalid".into());
+        }
         if self.parameters.is_empty() {
             return Err("ANN artifact parameters must be explicit and versioned".into());
+        }
+        Ok(())
+    }
+
+    /// Verifies graph and data payload bytes against the checksums stored in the manifest.
+    pub fn verify_payloads(&self, graph_path: &Path, data_path: &Path) -> Result<(), String> {
+        self.validate_shape()?;
+        let graph_hash = sha256_file(graph_path)?;
+        let data_hash = sha256_file(data_path)?;
+        if graph_hash != self.graph_sha256 {
+            return Err("ANN graph payload checksum mismatch".into());
+        }
+        if data_hash != self.data_sha256 {
+            return Err("ANN data payload checksum mismatch".into());
         }
         Ok(())
     }
@@ -111,12 +132,28 @@ impl AnnArtifactManifest {
             || self.dimensions == 0
             || self.vector_count == 0
             || !is_sha256_hex(&self.source_embedding_sha256)
+            || !is_sha256_hex(&self.graph_sha256)
+            || !is_sha256_hex(&self.data_sha256)
             || self.parameters.is_empty()
         {
             return Err("ANN manifest contains missing or invalid provenance fields".into());
         }
         Ok(())
     }
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("ANN payload open failed ({}): {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer)
+            .map_err(|error| format!("ANN payload read failed ({}): {error}", path.display()))?;
+        if read == 0 { break; }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn is_sha256_hex(value: &str) -> bool {
@@ -136,6 +173,8 @@ mod tests {
             dimensions: 3,
             vector_count: 2,
             source_embedding_sha256: "a".repeat(64),
+            graph_sha256: "b".repeat(64),
+            data_sha256: "c".repeat(64),
             parameters: BTreeMap::from([
                 ("m".into(), "16".into()),
                 ("ef_construction".into(), "200".into()),
@@ -193,6 +232,26 @@ mod tests {
         m = manifest();
         m.source_embedding_sha256 = "not-a-hash".into();
         assert!(m.validate_shape().is_err());
+        m = manifest();
+        m.graph_sha256 = "bad".into();
+        assert!(m.validate_shape().is_err());
+    }
+
+    #[test]
+    fn verifies_graph_and_data_payload_checksums() {
+        let root = std::env::temp_dir().join(format!("crai-ann-payload-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let graph = root.join("graph.bin");
+        let data = root.join("data.bin");
+        fs::write(&graph, b"graph-payload").unwrap();
+        fs::write(&data, b"data-payload").unwrap();
+        let mut m = manifest();
+        m.graph_sha256 = sha256_file(&graph).unwrap();
+        m.data_sha256 = sha256_file(&data).unwrap();
+        assert!(m.verify_payloads(&graph, &data).is_ok());
+        fs::write(&data, b"tampered-data").unwrap();
+        assert!(m.verify_payloads(&graph, &data).is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
