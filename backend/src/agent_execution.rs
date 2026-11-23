@@ -3360,7 +3360,7 @@ pub async fn process_chat_response(
     if cancelled { followup_status = "cancelled"; }
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status {
-            "awaiting_approval" => "awaiting_approval",
+            "awaiting_approval" => "running",
             "completed" | "awaiting_user_verification" => "completed",
             "failed" => "failed",
             _ => "running"
@@ -3368,9 +3368,11 @@ pub async fn process_chat_response(
         let mut dispatch_tx = state.agent_db.begin().await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         sqlx::query(
-            "UPDATE agent_task_dispatches SET status=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND agent_run_id=? AND status IN ('running','awaiting_approval')"
-        ).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(project_id).bind(&run_id)
+            "UPDATE agent_task_dispatches SET status=?,
+             lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
+             updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'"
+        ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(project_id).bind(&run_id)
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         if matches!(dispatch_status,"completed"|"failed") {
@@ -4337,7 +4339,7 @@ pub async fn resume_run(
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status {
-            "awaiting_approval" => "awaiting_approval",
+            "awaiting_approval" => "running",
             "completed" | "awaiting_user_verification" => "completed",
             "failed" => "failed",
             _ => "running"
@@ -4345,9 +4347,11 @@ pub async fn resume_run(
         let mut dispatch_tx = state.agent_db.begin().await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         sqlx::query(
-            "UPDATE agent_task_dispatches SET status=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND agent_run_id=? AND status IN ('running','awaiting_approval')"
-        ).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(&project_id).bind(&run_id)
+            "UPDATE agent_task_dispatches SET status=?,
+             lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
+             updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'"
+        ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(&project_id).bind(&run_id)
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         if matches!(dispatch_status,"completed"|"failed") {

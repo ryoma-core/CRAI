@@ -733,6 +733,10 @@ pub async fn claim_ready_tasks(
     if !(1..=4).contains(&requested) {
         return Err(api_error(StatusCode::BAD_REQUEST, "max_parallelism must be between 1 and 4"));
     }
+    let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
+        .bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND,"Project not found"))?;
     let lease_owner = payload.get("worker_id").and_then(Value::as_str)
         .map(str::trim).filter(|value| !value.is_empty() && value.len() <= 128)
         .unwrap_or("crai-project-engineering").to_string();
@@ -825,7 +829,7 @@ pub async fn claim_ready_tasks(
             "attempt":prior_attempt+1,
             "lease_owner":lease_owner,
             "lease_expires_at_unix":expires,
-            "work_package":build_work_package(&project_id,"",Some(&task_value))
+            "work_package":build_work_package(&project_id,&project_name,Some(&task_value))
         }));
     }
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
