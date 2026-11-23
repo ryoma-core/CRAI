@@ -6020,6 +6020,93 @@ mod tests {
         assert_eq!(parse_agent_arbitration("no arbitration block")["status"],"missing");
     }
 
+    #[test]
+    fn specialist_findings_require_bounded_evidence_and_consensus_surfaces_conflicts() {
+        let reviewer = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"task isolation","severity":"high","claim":"Task state is scoped by task id.","evidence_refs":["backend/src/database.rs:220"]}]}</crai_findings>"#,
+            "Reviewer"
+        );
+        let tester = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"T-1","topic":"Task Isolation","severity":"medium","claim":"Task state is scoped by task id.","evidence_refs":["backend/tests/agent.rs:80"]}]}</crai_findings>"#,
+            "Tester"
+        );
+        assert_eq!(reviewer["status"],"validated");
+        assert_eq!(tester["status"],"validated");
+        let corroborated = build_conflict_consensus(&reviewer,&tester);
+        assert_eq!(corroborated["summary"]["corroborated_topics"],1);
+        assert_eq!(corroborated["summary"]["conflict_topics"],0);
+
+        let conflicting_tester = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"T-2","topic":"task isolation","severity":"critical","claim":"Two tasks overwrite the same role state.","evidence_refs":["backend/src/agent_execution.rs:260"]}]}</crai_findings>"#,
+            "Tester"
+        );
+        let conflict = build_conflict_consensus(&reviewer,&conflicting_tester);
+        assert_eq!(conflict["status"],"conflicts_present");
+        assert_eq!(conflict["summary"]["conflict_topics"],1);
+
+        let unsupported = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-2","topic":"security","severity":"high","claim":"Potential issue without evidence.","evidence_refs":[]}]}</crai_findings>"#,
+            "Reviewer"
+        );
+        assert_eq!(unsupported["status"],"invalid");
+        assert_eq!(parse_specialist_findings("no structured findings","Tester")["status"],"missing");
+    }
+
+    #[tokio::test]
+    async fn task_role_state_is_independent_between_tasks_in_one_run() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE agent_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+            CREATE TABLE project_tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+            CREATE TABLE agent_run_role_states (
+                run_id TEXT NOT NULL, project_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('Architect','Developer','Reviewer','Tester')),
+                stage TEXT NOT NULL, cycle INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL CHECK(status IN ('running','completed','warning','failed')),
+                output_json TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 1,
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(run_id,role,stage,cycle)
+            );
+            CREATE TABLE agent_task_role_states (
+                run_id TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('Architect','Developer','Reviewer','Tester')),
+                stage TEXT NOT NULL, cycle INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL CHECK(status IN ('running','completed','warning','failed')),
+                output_json TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 1,
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(run_id,task_id,role,stage,cycle)
+            );
+            INSERT INTO projects(id,name) VALUES('p','Project');
+            INSERT INTO agent_runs(id,project_id) VALUES('r','p');
+            INSERT INTO project_tasks(id,project_id) VALUES('task-a','p'),('task-b','p');
+            "#
+        ).execute(&db).await.unwrap();
+
+        for (task_id,summary) in [("task-a","A findings"),("task-b","B findings")] {
+            persist_agent_role_state(
+                &db,"p","r",AgentRole::Developer,"tool_feedback",2,"completed",
+                &json!({"task_id":task_id,"summary":summary})
+            ).await.unwrap();
+        }
+        let rows = sqlx::query(
+            "SELECT task_id,output_json FROM agent_task_role_states
+             WHERE run_id='r' ORDER BY task_id"
+        ).fetch_all(&db).await.unwrap();
+        assert_eq!(rows.len(),2);
+        let task_a: Value = serde_json::from_str(&rows[0].get::<String,_>("output_json")).unwrap();
+        let task_b: Value = serde_json::from_str(&rows[1].get::<String,_>("output_json")).unwrap();
+        assert_eq!(task_a["summary"],"A findings");
+        assert_eq!(task_b["summary"],"B findings");
+        let run_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_role_states WHERE run_id='r'"
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(run_rows,2,"task-prefixed stages must not overwrite same-role work from another task");
+    }
+
     #[tokio::test]
     async fn specialist_role_state_is_durable_revisioned_and_role_scoped() {
         use sqlx::sqlite::SqlitePoolOptions;
