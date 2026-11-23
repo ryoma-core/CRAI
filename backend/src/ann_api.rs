@@ -132,10 +132,11 @@ pub async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let artifact_count = fs::read_dir(state.knowledge_root.join("ANNArtifacts")).ok()
         .map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.path().join("manifest.json").is_file()).count())
         .unwrap_or(0);
+    let active_artifact_available = latest_generation_artifact(&state.knowledge_root,&generation_id).is_ok();
     Json(json!({
         "ready":true,"generation_id":generation_id,"embedding_model_id":provider.model_id(),
         "dimensions":dimensions,"embedding_vector_count":vector_count,"chunk_count":chunk_count,
-        "source_embedding_sha256":fingerprint,"artifact_count":artifact_count,
+        "source_embedding_sha256":fingerprint,"artifact_count":artifact_count,"active_artifact_available":active_artifact_available,
         "default_retrieval":"exact_hybrid_or_bm25","ann_is_opt_in":true
     }))
 }

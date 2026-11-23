@@ -92,7 +92,7 @@ export default function EvaluationWorkspace() {
 
   const labelAnnQuery = () => runAnnAction(async () => {
     if (!annDatasetId.trim() || !annQueryId.trim() || !annRationale.trim()) throw new Error('Dataset ID, Query ID, rationale를 입력해 주세요.')
-    const relevant_chunk_ids = annRelevantIds.split(/\\r?\\n/).map(value => value.trim()).filter(Boolean)
+    const relevant_chunk_ids = annRelevantIds.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
     if (relevant_chunk_ids.length === 0) throw new Error('관련 Chunk ID를 한 줄에 하나씩 입력해 주세요.')
     const response = await fetch(`${API}/evaluation/ann/labels`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -197,7 +197,7 @@ export default function EvaluationWorkspace() {
         </div>
         <div className="project-card-actions">
           <button className="secondary-button" disabled={busy || !annQueryId.trim() || !annRelevantIds.trim() || !annRationale.trim()} onClick={() => void labelAnnQuery()}>Save reviewed labels as new immutable version</button>
-          <button disabled={busy || !annDatasetId.trim() || annStatus?.ready !== true || Number(annStatus?.artifact_count ?? 0) < 1} onClick={() => void runAnn()}>Run paired Exact vs HNSW benchmark</button>
+          <button disabled={busy || !annDatasetId.trim() || annStatus?.ready !== true || annStatus?.active_artifact_available !== true} onClick={() => void runAnn()}>Run paired Exact vs HNSW benchmark</button>
         </div>
         {annReport && <pre className="knowledge-notice">{JSON.stringify(annReport, null, 2)}</pre>}
         <small>Starter queries are synthetic and unreviewed. They measure neighbor agreement and latency only. Relevance Recall is unavailable until a human labels relevant Chunk IDs. HNSW does not replace the default retriever.</small>
