@@ -2275,7 +2275,11 @@ pub async fn process_chat_response(
     let awaiting_verification = applied_patch
         || results.iter().any(|item|item.pointer("/result/status").and_then(Value::as_str)==Some("awaiting_user_verification"));
     let has_failure = (rejected_patch && !pending_patch && !applied_patch)
-        || results.iter().any(|item|item["status"]=="failed"||item["status"]=="rejected");
+        || results.iter().any(|item| {
+            matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
+                || matches!(item.pointer("/result/status").and_then(Value::as_str),
+                    Some("failed"|"timed_out"|"output_limited"|"unavailable"))
+        });
     let status = if cancellation_requested { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification && !has_failure { "awaiting_user_verification" } else if has_failure { "failed" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
     let mut error_text = if cancellation_requested {
@@ -2283,6 +2287,11 @@ pub async fn process_chat_response(
     } else { parse_error.clone().or_else(|| results.iter().find_map(|item| {
         if matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected")) {
             item.get("error").and_then(Value::as_str).map(str::to_string)
+        } else if matches!(item.pointer("/result/status").and_then(Value::as_str),
+            Some("failed"|"timed_out"|"output_limited"|"unavailable")) {
+            item.pointer("/result/stderr").and_then(Value::as_str)
+                .or_else(||item.pointer("/result/error_code").and_then(Value::as_str))
+                .map(str::to_string)
         } else { None }
     })) };
     let mut final_answer = if cancellation_requested {
@@ -3042,7 +3051,9 @@ pub async fn resume_run(
     let has_failure = (rejected_patch && !pending_patch && !applied_patch)
         || (latest_verification_failed(&results) && !awaiting_approval)
         || results.iter().any(|item| {
-            let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
+            let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
+                || matches!(item.pointer("/result/status").and_then(Value::as_str),
+                    Some("failed"|"timed_out"|"output_limited"|"unavailable"));
             let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
             failed && kind != "controlled_verification"
         });
@@ -3062,6 +3073,11 @@ pub async fn resume_run(
     } else { execution_error.clone().or_else(|| results.iter().find_map(|item|
         if item.get("status").and_then(Value::as_str) == Some("failed") {
             item.get("error").and_then(Value::as_str).map(str::to_string)
+        } else if matches!(item.pointer("/result/status").and_then(Value::as_str),
+            Some("failed"|"timed_out"|"output_limited"|"unavailable")) {
+            item.pointer("/result/stderr").and_then(Value::as_str)
+                .or_else(||item.pointer("/result/error_code").and_then(Value::as_str))
+                .map(str::to_string)
         } else { None }
     )) };
     persist_action_experiences(&state.agent_db,&project_id,&run_id,&all_actions,&results).await;
