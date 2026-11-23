@@ -2949,7 +2949,7 @@ async fn run_additional_action_cycles(
             "status":verdict,
             "reviewer_findings":reviewer_findings,
             "tester_findings":tester_findings,
-            "consensus":consensus,
+            "consensus":consensus.clone(),
             "write_actions_allowed":false,
             "note":"Evidence consistency is not a substitute for a successful compiler or runtime test."
         }));
