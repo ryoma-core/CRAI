@@ -5566,6 +5566,22 @@ mod tests {
     }
 
     #[test]
+    fn resumable_payload_preserves_dag_task_identity_without_leaking_runtime_routes() {
+        let payload = json!({
+            "model":"local",
+            "messages":[{"role":"user","content":"Implement task"}],
+            "crai_active_task_id":"task-42",
+            "crai_agent_runtime_urls":{"developer":"http://127.0.0.1:8082"},
+            "unrecognized_internal_field":"discard"
+        });
+        let encoded = build_resumable_request_payload(&payload).unwrap();
+        let restored: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored["crai_active_task_id"],"task-42");
+        assert!(restored.get("crai_agent_runtime_urls").is_none());
+        assert!(restored.get("unrecognized_internal_field").is_none());
+    }
+
+    #[test]
     fn specialist_arbitration_requires_bounded_unique_evidence_backed_verdicts() {
         let valid = parse_agent_arbitration(
             r#"reviewed <crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"The null check is missing.","evidence_refs":["backend/src/lib.rs:12"]},{"finding_id":"T-1","decision":"defer","rationale":"No runtime result was supplied.","evidence_refs":[]}]}</crai_arbitration>"#
