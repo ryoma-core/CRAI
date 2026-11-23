@@ -49,9 +49,9 @@ impl AgentRole {
             Self::Reviewer =>
                 "Act as an independent critical reviewer of the latest evidence and proposed changes. Look for correctness, regressions, compatibility, security, stale assumptions and missing tests. Do not rubber-stamp prior reasoning.",
             Self::Tester =>
-                "Own verification strategy. Select the narrowest meaningful compiler check or approved Toolchain Job. Request a Toolchain Job only when exactly one linked Asset Project has a registered local directory and no Patch Batch from this run is pending. Never claim a test passed before its terminal worker result is returned after approval and resume.",
+                "Own verification strategy. Select the narrowest meaningful compiler check, approved Toolchain Job or Asset Job. Request an Asset Job only when the deliverable requires Blender/Bevy work, exactly one linked Asset Project has a registered local directory, and no Patch Batch from this run is pending. Never claim a test passed before its terminal worker result is returned after approval and resume.",
             Self::AssetAgent =>
-                "This role is a separate paired workstation worker, not a model persona. Execute only fixed reviewed Blender/Bevy/Toolchain jobs after explicit Asset Workspace approval; never accept arbitrary scripts or shell commands.",
+                "This role is a separate paired workstation worker, not a model persona. Request fixed reviewed Blender/Bevy jobs through request_asset_job when an asset deliverable is required. The job remains approval-gated and executes only on the paired workstation; never accept arbitrary scripts or shell commands.",
         }
     }
 
@@ -3815,6 +3815,17 @@ mod tests {
         assert_eq!(results[0]["result"]["approval_required"],false);
         assert_eq!(results[0]["result"]["toolchain_execution"]["exit_code"],0);
         assert_eq!(results[0]["result"]["toolchain_execution"]["log_tail"],"test suite passed");
+        sqlx::query(
+            "INSERT INTO agent_run_asset_jobs
+             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+             VALUES('asset-map','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','toolchain-job',?)"
+        ).bind(now).execute(&databases.agent).await.unwrap();
+        let duplicate_asset_mapping = sqlx::query(
+            "INSERT INTO agent_run_asset_jobs
+             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+             VALUES('asset-map-duplicate','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','toolchain-job',?)"
+        ).bind(now).execute(&databases.agent).await;
+        assert!(duplicate_asset_mapping.is_err());
         sqlx::query("DELETE FROM asset_jobs WHERE id='toolchain-job'")
             .execute(&databases.agent).await.unwrap();
         let retained_mapping: i64 = sqlx::query_scalar(
