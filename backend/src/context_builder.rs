@@ -437,6 +437,39 @@ mod citation_tests {
     use super::*;
 
     #[test]
+    fn flags_cited_claims_with_no_lexical_support_from_the_cited_chunk() {
+        let mut response = json!({
+            "choices": [{
+                "message": { "content": "The moon is made of cheese [K1]." }
+            }]
+        });
+        let citations = vec![CitationSource {
+            id: "K1".into(),
+            chunk_id: "chunk-1".into(),
+            document_id: "doc-1".into(),
+            source_path: "Windows/ActiveDirectory/gc.md".into(),
+            chunk_index: 0,
+            score: 0.01,
+            evidence_content: "A Global Catalog stores partial read-only replicas of other domain naming contexts.".into(),
+        }];
+
+        validate_response(&mut response, &citations);
+
+        assert_eq!(response["crai_grounding"]["status"], "weak_evidence_detected");
+        assert_eq!(response["crai_grounding"]["weak_evidence_claims"][0]["status"], "insufficient_lexical_evidence");
+        assert_eq!(response["crai_grounding"]["semantic_grounding"], "lexical_heuristic_only_not_entailment_or_fact_verification");
+    }
+
+    #[test]
+    fn korean_claim_and_korean_source_share_unicode_evidence_signal() {
+        let score = lexical_evidence_signal(
+            "글로벌 카탈로그는 다른 도메인의 부분 읽기 전용 복제본을 보유한다",
+            "글로벌 카탈로그는 다른 도메인 명명 컨텍스트의 부분 읽기 전용 복제본을 저장한다"
+        );
+        assert!(score > 0.06);
+    }
+
+    #[test]
     fn knowledge_context_does_not_mislabel_fusion_score_as_bm25() {
         let mut payload = json!({
             "messages": [{
