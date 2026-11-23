@@ -732,7 +732,7 @@ pub(crate) fn allowed_task_transitions(current: &str) -> &'static [&'static str]
         "planned" => &["in_progress", "blocked", "cancelled"],
         "in_progress" => &["blocked", "failed", "implemented", "cancelled"],
         "blocked" => &["in_progress", "cancelled"],
-        "failed" => &["planned", "in_progress", "cancelled"],
+        "failed" => &["in_progress", "cancelled"],
         "implemented" => &["awaiting_user_verification", "in_progress", "blocked"],
         "awaiting_user_verification" => &["verified", "implemented", "blocked"],
         "verified" => &["completed", "implemented"],

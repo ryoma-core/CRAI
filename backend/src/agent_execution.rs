@@ -138,8 +138,10 @@ async fn build_agent_role_state_context(
     exclude_cycle: usize,
     task_id: Option<&str>,
 ) -> String {
-    let persisted_exclude_stage = task_id.map(|id| format!("task:{id}:{exclude_stage}"))
-        .unwrap_or_else(|| exclude_stage.to_string());
+    // The run-level query below excludes task-scoped rows, whose stage keys are
+    // prefixed with "task:". Compare global rows against the unprefixed stage;
+    // task-scoped exclusions are handled by the task table.
+    let persisted_exclude_stage = exclude_stage.to_string();
     let exclude_peer_specialists = matches!(exclude_role,AgentRole::Reviewer|AgentRole::Tester);
     let Ok(rows) = sqlx::query(
         "SELECT role,stage,cycle,status,output_json
@@ -3285,7 +3287,12 @@ async fn record_repair_strategy_outcomes(
     run_status: &str,
 ) -> Result<(),String> {
     let outcome = repair_outcome(results,run_status);
-    if outcome == "pending" { return Ok(()); }
+    // A completed run without post-failure verification is not a learned
+    // outcome. Keep the strategy attempt pending until controlled evidence
+    // arrives or the run is conclusively unresolved.
+    if matches!(outcome,"pending"|"unverified"|"awaiting_user_verification") {
+        return Ok(());
+    }
     let summary = truncate_text(
         &results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),
         1200
@@ -5776,7 +5783,7 @@ mod tests {
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id='resume-audit-project' AND event_type='agent_run.resumed'"
         ).fetch_one(&databases.agent).await.unwrap();
-        assert_eq!(audit_count,3);
+        assert_eq!(audit_count,1);
 
         databases.user.close().await;
         databases.agent.close().await;
@@ -5857,7 +5864,7 @@ mod tests {
              WHERE project_id='repair-project' AND resource_id='repair-run'
                AND event_type='agent_run.repair_claimed'"
         ).fetch_one(&databases.agent).await.unwrap();
-        assert_eq!(audit_count,1);
+        assert_eq!(audit_count,3);
 
         databases.user.close().await;
         databases.agent.close().await;
@@ -6389,7 +6396,7 @@ mod tests {
         assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
         assert_eq!(plan["limits"]["max_additional_followup_steps"], MAX_ADDITIONAL_FOLLOWUP_STEPS);
         assert_eq!(plan["role_orchestration"]["parallel_specialist_models"],"conditional");
-        assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_consultation"],"enabled_when_runtime_urls_differ");
+        assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_consultation"],"enabled_when_runtime_urls_or_model_ids_differ");
         assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_default"],false);
         assert_eq!(plan["role_orchestration"]["sequence"][0]["role"],"Architect");
         assert_eq!(plan["role_orchestration"]["sequence"][5]["role"],"Asset Agent");

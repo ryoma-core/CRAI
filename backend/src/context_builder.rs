@@ -585,7 +585,7 @@ mod citation_tests {
     }
 
     #[test]
-    fn citation_validation_reports_identifier_check_not_semantic_grounding() {
+    fn citation_validation_reports_weak_lexical_signal_without_claiming_semantic_grounding() {
         let mut response = json!({
             "choices": [{
                 "message": { "content": "A claim that may not be supported [K1]" }
@@ -603,12 +603,19 @@ mod citation_tests {
 
         validate_response(&mut response, &citations);
 
-        assert_eq!(response["crai_grounding"]["status"], "citation_ids_validated");
+        assert_eq!(response["crai_grounding"]["status"], "weak_evidence_detected");
         assert_eq!(
             response["crai_grounding"]["validation_scope"],
-            "citation_id_membership_only"
+            "citation_id_membership_plus_lexical_evidence_signal"
         );
-        assert_eq!(response["crai_grounding"]["semantic_grounding"], "not_evaluated");
+        assert_eq!(
+            response["crai_grounding"]["semantic_grounding"],
+            "lexical_heuristic_only_not_entailment_or_fact_verification"
+        );
+        assert_eq!(
+            response["crai_grounding"]["weak_evidence_claims"][0]["status"],
+            "insufficient_lexical_evidence"
+        );
     }
 
     #[test]
