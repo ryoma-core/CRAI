@@ -339,7 +339,7 @@ fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String,String)>,String
                 continue;
             }
             if file_type.is_file() && name=="crai_e2e.rs"
-                && path.parent().and_then(Path::file_name).is_some_and(|value|value=="tests") {
+                && path.parent().and_then(Path::file_name).is_some_and(|value|value.to_string_lossy()=="tests") {
                 let source = fs::read_to_string(&path)
                     .map_err(|error|format!("Read Game E2E harness {}: {error}",path.display()))?;
                 let relative = path.strip_prefix(root).map_err(|error|error.to_string())?
