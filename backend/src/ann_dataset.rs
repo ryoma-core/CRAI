@@ -129,6 +129,38 @@ impl AnnQuerySet {
         }
     }
 
+
+    /// Persists a validated Query Set as a new immutable JSON artifact.
+    /// Existing files are never overwritten.
+    pub fn write_new_atomic(&self, path: &std::path::Path, expected: &AnnQuerySetExpectation<'_>) -> Result<AnnQuerySetValidation, String> {
+        let validation = self.validate(expected)?;
+        let parent = path.parent().ok_or_else(|| "Query Set path has no parent".to_string())?;
+        std::fs::create_dir_all(parent).map_err(|error| format!("Query Set directory creation failed: {error}"))?;
+        let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let result = (|| {
+            let bytes = serde_json::to_vec_pretty(self).map_err(|error| format!("Query Set serialization failed: {error}"))?;
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+                .map_err(|error| format!("Query Set temp creation failed: {error}"))?;
+            use std::io::Write;
+            file.write_all(&bytes).map_err(|error| format!("Query Set write failed: {error}"))?;
+            file.sync_all().map_err(|error| format!("Query Set sync failed: {error}"))?;
+            std::fs::hard_link(&temp, path).map_err(|error| format!("Query Set no-clobber publish failed: {error}"))?;
+            std::fs::remove_file(&temp).map_err(|error| format!("Query Set temp cleanup failed: {error}"))?;
+            Ok::<(), String>(())
+        })();
+        if result.is_err() { let _ = std::fs::remove_file(&temp); }
+        result?;
+        Ok(validation)
+    }
+
+    /// Loads a Query Set and validates its provenance and labels before use.
+    pub fn load_validated(path: &std::path::Path, expected: &AnnQuerySetExpectation<'_>) -> Result<(Self, AnnQuerySetValidation), String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("Query Set read failed: {error}"))?;
+        let dataset: Self = serde_json::from_slice(&bytes).map_err(|error| format!("Query Set parse failed: {error}"))?;
+        let validation = dataset.validate(expected)?;
+        Ok((dataset, validation))
+    }
+
     pub fn validate(
         &self,
         expected: &AnnQuerySetExpectation<'_>,

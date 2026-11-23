@@ -142,6 +142,34 @@ impl AnnArtifactManifest {
     }
 }
 
+
+/// Atomically publishes a complete staged artifact directory without replacing
+/// an existing immutable artifact. The staging directory must be a sibling of
+/// destination so rename stays on one filesystem.
+pub fn publish_staged_directory(staging: &Path, destination: &Path) -> Result<(), String> {
+    if !staging.is_dir() {
+        return Err(format!("ANN staging directory does not exist: {}", staging.display()));
+    }
+    if destination.exists() {
+        return Err(format!("Refusing to replace immutable ANN artifact: {}", destination.display()));
+    }
+    let staging_parent = staging.parent().ok_or_else(|| "ANN staging path has no parent".to_string())?;
+    let destination_parent = destination.parent().ok_or_else(|| "ANN destination path has no parent".to_string())?;
+    if staging_parent != destination_parent {
+        return Err("ANN staging and destination directories must share the same parent for atomic publication".into());
+    }
+    let manifest_path = staging.join("manifest.json");
+    let manifest: AnnArtifactManifest = serde_json::from_slice(
+        &fs::read(&manifest_path).map_err(|error| format!("ANN staged manifest read failed: {error}"))?
+    ).map_err(|error| format!("ANN staged manifest parse failed: {error}"))?;
+    let graph_path = staging.join("index.hnsw.graph");
+    let data_path = staging.join("index.hnsw.data");
+    manifest.verify_payloads(&graph_path, &data_path)?;
+    fs::rename(staging, destination)
+        .map_err(|error| format!("ANN artifact directory atomic publish failed: {error}"))?;
+    Ok(())
+}
+
 fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .map_err(|error| format!("ANN payload open failed ({}): {error}", path.display()))?;
