@@ -1127,11 +1127,14 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         }
     }
     let success=blender_success&&artifact_error.is_none()&&!cancelled;
-    let rel_blend=output_blend.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
-    let rel_glb=output_glb.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
-    let rel_qa=output_qa.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
-    let rel_glb_validation=work.join("glb-validation.json").strip_prefix(&root).ok()
-        .map(|p|p.to_string_lossy().replace('\\',"/"));
+    let rel_blend=output_blend.is_file().then(||output_blend.strip_prefix(&root).ok()
+        .map(|p|p.to_string_lossy().replace('\\',"/"))).flatten();
+    let rel_glb=output_glb.is_file().then(||output_glb.strip_prefix(&root).ok()
+        .map(|p|p.to_string_lossy().replace('\\',"/"))).flatten();
+    let rel_qa=output_qa.is_file().then(||output_qa.strip_prefix(&root).ok()
+        .map(|p|p.to_string_lossy().replace('\\',"/"))).flatten();
+    let rel_glb_validation=glb_validation.as_ref().and_then(|(_,path)|path.strip_prefix(&root).ok()
+        .map(|p|p.to_string_lossy().replace('\\',"/")));
     let quality_report=fs::read(&output_qa).ok()
         .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
     let glb_validation_report = glb_validation.as_ref().map(|(report,_)|report.clone()).unwrap_or(Value::Null);
