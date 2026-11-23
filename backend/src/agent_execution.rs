@@ -1894,10 +1894,10 @@ async fn persist_action_checkpoint(
 }
 
 async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id: &str) -> Result<u64,sqlx::Error> {
-    const STALE_AFTER_SECONDS: i64 = 15 * 60;
+    const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
     let now = now_unix();
     let cutoff = now.saturating_sub(STALE_AFTER_SECONDS);
-    let message = "Agent Run was left running for more than 15 minutes. The backend may have stopped; completed action checkpoints were preserved. No action was automatically replayed.";
+    let message = "Agent Run exceeded the one-hour execution window plus five-minute recovery grace. Completed action checkpoints were preserved. No action was automatically replayed.";
     let mut tx = pool.begin().await?;
     let stale_rows = sqlx::query(
         "SELECT id,updated_at_unix FROM agent_runs
@@ -1943,7 +1943,7 @@ pub async fn recover_stale_runs(
     Ok(Json(json!({
         "project_id": project_id,
         "recovered_count": recovered,
-        "stale_after_seconds": 900,
+        "stale_after_seconds": MAX_AGENT_RUN_DURATION_SECONDS + 300,
         "checkpoints_preserved": true,
         "actions_replayed": false
     })))
