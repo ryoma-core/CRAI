@@ -195,7 +195,7 @@ pub fn search_batch_after_reload(
     }
     let mut all = Vec::with_capacity(query_vectors.len());
     for query in query_vectors {
-        let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k));
+        let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)));
         let hits = neighbours.into_iter().filter_map(|neighbour| {
             vectors.get(neighbour.d_id).map(|vector| AnnSearchHit {
                 chunk_id: vector.chunk_id.clone(),
