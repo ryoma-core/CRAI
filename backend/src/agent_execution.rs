@@ -2861,7 +2861,7 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
     }
     match run_status {
         "failed" => "unresolved",
-        "awaiting_user_verification" => "awaiting_user_verification",
+        "awaiting_approval" | "awaiting_user_verification" => "pending",
         _ => "unverified"
     }
 }
@@ -2874,6 +2874,7 @@ async fn record_repair_strategy_outcomes(
     run_status: &str,
 ) -> Result<(),String> {
     let outcome = repair_outcome(results,run_status);
+    if outcome == "pending" { return Ok(()); }
     let summary = truncate_text(
         &results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),
         1200
@@ -3892,6 +3893,11 @@ pub async fn attach_verification(
         "agent_run_status":run_status
     })).await.map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Verification audit failed"))?;
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let repair_memory_result = record_repair_strategy_outcomes(
+        &state.agent_db,&project_id,&run_id,
+        results.as_array().map(Vec::as_slice).unwrap_or(&[]),
+        &run_status
+    ).await;
 
     Ok(Json(json!({
         "run_id":run_id,
@@ -3900,7 +3906,9 @@ pub async fn attach_verification(
         "agent_run_status":run_status,
         "task_verified":false,
         "duplicate":false,
-        "summary":summary
+        "summary":summary,
+        "repair_strategy_memory_recorded":repair_memory_result.is_ok(),
+        "repair_strategy_memory_error":repair_memory_result.err()
     })))
 }
 
