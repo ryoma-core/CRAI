@@ -2843,20 +2843,32 @@ async fn load_repair_strategy_context(
 }
 
 fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
-    let latest_controlled = results.iter().rev().find(|item|
-        item.get("type").and_then(Value::as_str)==Some("controlled_verification")
+    let last_failure_index = results.iter().rposition(|item| {
+        matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
+            || matches!(item.pointer("/result/status").and_then(Value::as_str),Some("failed"|"timed_out"|"output_limited"))
+            || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),Some("failed"|"timed_out"))
+            || matches!(item.pointer("/result/asset_execution/status").and_then(Value::as_str),Some("failed"|"timed_out"))
+    });
+    let evidence_is_after_failure = |index: usize| last_failure_index.is_none_or(|failure| index > failure);
+    let controlled_success = results.iter().enumerate().rev().any(|(index,item)|
+        evidence_is_after_failure(index)
+            && item.get("type").and_then(Value::as_str)==Some("controlled_verification")
+            && (item.get("passed").and_then(Value::as_bool)==Some(true)
+                || item.get("status").and_then(Value::as_str)==Some("succeeded"))
     );
-    if latest_controlled.is_some_and(|item|
-        item.get("passed").and_then(Value::as_bool)==Some(true)
-            || item.get("status").and_then(Value::as_str)==Some("succeeded")
-    ) {
-        return "verified_success";
-    }
-    if results.iter().any(|item|
-        item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)==Some("succeeded")
+    let toolchain_success = results.iter().enumerate().rev().any(|(index,item)|
+        evidence_is_after_failure(index)
+            && item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)==Some("succeeded")
             && item.pointer("/result/toolchain_execution/exit_code").and_then(Value::as_i64)==Some(0)
             && item.pointer("/result/toolchain_execution/timed_out").and_then(Value::as_bool)!=Some(true)
-    ) {
+    );
+    let asset_success = results.iter().enumerate().rev().any(|(index,item)|
+        evidence_is_after_failure(index)
+            && item.pointer("/result/asset_execution/status").and_then(Value::as_str)==Some("succeeded")
+            && item.pointer("/result/asset_execution/quality_report/passed").and_then(Value::as_bool)==Some(true)
+            && item.pointer("/result/asset_execution/verification_report/success").and_then(Value::as_bool)==Some(true)
+    );
+    if controlled_success || toolchain_success || asset_success {
         return "verified_success";
     }
     match run_status {
@@ -5920,6 +5932,23 @@ mod tests {
         assert!(!repair_failure_is_actionable("unknown"));
         assert!(has_repairable_failure(&[json!({"type":"request_toolchain_job","status":"timed_out"})]));
         assert!(has_repairable_failure(&[json!({"type":"request_asset_job","result":{"asset_execution":{"status":"timed_out"}}})]));
+    }
+
+    #[test]
+    fn repair_strategy_outcomes_require_successful_evidence_after_the_failure() {
+        let stale_success_then_failure = vec![
+            json!({"type":"controlled_verification","status":"succeeded","passed":true}),
+            json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed"})
+        ];
+        assert_eq!(repair_outcome(&stale_success_then_failure,"completed"),"unverified");
+        let failure_then_success = vec![
+            json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed"}),
+            json!({"type":"controlled_verification","status":"succeeded","passed":true})
+        ];
+        assert_eq!(repair_outcome(&failure_then_success,"awaiting_user_verification"),"verified_success");
+        assert_eq!(repair_outcome(&failure_then_success,"awaiting_approval"),"verified_success");
+        assert_eq!(repair_outcome(&[], "awaiting_approval"),"pending");
+        assert_eq!(repair_outcome(&[], "failed"),"unresolved");
     }
 
     #[test]
