@@ -226,12 +226,12 @@ async fn generate_image_to_3d(
     if !content_type.contains("model/gltf-binary") && !content_type.contains("application/octet-stream") {
         return Err(format!("3D provider returned unexpected content type: {content_type}"));
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| format!("Read 3D provider output: {e}"))? {
-        if bytes.len().saturating_add(chunk.len()) > 128 * 1024 * 1024 {
-            return Err("Generated GLB exceeds the 128 MiB output limit".into());
-        }
-        bytes.extend_from_slice(&chunk);
+    if response.content_length().is_some_and(|length| length > 128 * 1024 * 1024) {
+        return Err("Generated GLB exceeds the 128 MiB output limit".into());
+    }
+    let bytes = response.bytes().await.map_err(|e| format!("Read 3D provider output: {e}"))?;
+    if bytes.len() > 128 * 1024 * 1024 {
+        return Err("Generated GLB exceeds the 128 MiB output limit".into());
     }
     if bytes.len() < 12 || &bytes[..4] != b"glTF" {
         return Err("3D provider output is not a valid GLB header".into());
