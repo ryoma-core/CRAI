@@ -2545,6 +2545,18 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
     }
 }
 
+fn repair_failure_is_actionable(failure_class: &str) -> bool {
+    matches!(
+        failure_class,
+        "patch_rejected"
+            | "compile_or_type_error"
+            | "test_assertion_or_panic"
+            | "blender_scene_or_animation_validation"
+            | "bevy_asset_or_scene_runtime"
+            | "dependency_resolution"
+    )
+}
+
 fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,String) {
     let failure_class = classify_repair_failure(results,rejected_patch);
     let evidence: Vec<Value> = results.iter().filter(|item| {
@@ -3958,7 +3970,17 @@ pub async fn resume_run(
                 (false,false,false,false)
             }
         };
-        let should_repair = has_repairable_failure(&results) || rejected_patch;
+        let failure_class = classify_repair_failure(&results,rejected_patch);
+        let should_repair = rejected_patch
+            || (has_repairable_failure(&results) && repair_failure_is_actionable(failure_class));
+        if !should_repair && has_repairable_failure(&results) {
+            results.push(json!({
+                "type":"self_repair_policy",
+                "status":"skipped",
+                "failure_class":failure_class,
+                "reason":"This failure class requires manual/environmental remediation rather than an automatic code patch."
+            }));
+        }
         if should_repair {
             let (fingerprint,summary)=repair_error_fingerprint(&results,rejected_patch);
             let claimed = claim_repair_attempt(
@@ -3969,7 +3991,6 @@ pub async fn resume_run(
             } else {
                 repair_turn_used = true;
                 let prior_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
-                let failure_class = classify_repair_failure(&results,rejected_patch);
                 let repair_context = format!(
                     "{prior_context}\n\n[CRAI Self-Repair Diagnosis]\nFailure class: {failure_class}. Use this classification to choose a targeted correction. Do not repeat an identical patch or retry a deterministic failure without new evidence. Permission/policy failures and cancellation are not solved by code edits. Preserve the existing approval gates."
                 );
@@ -5391,6 +5412,12 @@ mod tests {
         }
         assert_eq!(classify_repair_failure(&[],true),"patch_rejected");
         assert_eq!(classify_repair_failure(&[],false),"unknown");
+        assert!(repair_failure_is_actionable("compile_or_type_error"));
+        assert!(repair_failure_is_actionable("patch_rejected"));
+        assert!(!repair_failure_is_actionable("permission_or_policy"));
+        assert!(!repair_failure_is_actionable("cancelled"));
+        assert!(!repair_failure_is_actionable("timeout"));
+        assert!(!repair_failure_is_actionable("unknown"));
     }
 
     #[test]
