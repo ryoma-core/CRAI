@@ -53,6 +53,25 @@ def render_preview(output_path, target):
     bpy.data.objects.remove(camera, do_unlink=True)
     bpy.data.objects.remove(light, do_unlink=True)
 
+def attach_mpfb_asset(asset_fragment, asset_subdir, asset_type, basemesh):
+    if not asset_fragment:
+        return None
+    from mpfb.services.assetservice import AssetService
+    from mpfb.services.humanservice import HumanService
+    absolute_path = AssetService.find_asset_absolute_path(asset_fragment, asset_subdir=asset_subdir)
+    if not absolute_path:
+        raise RuntimeError("MPFB asset was not found in the installed asset library: " + asset_subdir + "/" + asset_fragment)
+    return HumanService.add_mhclo_asset(
+        absolute_path,
+        basemesh,
+        asset_type=asset_type,
+        material_type="GAMEENGINE",
+        set_up_rigging=True,
+        interpolate_weights=True,
+        import_subrig=True,
+        import_weights=True,
+    )
+
 def create_basic_animation_clips(armature):
     import math
     scene = bpy.context.scene
@@ -168,10 +187,22 @@ def main():
     armatures = [obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE"]
     if not armatures:
         raise RuntimeError("MPFB did not create a usable armature")
+    attached_assets = []
+    clothing_asset = str(params.get("clothing_asset", "")).strip()
+    hair_asset = str(params.get("hair_asset", "")).strip()
+    if clothing_asset:
+        attach_mpfb_asset(clothing_asset, "clothes", "clothes", basemesh)
+        attached_assets.append({"type": "clothes", "asset": clothing_asset})
+    if hair_asset:
+        attach_mpfb_asset(hair_asset, "hair", "hair", basemesh)
+        attached_assets.append({"type": "hair", "asset": hair_asset})
     animation_clips = create_basic_animation_clips(armatures[0])
 
     from asset_qa import write_report
-    write_report(manifest["output_qa"], require_rig=True, require_animation=True)
+    qa_report = write_report(manifest["output_qa"], require_rig=True, require_animation=True)
+    qa_report["attached_assets"] = attached_assets
+    with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
+        json.dump(qa_report, handle, ensure_ascii=False, indent=2)
 
     output_blend = os.path.abspath(manifest["output_blend"])
     output_glb = os.path.abspath(manifest["output_glb"])

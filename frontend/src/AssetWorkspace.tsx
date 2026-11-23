@@ -38,6 +38,8 @@ export default function AssetWorkspace() {
   const [shape, setShape] = useState('crate')
   const [jobType, setJobType] = useState('static_prop')
   const [gender, setGender] = useState('neutral')
+  const [clothingAsset, setClothingAsset] = useState('')
+  const [hairAsset, setHairAsset] = useState('')
   const [pairingCodes, setPairingCodes] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -131,7 +133,7 @@ export default function AssetWorkspace() {
           title: brief.slice(0, 80), brief, job_type: jobType,
           parameters: jobType === 'static_prop'
             ? { shape, scale: 1.0 }
-            : { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal' },
+            : { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim() },
         }),
       })
       setBriefs((current) => ({ ...current, [project.id]: '' }))
@@ -193,10 +195,10 @@ export default function AssetWorkspace() {
                   <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option></select></label>
                   {jobType === 'static_prop'
                     ? <label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label>
-                    : <label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label>}
+                    : <><label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label><label>MPFB Clothing Asset (optional)<input value={clothingAsset} onChange={(event) => setClothingAsset(event.target.value)} placeholder="jeans/jeans.mhclo" /></label><label>MPFB Hair Asset (optional)<input value={hairAsset} onChange={(event) => setHairAsset(event.target.value)} placeholder="short/short.mhclo" /></label></>}
                   <button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent}>작업 계획 생성</button>
                 </div>
-                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 집 PC Blender에 MPFB Extension이 설치되어 있어야 하며 (system asset pack은 이후 의상·헤어·피부 자산 단계에서 사용), 기본 Human Mesh와 Game Engine Rig를 생성합니다.</p>
+                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 Blender 4.2+와 MPFB Extension이 필요합니다. 설치된 MPFB Asset Library에 있는 .mhclo 경로 조각을 입력하면 의상과 헤어를 선택적으로 장착하고 Game Engine Rig 및 Idle/Walk/Run 클립을 생성합니다.</p>
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (

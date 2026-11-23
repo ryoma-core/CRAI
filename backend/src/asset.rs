@@ -148,8 +148,20 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
     if job_type!="static_prop" && job_type!="humanoid_character" { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
-    let id_job=Uuid::new_v4().to_string(); let timestamp=now();
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
+    if job_type=="humanoid_character" {
+        for key in ["clothing_asset","hair_asset"] {
+            if let Some(value)=params.get(key).and_then(Value::as_str) {
+                let fragment=value.trim();
+                if fragment.len()>160 || fragment.contains("..") || fragment.contains('\\')
+                    || fragment.starts_with('/') || fragment.contains(':')
+                    || (!fragment.is_empty() && !fragment.to_ascii_lowercase().ends_with(".mhclo")) {
+                    return Err(err(StatusCode::BAD_REQUEST,format!("{key} must be an MPFB .mhclo asset fragment, not an absolute path")));
+                }
+            }
+        }
+    }
+    let id_job=Uuid::new_v4().to_string(); let timestamp=now();
     sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?)")
         .bind(&id_job).bind(&id).bind(&job_type).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string()).bind(timestamp).bind(timestamp).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":job_type})))
