@@ -2274,6 +2274,7 @@ pub async fn process_chat_response(
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let mut results = Vec::new();
+    record_agent_role_step(&mut results,AgentRole::Architect,"initial_analysis",None,&clean_content);
     let mut checkpoint_failed = false;
     let mut cancellation_requested = false;
     if let Some(error) = parse_error.as_ref() {
@@ -2318,6 +2319,7 @@ pub async fn process_chat_response(
     } else if !actions.is_empty() && parse_error.is_none() {
         match run_tool_followup(state, project_id, &run_id, request_payload, &clean_content, &results, actions.len(), AgentRole::Developer, true).await {
             Ok((analysis, next_actions, deferred, budget_metadata)) => {
+                record_agent_role_step(&mut results,AgentRole::Developer,"tool_feedback",None,&analysis);
                 record_followup_context_budget(response,&budget_metadata);
                 deferred_actions |= deferred;
                 followup_status = "completed";
@@ -2415,6 +2417,7 @@ pub async fn process_chat_response(
                                                         &results,actions.len(),AgentRole::Reviewer,false
                                                     ).await {
                                                         Ok((final_answer,_,deferred,budget_metadata)) => {
+                                                            record_agent_role_step(&mut results,AgentRole::Reviewer,"final_synthesis",None,&final_answer);
                                                             record_followup_context_budget(response,&budget_metadata);
                                                             deferred_actions |= deferred;
                                                             if let Some(message) = response.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
@@ -3039,6 +3042,24 @@ pub async fn resume_run(
     if has_toolchain_jobs && !toolchain_jobs_terminal {
         return Err(api_error(StatusCode::CONFLICT,"A requested Toolchain Job is still awaiting approval, queued, or running"));
     }
+    if has_toolchain_jobs {
+        let completed_asset_jobs: Vec<(String,String)> = results.iter()
+            .filter(|item|item.get("type").and_then(Value::as_str)==Some("request_toolchain_job"))
+            .map(|item| {
+                let job_id = item.pointer("/result/job_id").and_then(Value::as_str).unwrap_or("unknown").to_string();
+                let status = item.pointer("/result/toolchain_execution/status")
+                    .and_then(Value::as_str)
+                    .or_else(||item.pointer("/result/status").and_then(Value::as_str))
+                    .unwrap_or("unknown").to_string();
+                (job_id,status)
+            }).collect();
+        for (job_id,status) in completed_asset_jobs {
+            record_agent_role_step(
+                &mut results,AgentRole::AssetAgent,"approved_worker_execution",None,
+                &format!("Toolchain Job {job_id} reached terminal status {status}")
+            );
+        }
+    }
     let can_resume_approval = if current_status == "awaiting_approval" {
         let (_,pending_patch,applied_patch,_) = agent_run_patch_state(&state.agent_db,&project_id,&run_id).await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
@@ -3140,6 +3161,7 @@ pub async fn resume_run(
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
         match run_tool_followup(&state,&project_id,&run_id,&request_payload,&initial_answer,&results,all_actions.len(),AgentRole::Developer,true).await {
             Ok((analysis,next_actions,deferred,budget_metadata)) => {
+                record_agent_role_step(&mut results,AgentRole::Developer,"resume_tool_feedback",None,&analysis);
                 if !budget_metadata.is_null() {
                     followup_context_budgets.push(budget_metadata);
                 }
@@ -3211,6 +3233,7 @@ pub async fn resume_run(
                 let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
                 match run_tool_followup(&state,&project_id,&run_id,&request_payload,repair_context,&results,all_actions.len(),AgentRole::Developer,true).await {
                     Ok((analysis,next_actions,deferred,budget_metadata)) => {
+                        record_agent_role_step(&mut results,AgentRole::Developer,"repair",None,&analysis);
                         if !budget_metadata.is_null() {
                             followup_context_budgets.push(budget_metadata);
                         }
@@ -3295,6 +3318,7 @@ pub async fn resume_run(
     if execution_error.is_none() && !cancellation_requested && round2.is_some() {
         match run_tool_followup(&state,&project_id,&run_id,&request_payload,&tool_feedback,&results,all_actions.len(),AgentRole::Reviewer,false).await {
             Ok((answer,_,deferred,budget_metadata)) => {
+                record_agent_role_step(&mut results,AgentRole::Reviewer,"final_synthesis",None,&answer);
                 if !budget_metadata.is_null() {
                     followup_context_budgets.push(budget_metadata);
                 }
