@@ -335,6 +335,15 @@ pub async fn run_query_set_benchmark(
     })
 }
 
+/// Reads source metadata without modifying the embedding artifact.
+pub fn inspect_source(embeddings_path: &Path, expected_model: &str) -> Result<(usize, usize, String), String> {
+    let (vectors, fingerprint) = read_source_vectors(embeddings_path, expected_model)?;
+    if vectors.is_empty() {
+        return Err("Embedding source is empty".into());
+    }
+    Ok((vectors.len(), vectors[0].embedding.len(), fingerprint))
+}
+
 fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceVector>, String), String> {
     let file = File::open(path)
         .map_err(|error| format!("Embedding source open failed: {error}"))?;
