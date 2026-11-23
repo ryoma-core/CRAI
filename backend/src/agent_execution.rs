@@ -2466,14 +2466,18 @@ fn latest_verification_failed(results: &[Value]) -> bool {
 
 fn has_repairable_failure(results: &[Value]) -> bool {
     let action_failure = results.iter().any(|item| {
-        let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
+        let failed = matches!(item.get("status").and_then(Value::as_str),
+                Some("failed"|"rejected"|"timed_out"|"cancelled"|"output_limited"|"unavailable"))
             || matches!(item.pointer("/result/status").and_then(Value::as_str),
                 Some("failed"|"timed_out"|"output_limited"|"unavailable"))
             || matches!(
                 item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
                     .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
-                Some("failed")
-            );
+                Some("failed"|"cancelled"|"timed_out"|"output_limited"|"unavailable")
+            )
+            || item.pointer("/result/timed_out").and_then(Value::as_bool)==Some(true)
+            || item.pointer("/result/toolchain_execution/timed_out").and_then(Value::as_bool)==Some(true)
+            || item.pointer("/result/asset_execution/timed_out").and_then(Value::as_bool)==Some(true);
         if !failed { return false; }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         !matches!(kind,
@@ -5458,6 +5462,8 @@ mod tests {
         assert!(!repair_failure_is_actionable("timeout"));
         assert!(!repair_failure_is_actionable("resource_limit"));
         assert!(!repair_failure_is_actionable("unknown"));
+        assert!(has_repairable_failure(&[json!({"type":"request_toolchain_job","status":"timed_out"})]));
+        assert!(has_repairable_failure(&[json!({"type":"request_asset_job","result":{"asset_execution":{"status":"timed_out"}}})]));
     }
 
     #[test]
