@@ -1,6 +1,7 @@
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     env, fs,
@@ -140,6 +141,131 @@ fn read_tail(path:&Path, max_bytes:u64)->String {
     let _=file.take(max_bytes).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
+fn validate_glb_file(path: &Path) -> Result<Value,String> {
+    let metadata = fs::metadata(path).map_err(|error|format!("Read GLB metadata: {error}"))?;
+    if !metadata.is_file() || metadata.len() < 20 || metadata.len() > 128 * 1024 * 1024 {
+        return Err("GLB must be a regular file between 20 bytes and 128 MiB".into());
+    }
+    let bytes = fs::read(path).map_err(|error|format!("Read GLB bytes: {error}"))?;
+    if bytes.get(0..4) != Some(b"glTF") {
+        return Err("GLB magic header is invalid".into());
+    }
+    let version = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_|"GLB version header is truncated")?);
+    let declared_length = u32::from_le_bytes(bytes[8..12].try_into().map_err(|_|"GLB length header is truncated")?) as usize;
+    if version != 2 || declared_length != bytes.len() {
+        return Err(format!("GLB header mismatch: version={version}, declared={declared_length}, actual={}",bytes.len()));
+    }
+
+    const JSON_CHUNK: u32 = 0x4E4F534A;
+    const BIN_CHUNK: u32 = 0x004E4942;
+    let mut cursor = 12usize;
+    let mut json_document: Option<Value> = None;
+    let mut binary_chunk_bytes = 0usize;
+    let mut chunk_count = 0usize;
+    while cursor < bytes.len() {
+        if bytes.len().saturating_sub(cursor) < 8 {
+            return Err("GLB contains a truncated chunk header".into());
+        }
+        let chunk_length = u32::from_le_bytes(bytes[cursor..cursor+4].try_into().unwrap()) as usize;
+        let chunk_type = u32::from_le_bytes(bytes[cursor+4..cursor+8].try_into().unwrap());
+        cursor += 8;
+        let end = cursor.checked_add(chunk_length).ok_or("GLB chunk length overflow")?;
+        if chunk_length % 4 != 0 || end > bytes.len() {
+            return Err("GLB chunk length is unaligned or exceeds the container".into());
+        }
+        if chunk_count == 0 && chunk_type != JSON_CHUNK {
+            return Err("GLB JSON chunk must be the first chunk".into());
+        }
+        if chunk_type == JSON_CHUNK {
+            if json_document.is_some() {
+                return Err("GLB contains multiple JSON chunks".into());
+            }
+            json_document = Some(serde_json::from_slice(&bytes[cursor..end])
+                .map_err(|error|format!("GLB JSON chunk is invalid: {error}"))?);
+        } else if chunk_type == BIN_CHUNK {
+            if json_document.is_none() || binary_chunk_bytes > 0 {
+                return Err("GLB BIN chunk is duplicated or precedes JSON".into());
+            }
+            binary_chunk_bytes = chunk_length;
+        }
+        cursor = end;
+        chunk_count += 1;
+    }
+    if cursor != bytes.len() || json_document.is_none() {
+        return Err("GLB container is missing its complete JSON chunk".into());
+    }
+    let document = json_document.unwrap();
+    let asset_version = document.pointer("/asset/version").and_then(Value::as_str).unwrap_or_default();
+    if asset_version != "2.0" {
+        return Err("GLB JSON asset.version must be 2.0".into());
+    }
+    let buffers = document.get("buffers").and_then(Value::as_array).cloned().unwrap_or_default();
+    if let Some(buffer) = buffers.first() {
+        if buffer.get("uri").is_none() {
+            let required = buffer.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
+            if binary_chunk_bytes == 0 || required > binary_chunk_bytes as u64 {
+                return Err("GLB embedded buffer byteLength exceeds or lacks its BIN chunk".into());
+            }
+        }
+    }
+    let digest = format!("{:x}",Sha256::digest(&bytes));
+    Ok(json!({
+        "valid":true,
+        "container":"glTF Binary",
+        "version":version,
+        "asset_version":asset_version,
+        "byte_length":bytes.len(),
+        "json_chunk_bytes":document.to_string().len(),
+        "binary_chunk_bytes":binary_chunk_bytes,
+        "chunk_count":chunk_count,
+        "buffer_count":buffers.len(),
+        "sha256":digest
+    }))
+}
+
+fn store_content_addressed_glb(root: &Path, work: &Path, asset: &Path, validation: &Value) -> Result<Value,String> {
+    let digest = validation.get("sha256").and_then(Value::as_str)
+        .ok_or("Validated GLB has no SHA-256 digest")?;
+    let store_dir = root.join(".crai").join("assets").join("sha256");
+    fs::create_dir_all(&store_dir).map_err(|error|format!("Create content-addressed asset store: {error}"))?;
+    let canonical_root = fs::canonicalize(root).map_err(|error|error.to_string())?;
+    let canonical_store_dir = fs::canonicalize(&store_dir).map_err(|error|error.to_string())?;
+    if !canonical_store_dir.starts_with(&canonical_root) {
+        return Err("Content-addressed asset store escaped the registered project root".into());
+    }
+    let stored = canonical_store_dir.join(format!("{digest}.glb"));
+    let existed = stored.exists();
+    if existed {
+        let existing_validation = validate_glb_file(&stored)?;
+        if existing_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
+            return Err("Existing content-addressed GLB failed digest verification".into());
+        }
+    } else {
+        fs::copy(asset,&stored).map_err(|error|format!("Store content-addressed GLB: {error}"))?;
+    }
+
+    let replacement = work.join(format!(".asset-{digest}.tmp"));
+    let _ = fs::remove_file(&replacement);
+    let linked = fs::hard_link(&stored,&replacement).is_ok();
+    if !linked {
+        fs::copy(&stored,&replacement).map_err(|error|format!("Prepare deduplicated GLB: {error}"))?;
+    }
+    fs::remove_file(asset).map_err(|error|format!("Replace generated GLB with content-addressed asset: {error}"))?;
+    if let Err(error) = fs::rename(&replacement,asset) {
+        let _ = fs::copy(&stored,asset);
+        let _ = fs::remove_file(&replacement);
+        return Err(format!("Finalize content-addressed GLB: {error}"));
+    }
+    let mut report = validation.clone();
+    report["content_store_path"] = json!(stored.strip_prefix(&canonical_root)
+        .map(|path|path.to_string_lossy().replace('\\',"/"))
+        .unwrap_or_else(|_|stored.to_string_lossy().to_string()));
+    report["content_store_hit"] = json!(existed);
+    report["deduplicated"] = json!(existed && linked);
+    report["storage_strategy"] = json!(if linked {"ntfs_or_filesystem_hard_link"} else {"verified_copy_fallback"});
+    Ok(report)
+}
+
 fn safe_job_dir(root:&Path,job_id:&str)->Result<PathBuf,String>{
     if job_id.is_empty() || !job_id.chars().all(|c|c.is_ascii_hexdigit()||c=='-'){return Err("Invalid job identifier".into());}
     let work=root.join(".crai").join("jobs").join(job_id);
@@ -579,6 +705,12 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     if !asset.starts_with(&root) || !asset.is_file() {
         return Err("GLB path is missing or resolves outside the registered project".into());
     }
+    let glb_validation = validate_glb_file(&asset)?;
+    if let Some(expected) = job.parameters.pointer("/asset_pipeline_glb_validation/sha256").and_then(Value::as_str) {
+        if glb_validation.get("sha256").and_then(Value::as_str) != Some(expected) {
+            return Err("GLB content changed after Blender QA and content-addressed validation".into());
+        }
+    }
     let asset_metadata = fs::metadata(&asset).map_err(|e| e.to_string())?;
     if asset_metadata.len() < 12 || asset_metadata.len() > 128 * 1024 * 1024 {
         return Err("Bevy reload input GLB must be between 12 bytes and 128 MiB".into());
@@ -702,6 +834,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "asset_path": relative,
         "blender_version": blender_version,
         "quality_report": quality_report,
+        "glb_validation": glb_validation,
         "blender_log_tail": blender_log,
         "bevy_version": bevy_version,
         "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}"),
@@ -720,7 +853,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     let mut output_files = vec![relative.to_string()];
-    for filename in ["asset.blend","preview.png","quality-report.json"] {
+    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json"] {
         let path = blender_work.join(filename);
         if path.is_file() {
             if let Ok(relative_path) = path.strip_prefix(&root) {
@@ -735,6 +868,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "success": success,
         "output_files": if cancelled { Vec::<String>::new() } else { output_files },
         "quality_report": quality_report,
+        "glb_validation": glb_validation,
         "blender_version": blender_version,
         "bevy_version": bevy_version,
         "asset_path": relative,
@@ -785,11 +919,18 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         if quality_report.get("passed").and_then(Value::as_bool)!=Some(true) {
             return Err("Blender stage quality report did not pass; Bevy verification was not started".into());
         }
+        let glb_validation = fs::read(blender_work.join("glb-validation.json")).ok()
+            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())
+            .ok_or("Blender stage completed without a readable glb-validation.json")?;
+        if glb_validation.get("valid").and_then(Value::as_bool)!=Some(true) {
+            return Err("Independent GLB container validation did not pass; Bevy verification was not started".into());
+        }
         let mut bevy_job = job.clone();
         bevy_job.job_type = "bevy_reload_check".into();
         bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
         bevy_job.parameters["asset_pipeline_blender_version"] = json!(blender_version());
         bevy_job.parameters["asset_pipeline_quality_report"] = quality_report;
+        bevy_job.parameters["asset_pipeline_glb_validation"] = glb_validation;
         return run_bevy_reload_check(client,config,bevy_job).await;
     }
     if job.job_type=="bevy_reload_check" {
@@ -868,13 +1009,25 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     let mut log=read_tail(&stdout_path,6000);
     log.push_str(&read_tail(&stderr_path,6000));
     let blender_success=status.success()&&output_blend.is_file()&&output_glb.is_file()&&output_preview.is_file()&&output_qa.is_file();
+    let glb_validation = if blender_success {
+        let validation = validate_glb_file(&output_glb)?;
+        let validation = store_content_addressed_glb(&root,&work,&output_glb,&validation)?;
+        let report_path = work.join("glb-validation.json");
+        fs::write(&report_path,serde_json::to_vec_pretty(&validation).map_err(|error|error.to_string())?)
+            .map_err(|error|format!("Write GLB validation report: {error}"))?;
+        Some((validation,report_path))
+    } else { None };
     let mut artifact_error=None;
     if blender_success {
-        for (path,name,content_type) in [
+        let mut artifacts = vec![
             (&output_glb,"asset.glb","model/gltf-binary"),
             (&output_preview,"preview.png","image/png"),
             (&output_qa,"quality-report.json","application/json"),
-        ] {
+        ];
+        if let Some((_,path)) = glb_validation.as_ref() {
+            artifacts.push((path,"glb-validation.json","application/json"));
+        }
+        for (path,name,content_type) in artifacts {
             if let Err(error)=upload_artifact(client,config,&job.id,path,name,content_type).await {
                 artifact_error=Some(error);
                 break;
@@ -887,10 +1040,12 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     let rel_qa=output_qa.strip_prefix(&root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let quality_report=fs::read(&output_qa).ok()
         .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+    let glb_validation_report = glb_validation.as_ref().map(|(report,_)|report.clone()).unwrap_or(Value::Null);
     if report_result {
         post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
             "success":success,"output_files":([rel_blend,rel_glb,rel_qa].into_iter().flatten().collect::<Vec<_>>()),
-            "blender_version":blender_version(),"quality_report":quality_report,"exit_code":status.code(),
+            "blender_version":blender_version(),"quality_report":quality_report,
+            "glb_validation":glb_validation_report,"exit_code":status.code(),
             "log_tail":log.chars().rev().take(12000).collect::<String>().chars().rev().collect::<String>(),
             "error":if success{Value::Null}else{json!(if cancelled{"cancelled by user".to_string()}else{artifact_error.unwrap_or_else(||"Blender failed or expected output files were not created".to_string())})}
         })).await?;
