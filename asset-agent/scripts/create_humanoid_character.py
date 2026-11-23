@@ -87,10 +87,9 @@ def create_basic_animation_clips(armature):
     animation_data = armature.animation_data_create()
     for clip_name, (leg_amplitude, arm_amplitude, root_bob) in clips.items():
         action = bpy.data.actions.new("CRAI_" + clip_name)
-        track = animation_data.nla_tracks.new()
-        track.name = clip_name
-        strip = track.strips.new(clip_name, 1, action)
-        strip.name = clip_name
+        # Keyframe insertion targets the active Action. Creating the NLA strip
+        # before assigning it leaves the named strip Action potentially empty.
+        animation_data.action = action
         for frame_index, frame in enumerate(frames):
             phase = (frame_index / 4.0) * math.tau
             scene.frame_set(frame)
@@ -108,8 +107,12 @@ def create_basic_animation_clips(armature):
                     bone.location.z = base_location.z + abs(math.sin(phase)) * root_bob
                 bone.keyframe_insert(data_path="rotation_euler", frame=frame, group=bone.name)
                 bone.keyframe_insert(data_path="location", frame=frame, group=bone.name)
+        track = animation_data.nla_tracks.new()
+        track.name = clip_name
+        strip = track.strips.new(clip_name, 1, action)
+        strip.name = clip_name
         strip.frame_end = frames[-1]
-    animation_data.action = None
+        animation_data.action = None
     scene.frame_set(1)
     return list(clips.keys())
 
