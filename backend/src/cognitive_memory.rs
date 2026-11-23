@@ -187,14 +187,12 @@ fn experience_outcome_class(outcome: &str) -> &'static str {
             && !(index>0 && matches!(words[index-1],"no"|"without"|"zero"))
             && !(index+1<words.len() && words[index+1]=="free")
     });
-    if failure_markers.iter().any(|marker|value.contains(marker))
-        || unnegated_error || value.contains("오류 없음") || value.contains("에러 없음")
-    {
+    if failure_markers.iter().any(|marker|value.contains(marker)) || unnegated_error {
         return "failure_or_unresolved";
     }
     let success_markers=[
         "succeeded","success","passed","resolved","fixed","verified","completed",
-        "성공","해결","통과","검증","완료"
+        "성공","해결","통과","검증","완료","오류 없음","에러 없음","오류가 없습니다","에러가 없습니다"
     ];
     if success_markers.iter().any(|marker|value.contains(marker)) {
         return "verified_success";
@@ -360,6 +358,7 @@ mod context_tests {
         assert_eq!(super::experience_outcome_class("Investigated a possible approach"),"unknown");
         assert_eq!(super::experience_outcome_class("Build passed with no errors"),"verified_success");
         assert_eq!(super::experience_outcome_class("Build failed with linker error"),"failure_or_unresolved");
+        assert_eq!(super::experience_outcome_class("빌드 오류 없음"),"verified_success");
         assert!(super::experience_reuse_policy("failure_or_unresolved").contains("anti-pattern"));
         assert!(super::experience_reuse_policy("verified_success").contains("preconditions"));
     }
