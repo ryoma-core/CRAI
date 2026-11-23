@@ -5,12 +5,10 @@ import bpy
 from mathutils import Vector
 
 def arguments():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--", dest="manifest", nargs="?")
     import sys
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     parser = argparse.ArgumentParser()
-    parser.add_argument("manifest")
+    parser.add_argument("--manifest", required=True)
     return parser.parse_args(argv)
 
 def render_preview(output_path, target):
