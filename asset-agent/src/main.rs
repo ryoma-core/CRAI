@@ -196,19 +196,21 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let mut cancelled=false;
     let monitored=timeout(Duration::from_secs(900),async {
         loop {
-            tokio::select! {
-                result=child.wait()=>break result.map_err(|e|format!("Wait for Blender: {e}"))?,
-                _=sleep(Duration::from_secs(2))=>{
-                    let status_response=api(client,config,&format!("/api/asset-agent/jobs/{}/cancel-status",job.id)).send().await;
-                    if let Ok(response)=status_response {
-                        if response.status().is_success() {
-                            if let Ok(state)=response.json::<Value>().await {
-                                if state.get("cancelled").and_then(Value::as_bool)==Some(true) {
-                                    cancelled=true;
-                                    let _=child.kill().await;
-                                    break child.wait().await.map_err(|e|format!("Wait after Blender cancellation: {e}"))?;
-                                }
-                            }
+            let completed=tokio::select! {
+                result=child.wait()=>Some(result),
+                _=sleep(Duration::from_secs(2))=>None,
+            };
+            if let Some(result)=completed {
+                break result.map_err(|e|format!("Wait for Blender: {e}"))?;
+            }
+            let status_response=api(client,config,&format!("/api/asset-agent/jobs/{}/cancel-status",job.id)).send().await;
+            if let Ok(response)=status_response {
+                if response.status().is_success() {
+                    if let Ok(state)=response.json::<Value>().await {
+                        if state.get("cancelled").and_then(Value::as_bool)==Some(true) {
+                            cancelled=true;
+                            let _=child.kill().await;
+                            break child.wait().await.map_err(|e|format!("Wait after Blender cancellation: {e}"))?;
                         }
                     }
                 }
