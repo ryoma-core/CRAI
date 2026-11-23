@@ -4053,6 +4053,23 @@ mod tests {
              (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
              VALUES('asset-map','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','asset-job',?)"
         ).bind(now).execute(&databases.agent).await.unwrap();
+        let bevy_result=json!({
+            "exit_code":0,"log_tail":"CRAI_BEvy_RELOAD_OK",
+            "error":null,"output_files":["asset-jobs/bevy-check/bevy-reload-report.json"],
+            "bevy_version":"0.16.1","asset_path":"asset-jobs/humanoid/asset.glb",
+            "verification_report":{"success":true,"asset_path":"asset-jobs/humanoid/asset.glb","bevy_version":"0.16.1","exit_code":0}
+        });
+        sqlx::query(
+            "INSERT INTO asset_jobs
+             (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,result_json,created_at_unix,updated_at_unix)
+             VALUES('bevy-job','toolchain-asset-project',NULL,'bevy_reload_check','Reload character','Load GLB in Bevy','{}','succeeded',?,?,?)"
+        ).bind(serde_json::to_string(&bevy_result).unwrap()).bind(now).bind(now)
+            .execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_asset_jobs
+             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+             VALUES('bevy-map','toolchain-project','toolchain-run','toolchain-run:2:2','toolchain-asset-project','bevy-job',?)"
+        ).bind(now).execute(&databases.agent).await.unwrap();
 
         let mut results = vec![
             json!({
@@ -4067,6 +4084,13 @@ mod tests {
                 "result":{
                     "job_id":"asset-job","asset_project_id":"toolchain-asset-project",
                     "job_type":"humanoid_character","status":"awaiting_approval","approval_required":true
+                }
+            }),
+            json!({
+                "type":"request_asset_job","status":"completed",
+                "result":{
+                    "job_id":"bevy-job","asset_project_id":"toolchain-asset-project",
+                    "job_type":"bevy_reload_check","status":"awaiting_approval","approval_required":true
                 }
             })
         ];
@@ -4083,6 +4107,9 @@ mod tests {
         assert_eq!(results[1]["result"]["asset_execution"]["output_files"][0],"assets/character.glb");
         assert_eq!(results[1]["result"]["asset_execution"]["quality_report"]["passed"],true);
         assert_eq!(results[1]["result"]["asset_execution"]["blender_version"],"4.5.0");
+        assert_eq!(results[2]["result"]["asset_execution"]["verification_report"]["success"],true);
+        assert_eq!(results[2]["result"]["asset_execution"]["bevy_version"],"0.16.1");
+        assert_eq!(results[2]["result"]["asset_execution"]["asset_path"],"asset-jobs/humanoid/asset.glb");
         let duplicate_asset_mapping = sqlx::query(
             "INSERT INTO agent_run_asset_jobs
              (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
