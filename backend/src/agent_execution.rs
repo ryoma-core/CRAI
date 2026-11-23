@@ -3501,6 +3501,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn toolchain_job_results_hydrate_and_action_mapping_is_idempotent() {
+        let directory = std::env::temp_dir().join(format!("crai-agent-toolchain-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path = directory.join("user.db");
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('toolchain-project','Toolchain')")
+            .execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO asset_projects(id,name,target_project_id) VALUES('toolchain-asset-project','Toolchain Assets','toolchain-project')"
+        ).execute(&databases.agent).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('toolchain-run','toolchain-project','running','toolchain',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        let job_result = json!({
+            "exit_code":0,"log_tail":"test suite passed",
+            "error":null,"output_files":["toolchain-report.json"]
+        });
+        sqlx::query(
+            "INSERT INTO asset_jobs
+             (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,result_json,created_at_unix,updated_at_unix)
+             VALUES('toolchain-job','toolchain-asset-project',NULL,'npm_test','Frontend tests','Run tests','{}','succeeded',?,?,?)"
+        ).bind(serde_json::to_string(&job_result).unwrap()).bind(now).bind(now)
+            .execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_toolchain_jobs
+             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+             VALUES('toolchain-map','toolchain-project','toolchain-run','toolchain-run:2:0','toolchain-asset-project','toolchain-job',?)"
+        ).bind(now).execute(&databases.agent).await.unwrap();
+
+        let mut results = vec![json!({
+            "type":"request_toolchain_job","status":"completed",
+            "result":{
+                "job_id":"toolchain-job","asset_project_id":"toolchain-asset-project",
+                "job_type":"npm_test","status":"awaiting_approval","approval_required":true
+            }
+        })];
+        let (found,terminal) = hydrate_toolchain_job_results(
+            &databases.agent,"toolchain-project",&mut results
+        ).await.unwrap();
+        assert!(found && terminal);
+        assert_eq!(results[0]["result"]["status"],"succeeded");
+        assert_eq!(results[0]["result"]["approval_required"],false);
+        assert_eq!(results[0]["result"]["toolchain_execution"]["exit_code"],0);
+        assert_eq!(results[0]["result"]["toolchain_execution"]["log_tail"],"test suite passed");
+
+        let duplicate_job_result = sqlx::query(
+            "INSERT INTO asset_jobs
+             (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
+             VALUES('toolchain-job-duplicate','toolchain-asset-project',NULL,'npm_test','Duplicate','Duplicate','{}','awaiting_approval',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await;
+        assert!(duplicate_job_result.is_ok());
+        let duplicate_mapping = sqlx::query(
+            "INSERT INTO agent_run_toolchain_jobs
+             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+             VALUES('toolchain-map-duplicate','toolchain-project','toolchain-run','toolchain-run:2:0','toolchain-asset-project','toolchain-job-duplicate',?)"
+        ).bind(now).execute(&databases.agent).await;
+        assert!(duplicate_mapping.is_err());
+
+        let mut pending_results = vec![json!({
+            "type":"request_toolchain_job","status":"completed",
+            "result":{"job_id":"toolchain-job-duplicate","approval_required":true}
+        })];
+        let (found,pending_terminal) = hydrate_toolchain_job_results(
+            &databases.agent,"toolchain-project",&mut pending_results
+        ).await.unwrap();
+        assert!(found && !pending_terminal);
+        assert_eq!(pending_results[0]["result"]["approval_required"],true);
+
+        let mut missing_results = vec![json!({
+            "type":"request_toolchain_job","status":"completed",
+            "result":{"job_id":"deleted-job","approval_required":true}
+        })];
+        let (found,missing_terminal) = hydrate_toolchain_job_results(
+            &databases.agent,"toolchain-project",&mut missing_results
+        ).await.unwrap();
+        assert!(found && missing_terminal);
+        assert_eq!(missing_results[0]["result"]["status"],"failed");
+        assert_eq!(missing_results[0]["result"]["approval_required"],false);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn finalization_observes_cancellation_atomically() {
         let directory = std::env::temp_dir().join(format!("crai-agent-finalize-{}",Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
