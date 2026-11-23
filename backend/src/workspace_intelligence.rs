@@ -246,7 +246,7 @@ pub async fn analyze_impact(
                 }
                 let kind = dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or_default();
                 if matches!(kind,"include"|"import"|"mod") {
-                    let normalized = target.trim().trim_matches(['<','>','"']).replace('\\',"/");
+                    let normalized = target.trim().trim_matches(|character:char|matches!(character,'<'|'>'|'"')).replace('\\',"/");
                     let destination = all_paths.iter().find(|candidate| {
                         candidate.as_str()==normalized
                             || candidate.ends_with(&format!("/{normalized}"))
