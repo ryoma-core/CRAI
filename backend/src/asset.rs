@@ -147,8 +147,22 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
-    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="bevy_reload_check" { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
+    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="bevy_reload_check" && job_type!="cargo_test" && job_type!="cargo_run" { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
+    if job_type=="cargo_run" {
+        let Some(binary)=params.get("binary").and_then(Value::as_str) else {
+            return Err(err(StatusCode::BAD_REQUEST,"cargo_run requires a binary name"));
+        };
+        if binary.is_empty() || binary.len()>64 || !binary.chars().all(|character| character.is_ascii_alphanumeric() || character=='_' || character=='-') {
+            return Err(err(StatusCode::BAD_REQUEST,"cargo_run binary must contain only ASCII letters, digits, underscore, or hyphen"));
+        }
+        if let Some(args)=params.get("args") {
+            let Some(args)=args.as_array() else { return Err(err(StatusCode::BAD_REQUEST,"cargo_run args must be an array of strings")); };
+            if args.len()>16 || args.iter().any(|value| value.as_str().is_none_or(|argument| argument.len()>256)) {
+                return Err(err(StatusCode::BAD_REQUEST,"cargo_run accepts at most 16 string arguments, each no longer than 256 bytes"));
+            }
+        }
+    }
     if job_type=="bevy_reload_check" {
         let Some(asset_path)=params.get("asset_path").and_then(Value::as_str) else {
             return Err(err(StatusCode::BAD_REQUEST,"bevy_reload_check requires an asset_path"));
@@ -242,7 +256,7 @@ pub async fn upload_artifact(
     body:Bytes
 )->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
-    if !matches!(filename.as_str(),"asset.glb"|"preview.png"|"quality-report.json"|"bevy-reload-report.json") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset artifact filename")); }
+    if !matches!(filename.as_str(),"asset.glb"|"preview.png"|"quality-report.json"|"bevy-reload-report.json"|"cargo-test-report.json"|"cargo-run-report.json") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset artifact filename")); }
     if body.is_empty() || body.len()>128*1024*1024 { return Err(err(StatusCode::PAYLOAD_TOO_LARGE,"Artifact must be between 1 byte and 128 MiB")); }
     let job=sqlx::query("SELECT id FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'")
         .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await
@@ -257,7 +271,7 @@ pub async fn upload_artifact(
     tokio::fs::write(&temporary,&body).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tokio::fs::rename(&temporary,&path).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let digest=hex::encode(Sha256::digest(&body));
-    let content_type=match filename.as_str(){"asset.glb"=>"model/gltf-binary","preview.png"=>"image/png","quality-report.json"|"bevy-reload-report.json"=>"application/json",_=>return Err(err(StatusCode::BAD_REQUEST,"Unsupported artifact"))};
+    let content_type=match filename.as_str(){"asset.glb"=>"model/gltf-binary","preview.png"=>"image/png","quality-report.json"|"bevy-reload-report.json"|"cargo-test-report.json"|"cargo-run-report.json"=>"application/json",_=>return Err(err(StatusCode::BAD_REQUEST,"Unsupported artifact"))};
     sqlx::query("INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
         .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&job_id).bind(&filename).bind(content_type)
         .bind(body.len() as i64).bind(&digest).bind(path.to_string_lossy().to_string()).bind(now())
