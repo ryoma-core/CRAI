@@ -223,6 +223,16 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_project
             ON agent_task_dispatches(project_id,status,updated_at_unix DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_project_dag_schedulers (
+            project_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+            max_parallelism INTEGER NOT NULL DEFAULT 3 CHECK(max_parallelism BETWEEN 1 AND 4),
+            worker_id TEXT NOT NULL DEFAULT '',
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_task_dispatches_active_task
             ON agent_task_dispatches(task_id) WHERE status IN ('claimed','running');
 
