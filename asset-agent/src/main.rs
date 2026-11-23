@@ -210,7 +210,7 @@ async fn generate_image_to_3d(
         .header("Content-Type", mime)
         .header("X-CRAI-Resolution", resolution.to_string())
         .header("X-CRAI-Decimation-Target", decimation.to_string())
-        .header("X-CRAI-Request-Id", &job.id)
+        .header("X-CRAI-Request-Id", job.id.as_str())
         .body(image);
     if let Some(token) = token.as_deref() {
         request = request.header("X-CRAI-Provider-Token", token);
