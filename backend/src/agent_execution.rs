@@ -172,6 +172,13 @@ async fn require_execution_stage_budget(
     }
 }
 
+fn bounded_followup_timeout(configured_seconds: u64, remaining_stage_seconds: i64) -> Result<u64,String> {
+    if remaining_stage_seconds < 30 {
+        return Err("Agent Run stage has less than 30 seconds remaining; refusing to start another model request".into());
+    }
+    Ok(configured_seconds.min(remaining_stage_seconds as u64))
+}
+
 fn valid_relative_path(value: &str) -> bool {
     if value.trim().is_empty() || value.len() > 1024 || value.starts_with('/') || value.contains('\\') || value.contains(':') || value.contains('\0') {
         return false;
@@ -1451,9 +1458,10 @@ async fn run_tool_followup(
         return Err(format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}"));
     }
     let url = format!("{}/v1/chat/completions", state.runtime_url.trim_end_matches('/'));
-    let timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
+    let configured_timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
         .ok().and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=240).contains(value)).unwrap_or(180);
+    let timeout_seconds = bounded_followup_timeout(configured_timeout_seconds,remaining)?;
     let request = async {
         let response = state.client.post(&url).json(&payload).send().await
             .map_err(|error|format!("Tool feedback completion request failed: {error}"))?;
@@ -3963,6 +3971,9 @@ mod tests {
         assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
         assert_eq!(plan["limits"]["max_additional_followup_steps"], MAX_ADDITIONAL_FOLLOWUP_STEPS);
         assert_eq!(execution_stage_budget_seconds("completed"), 0);
+        assert_eq!(bounded_followup_timeout(240,180).unwrap(),180);
+        assert_eq!(bounded_followup_timeout(240,90).unwrap(),90);
+        assert!(bounded_followup_timeout(180,29).is_err());
     }
 
     #[test]
