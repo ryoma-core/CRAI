@@ -1441,7 +1441,7 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
             "file_count","total_bytes","approval_required","awaiting_apply","applied","execution_started",
             "reason","query","scanned_files","truncated","scan_id","source","summary",
             "root_path","scanned_at_unix","total_files","total_bytes","hashed_files",
-            "job_id","asset_project_id","job_type","toolchain_execution","role","stage","cycle",
+            "job_id","asset_project_id","job_type","toolchain_execution","asset_execution","role","stage","cycle",
             "skipped_hash_files","scan_errors","semantic_index","scan",
             "index","limitations","symbol","top_level_directories"
         ] {
@@ -2605,10 +2605,14 @@ pub async fn process_chat_response(
     } else { parse_error.clone().or_else(|| results.iter().find_map(|item| {
         if matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected")) {
             item.get("error").and_then(Value::as_str).map(str::to_string)
-        } else if matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
+        } else if matches!(
+            item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
+                .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
             Some("failed"|"cancelled")) {
             item.pointer("/result/toolchain_execution/error").and_then(Value::as_str)
                 .or_else(||item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str))
+                .or_else(||item.pointer("/result/asset_execution/error").and_then(Value::as_str))
+                .or_else(||item.pointer("/result/asset_execution/log_tail").and_then(Value::as_str))
                 .map(str::to_string)
         } else if matches!(item.pointer("/result/status").and_then(Value::as_str),
             Some("failed"|"timed_out"|"output_limited"|"unavailable")) {
@@ -2925,12 +2929,17 @@ async fn hydrate_toolchain_job_results(
         matches!(item.get("type").and_then(Value::as_str),Some("request_toolchain_job"|"request_asset_job"))
     ) {
         found_jobs = true;
+        let execution_key = if item.get("type").and_then(Value::as_str)==Some("request_asset_job") {
+            "asset_execution"
+        } else {
+            "toolchain_execution"
+        };
         let Some(job_id) = item.pointer("/result/job_id").and_then(Value::as_str) else {
             if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
                 details.insert("status".into(),json!("failed"));
                 details.insert("approval_required".into(),json!(false));
-                details.insert("toolchain_execution".into(),json!({
-                    "status":"failed","error":"The persisted Toolchain Job reference is missing"
+                details.insert(execution_key.into(),json!({
+                    "status":"failed","error":"The persisted Asset/Toolchain Job reference is missing"
                 }));
             }
             continue;
@@ -2945,8 +2954,8 @@ async fn hydrate_toolchain_job_results(
             if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
                 details.insert("status".into(),json!("failed"));
                 details.insert("approval_required".into(),json!(false));
-                details.insert("toolchain_execution".into(),json!({
-                    "status":"failed","error":"The referenced Toolchain Job no longer exists or is no longer linked to this project"
+                details.insert(execution_key.into(),json!({
+                    "status":"failed","error":"The referenced Asset/Toolchain Job no longer exists or is no longer linked to this project"
                 }));
             }
             continue;
@@ -2971,11 +2980,6 @@ async fn hydrate_toolchain_job_results(
         if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
             details.insert("status".into(),json!(status));
             details.insert("approval_required".into(),json!(false));
-            let execution_key=if item.get("type").and_then(Value::as_str)==Some("request_asset_job") {
-                "asset_execution"
-            } else {
-                "toolchain_execution"
-            };
             details.insert(execution_key.into(),execution);
         }
     }
@@ -3733,6 +3737,32 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn asset_job_action_validation_is_allowlisted_and_path_bounded() {
+        let valid = AgentAction::RequestAssetJob {
+            job_type:"humanoid_character".into(),
+            title:"Create character".into(),
+            brief:"Create a low-poly character with rigging".into(),
+            parameters:json!({})
+        };
+        assert!(validate_action(&valid).is_ok());
+        let invalid_type = AgentAction::RequestAssetJob {
+            job_type:"arbitrary_shell".into(),title:"No".into(),brief:"No".into(),
+            parameters:json!({})
+        };
+        assert!(validate_action(&invalid_type).is_err());
+        let invalid_image = AgentAction::RequestAssetJob {
+            job_type:"image_to_3d".into(),title:"Image".into(),brief:"Convert reference".into(),
+            parameters:json!({"reference_image":"../../secrets.png"})
+        };
+        assert!(validate_action(&invalid_image).is_err());
+        let invalid_glb = AgentAction::RequestAssetJob {
+            job_type:"bevy_reload_check".into(),title:"Reload".into(),brief:"Check import".into(),
+            parameters:json!({"asset_path":"../outside.glb"})
+        };
+        assert!(validate_action(&invalid_glb).is_err());
     }
 
     #[tokio::test]
