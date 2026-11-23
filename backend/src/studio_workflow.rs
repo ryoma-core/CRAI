@@ -829,15 +829,77 @@ pub async fn claim_ready_tasks(
         }));
     }
     tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    // Each ready task gets an independent /api/chat invocation and therefore its
+    // own Agent Run, role-state history, action checkpoints and approval gates.
+    // The scheduler only starts work after the explicit claim API call.
+    let launched_count = claimed.len();
+    for claim in claimed.iter().cloned() {
+        let task_id = claim["task_id"].as_str().unwrap_or_default().to_string();
+        let dispatch_id = claim["dispatch_id"].as_str().unwrap_or_default().to_string();
+        let task_role = claim["agent_role"].as_str().unwrap_or("Developer").to_string();
+        let task_title = claim.pointer("/work_package/task/title").and_then(Value::as_str)
+            .unwrap_or("Untitled task").to_string();
+        let task_intent = claim.pointer("/work_package/intent").cloned().unwrap_or(Value::Null);
+        let acceptance = claim.pointer("/work_package/acceptance_criteria").cloned().unwrap_or(Value::Null);
+        let constraints = claim.pointer("/work_package/constraints").cloned().unwrap_or(Value::Null);
+        let state_for_task = state.clone();
+        let project_for_task = project_id.clone();
+        tokio::spawn(async move {
+            let user_message = format!(
+                "Execute this independently claimed CRAI Project Task.\nTask ID: {task_id}\nAssigned specialist role: {task_role}\nTitle: {task_title}\nIntent: {task_intent}\nAcceptance criteria: {acceptance}\nConstraints: {constraints}\n\nInspect the current project evidence before proposing changes. Stay within this task's scope. Use the existing Patch Batch approval flow for file changes and explicit approval for Toolchain/Asset Jobs. Do not claim verification without terminal evidence."
+            );
+            let request = json!({
+                "project_id":project_for_task,
+                "crai_task_dispatch_id":dispatch_id,
+                "crai_task_id":task_id,
+                "messages":[{"role":"user","content":user_message}],
+                "temperature":0.2,
+                "max_tokens":24576,
+                "stream":false,
+                "chat_template_kwargs":{"enable_thinking":false}
+            });
+            if let Err((status,Json(error))) = crate::chat(
+                State(state_for_task.clone()),Json(request)
+            ).await {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                    .unwrap_or_default().as_secs() as i64;
+                let message = error.get("error").and_then(Value::as_str)
+                    .unwrap_or("DAG task Agent Run failed before a terminal response");
+                let mut failure_tx = match state_for_task.agent_db.begin().await {
+                    Ok(tx) => tx,
+                    Err(_) => return
+                };
+                let updated = sqlx::query(
+                    "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
+                     WHERE id=? AND project_id=? AND status IN ('claimed','running')"
+                ).bind(now).bind(&dispatch_id).bind(&project_for_task)
+                 .execute(&mut *failure_tx).await;
+                if updated.as_ref().is_ok_and(|result| result.rows_affected()==1) {
+                    let _ = sqlx::query(
+                        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                         WHERE id=? AND project_id=? AND status='in_progress'"
+                    ).bind(&task_id).bind(&project_for_task)
+                     .execute(&mut *failure_tx).await;
+                    let _ = agent_control::record_event_in_transaction(
+                        &mut failure_tx,&project_for_task,"agent_task.dispatch_failed",Some(&task_id),
+                        json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message})
+                    ).await;
+                }
+                let _ = failure_tx.commit().await;
+            }
+        });
+    }
     Ok(Json(json!({
         "project_id":project_id,
-        "scheduler":"durable_dag_lease_v1",
+        "scheduler":"durable_dag_parallel_agent_v1",
         "max_parallelism":requested,
         "lease_seconds":1800,
-        "claimed_count":claimed.len(),
+        "claimed_count":launched_count,
+        "launched_count":launched_count,
         "claims":claimed,
         "dag":dag,
-        "execution_note":"Claims reserve independent ready tasks. Each claim must be bound to a task-scoped Agent Run before model execution; no task is marked completed by dispatch."
+        "execution_note":"Each claim starts an independent Agent Run. Task completion remains gated by Patch Batch approval and user verification; only implemented tasks can proceed to user verification."
     })))
 }
 
