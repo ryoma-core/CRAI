@@ -102,7 +102,7 @@ async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
 #[derive(Deserialize)]
 pub struct CreateCheckRequest {
-    command: Option<String>,
+    pub command: Option<String>,
 }
 
 fn requested_command_is_allowed(command: Option<&str>) -> bool {

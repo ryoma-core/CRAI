@@ -226,6 +226,7 @@ enum AgentAction {
     SearchProjectSymbols { query: String, limit: Option<usize> },
     AnalyzeSymbolImpact { symbol: String, limit: Option<usize> },
     InspectProjectArchitecture {},
+    RunCompilerCheck {},
     ProposePatchBatch {
         title: String,
         task_id: Option<String>,
@@ -528,8 +529,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
             }
         }
         AgentAction::InspectProjectArchitecture {} => {}
-
-
+        AgentAction::RunCompilerCheck {} => {}
 
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             if title.trim().is_empty() || title.chars().count() > 160 || files.is_empty() || files.len() > 20 {
@@ -714,6 +714,17 @@ async fn dispatch_action(
         AgentAction::InspectProjectArchitecture {} => {
             inspect_project_architecture(state, project_id).await
         }
+        AgentAction::RunCompilerCheck {} => {
+            let Json(value) = crate::compiler_check::create_check(
+                State(state.clone()),
+                Path(project_id.to_string()),
+                Some(Json(crate::compiler_check::CreateCheckRequest { command: None }))
+            ).await.map_err(|(_,Json(error))|
+                error.get("error").and_then(Value::as_str)
+                    .unwrap_or("Compiler check execution was rejected").to_string()
+            )?;
+            Ok(value)
+        }
         AgentAction::ProposePatchBatch { title, task_id, files } => {
             let payload = workspace::CreatePatchBatch {
                 title: title.clone(),
@@ -771,6 +782,7 @@ fn action_name(action: &AgentAction) -> &'static str {
         AgentAction::SearchProjectSymbols { .. } => "search_project_symbols",
         AgentAction::AnalyzeSymbolImpact { .. } => "analyze_symbol_impact",
         AgentAction::InspectProjectArchitecture {} => "inspect_project_architecture",
+        AgentAction::RunCompilerCheck {} => "run_compiler_check",
         AgentAction::ProposePatchBatch { .. } => "propose_patch_batch",
         AgentAction::RequestVerification { .. } => "request_verification",
     }
@@ -783,6 +795,7 @@ fn describe_action(action: &AgentAction) -> String {
         AgentAction::SearchProjectSymbols { query, .. } => format!("Searched semantic symbols for {query}"),
         AgentAction::AnalyzeSymbolImpact { symbol, .. } => format!("Analyzed symbol impact for {symbol}"),
         AgentAction::InspectProjectArchitecture {} => "Inspected project architecture and semantic index".to_string(),
+        AgentAction::RunCompilerCheck {} => "Ran the permission-gated Cargo compiler check".to_string(),
         AgentAction::ProposePatchBatch { title, files, .. } => format!("Proposed Patch Batch {title} touching {} files", files.len()),
         AgentAction::RequestVerification { reason } => format!("Requested user-controlled verification: {reason}"),
     }
@@ -799,7 +812,9 @@ async fn persist_action_experiences(
         let result = results.iter().rev()
             .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
             .cloned().unwrap_or_else(|| json!({"status":"unknown"}));
-        let outcome = result.get("status").and_then(Value::as_str).unwrap_or("unknown");
+        let outcome = result.pointer("/result/status").and_then(Value::as_str)
+            .filter(|status| matches!(*status,"failed"|"timed_out"|"output_limited"|"unavailable"))
+            .or_else(||result.get("status").and_then(Value::as_str)).unwrap_or("unknown");
         let detail = describe_action(action);
         let summary = if outcome == "failed" || outcome == "rejected" {
             let error = result.get("error").and_then(Value::as_str)
@@ -1680,7 +1695,9 @@ fn latest_verification_failed(results: &[Value]) -> bool {
 
 fn has_repairable_failure(results: &[Value]) -> bool {
     let action_failure = results.iter().any(|item| {
-        let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"));
+        let failed = matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
+            || matches!(item.pointer("/result/status").and_then(Value::as_str),
+                Some("failed"|"timed_out"|"output_limited"|"unavailable"));
         if !failed { return false; }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         !matches!(kind,
@@ -4121,5 +4138,15 @@ mod tests {
     fn verification_action_is_only_a_request_not_execution() {
         let action = AgentAction::RequestVerification { reason: "Run the allowed check".into() };
         assert!(validate_action(&action).is_ok());
+    }
+
+    #[test]
+    fn compiler_check_action_is_a_bounded_permission_gated_tool() {
+        assert!(validate_action(&AgentAction::RunCompilerCheck {}).is_ok());
+        let failed_check = vec![json!({
+            "type":"run_compiler_check","status":"completed",
+            "result":{"status":"failed","exit_code":101,"diagnostics":[{"message":"type mismatch"}]}
+        })];
+        assert!(has_repairable_failure(&failed_check));
     }
 }
