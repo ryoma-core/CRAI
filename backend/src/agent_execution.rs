@@ -2782,6 +2782,139 @@ fn repair_failure_is_actionable(failure_class: &str) -> bool {
     )
 }
 
+fn repair_strategy_for_failure(failure_class: &str) -> (&'static str,&'static str) {
+    match failure_class {
+        "compile_or_type_error" => (
+            "compiler_diagnostic_localization",
+            "Map each compiler diagnostic to the smallest affected symbol and inspect its current type/signature before proposing a minimal correction."
+        ),
+        "test_assertion_or_panic" => (
+            "failing_test_reproduction",
+            "Trace the failing assertion or panic to the behavior contract, preserve the test as a regression case, and change only the causal path."
+        ),
+        "blender_scene_or_animation_validation" => (
+            "evaluated_blender_animation_repair",
+            "Inspect ActionSlot/Channelbag binding, deform-bone channels, armature modifiers and evaluated mesh deformation at sampled frames."
+        ),
+        "bevy_asset_or_scene_runtime" => (
+            "bevy_scene_import_repair",
+            "Inspect GLB scene selection, asset dependencies, SceneSpawner readiness, spawned entities and finite Transform values before changing asset/runtime setup."
+        ),
+        "dependency_resolution" => (
+            "dependency_graph_reconciliation",
+            "Inspect the exact resolver conflict and locked dependency graph; avoid broad upgrades and preserve compatible pinned versions."
+        ),
+        "patch_rejected" => (
+            "patch_rejection_reconciliation",
+            "Re-read the current file and rejection reason, compare expected hashes and propose a materially different minimal patch."
+        ),
+        _ => (
+            "evidence_first_diagnosis",
+            "Gather new bounded evidence and do not emit a speculative code patch."
+        )
+    }
+}
+
+async fn load_repair_strategy_context(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    failure_class: &str,
+) -> String {
+    let Ok(rows) = sqlx::query(
+        "SELECT strategy_id,strategy_text,attempts,verified_successes,unresolved_count,last_outcome,last_summary
+         FROM agent_repair_strategy_memory
+         WHERE project_id=? AND failure_class=?
+         ORDER BY verified_successes DESC,attempts DESC,updated_at_unix DESC LIMIT 5"
+    ).bind(project_id).bind(failure_class).fetch_all(pool).await else {
+        return "No persisted repair strategy history is available.".into();
+    };
+    if rows.is_empty() {
+        return "No prior project-specific outcome exists for this failure class.".into();
+    }
+    rows.iter().map(|row| format!(
+        "strategy={} attempts={} verified_successes={} unresolved={} last_outcome={} summary={}",
+        row.get::<String,_>("strategy_id"),
+        row.get::<i64,_>("attempts"),
+        row.get::<i64,_>("verified_successes"),
+        row.get::<i64,_>("unresolved_count"),
+        row.get::<String,_>("last_outcome"),
+        truncate_text(&row.get::<String,_>("last_summary"),400)
+    )).collect::<Vec<_>>().join("\n")
+}
+
+fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
+    let latest_controlled = results.iter().rev().find(|item|
+        item.get("type").and_then(Value::as_str)==Some("controlled_verification")
+    );
+    if latest_controlled.is_some_and(|item|
+        item.get("passed").and_then(Value::as_bool)==Some(true)
+            || item.get("status").and_then(Value::as_str)==Some("succeeded")
+    ) {
+        return "verified_success";
+    }
+    if results.iter().any(|item|
+        item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)==Some("succeeded")
+            && item.pointer("/result/toolchain_execution/exit_code").and_then(Value::as_i64)==Some(0)
+            && item.pointer("/result/toolchain_execution/timed_out").and_then(Value::as_bool)!=Some(true)
+    ) {
+        return "verified_success";
+    }
+    match run_status {
+        "failed" => "unresolved",
+        "awaiting_user_verification" => "awaiting_user_verification",
+        _ => "unverified"
+    }
+}
+
+async fn record_repair_strategy_outcomes(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    results: &[Value],
+    run_status: &str,
+) -> Result<(),String> {
+    let outcome = repair_outcome(results,run_status);
+    let summary = truncate_text(
+        &results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),
+        1200
+    );
+    let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
+    let rows = sqlx::query(
+        "SELECT failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
+         WHERE project_id=? AND run_id=? AND outcome='pending'"
+    ).bind(project_id).bind(run_id).fetch_all(&mut *tx).await.map_err(|error|error.to_string())?;
+    for row in rows {
+        let failure_class: String = row.get("failure_class");
+        let strategy_id: String = row.get("strategy_id");
+        let strategy_text: String = row.get("strategy_text");
+        let updated = sqlx::query(
+            "UPDATE agent_repair_strategy_attempts SET outcome=?,outcome_summary=?,updated_at_unix=?
+             WHERE project_id=? AND run_id=? AND failure_class=? AND strategy_id=? AND outcome='pending'"
+        ).bind(outcome).bind(&summary).bind(now_unix()).bind(project_id).bind(run_id)
+         .bind(&failure_class).bind(&strategy_id).execute(&mut *tx).await
+         .map_err(|error|error.to_string())?;
+        if updated.rows_affected()!=1 { continue; }
+        sqlx::query(
+            "INSERT INTO agent_repair_strategy_memory
+             (project_id,failure_class,strategy_id,strategy_text,attempts,verified_successes,
+              unresolved_count,last_outcome,last_summary,updated_at_unix)
+             VALUES(?,?,?,?,1,?,?,?, ?,?)
+             ON CONFLICT(project_id,failure_class,strategy_id) DO UPDATE SET
+                strategy_text=excluded.strategy_text,
+                attempts=agent_repair_strategy_memory.attempts+1,
+                verified_successes=agent_repair_strategy_memory.verified_successes+excluded.verified_successes,
+                unresolved_count=agent_repair_strategy_memory.unresolved_count+excluded.unresolved_count,
+                last_outcome=excluded.last_outcome,last_summary=excluded.last_summary,
+                updated_at_unix=excluded.updated_at_unix"
+        ).bind(project_id).bind(&failure_class).bind(&strategy_id).bind(&strategy_text)
+         .bind(if outcome=="verified_success" {1i64} else {0i64})
+         .bind(if outcome=="unresolved" {1i64} else {0i64})
+         .bind(outcome).bind(&summary).bind(now_unix())
+         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    }
+    tx.commit().await.map_err(|error|error.to_string())
+}
+
 fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,String) {
     let failure_class = classify_repair_failure(results,rejected_patch);
     let evidence: Vec<Value> = results.iter().filter(|item| {
@@ -2834,6 +2967,9 @@ async fn claim_repair_attempt(
     run_id: &str,
     error_fingerprint: &str,
     error_summary: &str,
+    failure_class: &str,
+    strategy_id: &str,
+    strategy_text: &str,
 ) -> Result<bool,String> {
     if error_fingerprint.len()!=64 || !error_fingerprint.bytes().all(|byte|byte.is_ascii_hexdigit()) {
         return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
@@ -2849,6 +2985,7 @@ async fn claim_repair_attempt(
     }
     let now=now_unix();
     let attempt_number=count+1;
+    let attempt_id=Uuid::new_v4().to_string();
     let inserted=sqlx::query(
         "INSERT INTO agent_run_repair_attempts
          (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
@@ -2861,7 +2998,7 @@ async fn claim_repair_attempt(
             SELECT 1 FROM agent_run_repair_attempts
             WHERE project_id=? AND run_id=? AND error_fingerprint=?
          )"
-    ).bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id)
+    ).bind(&attempt_id).bind(project_id).bind(run_id)
         .bind(attempt_number).bind(error_fingerprint).bind(truncate_text(error_summary,1200)).bind(now)
         .bind(run_id).bind(project_id).bind(project_id).bind(run_id).bind(error_fingerprint)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
@@ -2878,6 +3015,13 @@ async fn claim_repair_attempt(
         tx.rollback().await.map_err(|error|error.to_string())?;
         return Ok(false);
     }
+    sqlx::query(
+        "INSERT INTO agent_repair_strategy_attempts
+         (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix)
+         VALUES(?,?,?,?,?,?,'pending','',?)"
+    ).bind(&attempt_id).bind(project_id).bind(run_id).bind(failure_class)
+     .bind(strategy_id).bind(strategy_text).bind(now)
+     .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,project_id,"agent_run.repair_claimed",Some(run_id),
         json!({
@@ -4285,8 +4429,13 @@ pub async fn resume_run(
         }
         if should_repair {
             let (fingerprint,summary)=repair_error_fingerprint(&results,rejected_patch);
+            let (strategy_id,strategy_text)=repair_strategy_for_failure(failure_class);
+            let prior_strategy_context=load_repair_strategy_context(
+                &state.agent_db,&project_id,failure_class
+            ).await;
             let claimed = claim_repair_attempt(
-                &state.agent_db,&project_id,&run_id,&fingerprint,&summary
+                &state.agent_db,&project_id,&run_id,&fingerprint,&summary,
+                failure_class,strategy_id,strategy_text
             ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
             if !claimed {
                 execution_error = Some("The identical repair failure was already attempted, the three-attempt budget is exhausted, or the run stopped accepting repair work".into());
@@ -4294,7 +4443,7 @@ pub async fn resume_run(
                 repair_turn_used = true;
                 let prior_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
                 let repair_context = format!(
-                    "{prior_context}\n\n[CRAI Self-Repair Diagnosis]\nFailure class: {failure_class}. Use this classification to choose a targeted correction. Do not repeat an identical patch or retry a deterministic failure without new evidence. Permission/policy failures and cancellation are not solved by code edits. Preserve the existing approval gates."
+                    "{prior_context}\n\n[CRAI Self-Repair Policy Engine]\nFailure class: {failure_class}. Strategy: {strategy_id}. {strategy_text}\nPrior project outcomes for this failure class:\n{prior_strategy_context}\nPrefer strategies with verified_success history, but re-check current evidence and do not assume a prior fix applies unchanged. Do not repeat an identical patch or retry a deterministic failure without new evidence. Permission/policy failures and cancellation are not solved by code edits. Preserve all approval gates."
                 );
                 match run_tool_followup(&state,&project_id,&run_id,&request_payload,&repair_context,&results,all_actions.len(),AgentRole::Developer,true).await {
                     Ok((analysis,next_actions,deferred,budget_metadata)) => {
@@ -5080,7 +5229,7 @@ mod tests {
         assert!(!agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         sqlx::query("DROP TRIGGER fail_cancel_audit").execute(&databases.agent).await.unwrap();
         assert!(request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+2).await.unwrap());
-        assert!(!claim_repair_attempt(&databases.agent,"cancel-project","cancel-run",&"a".repeat(64),"cancelled").await.unwrap());
+        assert!(!claim_repair_attempt(&databases.agent,"cancel-project","cancel-run",&"a".repeat(64),"cancelled","cancelled","evidence_first_diagnosis","No automatic repair").await.unwrap());
         assert!(!request_agent_run_cancel(&databases.agent,"cancel-project","cancel-run",now+3).await.unwrap());
         assert!(agent_run_cancel_requested(&databases.agent,"cancel-project","cancel-run").await.unwrap());
         let audit_count: i64 = sqlx::query_scalar(
@@ -5113,11 +5262,11 @@ mod tests {
              VALUES('repair-run','repair-project','running','repair',?,?)"
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
 
-        assert!(claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"a".repeat(64),"compile error A").await.unwrap());
-        assert!(!claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"a".repeat(64),"same compile error A").await.unwrap());
-        assert!(claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"b".repeat(64),"test failure B").await.unwrap());
-        assert!(claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"c".repeat(64),"asset failure C").await.unwrap());
-        assert!(!claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"d".repeat(64),"fourth failure D").await.unwrap());
+        assert!(claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"a".repeat(64),"compile error A","compile_or_type_error","compiler_diagnostic_localization","Inspect compiler diagnostics and fix the smallest affected symbol.").await.unwrap());
+        assert!(!claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"a".repeat(64),"same compile error A","compile_or_type_error","compiler_diagnostic_localization","Inspect compiler diagnostics and fix the smallest affected symbol.").await.unwrap());
+        assert!(claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"b".repeat(64),"test failure B","test_assertion_or_panic","failing_test_reproduction","Trace the failing assertion and preserve it as a regression test.").await.unwrap());
+        assert!(claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"c".repeat(64),"asset failure C","blender_scene_or_animation_validation","evaluated_blender_animation_repair","Inspect evaluated Blender animation and skinning.").await.unwrap());
+        assert!(!claim_repair_attempt(&databases.agent,"repair-project","repair-run",&"d".repeat(64),"fourth failure D","bevy_asset_or_scene_runtime","bevy_scene_import_repair","Inspect Bevy scene loading and spawn evidence.").await.unwrap());
         assert_eq!(repair_attempt_count(&databases.agent,"repair-project","repair-run").await.unwrap(),3);
         let persisted: i64 = sqlx::query_scalar(
             "SELECT repair_attempted FROM agent_runs WHERE id='repair-run'"
@@ -5156,7 +5305,7 @@ mod tests {
              WHEN NEW.event_type='agent_run.repair_claimed'
              BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"
         ).execute(&databases.agent).await.unwrap();
-        assert!(claim_repair_attempt(&databases.agent,"repair-audit-project","repair-audit-run",&"e".repeat(64),"audit test").await.is_err());
+        assert!(claim_repair_attempt(&databases.agent,"repair-audit-project","repair-audit-run",&"e".repeat(64),"audit test","compile_or_type_error","compiler_diagnostic_localization","Inspect compiler diagnostics.").await.is_err());
         let attempted: i64 = sqlx::query_scalar(
             "SELECT repair_attempted FROM agent_runs WHERE id='repair-audit-run'"
         ).fetch_one(&databases.agent).await.unwrap();
