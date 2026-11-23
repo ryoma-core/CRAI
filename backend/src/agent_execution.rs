@@ -6991,6 +6991,23 @@ mod tests {
             "result":{"batches":[{"status":"applied"}]}
         }]);
         assert_eq!(completion_gate_block(stale_evidence.as_array().unwrap()).unwrap().0,"awaiting_user_verification");
+
+        let fresh_evidence = json!([{
+            "type":"independent_post_change_review","status":"not_verified",
+            "consensus":{"summary":{"conflict_topics":1}}
+        },{
+            "type":"llm_tool_followup",
+            "result":{"toolchain_execution":{"status":"failed","success":false}}
+        },{
+            "type":"patch_lifecycle","status":"current_state",
+            "result":{"batches":[{"status":"applied"}]}
+        },{
+            "type":"independent_post_change_review","status":"evidence_consistent"
+        },{
+            "type":"llm_tool_followup",
+            "result":{"toolchain_execution":{"status":"succeeded","success":true}}
+        }]);
+        assert_eq!(completion_gate_block(fresh_evidence.as_array().unwrap()),None);
     }
 
     #[test]
