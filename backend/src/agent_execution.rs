@@ -5867,7 +5867,7 @@ mod tests {
         sqlx::query("INSERT INTO projects(id,name) VALUES('recovery-project','Recovery')")
             .execute(&databases.agent).await.unwrap();
         let stale_time = now_unix().saturating_sub(MAX_AGENT_RUN_DURATION_SECONDS + 301);
-        sqlx::query("INSERT INTO project_tasks(id,project_id,status) VALUES('stale-task','recovery-project','in_progress')")
+        sqlx::query("INSERT INTO project_tasks(id,project_id,title,status) VALUES('stale-task','recovery-project','Stale task','in_progress')")
             .execute(&databases.agent).await.unwrap();
         sqlx::query(
             "INSERT INTO agent_runs(id,project_id,status,request_text,actions_json,result_json,started_at_unix,updated_at_unix)
