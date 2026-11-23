@@ -2529,19 +2529,34 @@ async fn run_additional_action_cycles(
             stopped_early = true;
             break;
         }
-        let parallel_consultation = cycle==0
+        let specialist_consultation = cycle==0;
+        let parallel_consultation = specialist_consultation
             && parallel_specialist_consultation_enabled(request_payload,&state.runtime_url);
-        let (analysis,next_actions,deferred,budget_metadata) = if parallel_consultation {
-            let (reviewer_result,tester_result)=tokio::join!(
-                run_tool_followup(
+        let (analysis,next_actions,deferred,budget_metadata) = if specialist_consultation {
+            let (reviewer_result,tester_result)=if parallel_consultation {
+                tokio::join!(
+                    run_tool_followup(
+                        state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                        AgentRole::Reviewer,false
+                    ),
+                    run_tool_followup(
+                        state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                        AgentRole::Tester,false
+                    )
+                )
+            } else {
+                // A shared runtime cannot infer concurrently, but still receives two
+                // separate role-scoped requests so both evidence perspectives exist.
+                let reviewer = run_tool_followup(
                     state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
                     AgentRole::Reviewer,false
-                ),
-                run_tool_followup(
+                ).await;
+                let tester = run_tool_followup(
                     state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
                     AgentRole::Tester,false
-                )
-            );
+                ).await;
+                (reviewer,tester)
+            };
             let reviewer_feedback=match reviewer_result {
                 Ok((text,_,_,budget)) => {
                     if !budget.is_null(){context_budgets.push(budget);}
@@ -2601,8 +2616,8 @@ async fn run_additional_action_cycles(
             context_budgets.push(budget_metadata);
         }
         *feedback = analysis;
-        let summary_role=if parallel_consultation { AgentRole::Developer } else { AgentRole::additional_cycle(cycle) };
-        let summary_stage=if parallel_consultation { "specialist_reconciliation" } else { "tool_feedback" };
+        let summary_role=if specialist_consultation { AgentRole::Developer } else { AgentRole::additional_cycle(cycle) };
+        let summary_stage=if specialist_consultation { "specialist_reconciliation" } else { "tool_feedback" };
         record_agent_role_step(results,summary_role,summary_stage,Some(cycle+1),feedback);
         *deferred_actions |= deferred;
         if next_actions.is_empty() {
