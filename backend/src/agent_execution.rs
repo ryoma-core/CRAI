@@ -1450,6 +1450,61 @@ fn compact_diagnostics(value: &Value) -> Value {
     json!(truncate_text(&encoded,2000))
 }
 
+fn compact_asset_execution(value: &Value) -> Value {
+    let quality_report = value.get("quality_report").map(|report| {
+        let actions = report.get("animation_actions").and_then(Value::as_array)
+            .map(|items|items.iter().take(16).cloned().collect::<Vec<_>>());
+        let missing_clips = report.get("missing_animation_clips").and_then(Value::as_array)
+            .map(|items|items.iter().take(16).cloned().collect::<Vec<_>>());
+        let issues = report.get("issues").and_then(Value::as_array)
+            .map(|items|items.iter().take(8).map(|item|json!({
+                "severity":item.get("severity"),
+                "code":item.get("code"),
+                "message":item.get("message").and_then(Value::as_str)
+                    .map(|message|truncate_text(message,400))
+            })).collect::<Vec<_>>());
+        json!({
+            "passed":report.get("passed"),
+            "mesh_count":report.get("mesh_count"),
+            "armature_count":report.get("armature_count"),
+            "triangle_count":report.get("triangle_count"),
+            "uv_mesh_count":report.get("uv_mesh_count"),
+            "material_slot_count":report.get("material_slot_count"),
+            "weighted_mesh_count":report.get("weighted_mesh_count"),
+            "animation_actions":actions,
+            "missing_animation_clips":missing_clips,
+            "issues":issues,
+            "scope":report.get("scope")
+        })
+    });
+    let verification_report = value.get("verification_report").map(|report|json!({
+        "success":report.get("success"),
+        "asset_path":report.get("asset_path"),
+        "bevy_version":report.get("bevy_version"),
+        "exit_code":report.get("exit_code"),
+        "timed_out":report.get("timed_out"),
+        "cancelled":report.get("cancelled"),
+        "error":report.get("error").and_then(Value::as_str).map(|error|truncate_text(error,1000))
+    }));
+    json!({
+        "status":value.get("status"),
+        "job_type":value.get("job_type"),
+        "success":value.get("success"),
+        "exit_code":value.get("exit_code"),
+        "error":value.get("error").and_then(Value::as_str).map(|error|truncate_text(error,1200)),
+        "log_tail":value.get("log_tail").and_then(Value::as_str).map(|log|truncate_text(log,2400)),
+        "output_files":value.get("output_files").and_then(Value::as_array)
+            .map(|items|items.iter().take(16).cloned().collect::<Vec<_>>()),
+        "blender_version":value.get("blender_version"),
+        "bevy_version":value.get("bevy_version"),
+        "asset_path":value.get("asset_path"),
+        "timed_out":value.get("timed_out"),
+        "cancelled":value.get("cancelled"),
+        "quality_report":quality_report,
+        "verification_report":verification_report
+    })
+}
+
 fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
     let mut compact = serde_json::Map::new();
     for key in [
@@ -1484,7 +1539,12 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
             "index","limitations","symbol","top_level_directories"
         ] {
             if let Some(value) = result.get(key) {
-                details.insert(key.to_string(), value.clone());
+                let compact_value = if key=="asset_execution" {
+                    compact_asset_execution(value)
+                } else {
+                    value.clone()
+                };
+                details.insert(key.to_string(), compact_value);
             }
         }
         if let Some(resolution) = result.get("resolution").and_then(Value::as_object) {
@@ -1782,6 +1842,7 @@ async fn run_tool_followup(
                     "batch_id":result.get("batch_id"),
                     "job_id":result.get("job_id"),"job_type":result.get("job_type"),
                     "toolchain_execution":result.get("toolchain_execution"),
+                    "asset_execution":result.get("asset_execution").map(compact_asset_execution),
                     "role":result.get("role"),"stage":result.get("stage"),"cycle":result.get("cycle"),
                     "status":result.get("status"),"approval_required":result.get("approval_required"),
                     "awaiting_apply":result.get("awaiting_apply"),
@@ -3895,6 +3956,24 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn compact_asset_execution_preserves_qa_signals_without_full_worker_logs() {
+        let compact=compact_asset_execution(&json!({
+            "status":"succeeded","job_type":"humanoid_character","success":true,
+            "blender_version":"4.5.0","output_files":["character.glb"],
+            "log_tail":"x".repeat(8000),
+            "quality_report":{
+                "passed":true,"mesh_count":1,"armature_count":1,"weighted_mesh_count":1,
+                "animation_actions":["CRAI_Idle","CRAI_Walk","CRAI_Run"],
+                "issues":[{"severity":"warning","code":"missing_uv","message":"UV warning"}]
+            }
+        }));
+        assert_eq!(compact["quality_report"]["passed"],true);
+        assert_eq!(compact["quality_report"]["weighted_mesh_count"],1);
+        assert_eq!(compact["quality_report"]["animation_actions"].as_array().unwrap().len(),3);
+        assert!(compact["log_tail"].as_str().unwrap().len()<=2400);
     }
 
     #[test]
