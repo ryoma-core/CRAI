@@ -710,8 +710,10 @@ async fn dispatch_action(
     action: &AgentAction,
     idempotency_key: Option<&str>,
 ) -> Result<Value, String> {
-    if action_round == 1 && matches!(action,AgentAction::RunCompilerCheck {}) {
-        return Err("run_compiler_check is only allowed after the initial read-only evidence round".into());
+    if action_round == 1 && matches!(action,
+        AgentAction::RunCompilerCheck {} | AgentAction::RequestToolchainJob { .. }
+    ) {
+        return Err("Compiler execution and Toolchain Job requests are only allowed after the initial read-only evidence round".into());
     }
     validate_action(action)?;
     match action {
