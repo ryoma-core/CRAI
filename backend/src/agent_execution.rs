@@ -177,7 +177,7 @@ fn now_unix() -> i64 {
 fn execution_plan_document() -> Value {
     json!({
         "version": 1,
-        "mode": "bounded_checkpointed_sequential_roles",
+        "mode": "bounded_checkpointed_hybrid_roles",
         "role_orchestration": {
             "execution_model":"hybrid_sequential_and_conditional_parallel_role_calls",
             "runtime_overrides":[
