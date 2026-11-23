@@ -6921,13 +6921,18 @@ mod tests {
         let failed_review = json!([{
             "type":"independent_post_change_review","status":"not_verified"
         }]);
-        assert!(completion_gate_block(failed_review.as_array().unwrap()).is_some());
+        assert_eq!(completion_gate_block(failed_review.as_array().unwrap()).unwrap().0,"awaiting_user_verification");
+        let conflicted_review = json!([{
+            "type":"independent_post_change_review","status":"not_verified",
+            "consensus":{"summary":{"conflict_topics":1}}
+        }]);
+        assert_eq!(completion_gate_block(conflicted_review.as_array().unwrap()).unwrap().0,"failed");
 
         let failed_toolchain = json!([{
             "type":"llm_tool_followup",
             "result":{"toolchain_execution":{"status":"failed","success":false}}
         }]);
-        assert!(completion_gate_block(failed_toolchain.as_array().unwrap()).is_some());
+        assert_eq!(completion_gate_block(failed_toolchain.as_array().unwrap()).unwrap().0,"failed");
 
         let passed = json!([{
             "type":"independent_post_change_review","status":"evidence_consistent"
@@ -6943,7 +6948,7 @@ mod tests {
             "type":"patch_lifecycle","status":"current_state",
             "result":{"batches":[{"status":"applied"}]}
         }]);
-        assert!(completion_gate_block(applied_without_proof.as_array().unwrap()).is_some());
+        assert_eq!(completion_gate_block(applied_without_proof.as_array().unwrap()).unwrap().0,"awaiting_user_verification");
 
         let complete = json!([{
             "type":"patch_lifecycle","status":"current_state",
