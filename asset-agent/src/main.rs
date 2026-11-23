@@ -367,8 +367,8 @@ fn validate_game_e2e_harness(root: &Path) -> Result<(Vec<String>,Vec<&'static st
         };
         let prefix_start = position.saturating_sub(256);
         let attributes = &combined[prefix_start..position];
-        if (!attributes.contains("#[test]") && !attributes.contains("#[tokio::test]"))
-            || attributes.contains("#[ignore]") {
+        if (!attributes.contains("#[test]") && !attributes.contains("#[tokio::test"))
+            || attributes.contains("#[ignore") {
             missing.push(*required);
         }
     }
