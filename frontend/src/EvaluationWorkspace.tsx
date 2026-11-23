@@ -25,6 +25,9 @@ export default function EvaluationWorkspace() {
   const [candidate, setCandidate] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [annStatus, setAnnStatus] = useState<Record<string, unknown> | null>(null)
+  const [annDatasetId, setAnnDatasetId] = useState('')
+  const [annReport, setAnnReport] = useState<Record<string, unknown> | null>(null)
 
   const load = useCallback(async () => {
     const [datasetResponse, reportResponse] = await Promise.all([
@@ -54,6 +57,45 @@ export default function EvaluationWorkspace() {
       })
     return () => { cancelled = true }
   }, [load])
+
+  const loadAnnStatus = async () => {
+    const response = await fetch(`${API}/evaluation/ann/status`, { cache: 'no-store' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'ANN 상태 조회 실패')
+    setAnnStatus(data as Record<string, unknown>)
+  }
+
+  const runAnnAction = (action: () => Promise<void>) => run(async () => {
+    await action()
+    await loadAnnStatus()
+  })
+
+  const bootstrapAnn = () => runAnnAction(async () => {
+    const response = await fetch(`${API}/evaluation/ann/bootstrap-query-set`, { method: 'POST' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'ANN Query Set 생성 실패')
+    setAnnDatasetId(String(data.dataset_id || ''))
+    setNotice(`40개 synthetic query 생성 완료 · ${String(data.dataset_id)} · 아직 relevance label은 없습니다.`)
+  })
+
+  const buildAnn = () => runAnnAction(async () => {
+    const response = await fetch(`${API}/evaluation/ann/build`, { method: 'POST' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'HNSW Artifact 생성 실패')
+    setNotice(`HNSW Artifact 생성 완료 · ${JSON.stringify(data.artifact)}`)
+  })
+
+  const runAnn = () => runAnnAction(async () => {
+    if (!annDatasetId.trim()) throw new Error('Query Set ID를 입력해 주세요.')
+    const response = await fetch(`${API}/evaluation/ann/run`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataset_id: annDatasetId.trim() }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'ANN benchmark 실행 실패')
+    setAnnReport(data.report as Record<string, unknown>)
+    setNotice(`ANN benchmark 완료 · neighbor Recall@K ${Number((data.report as Record<string, unknown>)?.neighbor_recall_at_k ?? 0).toFixed(3)}`)
+  })
 
   const run = async (action: () => Promise<void>) => {
     if (busy) return
@@ -110,6 +152,26 @@ export default function EvaluationWorkspace() {
         <button className="secondary-button" onClick={() => void run(async () => { const refreshed = await load(); setDatasets(refreshed.datasets); setReports(refreshed.reports); setNotice('Evaluation 목록을 새로고침했습니다.') })} disabled={busy}>Refresh</button>
       </div>
       {notice && <pre className="knowledge-notice" role="status">{notice}</pre>}
+      <section className="evaluation-panel" style={{ marginBottom: 18 }}>
+        <h2>ANN / HNSW · Opt-in Benchmark</h2>
+        <p>Exact/Hybrid 기본 검색 경로는 유지합니다. 이 영역은 별도 HNSW Artifact를 만들고 동일 Query Embedding으로 Exact와 ANN을 비교합니다.</p>
+        <div className="project-diff-stats">
+          <span>Generation: {String(annStatus?.generation_id ?? 'unavailable')}</span>
+          <span>Vectors: {String(annStatus?.embedding_vector_count ?? '-')}</span>
+          <span>Dimensions: {String(annStatus?.dimensions ?? '-')}</span>
+          <span>Artifacts: {String(annStatus?.artifact_count ?? 0)}</span>
+        </div>
+        {annStatus?.error && <p role="status">{String(annStatus.error)}</p>}
+        <div className="project-card-actions">
+          <button className="secondary-button" disabled={busy} onClick={() => void runAnnAction(loadAnnStatus)}>Refresh ANN status</button>
+          <button disabled={busy || annStatus?.ready !== true} onClick={() => void bootstrapAnn()}>Create 40-query starter set</button>
+          <button disabled={busy || annStatus?.ready !== true} onClick={() => void buildAnn()}>Build separate HNSW artifact</button>
+        </div>
+        <label>Query Set ID<input value={annDatasetId} onChange={(event) => setAnnDatasetId(event.target.value)} placeholder="Create starter set first" /></label>
+        <button disabled={busy || !annDatasetId.trim() || annStatus?.ready !== true || Number(annStatus?.artifact_count ?? 0) < 1} onClick={() => void runAnn()}>Run paired Exact vs HNSW benchmark</button>
+        {annReport && <pre className="knowledge-notice">{JSON.stringify(annReport, null, 2)}</pre>}
+        <small>Starter queries are synthetic and unreviewed. They measure neighbor agreement and latency only. Relevance Recall is unavailable until a human labels relevant Chunk IDs. HNSW does not replace the default retriever.</small>
+      </section>
       <div className="knowledge-grid">
         <section className="evaluation-panel evaluation-dataset-panel">
           <h2>Golden Dataset</h2>
