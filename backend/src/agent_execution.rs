@@ -784,9 +784,6 @@ async fn dispatch_action(
                 return Ok(output);
             }
 
-            agent_control::require_permission(state,project_id,"workspace.write","project").await
-                .map_err(|(_,Json(error))|error.get("error").and_then(Value::as_str)
-                    .unwrap_or("workspace.write permission is required to create a Toolchain Job").to_string())?;
             let (_,pending_patch,_,_) = agent_run_patch_state(&state.agent_db,project_id,run_id).await?;
             if pending_patch {
                 return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
@@ -805,6 +802,9 @@ async fn dispatch_action(
             if directory_count == 0 {
                 return Err("Register a local Asset Project directory before requesting a Toolchain Job".into());
             }
+            agent_control::require_permission(state,project_id,"workspace.write","project").await
+                .map_err(|(_,Json(error))|error.get("error").and_then(Value::as_str)
+                    .unwrap_or("workspace.write permission is required to create a Toolchain Job").to_string())?;
             let now = now_unix();
             let job_id = Uuid::new_v4().to_string();
             let mut tx = state.agent_db.begin().await.map_err(|error|error.to_string())?;
