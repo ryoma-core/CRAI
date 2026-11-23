@@ -230,7 +230,7 @@ fn experience_relevance_score(
     }
     if score <= 0.0 { return 0.0; }
     let confidence_weight = 0.5 + confidence.clamp(0.0, 1.0);
-    let outcome_weight = match experience_outcome_class(outcome) {
+    let outcome_weight = match experience_outcome_class(&outcome) {
         "verified_success" => 1.15,
         "failure_or_unresolved" => 1.05,
         _ => 0.85,
