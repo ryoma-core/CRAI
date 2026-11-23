@@ -298,6 +298,14 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
         return arbitration;
     }
     for verdict in arbitration.get("verdicts").and_then(Value::as_array).into_iter().flatten() {
+        let finding_id = verdict.get("finding_id").and_then(Value::as_str).unwrap_or_default();
+        if finding_id.is_empty() || !evidence_context.contains(finding_id) {
+            return json!({
+                "status":"invalid",
+                "reason":"Verdict references a finding ID that is absent from the supplied specialist evidence",
+                "finding_id":finding_id
+            });
+        }
         if verdict.get("decision").and_then(Value::as_str)==Some("defer") {
             continue;
         }
@@ -6433,10 +6441,10 @@ mod tests {
             r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"Confirmed by the source finding.","evidence_refs":["src/agent.rs:42"]}]}</crai_arbitration>"#
         );
         assert_eq!(
-            validate_arbitration_evidence(parsed.clone(),"Reviewer finding evidence: src/agent.rs:42")["status"],
+            validate_arbitration_evidence(parsed.clone(),"Reviewer finding R-1 evidence: src/agent.rs:42")["status"],
             "validated"
         );
-        let rejected = validate_arbitration_evidence(parsed,"Reviewer finding evidence: src/agent.rs:43");
+        let rejected = validate_arbitration_evidence(parsed,"Reviewer finding R-1 evidence: src/agent.rs:43");
         assert_eq!(rejected["status"],"invalid");
         assert_eq!(rejected["finding_id"],"R-1");
     }
