@@ -1229,7 +1229,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 ).bind(&dispatch_id).fetch_optional(&state.agent_db).await.ok().flatten();
                 let Some(run_id) = run_id else { continue; };
                 if let Err((status,Json(error))) = crate::agent_execution::resume_run_impl(
-                    state.clone(),project_id.clone(),run_id,false
+                    state.clone(),project_id.clone(),run_id,false,Some(recovery_lease_owner.clone())
                 ).await {
                     let now = SystemTime::now().duration_since(UNIX_EPOCH)
                         .unwrap_or_default().as_secs() as i64;
