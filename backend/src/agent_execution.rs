@@ -767,7 +767,7 @@ async fn dispatch_action(
                 let job_result = raw_result.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).unwrap_or(Value::Null);
                 let terminal = matches!(status.as_str(),"succeeded"|"failed"|"cancelled");
                 let mut output = json!({
-                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type,
+                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
                     "status":status.clone(),"approval_required":!terminal,
                     "message":if terminal {"The previously requested Toolchain Job has completed."} else {"The previously requested Toolchain Job is still awaiting approval or execution."}
                 });
