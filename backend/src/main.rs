@@ -4630,6 +4630,7 @@ mod workspace_patch_batch_http_tests {
         }
 
         let state = Arc::new(AppState {
+            knowledge_root: root.join("Knowledge"),
             client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),

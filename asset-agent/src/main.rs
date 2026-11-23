@@ -1217,7 +1217,11 @@ async fn main(){
 
 #[cfg(test)]
 mod toolchain_policy_tests {
-    use super::is_toolchain_job_type;
+    use super::{
+        is_toolchain_job_type, store_content_addressed_glb, validate_glb_bytes,
+        validate_glb_file,
+    };
+    use uuid::Uuid;
 
     #[test]
     fn game_e2e_harness_requires_startup_scene_input_and_interaction_tests() {
