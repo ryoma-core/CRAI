@@ -262,6 +262,14 @@ impl EmbeddingStore {
                 record.model_id = model_id.clone();
             }
 
+            if store.get(&record.chunk_id).is_some() {
+                return Err(format!(
+                    "Duplicate embedding chunk ID '{}' at line {}",
+                    record.chunk_id,
+                    line_index + 1
+                ));
+            }
+
             store.insert(record).map_err(|error| {
                 format!(
                     "Invalid embedding record at line {}: {error}",
@@ -544,6 +552,26 @@ mod tests {
         assert!(store.get("keep").is_some());
         assert!(store.get("remove").is_none());
         assert_eq!(store.dimensions(), Some(2));
+    }
+
+    #[test]
+    fn store_load_rejects_duplicate_chunk_ids_instead_of_silently_overwriting() {
+        let root = std::env::temp_dir().join(format!("crai-duplicate-embeddings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("embeddings.jsonl");
+        let first = record("chunk-a", "test-model", &[0.1, 0.2]);
+        let second = record("chunk-a", "test-model", &[0.9, 0.8]);
+        let mut file = std::fs::File::create(&path).unwrap();
+        serde_json::to_writer(&mut file, &first).unwrap();
+        use std::io::Write;
+        file.write_all(b"\n").unwrap();
+        serde_json::to_writer(&mut file, &second).unwrap();
+        file.write_all(b"\n").unwrap();
+
+        let error = EmbeddingStore::load(&path, "test-model").unwrap_err();
+        assert!(error.contains("Duplicate embedding chunk ID 'chunk-a'"));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
