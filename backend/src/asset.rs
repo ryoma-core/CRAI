@@ -282,7 +282,7 @@ pub async fn get_artifact(
     State(state):State<Arc<AppState>>,
     Path((project_id,job_id,filename)):Path<(String,String,String)>
 )->Result<Response,(StatusCode,Json<Value>)>{
-    if !matches!(filename.as_str(),"asset.glb"|"preview.png"|"quality-report.json"|"bevy-reload-report.json") { return Err(err(StatusCode::NOT_FOUND,"Artifact not found")); }
+    if !matches!(filename.as_str(),"asset.glb"|"preview.png"|"quality-report.json"|"bevy-reload-report.json"|"cargo-test-report.json"|"cargo-run-report.json") { return Err(err(StatusCode::NOT_FOUND,"Artifact not found")); }
     let row=sqlx::query("SELECT content_type,storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
         .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(&state.agent_db).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
@@ -300,6 +300,10 @@ pub async fn get_artifact(
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("inline; filename=\"preview.png\""));
     } else if filename=="bevy-reload-report.json" {
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"bevy-reload-report.json\""));
+    } else if filename=="cargo-test-report.json" {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"cargo-test-report.json\""));
+    } else if filename=="cargo-run-report.json" {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"cargo-run-report.json\""));
     } else {
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"quality-report.json\""));
     }
