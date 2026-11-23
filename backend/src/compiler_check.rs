@@ -728,7 +728,7 @@ fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
     { let _ = child; None }
 }
 
-fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>, force: bool) {
+fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
     #[cfg(unix)]
     unsafe {
         let _ = kill(-(child.id() as i32), 9);
@@ -737,7 +737,7 @@ fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>, f
     {
         if let Some(job) = guard {
             job.terminate();
-        } else if force {
+        } else {
             windows_job::fallback_kill_tree(child);
         }
     }
@@ -781,7 +781,7 @@ fn run_bounded_command(
     let status: ExitStatus = loop {
         if output_exceeded.load(Ordering::Acquire) {
             output_limited = true;
-            terminate_process_tree(&mut child, process_tree.as_ref(), true);
+            terminate_process_tree(&mut child, process_tree.as_ref());
             break child.wait()?;
         }
 
@@ -797,7 +797,7 @@ fn run_bounded_command(
                 // holds inherited stdout/stderr pipes open. The process-group
                 // leader is gone, but its descendants can keep reader joins
                 // blocked forever. Reap the whole isolated group before joining.
-                terminate_process_tree(&mut child, process_tree.as_ref(), false);
+                terminate_process_tree(&mut child, process_tree.as_ref());
                 break status;
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
