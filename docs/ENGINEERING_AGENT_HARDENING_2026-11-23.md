@@ -12,7 +12,8 @@ Implemented:
 - Each dispatch receives a unique fencing token derived from the stable worker identity. Lease renewal and dispatch failure updates require the exact token, so an old worker cannot mutate a newer owner's lease.
 - Expired claims that never created an Agent Run receive bounded retry backoff: 30, 60, then 120 seconds. Their task can be returned to planned only under the existing bounded-attempt policy.
 - Stale Agent Runs are now scanned by the persistent DAG worker for enabled projects. Recovery atomically marks the run, dispatch, and task failed while preserving checkpoints; the worker then claims the failed dispatch with a fresh token and invokes the persisted resume path.
-- Resume dispatch claims now use compare-and-swap semantics and a unique resume token. Concurrent resume requests cannot both acquire the same failed/awaiting-approval dispatch.
+- Resume dispatch claims now transition failed to claimed with compare-and-swap semantics, then to running only when the exact recovery token matches. Concurrent workers cannot repeatedly claim the same failed row while the first resume is starting.
+- Stale Agent Run recovery retries also use bounded 30/60/120-second backoff and stop after the configured attempt limit.
 - Expired dispatches linked to an Agent Run are not replayed as new work; the persisted Agent Run resume/checkpoint path remains the recovery mechanism.
 - Expiration transition, retry timestamp, task requeue/failure, and dispatch history updates execute in the existing SQLite transaction.
 
@@ -91,7 +92,7 @@ Remaining:
 
 ## Verification record
 
-- Added/updated unit tests for DAG priority ordering, cycle propagation, retry backoff, lease-owner fencing, unique active dispatch constraints, approval-paused capacity exclusion, stale-run dispatch recovery, independent post-change review verdicts, completion-gate outcomes, transitive impact, GLB structural validation/content reuse, internal-directory exclusion, and outcome-aware memory ranking.
+- Added/updated unit tests for DAG priority ordering, cycle propagation, retry backoff, lease-owner fencing, unique active dispatch constraints, single-winner recovery claims, approval-paused capacity exclusion, stale-run dispatch recovery, independent post-change review verdicts, completion-gate outcomes, transitive impact, GLB structural validation/content reuse, internal-directory exclusion, and outcome-aware memory ranking.
 - Updated Blender QA logic but did not run it inside Blender.
 - GitLab commits were made directly to master; commit messages include [skip ci] as requested.
 - CI pipelines were intentionally skipped. Rust tests, formatter, Python checks, Blender execution, GLB validator tests, Bevy reload, and Windows process-restart fault injection have not been run on this revision.
