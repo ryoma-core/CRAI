@@ -279,7 +279,10 @@ fn lexical_evidence_signal(claim: &str, evidence: &str) -> f64 {
     fn terms(value: &str) -> Vec<String> {
         value.to_lowercase()
             .split(|character: char| !character.is_alphanumeric())
-            .filter(|term| term.chars().count() > 1)
+            .filter(|term| term.chars().count() > 1 && !matches!(*term,
+                "the" | "is" | "a" | "an" | "of" | "to" | "and" | "in" | "on" |
+                "for" | "with" | "by" | "from" | "this" | "that" | "it" | "as"
+            ))
             .map(str::to_string)
             .collect()
     }
