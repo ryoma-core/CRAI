@@ -45,6 +45,7 @@ Implemented:
 - Existing project manifest, semantic scan, symbol/dependency graph, impact query, compiler-check, multi-file Patch Batch, approval, hash validation, audit, and rollback paths remain the underlying engineering workflow.
 - Symbol impact now includes a heuristic risk tier (low, medium, high, critical) based on bounded incoming-reference and impacted-file counts.
 - Impact analysis follows reverse file dependencies from direct symbol-reference files to estimate transitive dependent files. Direct and transitive counts are reported separately.
+- File dependency resolution now recognizes C/C++ include paths, TypeScript/JavaScript relative imports, Rust `mod` declarations, and local Rust `crate::`/`self::`/`super::` use paths when resolution is unique.
 - Unresolved source-module references, ambiguous symbol definitions, and high/critical fan-out explicitly require manual review.
 - The response states that the assessment is based on static references and heuristic path resolution, not compiler-grade resolution or a guaranteed blast-radius estimate.
 
