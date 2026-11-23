@@ -284,6 +284,8 @@ pub async fn get_artifact(
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"asset.glb\""));
     } else if filename=="preview.png" {
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("inline; filename=\"preview.png\""));
+    } else if filename=="bevy-reload-report.json" {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"bevy-reload-report.json\""));
     } else {
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"quality-report.json\""));
     }
