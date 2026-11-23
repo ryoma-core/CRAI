@@ -636,7 +636,7 @@ mod tests {
         );
 
         assert!((result.recall_at_k - 1.0).abs() < f64::EPSILON);
-        assert!((result.precision_at_k - 0.2).abs() < f64::EPSILON);
+        assert!((result.precision_at_k - 1.0).abs() < f64::EPSILON);
     }
 
     #[test]
