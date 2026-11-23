@@ -180,9 +180,12 @@ fn evaluate_case(
             matched_expected.insert(index);
             let reference = &expected.expected_claims[index];
             let required = reference.required_sources.iter().map(|path| normalize(path)).collect::<HashSet<_>>();
-            if !cited_sources.is_empty() && cited_sources.iter().any(|source| required.contains(source)) {
-                supported_citation_count += claim.citation_ids.len().min(1);
-            } else {
+            let supported_for_claim = cited_sources
+                .iter()
+                .filter(|source| required.contains(*source))
+                .count();
+            supported_citation_count += supported_for_claim;
+            if supported_for_claim == 0 {
                 unsupported_claim_count += 1;
                 unmatched_claims.push(claim.text.clone());
             }
@@ -198,7 +201,7 @@ fn evaluate_case(
     let citation_source_precision = if total_citation_count == 0 { 0.0 } else {
         supported_citation_count as f64 / total_citation_count as f64
     };
-    let citation_id_validity = if total_citation_count == 0 { 1.0 } else {
+    let citation_id_validity = if total_citation_count == 0 { 0.0 } else {
         valid_citation_count as f64 / total_citation_count as f64
     };
     let unsupported_claim_rate = if observed_count == 0 { 0.0 } else {
