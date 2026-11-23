@@ -202,12 +202,13 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
     }
     let buffers = document.get("buffers").and_then(Value::as_array).cloned().unwrap_or_default();
     for (index,buffer) in buffers.iter().enumerate() {
+        let required = buffer.get("byteLength").and_then(Value::as_u64)
+            .ok_or_else(||format!("GLB buffer {index} has no valid byteLength"))?;
         if let Some(uri) = buffer.get("uri").and_then(Value::as_str) {
             if !uri.starts_with("data:") {
                 return Err(format!("GLB buffer {index} references an external URI that is not packaged with the asset"));
             }
         } else if index == 0 {
-            let required = buffer.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
             if !seen_binary_chunk || required > binary_chunk_bytes as u64 {
                 return Err("GLB embedded buffer byteLength exceeds or lacks its BIN chunk".into());
             }
@@ -221,9 +222,11 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
         let Some(buffer) = buffers.get(buffer_index) else {
             return Err(format!("GLB bufferView {index} references missing buffer {buffer_index}"));
         };
-        let buffer_length = buffer.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
+        let buffer_length = buffer.get("byteLength").and_then(Value::as_u64)
+            .ok_or_else(||format!("GLB buffer {buffer_index} has no valid byteLength"))?;
         let offset = view.get("byteOffset").and_then(Value::as_u64).unwrap_or(0);
-        let length = view.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
+        let length = view.get("byteLength").and_then(Value::as_u64)
+            .ok_or_else(||format!("GLB bufferView {index} has no valid byteLength"))?;
         if offset.checked_add(length).is_none_or(|end|end>buffer_length) {
             return Err(format!("GLB bufferView {index} exceeds its referenced buffer"));
         }
@@ -246,8 +249,9 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
     for (index,texture) in textures.iter().enumerate() {
         let source = texture.get("source")
             .or_else(||texture.pointer("/extensions/KHR_texture_basisu/source"))
-            .and_then(Value::as_u64);
-        if source.is_some_and(|source|source as usize>=images.len()) {
+            .and_then(Value::as_u64)
+            .ok_or_else(||format!("GLB texture {index} has no supported image source"))?;
+        if source as usize>=images.len() {
             return Err(format!("GLB texture {index} references a missing image source"));
         }
     }
