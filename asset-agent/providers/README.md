@@ -35,7 +35,7 @@ The token must match the service. Keep it out of source control and logs.
 
 Choose Image to 3D in Asset Studio and provide a relative image path inside the registered Asset Project, for example references/teapot.png. Supported inputs are PNG, JPG/JPEG, and WebP up to 20 MiB. The Agent resolves the path and rejects traversal outside the registered project root.
 
-The service serializes GPU inference, validates the GLB header and size, and returns a binary GLB. Blender then imports it, runs structural QA, renders a preview, and saves a .blend file. The provider output is not considered game-ready until a human reviews it and a Bevy-side reload check is performed.
+The service serializes GPU inference, validates the GLB header and size, and returns a binary GLB. Blender then imports it, runs structural QA, renders a preview, and saves a .blend file. The Agent polls the backend cancellation state while waiting for generation and stops waiting/continues no further Blender work after cancellation. The current TRELLIS.2 pipeline call is not preemptible mid-kernel, so the provider may finish the current inference after the Agent disconnects. The provider output is not considered game-ready until a human reviews it and a Bevy-side reload check is performed.
 
 ## Limitations
 
