@@ -2541,7 +2541,9 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
     } else if text.contains("permission denied") || text.contains("forbidden") || text.contains("unauthorized") {
         "permission_or_policy"
     } else if text.contains("blender") || text.contains("armature") || text.contains("skin weight")
-        || text.contains("animation clip") || text.contains("missing_skin_weights") {
+        || text.contains("animation clip") || text.contains("missing_skin_weights")
+        || text.contains("animation_no_pose_motion") || text.contains("animation_non_finite_pose")
+        || text.contains("animation_not_bound_to_armature") || text.contains("missing_animation_clips") {
         "blender_scene_or_animation_validation"
     } else if text.contains("bevy") || text.contains("gltf") || text.contains("glb")
         || text.contains("asset load") || text.contains("scene spawn") {
@@ -5422,7 +5424,7 @@ mod tests {
     fn repair_failure_classifier_separates_actionable_error_families() {
         let cases = [
             (vec![json!({"type":"run_compiler_check","status":"completed","result":{"status":"failed","diagnostics":[{"message":"error[E0308]: mismatched types"}]}})],"compile_or_type_error"),
-            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"passed":false,"issues":[{"code":"animation_no_pose_motion","message":"Blender Walk action has no evaluated pose change"}]}}})],"blender_scene_or_animation_validation"),
+            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"passed":false,"issues":[{"code":"animation_no_pose_motion","message":"Action CRAI_Walk has keyed deform-bone channels but no evaluated pose change"}]}}})],"blender_scene_or_animation_validation"),
             (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"verification_report":{"success":false,"error":"Bevy scene spawn timed out"}}}})],"timeout"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed: expected 4"})],"test_assertion_or_panic"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Blender missing required animation clips"})],"blender_scene_or_animation_validation"),
