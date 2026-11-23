@@ -768,12 +768,12 @@ async fn dispatch_action(
                 let terminal = matches!(status.as_str(),"succeeded"|"failed"|"cancelled");
                 let mut output = json!({
                     "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type,
-                    "status":status,"approval_required":!terminal,
+                    "status":status.clone(),"approval_required":!terminal,
                     "message":if terminal {"The previously requested Toolchain Job has completed."} else {"The previously requested Toolchain Job is still awaiting approval or execution."}
                 });
                 if terminal {
                     output["toolchain_execution"] = json!({
-                        "status":status.clone(),"job_type":job_type,
+                        "status":status.clone(),"job_type":job_type.clone(),
                         "success":status=="succeeded",
                         "exit_code":job_result.get("exit_code"),
                         "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
@@ -812,7 +812,7 @@ async fn dispatch_action(
                 "INSERT INTO asset_jobs
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
                  VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
-            ).bind(&job_id).bind(&asset_project_id).bind(job_type).bind(title).bind(brief)
+            ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(&title).bind(&brief)
                 .bind("{}").bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
@@ -824,7 +824,7 @@ async fn dispatch_action(
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             agent_control::record_event_in_transaction(
                 &mut *tx,project_id,"agent.toolchain_job.requested",Some(run_id),
-                json!({"job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type,"action_key":action_key})
+                json!({"job_id":job_id.clone(),"asset_project_id":asset_project_id.clone(),"job_type":job_type.clone(),"action_key":action_key.clone()})
             ).await.map_err(|error|error.to_string())?;
             tx.commit().await.map_err(|error|error.to_string())?;
             Ok(json!({
