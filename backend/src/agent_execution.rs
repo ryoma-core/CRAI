@@ -3615,7 +3615,7 @@ async fn persist_action_checkpoint(
     tx.commit().await.map_err(|error| error.to_string())
 }
 
-async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id: &str) -> Result<u64,sqlx::Error> {
+pub(crate) async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id: &str) -> Result<u64,sqlx::Error> {
     const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
     let now = now_unix();
     let cutoff = now.saturating_sub(STALE_AFTER_SECONDS);
@@ -3638,6 +3638,15 @@ async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id: &str) -> 
         ).bind(message).bind(message).bind(now).bind(now).bind(&run_id).bind(project_id).bind(cutoff)
             .execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {
+            sqlx::query(
+                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?
+                 WHERE project_id=? AND agent_run_id=? AND status IN ('claimed','running')"
+            ).bind(now).bind(now).bind(project_id).bind(&run_id).execute(&mut *tx).await?;
+            sqlx::query(
+                "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                 WHERE project_id=? AND status='in_progress'
+                   AND id IN (SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND status='failed')"
+            ).bind(project_id).bind(project_id).bind(&run_id).execute(&mut *tx).await?;
             agent_control::record_event_in_transaction(
                 &mut *tx,project_id,"agent_run.stale_recovered",Some(&run_id),
                 json!({

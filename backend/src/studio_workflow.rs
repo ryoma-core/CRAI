@@ -1165,6 +1165,12 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             };
 
             for (project_id,max_parallelism) in projects {
+                if let Err(error) = crate::agent_execution::recover_stale_agent_runs(
+                    &state.agent_db,&project_id
+                ).await {
+                    eprintln!("Persistent DAG worker stale-run recovery failed for {project_id}: {error}");
+                    continue;
+                }
                 let payload = json!({
                     "max_parallelism": max_parallelism,
                     "worker_id": worker_id
@@ -1207,11 +1213,12 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             for (dispatch_id,project_id,attempt) in resumable {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)
                     .unwrap_or_default().as_secs() as i64;
+                let recovery_lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
                 let claimed = sqlx::query(
                     "UPDATE agent_task_dispatches
                      SET attempt=attempt+1,lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
                      WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL"
-                ).bind(&worker_id).bind(now.saturating_add(2*60*60)).bind(now)
+                ).bind(&recovery_lease_owner).bind(now.saturating_add(2*60*60)).bind(now)
                  .bind(&dispatch_id).bind(attempt).execute(&state.agent_db).await;
                 if !matches!(claimed,Ok(result) if result.rows_affected()==1) {
                     continue;
