@@ -6270,7 +6270,7 @@ mod tests {
             "#
         ).execute(&db).await.unwrap();
         let context = build_agent_role_state_context(
-            &db,"p","r",AgentRole::Developer,"tool_feedback",3
+            &db,"p","r",AgentRole::Developer,"tool_feedback",3,Some("task-42")
         ).await;
         assert!(context.contains("Found a null dereference"));
         assert!(context.contains("Test worker timed out"));
@@ -6278,7 +6278,7 @@ mod tests {
         assert!(!context.contains("Must not leak"));
         assert!(context.contains("\"status\":\"warning\""));
         let excluded = build_agent_role_state_context(
-            &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1
+            &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,Some("task-42")
         ).await;
         assert!(!excluded.contains("Found a null dereference"));
         db.close().await;
@@ -6290,12 +6290,16 @@ mod tests {
             "model":"local",
             "messages":[{"role":"user","content":"Implement task"}],
             "crai_active_task_id":"task-42",
+            "crai_task_id":"task-42",
+            "crai_task_dispatch_id":"dispatch-42",
             "crai_agent_runtime_urls":{"developer":"http://127.0.0.1:8082"},
             "unrecognized_internal_field":"discard"
         });
         let encoded = build_resumable_request_payload(&payload).unwrap();
         let restored: Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(restored["crai_active_task_id"],"task-42");
+        assert_eq!(restored["crai_task_id"],"task-42");
+        assert_eq!(restored["crai_task_dispatch_id"],"dispatch-42");
         assert!(restored.get("crai_agent_runtime_urls").is_none());
         assert!(restored.get("unrecognized_internal_field").is_none());
     }
