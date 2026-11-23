@@ -403,7 +403,12 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
             let mut command = AsyncCommand::new("cargo");
             match job.job_type.as_str() {
                 "cargo_test" => { command.args(["test", "--locked", "--workspace"]); }
-                "game_e2e" => { command.args(["test", "--locked", "--workspace", "--test", "crai_e2e", "--", "--nocapture"]); }
+                "game_e2e" => {
+                    let (harnesses,coverage)=validate_game_e2e_harness(&root)?;
+                    game_e2e_harnesses=harnesses;
+                    game_e2e_coverage=coverage;
+                    command.args(["test","--locked","--workspace","--test","crai_e2e","--","--nocapture"]);
+                }
                 "cargo_build" => { command.args(["build", "--locked", "--workspace"]); }
                 "cargo_run" => {
                     let binary = job.parameters.get("binary").and_then(Value::as_str)
@@ -421,12 +426,6 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
                     }
                     command.arg("run").arg("--locked").arg("--bin").arg(binary).arg("--");
                     command.args(parsed_args.iter().map(String::as_str));
-                }
-                "game_e2e" => {
-                    let (harnesses,coverage)=validate_game_e2e_harness(&root)?;
-                    game_e2e_harnesses=harnesses;
-                    game_e2e_coverage=coverage;
-                    command.args(["test","--locked","--workspace","--test","crai_e2e","--","--nocapture"]);
                 }
                 _ => unreachable!(),
             }
