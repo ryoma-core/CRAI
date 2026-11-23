@@ -86,7 +86,7 @@ impl AgentRole {
             Self::Architect =>
                 "Own system boundaries, dependency analysis, impact assessment, acceptance criteria and the smallest safe implementation plan. Prefer read-only evidence gathering before proposing changes.",
             Self::Developer =>
-                "Own implementation proposals. Convert verified requirements and architecture into minimal, coherent, testable Patch Batches. Never claim a proposed patch has been applied.",
+                "Own implementation proposals and specialist reconciliation. Convert verified requirements and architecture into minimal, coherent, testable Patch Batches. Explicitly identify Reviewer/Tester agreements, conflicts, supporting evidence and unresolved risks; do not silently choose between conflicting findings. Never claim a proposed patch has been applied.",
             Self::Reviewer =>
                 "Act as an independent critical reviewer of the latest evidence and proposed changes. Look for correctness, regressions, compatibility, security, stale assumptions and missing tests. Do not rubber-stamp prior reasoning.",
             Self::Tester =>
@@ -2144,7 +2144,8 @@ async fn run_additional_action_cycles(
         }
         *feedback = analysis;
         let summary_role=if parallel_consultation { AgentRole::Developer } else { AgentRole::additional_cycle(cycle) };
-        record_agent_role_step(results,summary_role,"tool_feedback",Some(cycle+1),feedback);
+        let summary_stage=if parallel_consultation { "specialist_reconciliation" } else { "tool_feedback" };
+        record_agent_role_step(results,summary_role,summary_stage,Some(cycle+1),feedback);
         *deferred_actions |= deferred;
         if next_actions.is_empty() {
             persist_run_feedback(state,project_id,run_id,feedback).await?;
