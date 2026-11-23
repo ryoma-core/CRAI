@@ -1426,6 +1426,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn active_dispatch_constraint_prevents_duplicate_task_claims() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,task_id TEXT NOT NULL,status TEXT NOT NULL
+             );
+             CREATE UNIQUE INDEX idx_active_task ON agent_task_dispatches(task_id)
+             WHERE status IN ('claimed','running');"
+        ).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO agent_task_dispatches(id,task_id,status) VALUES('first','task-1','claimed')")
+            .execute(&db).await.unwrap();
+        let duplicate=sqlx::query(
+            "INSERT INTO agent_task_dispatches(id,task_id,status) VALUES('second','task-1','claimed')"
+        ).execute(&db).await;
+        assert!(duplicate.is_err());
+        sqlx::query("UPDATE agent_task_dispatches SET status='failed' WHERE id='first'")
+            .execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO agent_task_dispatches(id,task_id,status) VALUES('second','task-1','claimed')")
+            .execute(&db).await.unwrap();
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn dispatch_lease_renewal_only_extends_live_claims() {
         use sqlx::sqlite::SqlitePoolOptions;
         let db = SqlitePoolOptions::new().max_connections(1)
