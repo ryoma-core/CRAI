@@ -586,23 +586,27 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         }
     };
     let log = format!("{}{}", read_tail(&stdout_path, 6000), read_tail(&stderr_path, 10000));
-    let success = status.success() && log.contains("CRAI_BEvy_RELOAD_OK") && !cancelled && !timed_out;
+    let scene_spawn_summary = log.lines()
+        .find(|line| line.starts_with("CRAI_BeVY_SCENE_SPAWN_OK"))
+        .map(str::to_string);
+    let success = status.success() && scene_spawn_summary.is_some() && !cancelled && !timed_out;
     let error = if cancelled {
-        Some("Bevy reload check cancelled by user".to_string())
+        Some("Bevy scene runtime check cancelled by user".to_string())
     } else if timed_out {
-        Some("Bevy reload check exceeded the 15-minute timeout".to_string())
+        Some("Bevy scene runtime check exceeded the 15-minute timeout".to_string())
     } else if !success {
-        Some("Cargo run failed or Bevy did not load the GLB and all recursive dependencies".to_string())
+        Some("Cargo run failed or Bevy could not load and spawn the GLB scene with its recursive dependencies".to_string())
     } else {
         None
     };
     let report_path = work.join("bevy-reload-report.json");
     let report = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "job_id": job.id,
         "asset_path": relative,
         "bevy_version": bevy_version,
         "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}"),
+        "scene_spawn_summary": scene_spawn_summary,
         "success": success,
         "exit_code": status.code(),
         "timed_out": timed_out,
