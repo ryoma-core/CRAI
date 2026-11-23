@@ -6790,10 +6790,12 @@ mod tests {
 
     #[test]
     fn post_change_review_requires_both_independent_roles_and_no_conflicts() {
-        let reviewer = json!({"status":"validated","findings":[]});
-        let tester = json!({"status":"validated","findings":[]});
+        let reviewer = json!({"status":"validated","findings":[{"id":"R-1"}]});
+        let tester = json!({"status":"validated","findings":[{"id":"T-1"}]});
         let consensus = json!({"summary":{"conflict_topics":0}});
         assert_eq!(independent_review_verdict(&reviewer,&tester,&consensus),"evidence_consistent");
+        let empty = json!({"status":"validated","findings":[]});
+        assert_eq!(independent_review_verdict(&empty,&tester,&consensus),"not_verified");
         let missing = json!({"status":"missing","findings":[]});
         assert_eq!(independent_review_verdict(&reviewer,&missing,&consensus),"not_verified");
         let conflict = json!({"summary":{"conflict_topics":1}});
