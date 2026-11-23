@@ -4554,10 +4554,10 @@ mod tests {
              VALUES('asset-map','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','asset-job',?)"
         ).bind(now).execute(&databases.agent).await.unwrap();
         let bevy_result=json!({
-            "exit_code":0,"log_tail":"CRAI_BEVY_SCENE_SPAWN_OK entities=12 transformed_entities=8",
+            "exit_code":0,"log_tail":"CRAI_BEVY_SCENE_SPAWN_OK entities=12 transformed_entities=8 invalid_transform_entities=0",
             "error":null,"output_files":["asset-jobs/bevy-check/bevy-reload-report.json"],
             "bevy_version":"0.16.1","asset_path":"asset-jobs/humanoid/asset.glb",
-            "verification_report":{"success":true,"asset_path":"asset-jobs/humanoid/asset.glb","bevy_version":"0.16.1","exit_code":0,"scene_spawn_summary":"CRAI_BEVY_SCENE_SPAWN_OK entities=12 transformed_entities=8"}
+            "verification_report":{"success":true,"asset_path":"asset-jobs/humanoid/asset.glb","bevy_version":"0.16.1","exit_code":0,"scene_spawn_summary":"CRAI_BEVY_SCENE_SPAWN_OK entities=12 transformed_entities=8 invalid_transform_entities=0"}
         });
         sqlx::query(
             "INSERT INTO asset_jobs
@@ -4608,7 +4608,7 @@ mod tests {
         assert_eq!(results[1]["result"]["asset_execution"]["quality_report"]["passed"],true);
         assert_eq!(results[1]["result"]["asset_execution"]["blender_version"],"4.5.0");
         assert_eq!(results[2]["result"]["asset_execution"]["verification_report"]["success"],true);
-        assert_eq!(results[2]["result"]["asset_execution"]["verification_report"]["scene_spawn_summary"],"CRAI_BEVY_SCENE_SPAWN_OK entities=12 transformed_entities=8");
+        assert_eq!(results[2]["result"]["asset_execution"]["verification_report"]["scene_spawn_summary"],"CRAI_BEVY_SCENE_SPAWN_OK entities=12 transformed_entities=8 invalid_transform_entities=0");
         assert_eq!(results[2]["result"]["asset_execution"]["bevy_version"],"0.16.1");
         assert_eq!(results[2]["result"]["asset_execution"]["asset_path"],"asset-jobs/humanoid/asset.glb");
         let duplicate_asset_mapping = sqlx::query(

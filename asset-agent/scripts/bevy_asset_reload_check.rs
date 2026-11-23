@@ -83,14 +83,28 @@ fn verify_scene(
         let transformed_entities = entities.iter()
             .filter(|entity| transforms.get(**entity).is_ok())
             .count();
-        if entities.is_empty() {
-            eprintln!("CRAI_BEVY_SCENE_SPAWN_FAILED: scene instance is ready but contains no entities");
+        let invalid_transform_entities = entities.iter()
+            .filter_map(|entity| transforms.get(*entity).ok())
+            .filter(|transform| {
+                !transform.translation.to_array().iter().all(|value| value.is_finite())
+                    || !transform.rotation.to_array().iter().all(|value| value.is_finite())
+                    || !transform.scale.to_array().iter().all(|value| value.is_finite())
+            })
+            .count();
+        if entities.is_empty() || transformed_entities == 0 || invalid_transform_entities > 0 {
+            eprintln!(
+                "CRAI_BEVY_SCENE_SPAWN_FAILED: entities={} transformed_entities={} invalid_transform_entities={}",
+                entities.len(),
+                transformed_entities,
+                invalid_transform_entities
+            );
             std::process::exit(1);
         }
         println!(
-            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={}",
+            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={} invalid_transform_entities={}",
             entities.len(),
-            transformed_entities
+            transformed_entities,
+            invalid_transform_entities
         );
         std::process::exit(0);
     }
