@@ -653,7 +653,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   {(['invalid_task_ids', 'lifecycle_blocked_task_ids', 'cycle_or_cycle_dependent_task_ids'] as const).map((field) => {
                     const ids = (studioNext.agent_task_dag as Record<string, unknown>)[field]
                     return Array.isArray(ids) && ids.length > 0
-                      ? <small key={field}>{field.replaceAll('_', ' ')}: {ids.map(String).join(', ')}</small>
+                      ? <small key={field}>{field.replace(/_/g, ' ')}: {ids.map(String).join(', ')}</small>
                       : null
                   })}
                 </div>
