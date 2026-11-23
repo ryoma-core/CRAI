@@ -210,6 +210,27 @@ mod tests {
     }
 
     #[test]
+    fn korean_and_english_queries_receive_the_same_readability_contract() {
+        for question in [
+            "Global Catalog와 Partial Attribute Set의 차이를 설명해 줘.",
+            "Explain the difference between Global Catalog and Partial Attribute Set.",
+        ] {
+            let mut payload = json!({
+                "messages": [
+                    {"role":"system","content":"Permanent system prompt"},
+                    {"role":"user","content":question}
+                ]
+            });
+            apply_to_payload(&mut payload, &make_plan(ResponseMode::Technical)).unwrap();
+            let prompt = payload["messages"][0]["content"].as_str().unwrap();
+            assert!(prompt.contains("READABLE OUTPUT CONTRACT"));
+            assert!(prompt.contains("short direct conclusion"));
+            assert!(prompt.contains("two to four sentences"));
+            assert_eq!(payload["messages"][1]["content"], question);
+        }
+    }
+
+    #[test]
     fn missing_system_message_returns_error() {
         let mut payload = json!({
             "messages": [
