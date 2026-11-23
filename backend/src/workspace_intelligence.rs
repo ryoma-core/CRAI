@@ -43,7 +43,7 @@ fn resolve_dependency_file(
     if direct.len()==1 { return direct.into_iter().next(); }
     if !direct.is_empty() { return None; }
 
-    if kind=="import" {
+    if kind=="import" && (target.trim().starts_with("./") || target.trim().starts_with("../")) {
         let mut candidates=BTreeSet::<String>::new();
         for extension in ["ts","tsx","js","jsx","mts","cts","mjs","cjs"] {
             for candidate in all_paths.iter().filter(|candidate|
