@@ -276,16 +276,33 @@ fn extract_citation_ids(sentence: &str) -> Vec<String> {
 /// A deliberately conservative lexical signal, not semantic entailment.
 /// Latin text uses token overlap; Korean text uses normalized character bigrams.
 fn lexical_evidence_signal(claim: &str, evidence: &str) -> f64 {
-    fn normalized_chars(value: &str) -> Vec<char> {
-        value.chars().filter(|character| character.is_alphanumeric()).collect()
+    fn terms(value: &str) -> Vec<String> {
+        value.to_lowercase()
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|term| term.chars().count() > 1)
+            .map(str::to_string)
+            .collect()
     }
-    let claim_chars = normalized_chars(claim);
-    let evidence_chars = normalized_chars(evidence);
-    if claim_chars.len() < 2 || evidence_chars.len() < 2 { return 0.0; }
-    let claim_grams = claim_chars.windows(2).map(|pair| pair.iter().copied().collect::<String>().to_lowercase()).collect::<HashSet<_>>();
-    let evidence_grams = evidence_chars.windows(2).map(|pair| pair.iter().copied().collect::<String>().to_lowercase()).collect::<HashSet<_>>();
-    if claim_grams.is_empty() { return 0.0; }
-    claim_grams.intersection(&evidence_grams).count() as f64 / claim_grams.len() as f64
+    fn korean_bigrams(value: &str) -> HashSet<String> {
+        terms(value).into_iter().flat_map(|term| {
+            let chars = term.chars().collect::<Vec<_>>();
+            chars.windows(2).map(|pair| pair.iter().copied().collect::<String>()).collect::<Vec<_>>()
+        }).collect()
+    }
+    let claim_terms = terms(claim);
+    let evidence_terms = terms(evidence);
+    if claim_terms.is_empty() || evidence_terms.is_empty() { return 0.0; }
+    let claim_has_hangul = claim.chars().any(|character| ('\u{AC00}'..='\u{D7A3}').contains(&character));
+    if claim_has_hangul {
+        let left = korean_bigrams(claim);
+        let right = korean_bigrams(evidence);
+        if left.is_empty() || right.is_empty() { return 0.0; }
+        left.intersection(&right).count() as f64 / left.len() as f64
+    } else {
+        let left = claim_terms.into_iter().collect::<HashSet<_>>();
+        let right = evidence_terms.into_iter().collect::<HashSet<_>>();
+        left.intersection(&right).count() as f64 / left.len() as f64
+    }
 }
 
 /// Validate citation identifiers and attach a conservative lexical evidence signal.
@@ -378,10 +395,11 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         "status": grounding_status,
         "validation_scope": "citation_id_membership_plus_lexical_evidence_signal",
         "semantic_grounding": "lexical_heuristic_only_not_entailment_or_fact_verification",
+        "cross_lingual_entailment": "not_evaluated",
         "citations": citation_metadata,
         "invalid_citations": invalid_ids,
         "weak_evidence_claims": weak_evidence_claims,
-        "user_notice": if weak_evidence_claims.is_empty() { Value::Null } else { json!("일부 인용 문장과 출처 청크 사이의 어휘적 근거가 약합니다. 해당 주장은 근거 부족으로 취급하고 원문을 확인하세요.") }
+        "user_notice": if weak_evidence_claims.is_empty() { Value::Null } else { json!("일부 인용 문장과 출처 청크 사이의 어휘적 일치 신호가 약합니다. 번역·바꿔쓰기에서는 낮게 측정될 수 있으므로 해당 주장은 근거 부족 여부를 원문으로 확인하세요.") }
     });
 }
 
