@@ -728,6 +728,16 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     Ok(())
 }
 
+fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str,String> {
+    let kind = parameters.get("blender_job_type").and_then(Value::as_str)
+        .unwrap_or("static_prop");
+    if matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d") {
+        Ok(kind)
+    } else {
+        Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d".into())
+    }
+}
+
 fn is_toolchain_job_type(job_type: &str) -> bool {
     matches!(job_type,
         "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e" |
@@ -741,11 +751,7 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
 
 async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_result:bool)->Result<(),String>{
     if job.job_type=="asset_pipeline_e2e" {
-        let blender_job_type = job.parameters.get("blender_job_type").and_then(Value::as_str)
-            .unwrap_or("static_prop");
-        if !matches!(blender_job_type,"static_prop"|"humanoid_character"|"image_to_3d") {
-            return Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d".into());
-        }
+        let blender_job_type = validated_pipeline_blender_job_type(&job.parameters)?;
         let mut blender_job = job.clone();
         blender_job.job_type = blender_job_type.to_string();
         Box::pin(run_job_internal(client,config,blender_job,false)).await?;
@@ -957,6 +963,21 @@ mod toolchain_policy_tests {
         ).unwrap();
         assert!(super::validate_game_e2e_harness(&root).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn blender_bevy_pipeline_accepts_only_supported_generation_stages() {
+        for kind in ["static_prop","humanoid_character","image_to_3d"] {
+            assert_eq!(
+                super::validated_pipeline_blender_job_type(&serde_json::json!({"blender_job_type":kind})).unwrap(),
+                kind
+            );
+        }
+        assert_eq!(
+            super::validated_pipeline_blender_job_type(&serde_json::json!({})).unwrap(),
+            "static_prop"
+        );
+        assert!(super::validated_pipeline_blender_job_type(&serde_json::json!({"blender_job_type":"powershell"})).is_err());
     }
 
     #[test]
