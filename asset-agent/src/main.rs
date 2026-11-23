@@ -201,11 +201,68 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
         return Err("GLB JSON asset.version must be 2.0".into());
     }
     let buffers = document.get("buffers").and_then(Value::as_array).cloned().unwrap_or_default();
-    if let Some(buffer) = buffers.first() {
-        if buffer.get("uri").is_none() {
+    for (index,buffer) in buffers.iter().enumerate() {
+        if let Some(uri) = buffer.get("uri").and_then(Value::as_str) {
+            if !uri.starts_with("data:") {
+                return Err(format!("GLB buffer {index} references an external URI that is not packaged with the asset"));
+            }
+        } else if index == 0 {
             let required = buffer.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
             if !seen_binary_chunk || required > binary_chunk_bytes as u64 {
                 return Err("GLB embedded buffer byteLength exceeds or lacks its BIN chunk".into());
+            }
+        } else {
+            return Err(format!("GLB buffer {index} has no embedded or data URI source"));
+        }
+    }
+    let buffer_views = document.get("bufferViews").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (index,view) in buffer_views.iter().enumerate() {
+        let buffer_index = view.get("buffer").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let Some(buffer) = buffers.get(buffer_index) else {
+            return Err(format!("GLB bufferView {index} references missing buffer {buffer_index}"));
+        };
+        let buffer_length = buffer.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
+        let offset = view.get("byteOffset").and_then(Value::as_u64).unwrap_or(0);
+        let length = view.get("byteLength").and_then(Value::as_u64).unwrap_or(u64::MAX);
+        if offset.checked_add(length).is_none_or(|end|end>buffer_length) {
+            return Err(format!("GLB bufferView {index} exceeds its referenced buffer"));
+        }
+    }
+    let images = document.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (index,image) in images.iter().enumerate() {
+        if let Some(uri) = image.get("uri").and_then(Value::as_str) {
+            if !uri.starts_with("data:") {
+                return Err(format!("GLB image {index} references external texture URI '{uri}'"));
+            }
+        } else {
+            let view = image.get("bufferView").and_then(Value::as_u64)
+                .ok_or_else(||format!("GLB image {index} has neither an embedded bufferView nor a data URI"))? as usize;
+            if view >= buffer_views.len() {
+                return Err(format!("GLB image {index} references missing bufferView {view}"));
+            }
+        }
+    }
+    let textures = document.get("textures").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (index,texture) in textures.iter().enumerate() {
+        let source = texture.get("source")
+            .or_else(||texture.pointer("/extensions/KHR_texture_basisu/source"))
+            .and_then(Value::as_u64);
+        if source.is_some_and(|source|source as usize>=images.len()) {
+            return Err(format!("GLB texture {index} references a missing image source"));
+        }
+    }
+    let materials = document.get("materials").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (index,material) in materials.iter().enumerate() {
+        let texture_indices = [
+            material.pointer("/pbrMetallicRoughness/baseColorTexture/index"),
+            material.pointer("/pbrMetallicRoughness/metallicRoughnessTexture/index"),
+            material.pointer("/normalTexture/index"),
+            material.pointer("/occlusionTexture/index"),
+            material.pointer("/emissiveTexture/index"),
+        ];
+        for texture_index in texture_indices.into_iter().flatten().filter_map(Value::as_u64) {
+            if texture_index as usize >= textures.len() {
+                return Err(format!("GLB material {index} references missing texture {texture_index}"));
             }
         }
     }
@@ -214,7 +271,9 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
         "valid":true,"container":"glTF Binary","version":version,"asset_version":asset_version,
         "byte_length":bytes.len(),"json_chunk_bytes":json_chunk_bytes,
         "binary_chunk_bytes":binary_chunk_bytes,"chunk_count":chunk_count,
-        "buffer_count":buffers.len(),"sha256":digest
+        "buffer_count":buffers.len(),"buffer_view_count":buffer_views.len(),
+        "image_count":images.len(),"texture_count":textures.len(),"material_count":materials.len(),
+        "sha256":digest
     }))
 }
 
@@ -1194,6 +1253,29 @@ mod toolchain_policy_tests {
         assert_eq!(report["chunk_count"],1);
         bytes[8..12].copy_from_slice(&((total+4) as u32).to_le_bytes());
         assert!(validate_glb_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn glb_validator_rejects_unbundled_texture_and_dangling_material_texture() {
+        fn make_glb(document: &str) -> Vec<u8> {
+            let json = document.as_bytes();
+            let padding = (4 - (json.len() % 4)) % 4;
+            let mut chunk = json.to_vec();
+            chunk.extend(std::iter::repeat(b' ').take(padding));
+            let total = 12 + 8 + chunk.len();
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"glTF");
+            bytes.extend_from_slice(&2u32.to_le_bytes());
+            bytes.extend_from_slice(&(total as u32).to_le_bytes());
+            bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+            bytes.extend_from_slice(&chunk);
+            bytes
+        }
+        let external_image = make_glb(r#"{"asset":{"version":"2.0"},"images":[{"uri":"textures/albedo.png"}]}"#);
+        assert!(validate_glb_bytes(&external_image).unwrap_err().contains("external texture URI"));
+        let dangling_texture = make_glb(r#"{"asset":{"version":"2.0"},"materials":[{"normalTexture":{"index":2}}],"textures":[]}"#);
+        assert!(validate_glb_bytes(&dangling_texture).unwrap_err().contains("missing texture"));
     }
 
     #[test]
