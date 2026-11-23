@@ -296,8 +296,8 @@ fn locked_bevy_version(lockfile: &str) -> Option<String> {
     })
 }
 
-fn terminate_cargo_tree(child: &mut tokio::process::Child) {
-    if let Some(pid) = child.id() {
+fn terminate_cargo_tree(child: &mut tokio::process::Child, process_id: Option<u32>) {
+    if let Some(pid) = process_id {
         let pid = pid.to_string();
         let _ = Command::new("taskkill.exe")
             .args(["/PID", &pid, "/T", "/F"])
@@ -375,13 +375,14 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
     let mut child = command.spawn().map_err(|e| format!("Launch approved Bevy reload check: {e}"))?;
+    let cargo_pid = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
     let mut timed_out = false;
     let status = loop {
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
-            terminate_cargo_tree(&mut child);
+            terminate_cargo_tree(&mut child, cargo_pid);
             break child.wait().await.map_err(|e| format!("Wait for timed-out Cargo process: {e}"))?;
         }
         let completed = tokio::select! {
@@ -439,7 +440,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": success,
-        "output_files": relative_report.into_iter().collect::<Vec<_>>(),
+        "output_files": if cancelled { Vec::<String>::new() } else { relative_report.into_iter().collect::<Vec<_>>() },
         "blender_version": Value::Null,
         "exit_code": status.code(),
         "log_tail": log,
