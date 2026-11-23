@@ -120,7 +120,7 @@ impl VectorIndex {
         // Keep only the best K candidates while scanning. Materializing and
         // sorting every vector result makes memory usage proportional to the
         // entire corpus (millions of IDs) even though callers need only K.
-        let mut best = BinaryHeap::with_capacity(top_k.min(self.embeddings.len()));
+        let mut best: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(top_k.min(self.embeddings.len()));
 
         for (document_id, embedding) in &self.embeddings {
             let Some(score) = cosine_similarity(query, query_norm, embedding) else {

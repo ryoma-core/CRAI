@@ -609,7 +609,7 @@ extern "C" {
 
 #[cfg(windows)]
 mod windows_job {
-    use std::{ffi::c_void, io, os::windows::io::AsRawHandle, process::{Child, Command}};
+    use std::{ffi::c_void, io, os::windows::io::AsRawHandle, process::{Child, Command, Stdio}};
 
     type Handle = *mut c_void;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;

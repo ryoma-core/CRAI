@@ -3,6 +3,7 @@ use crate::ann_artifact::{
     ANN_ARTIFACT_SCHEMA_VERSION, ANN_BACKEND_HNSW,
 };
 use crate::embedding::EmbeddingRecord;
+use hnsw_rs::api::AnnT;
 use hnsw_rs::prelude::{DistCosine, Hnsw, HnswIo};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

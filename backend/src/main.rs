@@ -2959,6 +2959,7 @@ async fn run_answer_evaluation(
             Json(json!({ "error": "Answer evaluation failed", "details": error })),
         ))?;
 
+    let response_report = report.clone();
     let result = tokio::task::spawn_blocking(move || {
         let reports_dir = evaluation_root_dir().join("AnswerReports");
         std::fs::create_dir_all(&reports_dir)
@@ -2986,7 +2987,7 @@ async fn run_answer_evaluation(
 
     Ok(Json(json!({
         "success": true,
-        "report": report,
+        "report": response_report,
         "report_file": result.0,
         "report_path": result.1
     })))
@@ -3440,7 +3441,7 @@ async fn chat(
         // context as the Studio Workflow API. Reading task metadata is covered by
         // the existing project-scoped workspace.read grant.
         agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
-        let agent_work_context = studio_workflow::build_agent_work_context(
+        let mut agent_work_context = studio_workflow::build_agent_work_context(
             &state.agent_db,
             project_id,
             &project_name,
@@ -3930,7 +3931,7 @@ async fn chat(
         }
     }
 
-    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_string) {
         if let Some(task_id) = active_task_id.as_ref() {
             payload["crai_active_task_id"] = json!(task_id);
         }
@@ -3952,7 +3953,7 @@ async fn chat(
             "tester":configured_agent_runtime_model("CRAI_AGENT_TESTER_MODEL",fallback_model)
         });
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
-        agent_execution::process_chat_response(&state, project_id, conversation_id, &question, &payload, &mut body).await?;
+        agent_execution::process_chat_response(&state, &project_id, conversation_id, &question, &payload, &mut body).await?;
         // Tool-feedback completions replace the first model answer. Re-run all
         // response validators so follow-up text cannot bypass citation checks.
         context_builder::validate_response(&mut body, &citation_sources);

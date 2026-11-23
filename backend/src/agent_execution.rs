@@ -1382,7 +1382,7 @@ async fn dispatch_action(
             Ok(value)
         }
         AgentAction::RequestToolchainJob { job_type, title, brief } => {
-            let action_key = action_key.ok_or_else(||"Toolchain Job requests require a stable Agent Action idempotency key".to_string())?.to_string();
+            let action_key = idempotency_key.ok_or_else(||"Toolchain Job requests require a stable Agent Action idempotency key".to_string())?.to_string();
             let existing = sqlx::query(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?"
@@ -1449,7 +1449,7 @@ async fn dispatch_action(
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
                  VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
             ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(&title).bind(&brief)
-                .bind(parameters.to_string()).bind(now).bind(now)
+                .bind(json!({}).to_string()).bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
                 "INSERT INTO agent_run_asset_jobs
@@ -1471,7 +1471,7 @@ async fn dispatch_action(
             }))
         }
         AgentAction::RequestAssetJob { job_type, title, brief, parameters } => {
-            let action_key = action_key.ok_or_else(||"Asset Job requests require a stable Agent Action idempotency key".to_string())?.to_string();
+            let action_key = idempotency_key.ok_or_else(||"Asset Job requests require a stable Agent Action idempotency key".to_string())?.to_string();
             let existing = sqlx::query(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?"
@@ -2565,7 +2565,7 @@ async fn run_tool_followup_inner(
     let arbitration = if role == AgentRole::Developer
         && previous_answer.contains("[Independent Reviewer findings]") {
         let parsed = parse_agent_arbitration(&content);
-        let result_evidence = serde_json::to_string(results).unwrap_or_default();
+        let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
         let evidence_context = format!("{}\n{}",previous_answer,result_evidence);
         validate_arbitration_evidence(parsed,&evidence_context)
     } else {
@@ -2575,7 +2575,7 @@ async fn run_tool_followup_inner(
         AgentRole::Reviewer | AgentRole::Tester => {
             let role_name = if role==AgentRole::Reviewer { "Reviewer" } else { "Tester" };
             let parsed = parse_specialist_findings(&content,role_name);
-            let result_evidence = serde_json::to_string(results).unwrap_or_default();
+            let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
             let evidence_context = format!("{}\n{}",previous_answer,result_evidence);
             validate_specialist_finding_evidence(parsed,&evidence_context)
         },
@@ -3116,7 +3116,7 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
         item.get("error").and_then(Value::as_str).unwrap_or_default(),
         item.get("summary").and_then(Value::as_str).unwrap_or_default(),
         item.get("command").and_then(Value::as_str).unwrap_or_default(),
-        item.get("diagnostics").map(Value::to_string).unwrap_or_default(),
+        item.get("diagnostics").map(Value::to_string).unwrap_or_default().as_str(),
         item.pointer("/result/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/summary").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/command").and_then(Value::as_str).unwrap_or_default(),
@@ -4083,7 +4083,7 @@ pub async fn process_chat_response(
     ).await.err();
     if cancelled { followup_status = "cancelled"; }
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
-        let dispatch_status = match status {
+        let dispatch_status = match status.as_str() {
             "awaiting_approval" => "running",
             "completed" | "awaiting_user_verification" => "completed",
             "failed" => "failed",
@@ -5133,7 +5133,7 @@ pub(crate) async fn resume_run_impl(
         &state.agent_db,&project_id,&run_id,&results,&status
     ).await.err();
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
-        let dispatch_status = match status {
+        let dispatch_status = match status.as_str() {
             "awaiting_approval" => "running",
             "completed" | "awaiting_user_verification" => "completed",
             "failed" => "failed",

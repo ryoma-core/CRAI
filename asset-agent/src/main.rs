@@ -768,8 +768,8 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         "success": success,
         "output_files": if cancelled { Vec::<String>::new() } else { relative_report.into_iter().collect::<Vec<_>>() },
         "blender_version": Value::Null,
-        "bevy_version": bevy_version,
-        "asset_path": relative,
+        "bevy_version": Value::Null,
+        "asset_path": Value::Null,
         "verification_report": report.clone(),
         "timed_out": timed_out,
         "cancelled": cancelled,
@@ -874,7 +874,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         };
         if let Some(result) = completed {
             let status = result.map_err(|e| format!("Wait for Cargo: {e}"))?;
-            terminate_cargo_tree(&mut child);
+            terminate_cargo_tree(&mut child, cargo_pid);
             break status;
         }
         let response = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await;
@@ -883,7 +883,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
-                        terminate_cargo_tree(&mut child);
+                        terminate_cargo_tree(&mut child, cargo_pid);
                         break child.wait().await.map_err(|e| format!("Wait after Cargo cancellation: {e}"))?;
                     }
                 }
@@ -1074,7 +1074,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
                 _=sleep(Duration::from_secs(2))=>None,
             };
             if let Some(result)=completed {
-                break result.map_err(|e|format!("Wait for Blender: {e}"))?;
+                break result.map_err(|e|format!("Wait for Blender: {e}"));
             }
             let status_response=api(client,config,&format!("/api/asset-agent/jobs/{}/cancel-status",job.id)).send().await;
             if let Ok(response)=status_response {
@@ -1083,7 +1083,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
                         if state.get("cancelled").and_then(Value::as_bool)==Some(true) {
                             cancelled=true;
                             let _=child.kill().await;
-                            break child.wait().await.map_err(|e|format!("Wait after Blender cancellation: {e}"))?;
+                            break child.wait().await.map_err(|e|format!("Wait after Blender cancellation: {e}"));
                         }
                     }
                 }
