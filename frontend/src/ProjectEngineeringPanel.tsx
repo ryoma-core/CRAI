@@ -658,7 +658,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
               )}
               {studioNext.agent_task_dag && typeof studioNext.agent_task_dag === 'object' && (
                 <div className="studio-workflow-task-list">
-                  <strong>Agent Task DAG · declarative planning</strong>
+                  <strong>Agent Task DAG · parallel execution</strong>
                   <small>Ready independent tasks can start separate Agent Runs. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>
                     <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || !Array.isArray((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group) || ((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group as unknown[]).length === 0}>
                       {busy ? 'Agent 실행 중...' : 'Ready DAG Tasks 병렬 실행'}

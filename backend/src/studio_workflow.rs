@@ -347,7 +347,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
 
     json!({
         "schema_version":1,
-        "mode":"declarative_plan_only",
+        "mode":"lease_based_parallel_execution",
         "nodes":tasks.iter().map(|task| json!({
             "task_id":task.id,
             "status":task.status,
