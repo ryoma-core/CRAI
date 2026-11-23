@@ -762,6 +762,16 @@ pub async fn claim_ready_tasks(
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
+    let active_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE project_id=? AND status IN ('claimed','running')
+           AND lease_expires_at_unix>=? AND lease_expires_at_unix<9223372036854775807"
+    ).bind(&project_id).bind(now).fetch_one(&mut *tx).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
+    let available_capacity = PROJECT_MAX_PARALLEL_AGENT_TASKS
+        .saturating_sub(active_count.max(0) as usize);
+    let effective_parallelism = requested.min(available_capacity);
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM project_tasks
          WHERE project_id=? ORDER BY updated_at,id"
@@ -786,7 +796,7 @@ pub async fn claim_ready_tasks(
         .cloned().unwrap_or_default();
     let mut claimed = Vec::new();
     for candidate in ready {
-        if claimed.len() >= requested { break; }
+        if claimed.len() >= effective_parallelism { break; }
         let task_id = candidate["task_id"].as_str().unwrap_or_default();
         let Some(task) = tasks.iter().find(|task| task.id == task_id) else { continue; };
         let role = task.details.get("agent_role").and_then(Value::as_str)
@@ -897,7 +907,10 @@ pub async fn claim_ready_tasks(
     Ok(Json(json!({
         "project_id":project_id,
         "scheduler":"durable_dag_parallel_agent_v1",
-        "max_parallelism":requested,
+        "requested_parallelism":requested,
+        "max_parallelism":PROJECT_MAX_PARALLEL_AGENT_TASKS,
+        "active_count_before_claim":active_count,
+        "available_capacity":available_capacity,
         "lease_seconds":1800,
         "claimed_count":launched_count,
         "launched_count":launched_count,
