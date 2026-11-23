@@ -272,7 +272,7 @@ def inspect_scene(require_rig=False, require_animation=False):
     if missing_texture_files:
         issues.append({"severity": "error", "code": "missing_texture_files",
                        "message": f"{len(missing_texture_files)} referenced image textures are not packed and cannot be found."})
-        valid_actions = [
+    valid_actions = [
         action for action in bpy.data.actions
         if action.frame_range[1] > action.frame_range[0]
         and action_has_keyframes(action)
