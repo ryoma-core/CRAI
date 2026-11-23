@@ -174,6 +174,42 @@ pub async fn delete_experience(
     })))
 }
 
+fn experience_outcome_class(outcome: &str) -> &'static str {
+    let value=outcome.trim().to_lowercase();
+    if value.is_empty() { return "unknown"; }
+    let failure_markers=[
+        "failed","failure","rejected","regression","unresolved","not fixed",
+        "not resolved","crash","broken","실패","미해결","거부","회귀","중단"
+    ];
+    let words:Vec<&str>=value.split(|character:char|!character.is_alphanumeric()).collect();
+    let unnegated_error=words.iter().enumerate().any(|(index,word)| {
+        matches!(*word,"error"|"errors")
+            && !(index>0 && matches!(words[index-1],"no"|"without"|"zero"))
+            && !(index+1<words.len() && words[index+1]=="free")
+    });
+    if failure_markers.iter().any(|marker|value.contains(marker))
+        || unnegated_error || value.contains("오류 없음") || value.contains("에러 없음")
+    {
+        return "failure_or_unresolved";
+    }
+    let success_markers=[
+        "succeeded","success","passed","resolved","fixed","verified","completed",
+        "성공","해결","통과","검증","완료"
+    ];
+    if success_markers.iter().any(|marker|value.contains(marker)) {
+        return "verified_success";
+    }
+    "unknown"
+}
+
+fn experience_reuse_policy(outcome_class: &str) -> &'static str {
+    match outcome_class {
+        "verified_success" => "reuse_only_when_the_current_context_and_preconditions_match",
+        "failure_or_unresolved" => "treat_as_an_anti-pattern_and_do_not_repeat_without_new_evidence",
+        _ => "contextual_example_only; independently_verify_before_reuse",
+    }
+}
+
 /// Rank experiences by lexical relevance, confidence and age.
 fn experience_relevance_score(
     terms: &[String], category: &str, situation: &str, decision: &str,
@@ -322,6 +358,8 @@ mod context_tests {
         assert_eq!(super::experience_outcome_class("Build verified and tests passed"),"verified_success");
         assert_eq!(super::experience_outcome_class("Build failed with unresolved linker error"),"failure_or_unresolved");
         assert_eq!(super::experience_outcome_class("Investigated a possible approach"),"unknown");
+        assert_eq!(super::experience_outcome_class("Build passed with no errors"),"verified_success");
+        assert_eq!(super::experience_outcome_class("Build failed with linker error"),"failure_or_unresolved");
         assert!(super::experience_reuse_policy("failure_or_unresolved").contains("anti-pattern"));
         assert!(super::experience_reuse_policy("verified_success").contains("preconditions"));
     }
