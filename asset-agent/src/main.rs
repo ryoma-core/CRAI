@@ -625,7 +625,12 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": success,
         "output_files": if cancelled { Vec::<String>::new() } else { relative_report.into_iter().collect::<Vec<_>>() },
+        "asset_path": relative,
         "blender_version": Value::Null,
+        "bevy_version": bevy_version,
+        "verification_report": report,
+        "timed_out": timed_out,
+        "cancelled": cancelled,
         "exit_code": status.code(),
         "log_tail": log,
         "error": error
