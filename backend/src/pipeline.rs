@@ -327,41 +327,54 @@ fn build_document(
 
 fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usize, String> {
     let mut total = 0usize;
+    let mut seen_chunk_ids = std::collections::HashSet::new();
 
     for document in manifest.documents.values() {
         let artifact = generation_dir.join(&document.artifact);
-
         let file = File::open(&artifact)
             .map_err(|e| format!("Missing artifact {}: {e}", document.source_path))?;
-
         let reader = BufReader::new(file);
         let mut count = 0usize;
 
         for (line_number, line) in reader.lines().enumerate() {
             let line = line.map_err(|e| e.to_string())?;
-
             if line.trim().is_empty() {
                 continue;
             }
 
-            let _: ChunkRecord = serde_json::from_str(&line).map_err(|e| {
-                format!(
-                    "Invalid chunk in {} line {}: {e}",
-                    document.source_path,
-                    line_number + 1
-                )
+            let chunk: ChunkRecord = serde_json::from_str(&line).map_err(|e| {
+                format!("Invalid chunk in {} line {}: {e}", document.source_path, line_number + 1)
             })?;
+            let expected_id = format!(
+                "{}:{}:{}",
+                document.document_id,
+                chunk.chunk_index,
+                sha256_string(&chunk.content)
+            );
 
+            if chunk.chunk_id != expected_id {
+                return Err(format!(
+                    "Chunk ID integrity mismatch in {} line {}: expected '{}', got '{}'",
+                    document.source_path, line_number + 1, expected_id, chunk.chunk_id
+                ));
+            }
+            if chunk.document_id != document.document_id || chunk.source_path != document.source_path {
+                return Err(format!(
+                    "Chunk metadata mismatch in {} line {}",
+                    document.source_path, line_number + 1
+                ));
+            }
+            if !seen_chunk_ids.insert(chunk.chunk_id.clone()) {
+                return Err(format!("Duplicate chunk ID in generation: {}", chunk.chunk_id));
+            }
             count += 1;
         }
 
         if count != document.chunk_count {
             return Err(format!("Chunk count mismatch in {}", document.source_path));
         }
-
         total += count;
     }
-
     Ok(total)
 }
 

@@ -230,6 +230,17 @@ pub async fn build_generation_embeddings(
     // documents. The published artifact must contain only current chunk IDs.
     store.retain_chunk_ids(seen_chunk_ids.iter().map(String::as_str));
 
+    let missing_ids = store.missing_ids(seen_chunk_ids.iter().map(String::as_str));
+    if !missing_ids.is_empty() || store.len() != seen_chunk_ids.len() {
+        return Err(format!(
+            "Embedding ID coverage mismatch: chunks={}, embeddings={}, missing={}, first_missing={}",
+            seen_chunk_ids.len(),
+            store.len(),
+            missing_ids.len(),
+            missing_ids.first().map(String::as_str).unwrap_or("<none>")
+        ));
+    }
+
     let output = embedding_path.clone();
     tokio::task::spawn_blocking(move || store.save(&output))
         .await

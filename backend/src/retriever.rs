@@ -305,6 +305,51 @@ impl Retriever {
             .collect()
     }
 
+    /// Searches only the vector index. It never falls back to BM25, so evaluation
+    /// can distinguish an unavailable vector path from lexical retrieval.
+    pub async fn search_vector_only(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
+        if top_k == 0 {
+            return Vec::new();
+        }
+        let (Some(provider), Some(index)) =
+            (self.embedding_provider.as_ref(), self.vector_index.as_ref())
+        else {
+            return Vec::new();
+        };
+
+        let input = vec![query.to_string()];
+        let vectors = match provider.embed(&input).await {
+            Ok(vectors) if vectors.len() == 1 => vectors,
+            Ok(_) => {
+                eprintln!("Vector-only query embedding count mismatch.");
+                return Vec::new();
+            }
+            Err(error) => {
+                eprintln!("Vector-only query embedding failed: {error}");
+                return Vec::new();
+            }
+        };
+        let vector = &vectors[0];
+        if index.dimensions() != Some(vector.len()) {
+            eprintln!(
+                "Vector-only query dimension mismatch: expected {:?}, got {}",
+                index.dimensions(),
+                vector.len()
+            );
+            return Vec::new();
+        }
+
+        index.search(vector, top_k)
+            .into_iter()
+            .filter_map(|result| {
+                let chunk_index = self.chunk_lookup.get(&result.document_id)?;
+                let mut chunk = self.chunks.get(*chunk_index)?.clone();
+                chunk.score = result.score as f64;
+                Some(chunk)
+            })
+            .collect()
+    }
+
     /// Uses the configured embedding provider for a single query. Any provider
     /// error is non-fatal and falls back to the established BM25 path.
     pub async fn search_hybrid(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {

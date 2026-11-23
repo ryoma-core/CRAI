@@ -11,6 +11,7 @@ use uuid::Uuid;
 #[serde(rename_all = "snake_case")]
 pub enum RetrievalMode {
     Bm25,
+    VectorOnly,
     #[default]
     Hybrid,
     PlannedHybrid,
@@ -411,6 +412,12 @@ pub async fn run(
         let candidate_k = top_k.saturating_mul(10).max(top_k);
         let candidates = match retrieval_mode {
             RetrievalMode::Bm25 => retriever.search(&case.question, candidate_k),
+            RetrievalMode::VectorOnly => {
+                if !retriever.has_vector_index() {
+                    return Err("Vector-only evaluation requires a ready vector index".to_string());
+                }
+                retriever.search_vector_only(&case.question, candidate_k).await
+            }
             RetrievalMode::Hybrid => retriever.search_hybrid(&case.question, candidate_k).await,
             RetrievalMode::PlannedHybrid => {
                 let plan = crate::query_planner::QueryPlan::from_question(&case.question);
@@ -599,8 +606,12 @@ mod tests {
             serde_json::from_str::<RetrievalMode>(r#""hybrid""#).unwrap(),
             RetrievalMode::Hybrid
         );
+        assert_eq!(
+            serde_json::from_str::<RetrievalMode>(r#""vector_only""#).unwrap(),
+            RetrievalMode::VectorOnly
+        );
         assert_eq!(RetrievalMode::default(), RetrievalMode::Hybrid);
-        assert!(serde_json::from_str::<RetrievalMode>(r#""vector_only""#).is_err());
+        assert!(serde_json::from_str::<RetrievalMode>(r#""unknown""#).is_err());
     }
 
     #[test]
