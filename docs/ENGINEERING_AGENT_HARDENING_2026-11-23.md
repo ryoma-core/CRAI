@@ -37,15 +37,16 @@ Implemented:
 Remaining:
 - Reviewer/Tester model/runtime separation is configurable and identity-observed, but the user must configure genuinely distinct model endpoints to obtain model-level independence.
 - The Tester consultation is not itself a compiler or runtime test. Actual execution evidence must still come from the permission-gated compiler/toolchain/asset verification paths.
-- Add a final approval policy that explicitly blocks completion when required executable verification is absent or failed.
+- Expand integration coverage for combinations of multiple Patch Batches, Toolchain Jobs, Asset Jobs, and attached Compiler Checks.
 
 ## C. Project Engineering
 
 Implemented:
 - Existing project manifest, semantic scan, symbol/dependency graph, impact query, compiler-check, multi-file Patch Batch, approval, hash validation, audit, and rollback paths remain the underlying engineering workflow.
 - Symbol impact now includes a heuristic risk tier (low, medium, high, critical) based on bounded incoming-reference and impacted-file counts.
-- Ambiguous symbol definitions and high/critical fan-out explicitly require manual review.
-- The response states that the assessment is based on static references and is not compiler-grade resolution or a guaranteed blast-radius estimate.
+- Impact analysis follows reverse file dependencies from direct symbol-reference files to estimate transitive dependent files. Direct and transitive counts are reported separately.
+- Unresolved source-module references, ambiguous symbol definitions, and high/critical fan-out explicitly require manual review.
+- The response states that the assessment is based on static references and heuristic path resolution, not compiler-grade resolution or a guaranteed blast-radius estimate.
 
 Remaining:
 - Static analysis still cannot fully resolve dynamic dispatch, macros, conditional compilation, generated code, or all package/build-system aliases.
@@ -66,9 +67,9 @@ Implemented:
 - Existing Asset Action idempotency keys prevent a resumed Agent Run from creating duplicate jobs for the same action key. This is action-level idempotency, not global content-addressed deduplication.
 
 Remaining:
-- Add an independent GLB container/chunk/asset-size validator after export.
-- Add content-hash/revision-aware deduplication across distinct jobs.
-- Validate mesh/material/texture budgets and Bevy import behavior against actual generated assets.
+- Add perceptual/visual quality scoring and explicit mesh/material/texture budgets.
+- Add revision-aware lineage so a changed asset can be compared with its prior version and dependent scenes.
+- Validate the GLB validator and content store under actual Windows filesystem conditions and Bevy import workloads.
 
 ## E. Experience Memory and Cognitive Core
 
@@ -81,8 +82,8 @@ Implemented:
 - Existing user-authored Personality, Philosophy, Communication, and Boundaries profile remains explicit and takes precedence over inferred experience examples.
 
 Remaining:
-- Add evaluation fixtures proving successful strategies are recalled for relevant tasks and rejected strategies are not blindly repeated.
-- Improve project/task/run linkage for every learned experience and provide retention/deletion controls.
+- Add end-to-end evaluation fixtures proving successful strategies are recalled for relevant tasks and failed strategies are not blindly repeated.
+- Improve project/task/run linkage for every learned experience and add bulk retention/export controls; individual experience deletion is now available.
 - Avoid converting one-off outcomes into permanent user preferences without explicit confirmation or repeated evidence.
 
 ## Verification record
