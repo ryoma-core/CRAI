@@ -141,6 +141,11 @@ async fn persist_agent_role_state(
     .bind(run_id).bind(project_id).bind(role_name).bind(stage)
     .bind(cycle as i64).bind(status).bind(encoded).bind(now).bind(now)
     .execute(pool).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
+    if result.rows_affected() != 1 {
+        return Err(format!(
+            "Refused to overwrite {role_name} state because the run/project identity did not match"
+        ));
+    }
     Ok(())
 }
 
@@ -5327,6 +5332,10 @@ mod tests {
         assert!(persist_agent_role_state(
             &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,
             "unknown",&json!({})
+        ).await.is_err());
+        assert!(persist_agent_role_state(
+            &db,"different-project","r",AgentRole::Reviewer,"parallel_consultation",1,
+            "completed",&json!({"summary":"must not overwrite"})
         ).await.is_err());
         assert!(persist_agent_role_state(
             &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,
