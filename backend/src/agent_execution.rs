@@ -3586,12 +3586,25 @@ pub async fn process_chat_response(
     }
     run_tx.commit().await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let architect_runtime_url = AgentRole::Architect.runtime_url_for_request(request_payload,&state.runtime_url);
+    let requested_model = request_payload.get("model").and_then(Value::as_str);
+    let mut runtime_identity = probe_runtime_model_identity(
+        &state.client,&architect_runtime_url,requested_model
+    ).await;
+    if let Some(actual_model) = response.get("model").and_then(Value::as_str) {
+        runtime_identity["response_model"] = json!(actual_model);
+        let requested_matches = runtime_identity.get("requested_model").and_then(Value::as_str)
+            .map(|requested| requested == actual_model);
+        runtime_identity["response_matches_requested"] = json!(requested_matches);
+        runtime_identity["identity_verified"] = json!(requested_matches == Some(true));
+    }
     persist_agent_role_state(
         &state.agent_db,project_id,&run_id,AgentRole::Architect,"initial_analysis",0,
         "completed",&json!({
             "summary":truncate_text(&clean_content,1200),
             "task_id":request_payload.get("crai_active_task_id"),
-            "initial_action_count":actions.len()
+            "initial_action_count":actions.len(),
+            "runtime_identity":runtime_identity
         })
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
