@@ -98,6 +98,7 @@ class Handler(BaseHTTPRequestHandler):
             resolution = max(512, min(1024, resolution))
             decimation = max(100000, min(1000000, decimation))
             image = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+            image.thumbnail((resolution, resolution), Image.Resampling.LANCZOS)
         except Exception as error:
             self.send_json(400, {"error": "invalid_image_or_parameters", "detail": str(error)[:500]})
             return
