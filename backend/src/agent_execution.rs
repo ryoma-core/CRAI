@@ -116,15 +116,18 @@ async fn build_agent_role_state_context(
 ) -> String {
     let persisted_exclude_stage = task_id.map(|id| format!("task:{id}:{exclude_stage}"))
         .unwrap_or_else(|| exclude_stage.to_string());
+    let exclude_peer_specialists = matches!(exclude_role,AgentRole::Reviewer|AgentRole::Tester);
     let Ok(rows) = sqlx::query(
         "SELECT role,stage,cycle,status,output_json
          FROM agent_run_role_states
          WHERE project_id=? AND run_id=? AND stage NOT LIKE 'task:%'
            AND NOT(role=? AND stage=? AND cycle=?)
+           AND (?=0 OR role NOT IN ('Reviewer','Tester') OR role=?)
          ORDER BY updated_at_unix DESC,role,stage LIMIT 8"
     )
     .bind(project_id).bind(run_id).bind(exclude_role.as_str())
     .bind(&persisted_exclude_stage).bind(exclude_cycle as i64)
+    .bind(exclude_peer_specialists as i64).bind(exclude_role.as_str())
     .fetch_all(pool).await else {
         return String::new();
     };
@@ -157,9 +160,11 @@ async fn build_agent_role_state_context(
              FROM agent_task_role_states
              WHERE project_id=? AND run_id=? AND task_id=?
                AND NOT(role=? AND stage=? AND cycle=?)
+               AND (?=0 OR role NOT IN ('Reviewer','Tester') OR role=?)
              ORDER BY updated_at_unix DESC,role,stage LIMIT 12"
         ).bind(project_id).bind(run_id).bind(task_id).bind(exclude_role.as_str())
-         .bind(exclude_stage).bind(exclude_cycle as i64).fetch_all(pool).await {
+         .bind(exclude_stage).bind(exclude_cycle as i64)
+         .bind(exclude_peer_specialists as i64).bind(exclude_role.as_str()).fetch_all(pool).await {
             for row in task_rows {
                 let role: String = row.get("role");
                 let stage: String = row.get("stage");
