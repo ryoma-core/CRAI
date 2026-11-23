@@ -3971,7 +3971,7 @@ mod tests {
         ).bind(now).bind(now).execute(&databases.agent).await;
         assert!(duplicate_job_result.is_ok());
         let duplicate_mapping = sqlx::query(
-            "INSERT INTO agent_run_toolchain_jobs
+            "INSERT INTO agent_run_asset_jobs
              (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
              VALUES('toolchain-map-duplicate','toolchain-project','toolchain-run','toolchain-run:2:0','toolchain-asset-project','toolchain-job-duplicate',?)"
         ).bind(now).execute(&databases.agent).await;
