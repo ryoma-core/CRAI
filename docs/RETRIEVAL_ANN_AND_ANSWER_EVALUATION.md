@@ -320,3 +320,16 @@ The crate documentation explicitly notes that `HnswIo` may own mmap-backed data 
 must outlive the reloaded HNSW object. It also documents the graph/data two-file dump
 format. The implementation must preserve this lifetime ordering rather than returning
 a graph detached from its I/O owner.
+
+
+## Runtime HNSW evaluation API
+
+The ANN path is explicitly opt-in and does not replace the production Exact/Hybrid retriever.
+
+- `GET /api/evaluation/ann/status`: reports active Generation, provider configuration, source-file presence, and whether a generation-scoped artifact directory exists. This is intentionally a cheap metadata check; it does not scan or hash the embedding corpus.
+- `POST /api/evaluation/ann/bootstrap-query-set`: scans the active Generation's embedding metadata and Chunk IDs, then writes a new immutable 40-query synthetic starter set. All labels begin as unreviewed.
+- `POST /api/evaluation/ann/build`: reads the active Generation's `embeddings.jsonl` without modifying it and publishes a separate immutable HNSW artifact under `Knowledge/ANNArtifacts`.
+- `POST /api/evaluation/ann/labels`: validates human-supplied relevant Chunk IDs against the active Generation and publishes a new immutable Query Set version. It never labels Exact results as ground truth.
+- `POST /api/evaluation/ann/run`: embeds each query once, passes the same query vectors to Exact and HNSW, and persists a paired benchmark report.
+
+Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only for human-reviewed cases. HNSW 0.3.4 remains a candidate dependency and requires real-corpus recall regression before adoption; upstream 0.3.5 release notes report a reverse-edge retrieval fix, so the 0.3.4 candidate must not be assumed production-safe. The existing default retriever remains unchanged.
