@@ -19,7 +19,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         if armatures and any(mod.type == "ARMATURE" and mod.object in armatures for mod in obj.modifiers):
             if len(obj.vertex_groups) > 0:
                 weighted_meshes += 1
-    actions = [action.name for action in bpy.data.actions if len(action.fcurves) > 0]
+    actions = [action.name for action in bpy.data.actions if action.frame_range[1] > action.frame_range[0]]
     if not meshes:
         issues.append({"severity": "error", "code": "no_meshes", "message": "No mesh objects were found."})
     if triangle_count <= 0:
