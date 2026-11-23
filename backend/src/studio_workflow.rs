@@ -755,10 +755,11 @@ pub async fn claim_ready_tasks(
     Json(payload): Json<Value>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let requested = payload.get("max_parallelism").and_then(Value::as_u64).unwrap_or(3) as usize;
-    if !(1..=4).contains(&requested) {
+    let requested_raw = payload.get("max_parallelism").and_then(Value::as_u64).unwrap_or(3);
+    if !(1..=4).contains(&requested_raw) {
         return Err(api_error(StatusCode::BAD_REQUEST, "max_parallelism must be between 1 and 4"));
     }
+    let requested = requested_raw as usize;
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
         .bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
