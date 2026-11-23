@@ -2967,18 +2967,19 @@ async fn record_repair_strategy_outcomes(
     );
     let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
     let rows = sqlx::query(
-        "SELECT failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
+        "SELECT attempt_id,failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
          WHERE project_id=? AND run_id=? AND outcome='pending'"
     ).bind(project_id).bind(run_id).fetch_all(&mut *tx).await.map_err(|error|error.to_string())?;
     for row in rows {
+        let attempt_id: String = row.get("attempt_id");
         let failure_class: String = row.get("failure_class");
         let strategy_id: String = row.get("strategy_id");
         let strategy_text: String = row.get("strategy_text");
         let updated = sqlx::query(
             "UPDATE agent_repair_strategy_attempts SET outcome=?,outcome_summary=?,updated_at_unix=?
-             WHERE project_id=? AND run_id=? AND failure_class=? AND strategy_id=? AND outcome='pending'"
-        ).bind(outcome).bind(&summary).bind(now_unix()).bind(project_id).bind(run_id)
-         .bind(&failure_class).bind(&strategy_id).execute(&mut *tx).await
+             WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
+        ).bind(outcome).bind(&summary).bind(now_unix()).bind(&attempt_id).bind(project_id).bind(run_id)
+         .execute(&mut *tx).await
          .map_err(|error|error.to_string())?;
         if updated.rows_affected()!=1 { continue; }
         sqlx::query(
