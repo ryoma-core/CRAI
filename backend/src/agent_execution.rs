@@ -413,13 +413,16 @@ fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
         let claims: BTreeSet<String> = findings.iter()
             .filter_map(|item|item.get("claim").and_then(Value::as_str).map(str::to_owned))
             .collect();
+        let severities: BTreeSet<String> = findings.iter()
+            .filter_map(|item|item.get("severity").and_then(Value::as_str).map(str::to_owned))
+            .collect();
         let distinct_roles: BTreeSet<String> = findings.iter()
             .filter_map(|item|item.get("role").and_then(Value::as_str).map(str::to_owned))
             .collect();
-        let status = if distinct_roles.len() >= 2 && claims.len() == 1 {
+        let status = if distinct_roles.len() >= 2 && claims.len() == 1 && severities.len() == 1 {
             corroborated += 1;
             "corroborated"
-        } else if claims.len() > 1 {
+        } else if claims.len() > 1 || severities.len() > 1 {
             conflicts += 1;
             "conflict"
         } else {
@@ -6456,7 +6459,7 @@ mod tests {
             "Reviewer"
         );
         let tester = parse_specialist_findings(
-            r#"<crai_findings>{"version":1,"findings":[{"id":"T-1","topic":"Task Isolation","severity":"medium","claim":"Task state is scoped by task id.","evidence_refs":["backend/tests/agent.rs:80"]}]}</crai_findings>"#,
+            r#"<crai_findings>{"version":1,"findings":[{"id":"T-1","topic":"Task Isolation","severity":"high","claim":"Task state is scoped by task id.","evidence_refs":["backend/tests/agent.rs:80"]}]}</crai_findings>"#,
             "Tester"
         );
         assert_eq!(reviewer["status"],"validated");
@@ -6472,6 +6475,11 @@ mod tests {
         let conflict = build_conflict_consensus(&reviewer,&conflicting_tester);
         assert_eq!(conflict["status"],"conflicts_present");
         assert_eq!(conflict["summary"]["conflict_topics"],1);
+        let severity_disagreement = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"T-3","topic":"task isolation","severity":"low","claim":"Task state is scoped by task id.","evidence_refs":["backend/tests/agent.rs:81"]}]}</crai_findings>"#,
+            "Tester"
+        );
+        assert_eq!(build_conflict_consensus(&reviewer,&severity_disagreement)["summary"]["conflict_topics"],1);
 
         let unsupported = parse_specialist_findings(
             r#"<crai_findings>{"version":1,"findings":[{"id":"R-2","topic":"security","severity":"high","claim":"Potential issue without evidence.","evidence_refs":[]}]}</crai_findings>"#,
