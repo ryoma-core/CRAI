@@ -37,6 +37,7 @@ export default function AssetWorkspace() {
   const [briefs, setBriefs] = useState<Record<string, string>>({})
   const [shape, setShape] = useState('crate')
   const [jobType, setJobType] = useState('static_prop')
+  const [pipelineBlenderType, setPipelineBlenderType] = useState('static_prop')
   const [gender, setGender] = useState('neutral')
   const [clothingAsset, setClothingAsset] = useState('')
   const [hairAsset, setHairAsset] = useState('')
@@ -134,13 +135,20 @@ export default function AssetWorkspace() {
         method: 'POST',
         body: JSON.stringify({
           title: brief.slice(0, 80), brief, job_type: jobType,
-          parameters: jobType === 'static_prop'
-            ? { shape, scale: 1.0 }
-            : jobType === 'humanoid_character'
-              ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim() }
-              : jobType === 'image_to_3d'
-                ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 }
-                : jobType === 'cargo_run'
+          parameters: jobType === 'asset_pipeline_e2e'
+            ? {
+                blender_job_type: pipelineBlenderType,
+                ...(pipelineBlenderType === 'static_prop' ? { shape, scale: 1.0 } : {}),
+                ...(pipelineBlenderType === 'humanoid_character' ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim() } : {}),
+                ...(pipelineBlenderType === 'image_to_3d' ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 } : {}),
+              }
+            : jobType === 'static_prop'
+              ? { shape, scale: 1.0 }
+              : jobType === 'humanoid_character'
+                ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim() }
+                : jobType === 'image_to_3d'
+                  ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 }
+                  : jobType === 'cargo_run'
                   ? { binary: cargoBinary.trim(), args: (() => { const parsed: unknown = JSON.parse(cargoArgs); if (!Array.isArray(parsed) || !parsed.every((value) => typeof value === 'string')) throw new Error('Cargo Run arguments must be a JSON string array, e.g. ["--help"]'); return parsed })() }
                   : {},
         }),
@@ -222,12 +230,13 @@ export default function AssetWorkspace() {
                 <h3>Asset Generation Job</h3>
                 <textarea rows={3} value={briefs[project.id] ?? ''} onChange={(event) => setBriefs((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="예: TEA TIME의 오래된 찻집 나무 상자. 게임용 low-poly prop." />
                 <div className="asset-job-controls">
-                  <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option><option value="cargo_test">Cargo Test · Workspace</option><option value="game_e2e">Game E2E · Integration Test</option><option value="cargo_build">Cargo Build · Workspace</option><option value="npm_build">npm Build</option><option value="npm_lint">npm Lint</option><option value="npm_test">npm Test</option><option value="python_test">Python pytest</option><option value="cargo_run">Cargo Run · Binary</option></select></label>
-                  {jobType === 'static_prop'
+                  <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option><option value="asset_pipeline_e2e">Blender → Bevy E2E</option><option value="cargo_test">Cargo Test · Workspace</option><option value="game_e2e">Game E2E · Integration Test</option><option value="cargo_build">Cargo Build · Workspace</option><option value="npm_build">npm Build</option><option value="npm_lint">npm Lint</option><option value="npm_test">npm Test</option><option value="python_test">Python pytest</option><option value="cargo_run">Cargo Run · Binary</option></select></label>
+                  {jobType === 'asset_pipeline_e2e' && <label>Blender generation<select value={pipelineBlenderType} onChange={(event) => setPipelineBlenderType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option></select></label>}
+                  {(jobType === 'static_prop' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'static_prop'))
                     ? <label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label>
-                    : jobType === 'humanoid_character'
+                    : (jobType === 'humanoid_character' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'humanoid_character'))
                       ? <><label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label><label>MPFB Clothing Asset (optional)<input value={clothingAsset} onChange={(event) => setClothingAsset(event.target.value)} placeholder="jeans/jeans.mhclo" /></label><label>MPFB Hair Asset (optional)<input value={hairAsset} onChange={(event) => setHairAsset(event.target.value)} placeholder="short/short.mhclo" /></label></>
-                      : jobType === 'image_to_3d'
+                      : (jobType === 'image_to_3d' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'image_to_3d'))
                         ? <label>Reference image path<input value={referenceImage} onChange={(event) => setReferenceImage(event.target.value)} placeholder="references/teapot.png" /></label>
                         : jobType === 'cargo_run'
                           ? <><label>Cargo binary name<input value={cargoBinary} onChange={(event) => setCargoBinary(event.target.value)} placeholder="teatime" /></label><label>Arguments (JSON string array)<input value={cargoArgs} onChange={(event) => setCargoArgs(event.target.value)} placeholder='["--help"]' /></label></>
