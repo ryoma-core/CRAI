@@ -266,6 +266,119 @@ fn parse_agent_arbitration(content: &str) -> Value {
     })
 }
 
+fn parse_specialist_findings(content: &str, role: &str) -> Value {
+    const OPEN: &str = "<crai_findings>";
+    const CLOSE: &str = "</crai_findings>";
+    let Some(start) = content.find(OPEN) else {
+        return json!({"status":"missing","role":role,"findings":[]});
+    };
+    if content[start + OPEN.len()..].contains(OPEN) {
+        return json!({"status":"invalid","role":role,"reason":"Multiple findings blocks are not allowed","findings":[]});
+    }
+    let Some(end) = content[start + OPEN.len()..].find(CLOSE) else {
+        return json!({"status":"invalid","role":role,"reason":"Findings closing marker is missing","findings":[]});
+    };
+    let encoded = content[start + OPEN.len()..start + OPEN.len() + end].trim();
+    let Ok(value) = serde_json::from_str::<Value>(encoded) else {
+        return json!({"status":"invalid","role":role,"reason":"Findings payload is not valid JSON","findings":[]});
+    };
+    if value.get("version").and_then(Value::as_u64) != Some(1) {
+        return json!({"status":"invalid","role":role,"reason":"Unsupported findings schema version","findings":[]});
+    }
+    let Some(findings) = value.get("findings").and_then(Value::as_array) else {
+        return json!({"status":"invalid","role":role,"reason":"Findings must be an array","findings":[]});
+    };
+    if findings.len() > 16 {
+        return json!({"status":"invalid","role":role,"reason":"At most 16 findings are allowed","findings":[]});
+    }
+    let mut seen = BTreeSet::new();
+    let mut normalized = Vec::new();
+    for finding in findings {
+        let Some(id) = finding.get("id").and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty() && value.trim()==*value && value.len()<=64) else {
+            return json!({"status":"invalid","role":role,"reason":"Each finding requires a bounded id","findings":[]});
+        };
+        if !seen.insert(id.to_string()) {
+            return json!({"status":"invalid","role":role,"reason":"Duplicate finding id","findings":[]});
+        }
+        let Some(topic) = finding.get("topic").and_then(Value::as_str)
+            .map(str::trim).filter(|value| !value.is_empty() && value.len()<=80) else {
+            return json!({"status":"invalid","role":role,"reason":"Each finding requires a bounded topic","findings":[]});
+        };
+        let Some(severity) = finding.get("severity").and_then(Value::as_str)
+            .filter(|value| matches!(*value,"critical"|"high"|"medium"|"low"|"info")) else {
+            return json!({"status":"invalid","role":role,"reason":"Finding severity is invalid","findings":[]});
+        };
+        let Some(claim) = finding.get("claim").and_then(Value::as_str)
+            .map(str::trim).filter(|value| !value.is_empty() && value.len()<=1200) else {
+            return json!({"status":"invalid","role":role,"reason":"Each finding requires a bounded claim","findings":[]});
+        };
+        let Some(evidence) = finding.get("evidence_refs").and_then(Value::as_array) else {
+            return json!({"status":"invalid","role":role,"reason":"Finding evidence_refs must be an array","findings":[]});
+        };
+        if evidence.is_empty() || evidence.len()>8 || evidence.iter().any(|item|
+            item.as_str().is_none_or(|value| value.trim().is_empty() || value.len()>256)
+        ) {
+            return json!({"status":"invalid","role":role,"reason":"Each finding requires 1 to 8 bounded evidence references","findings":[]});
+        }
+        normalized.push(json!({
+            "id":id,"topic":topic.to_ascii_lowercase(),
+            "severity":severity,"claim":claim,"evidence_refs":evidence
+        }));
+    }
+    json!({"status":"validated","role":role,"schema_version":1,"findings":normalized})
+}
+
+fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
+    let mut grouped = BTreeMap::<String,Vec<Value>>::new();
+    for source in [reviewer,tester] {
+        if source.get("status").and_then(Value::as_str) != Some("validated") {
+            continue;
+        }
+        let role = source.get("role").and_then(Value::as_str).unwrap_or("unknown");
+        for finding in source.get("findings").and_then(Value::as_array).into_iter().flatten() {
+            let topic = finding.get("topic").and_then(Value::as_str).unwrap_or_default();
+            grouped.entry(topic.to_string()).or_default().push(json!({
+                "role":role,
+                "id":finding.get("id"),
+                "severity":finding.get("severity"),
+                "claim":finding.get("claim"),
+                "evidence_refs":finding.get("evidence_refs")
+            }));
+        }
+    }
+    let mut corroborated = 0usize;
+    let mut conflicts = 0usize;
+    let mut single_source = 0usize;
+    let mut topics = Vec::new();
+    for (topic,findings) in grouped {
+        let claims: BTreeSet<String> = findings.iter()
+            .filter_map(|item|item.get("claim").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let distinct_roles: BTreeSet<String> = findings.iter()
+            .filter_map(|item|item.get("role").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let status = if distinct_roles.len() >= 2 && claims.len() == 1 {
+            corroborated += 1;
+            "corroborated"
+        } else if claims.len() > 1 {
+            conflicts += 1;
+            "conflict"
+        } else {
+            single_source += 1;
+            "single_source"
+        };
+        topics.push(json!({"topic":topic,"status":status,"findings":findings}));
+    }
+    json!({
+        "schema_version":1,
+        "status":if conflicts>0 {"conflicts_present"} else {"aggregated"},
+        "summary":{"corroborated_topics":corroborated,"conflict_topics":conflicts,"single_source_topics":single_source},
+        "topics":topics,
+        "policy":"Corroboration is not proof. Conflicts require evidence review; single-source findings remain unconfirmed."
+    })
+}
+
 async fn persist_agent_role_state(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -2121,6 +2234,11 @@ async fn run_tool_followup_inner(
         role.as_str(),role.instruction()
     );
     followup_instruction.push_str(&format!("\n\n{role_instruction}"));
+    if matches!(role,AgentRole::Reviewer|AgentRole::Tester) {
+        followup_instruction.push_str(
+            "\nReturn one structured evidence record in <crai_findings>{...}</crai_findings>. Schema: {\"version\":1,\"findings\":[{\"id\":\"R-1\",\"topic\":\"stable-short-topic\",\"severity\":\"critical|high|medium|low|info\",\"claim\":\"one precise finding\",\"evidence_refs\":[\"path:line or tool-result reference\"]}]}. Use 0 to 16 findings; each finding must cite 1 to 8 concrete evidence references. Do not invent evidence. An empty findings array is valid when no supported issue exists. Keep explanatory prose outside the block."
+        );
+    }
     if let Some(system) = messages.iter_mut().find(|message| message["role"].as_str() == Some("system")) {
         let existing = system["content"].as_str().unwrap_or_default();
         system["content"] = json!(format!("{existing}\n\n{followup_instruction}"));
@@ -2230,6 +2348,11 @@ async fn run_tool_followup_inner(
     } else {
         Value::Null
     };
+    let specialist_findings = match role {
+        AgentRole::Reviewer => parse_specialist_findings(&content,"Reviewer"),
+        AgentRole::Tester => parse_specialist_findings(&content,"Tester"),
+        _ => Value::Null
+    };
     persist_agent_role_state(
         &state.agent_db,project_id,run_id,role,stage,current_action_count,
         "completed",&json!({
@@ -2238,7 +2361,8 @@ async fn run_tool_followup_inner(
             "next_action_count":next_actions.len(),
             "actions_deferred":deferred,
             "context_budget":budget,
-            "arbitration":arbitration
+            "arbitration":arbitration,
+            "specialist_findings":specialist_findings
         })
     ).await?;
     Ok((content, next_actions, deferred, budget))
@@ -2454,8 +2578,12 @@ async fn run_additional_action_cycles(
                     format!("Tester consultation unavailable: {error}")
                 }
             };
+            let reviewer_findings = parse_specialist_findings(&reviewer_feedback,"Reviewer");
+            let tester_findings = parse_specialist_findings(&tester_feedback,"Tester");
+            let consensus = build_conflict_consensus(&reviewer_findings,&tester_findings);
             let specialist_feedback=format!(
-                "[Independent Reviewer findings]\n{reviewer_feedback}\n\n[Independent Tester findings]\n{tester_feedback}"
+                "[Independent Reviewer findings]\n{reviewer_feedback}\n\n[Independent Tester findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
+                consensus
             );
             run_tool_followup(
                 state,project_id,run_id,request_payload,&specialist_feedback,results,all_actions.len(),
