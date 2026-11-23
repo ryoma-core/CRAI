@@ -3900,14 +3900,38 @@ mod tests {
              (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
              VALUES('toolchain-map','toolchain-project','toolchain-run','toolchain-run:2:0','toolchain-asset-project','toolchain-job',?)"
         ).bind(now).execute(&databases.agent).await.unwrap();
+        let asset_result=json!({
+            "exit_code":0,"log_tail":"Blender rig, animation and GLB export passed",
+            "error":null,"output_files":["assets/character.glb","assets/character.blend","assets/quality-report.json"]
+        });
+        sqlx::query(
+            "INSERT INTO asset_jobs
+             (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,result_json,created_at_unix,updated_at_unix)
+             VALUES('asset-job','toolchain-asset-project',NULL,'humanoid_character','Character','Generate rigged character','{}','succeeded',?,?,?)"
+        ).bind(serde_json::to_string(&asset_result).unwrap()).bind(now).bind(now)
+            .execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_asset_jobs
+             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+             VALUES('asset-map','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','asset-job',?)"
+        ).bind(now).execute(&databases.agent).await.unwrap();
 
-        let mut results = vec![json!({
-            "type":"request_toolchain_job","status":"completed",
-            "result":{
-                "job_id":"toolchain-job","asset_project_id":"toolchain-asset-project",
-                "job_type":"npm_test","status":"awaiting_approval","approval_required":true
-            }
-        })];
+        let mut results = vec![
+            json!({
+                "type":"request_toolchain_job","status":"completed",
+                "result":{
+                    "job_id":"toolchain-job","asset_project_id":"toolchain-asset-project",
+                    "job_type":"npm_test","status":"awaiting_approval","approval_required":true
+                }
+            }),
+            json!({
+                "type":"request_asset_job","status":"completed",
+                "result":{
+                    "job_id":"asset-job","asset_project_id":"toolchain-asset-project",
+                    "job_type":"humanoid_character","status":"awaiting_approval","approval_required":true
+                }
+            })
+        ];
         let (found,terminal) = hydrate_toolchain_job_results(
             &databases.agent,"toolchain-project",&mut results
         ).await.unwrap();
@@ -3916,17 +3940,21 @@ mod tests {
         assert_eq!(results[0]["result"]["approval_required"],false);
         assert_eq!(results[0]["result"]["toolchain_execution"]["exit_code"],0);
         assert_eq!(results[0]["result"]["toolchain_execution"]["log_tail"],"test suite passed");
-        sqlx::query(
-            "INSERT INTO agent_run_asset_jobs
-             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
-             VALUES('asset-map','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','toolchain-job',?)"
-        ).bind(now).execute(&databases.agent).await.unwrap();
+        assert_eq!(results[1]["result"]["status"],"succeeded");
+        assert_eq!(results[1]["result"]["asset_execution"]["job_type"],"humanoid_character");
+        assert_eq!(results[1]["result"]["asset_execution"]["output_files"][0],"assets/character.glb");
         let duplicate_asset_mapping = sqlx::query(
             "INSERT INTO agent_run_asset_jobs
              (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
-             VALUES('asset-map-duplicate','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','toolchain-job',?)"
+             VALUES('asset-map-duplicate','toolchain-project','toolchain-run','toolchain-run:2:1','toolchain-asset-project','asset-job',?)"
         ).bind(now).execute(&databases.agent).await;
         assert!(duplicate_asset_mapping.is_err());
+        sqlx::query("DELETE FROM asset_jobs WHERE id='asset-job'")
+            .execute(&databases.agent).await.unwrap();
+        let retained_asset_mapping: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_asset_jobs WHERE job_id='asset-job'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(retained_asset_mapping,1);
         sqlx::query("DELETE FROM asset_jobs WHERE id='toolchain-job'")
             .execute(&databases.agent).await.unwrap();
         let retained_mapping: i64 = sqlx::query_scalar(
