@@ -58,6 +58,77 @@ pub struct AnnQuerySetValidation {
 }
 
 impl AnnQuerySet {
+    /// Creates a deterministic, explicitly synthetic starter set. Runtime
+    /// Generation/model/dimension values must be supplied by the caller.
+    pub fn bootstrap_synthetic(
+        generation_id: impl Into<String>,
+        embedding_model_id: impl Into<String>,
+        dimensions: usize,
+        k: usize,
+    ) -> Self {
+        const STARTER_QUERIES: &[(&str, &str, &str, &str)] = &[
+            ("windows-service-001", "Windows Service가 시작되지 않을 때 Service Control Manager 이벤트를 어떻게 분석하지?", "ko", "windows"),
+            ("windows-service-002", "Explain the difference between a service process and a service host process.", "en", "windows"),
+            ("windows-memory-001", "Windows에서 virtual address space와 physical memory의 관계를 설명해줘", "ko", "windows"),
+            ("windows-kernel-001", "What happens during a Windows system call transition?", "en", "windows"),
+            ("ad-replication-001", "repadmin /replsummary에서 fails가 증가할 때 확인할 순서는?", "ko", "active_directory"),
+            ("ad-dns-001", "Active Directory의 _ldap._tcp SRV 레코드는 DC Locator에서 어떻게 사용돼?", "ko", "active_directory"),
+            ("ad-kerberos-001", "Explain the Kerberos TGT and service ticket exchange in an AD domain.", "en", "active_directory"),
+            ("ad-gc-001", "Global Catalog가 partial attribute set을 사용하는 이유는?", "ko", "active_directory"),
+            ("ad-rmad-001", "Quest RMAD에서 authoritative restore와 non-authoritative restore의 차이는?", "ko", "active_directory"),
+            ("entra-hybrid-001", "How does Entra Connect synchronize identities from on-premises Active Directory?", "en", "identity"),
+            ("linux-memory-001", "Linux page cache와 buffer cache는 현재 커널에서 어떻게 구분돼?", "ko", "linux"),
+            ("linux-oom-001", "How should I investigate a Linux OOM killer event from journalctl and kernel logs?", "en", "linux"),
+            ("linux-process-001", "Linux에서 fork와 execve가 프로세스 생성 과정에서 맡는 역할은?", "ko", "linux"),
+            ("linux-io-001", "Explain the difference between buffered I/O and direct I/O on Linux.", "en", "linux"),
+            ("linux-network-001", "리눅스 TCP 연결이 SYN-SENT에서 멈출 때 확인할 항목은?", "ko", "network"),
+            ("rust-ownership-001", "Rust에서 Vec의 소유권과 realloc 동작을 설명해줘", "ko", "rust"),
+            ("rust-borrow-001", "Why can a mutable reference not coexist with other active references?", "en", "rust"),
+            ("rust-async-001", "Rust async fn이 Future를 반환한다는 말의 의미와 poll 동작은?", "ko", "rust"),
+            ("rust-trait-001", "Explain the difference between Send and Sync in Rust.", "en", "rust"),
+            ("rust-error-001", "Rust에서 anyhow와 thiserror를 어떤 기준으로 선택해야 해?", "ko", "rust"),
+            ("cpp-memory-001", "C++에서 std::unique_ptr와 shared_ptr의 소유권 모델 차이는?", "ko", "cpp"),
+            ("cpp-allocator-001", "How do std::vector capacity growth and iterator invalidation work?", "en", "cpp"),
+            ("cpp-atomic-001", "C++ memory_order_acquire와 memory_order_release의 동기화 관계는?", "ko", "cpp"),
+            ("cpp-abi-001", "Explain C++ name mangling and ABI compatibility across compiler versions.", "en", "cpp"),
+            ("cpp-raii-001", "RAII가 예외 안전성과 자원 수명 관리에 주는 이점은?", "ko", "cpp"),
+            ("network-tcp-001", "TCP retransmission timeout은 어떤 방식으로 계산되고 조정돼?", "ko", "network"),
+            ("network-dns-001", "What is the difference between recursive and iterative DNS resolution?", "en", "network"),
+            ("network-tls-001", "TLS 1.3 handshake에서 인증서 검증은 어느 단계에서 수행돼?", "ko", "network"),
+            ("network-socket-001", "Windows IOCP와 Linux epoll의 completion/event 모델 차이를 설명해줘", "ko", "network"),
+            ("security-auth-001", "How do NTLM relay attacks differ from pass-the-hash?", "en", "security"),
+            ("security-token-001", "Windows access token의 SID, privilege, integrity level은 어떻게 사용돼?", "ko", "security"),
+            ("security-zero-001", "Explain the principle of least privilege with a Windows service example.", "en", "security"),
+            ("graphics-gpu-001", "GPU에서 VRAM과 system RAM 사이의 데이터 이동 비용은 왜 큰가?", "ko", "graphics"),
+            ("graphics-shader-001", "What is the difference between a vertex shader and a fragment shader?", "en", "graphics"),
+            ("game-engine-001", "게임 엔진에서 ECS의 archetype storage는 어떻게 동작해?", "ko", "game_development"),
+            ("game-network-001", "How do client-side prediction and server reconciliation reduce perceived latency?", "en", "game_development"),
+            ("database-tx-001", "SQLite WAL mode에서 reader와 writer가 동시에 동작하는 원리는?", "ko", "database"),
+            ("database-index-001", "Explain how a B-tree index reduces lookup complexity in a relational database.", "en", "database"),
+            ("ambiguous-001", "token이란 무엇이고 시스템 문맥에 따라 어떤 의미로 달라져?", "ko", "ambiguous"),
+            ("ambiguous-002", "What does generation mean in an AI knowledge pipeline versus an LLM response?", "en", "ambiguous"),
+        ];
+
+        Self {
+            schema_version: ANN_QUERY_SET_SCHEMA_VERSION,
+            dataset_id: "crai-ann-starter-40-v1".into(),
+            generation_id: generation_id.into(),
+            embedding_model_id: embedding_model_id.into(),
+            dimensions,
+            k,
+            cases: STARTER_QUERIES.iter().map(|(id, query, language, domain)| AnnQueryCase {
+                query_id: (*id).into(),
+                query: (*query).into(),
+                language: (*language).into(),
+                domain: (*domain).into(),
+                origin: "synthetic".into(),
+                relevant_chunk_ids: Vec::new(),
+                label_status: RelevanceLabelStatus::Unreviewed,
+                label_rationale: None,
+            }).collect(),
+        }
+    }
+
     pub fn validate(
         &self,
         expected: &AnnQuerySetExpectation<'_>,
@@ -179,6 +250,17 @@ mod tests {
             k: 10,
             cases: vec![case],
         }
+    }
+
+    #[test]
+    fn synthetic_starter_contains_forty_unreviewed_queries() {
+        let dataset = AnnQuerySet::bootstrap_synthetic("gen", "model", 3, 10);
+        assert_eq!(dataset.cases.len(), 40);
+        assert!(dataset.cases.iter().all(|case| {
+            case.origin == "synthetic"
+                && case.label_status == RelevanceLabelStatus::Unreviewed
+                && case.relevant_chunk_ids.is_empty()
+        }));
     }
 
     #[test]
