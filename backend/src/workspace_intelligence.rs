@@ -2,7 +2,7 @@ use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::Arc};
 
 use crate::agent_control;
 use crate::AppState;
@@ -21,6 +21,29 @@ fn symbol_matches(candidate: &str, query: &str) -> bool {
 fn dependency_matches(target: &str, query: &str) -> bool {
     target == query || target.ends_with(&format!("::{query}"))
         || target.ends_with(&format!(".{query}"))
+}
+
+fn transitive_file_dependents(
+    seeds: &BTreeSet<String>,
+    reverse_dependencies: &BTreeMap<String,BTreeSet<String>>,
+    definition_paths: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut visited = seeds.clone();
+    let mut queue = VecDeque::from_iter(seeds.iter().cloned());
+    let mut dependents = BTreeSet::new();
+    while let Some(dependency) = queue.pop_front() {
+        if let Some(parents) = reverse_dependencies.get(&dependency) {
+            for parent in parents {
+                if visited.insert(parent.clone()) {
+                    if !seeds.contains(parent) && !definition_paths.contains(parent) {
+                        dependents.insert(parent.clone());
+                    }
+                    queue.push_back(parent.clone());
+                }
+            }
+        }
+    }
+    dependents
 }
 
 fn impact_risk_tier(incoming_references: usize, impacted_files: usize) -> &'static str {
@@ -204,9 +227,11 @@ pub async fn analyze_impact(
             "project_id":project_id,"scan_id":scan_id,"symbol":symbol,"parsed_files":parsed,"malformed_files":malformed}))));
     }
 
-    let mut impacted = BTreeSet::<String>::new();
+    let mut direct_impacted = BTreeSet::<String>::new();
     let mut incoming = 0usize;
     let mut unresolved = 0usize;
+    let all_paths: BTreeSet<String> = rows.iter().map(|row|row.get::<String,_>("path")).collect();
+    let mut reverse_dependencies = BTreeMap::<String,BTreeSet<String>>::new();
     for row in &rows {
         let path: String = row.get("path");
         let raw: String = row.get("analysis_json");
@@ -216,21 +241,39 @@ pub async fn analyze_impact(
                 let target = dependency.get("target").and_then(Value::as_str).unwrap_or_default();
                 if dependency_matches(target, symbol) {
                     incoming += 1;
-                    if !definition_paths.contains(&path) { impacted.insert(path.clone()); }
+                    if !definition_paths.contains(&path) { direct_impacted.insert(path.clone()); }
                     if dependency.get("source_module").and_then(Value::as_str).unwrap_or_default().is_empty() { unresolved += 1; }
+                }
+                let kind = dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or_default();
+                if matches!(kind,"include"|"import"|"mod") {
+                    let normalized = target.trim().trim_matches(['<','>','"','\\'']).replace('\\',"/");
+                    let destination = all_paths.iter().find(|candidate| {
+                        candidate.as_str()==normalized
+                            || candidate.ends_with(&format!("/{normalized}"))
+                            || (kind=="mod" && candidate.ends_with(&format!("/{normalized}.rs")))
+                    });
+                    if let Some(destination) = destination {
+                        reverse_dependencies.entry(destination.clone()).or_default().insert(path.clone());
+                    }
                 }
             }
         }
     }
+    let seeds: BTreeSet<String> = definition_paths.union(&direct_impacted).cloned().collect();
+    let transitive_only = transitive_file_dependents(&seeds,&reverse_dependencies,&definition_paths);
+    let mut impacted = direct_impacted.clone();
+    impacted.extend(transitive_only.iter().cloned());
     let files: Vec<Value> = impacted.iter().take(limit).map(|path| json!({"path":path})).collect();
     let risk_tier = impact_risk_tier(incoming,impacted.len());
     let ambiguous = definitions.len() != 1;
     Ok(Json(json!({
         "project_id":project_id,"scan_id":scan_id,"query":symbol,
         "resolution":{"status":if ambiguous {"ambiguous"} else {"unique"},"definition_count":definitions.len(),"definitions":definitions},
-        "impact":{"incoming_references":incoming,"impacted_file_count":impacted.len(),"returned_file_count":files.len(),"files":files,"unresolved_source_modules":unresolved,
-            "assessment":{"risk_tier":risk_tier,"requires_manual_review":ambiguous || matches!(risk_tier,"high"|"critical"),
-                "basis":"bounded static dependency/reference counts; heuristic prioritization, not a correctness or blast-radius guarantee"}},
+        "impact":{"incoming_references":incoming,"direct_impacted_file_count":direct_impacted.len(),
+            "transitive_dependency_file_count":transitive_only.len(),"impacted_file_count":impacted.len(),
+            "returned_file_count":files.len(),"files":files,"unresolved_source_modules":unresolved,
+            "assessment":{"risk_tier":risk_tier,"requires_manual_review":ambiguous || unresolved>0 || matches!(risk_tier,"high"|"critical"),
+                "basis":"direct symbol references plus bounded transitive reverse file dependencies; heuristic path resolution, not compiler-grade blast-radius proof"}},
         "index":{"semantic_files":rows.len(),"parsed_files":parsed,"malformed_files":malformed,"truncated":impacted.len()>limit},
         "limitations":["Static dependency extraction only; this is not compiler-grade name resolution.",
             "Dynamic dispatch, macro expansion, conditional compilation, and runtime-generated references may be absent.",
@@ -241,6 +284,20 @@ pub async fn analyze_impact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transitive_impact_follows_reverse_file_dependencies_without_cycles() {
+        let seeds = BTreeSet::from(["definition.rs".to_string(),"direct.rs".to_string()]);
+        let reverse = BTreeMap::from([
+            ("definition.rs".to_string(),BTreeSet::from(["direct.rs".to_string()])),
+            ("direct.rs".to_string(),BTreeSet::from(["consumer.rs".to_string()])),
+            ("consumer.rs".to_string(),BTreeSet::from(["app.rs".to_string()])),
+            ("app.rs".to_string(),BTreeSet::from(["consumer.rs".to_string()])),
+        ]);
+        let definitions = BTreeSet::from(["definition.rs".to_string()]);
+        let impacted = transitive_file_dependents(&seeds,&reverse,&definitions);
+        assert_eq!(impacted,BTreeSet::from(["app.rs".to_string(),"consumer.rs".to_string()]));
+    }
 
     #[test]
     fn impact_risk_tier_uses_bounded_fanout_thresholds() {
