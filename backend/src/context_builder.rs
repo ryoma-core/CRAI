@@ -212,7 +212,7 @@ pub fn apply_knowledge_context(
              Chunk ID: {}\n\
              Document ID: {}\n\
              Chunk Index: {}\n\
-             BM25 Score: {:.4}\n\
+             Retrieval Fusion Score: {:.4}\n\
              Content:\n{}\n",
             chunk.source_path,
             chunk.chunk_id,
@@ -362,6 +362,32 @@ fn validate_citation_markers(
 #[cfg(test)]
 mod citation_tests {
     use super::*;
+
+    #[test]
+    fn knowledge_context_does_not_mislabel_fusion_score_as_bm25() {
+        let mut payload = json!({
+            "messages": [{
+                "role": "system",
+                "content": "System prompt"
+            }]
+        });
+        let chunks = vec![RetrievedChunk {
+            chunk_id: "chunk-1".to_string(),
+            document_id: "doc-1".to_string(),
+            source_path: "Security/Identity/kerberos.md".to_string(),
+            extension: "md".to_string(),
+            source_size_bytes: 128,
+            chunk_index: 0,
+            content: "Kerberos ticket validation".to_string(),
+            score: 0.0164,
+        }];
+
+        apply_knowledge_context(&mut payload, &chunks).unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+
+        assert!(prompt.contains("Retrieval Fusion Score: 0.0164"));
+        assert!(!prompt.contains("BM25 Score:"));
+    }
 
     #[test]
     fn valid_citation_is_preserved() {
