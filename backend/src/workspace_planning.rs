@@ -292,7 +292,9 @@ pub async fn search_memory(
             "updated_at": row.get::<String, _>("updated_at")
         })));
     }
-    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.sort_by(|a, b| b.0.partial_cmp(&a.0)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| a.1.cmp(&b.1)));
     let total = ranked.len();
     let items: Vec<Value> = ranked.into_iter().take(limit)
         .map(|(score, _, mut item)| {
