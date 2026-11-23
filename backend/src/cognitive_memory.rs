@@ -196,9 +196,14 @@ fn experience_relevance_score(
     }
     if score <= 0.0 { return 0.0; }
     let confidence_weight = 0.5 + confidence.clamp(0.0, 1.0);
+    let outcome_weight = match experience_outcome_class(outcome) {
+        "verified_success" => 1.15,
+        "failure_or_unresolved" => 1.05,
+        _ => 0.85,
+    };
     let age = if age_days.is_finite() { age_days.max(0.0) } else { 3650.0 };
     let recency_weight = 1.0 / (1.0 + age / 90.0);
-    score * confidence_weight * recency_weight
+    score * confidence_weight * recency_weight * outcome_weight
 }
 
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
@@ -293,6 +298,23 @@ mod context_tests {
         assert_eq!(super::experience_relevance_score(
             &terms, "misc", "unrelated", "unrelated", "", "", "[]", 0.8, 1.0
         ), 0.0);
+    }
+
+    #[test]
+    fn experience_ranking_prefers_verified_outcomes_without_hiding_failures() {
+        let terms=vec!["rust".to_string()];
+        let success=super::experience_relevance_score(
+            &terms,"engineering","Rust build","cargo test","fix linker","verified success","rust",0.8,1.0
+        );
+        let failure=super::experience_relevance_score(
+            &terms,"engineering","Rust build","cargo test","fix linker","failed with linker error","rust",0.8,1.0
+        );
+        let unknown=super::experience_relevance_score(
+            &terms,"engineering","Rust build","cargo test","fix linker","investigation ongoing","rust",0.8,1.0
+        );
+        assert!(success>failure);
+        assert!(failure>unknown);
+        assert!(failure>0.0);
     }
 
     #[test]
