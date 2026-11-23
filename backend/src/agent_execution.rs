@@ -2864,8 +2864,11 @@ pub async fn process_chat_response(
             matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
                 || matches!(item.pointer("/result/status").and_then(Value::as_str),
                     Some("failed"|"timed_out"|"output_limited"|"unavailable"))
-                || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
-                    Some("failed"|"cancelled"))
+                || matches!(
+                    item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
+                        .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
+                    Some("failed"|"cancelled")
+                )
         });
     let status = if cancellation_requested { "failed" } else if awaiting_approval { "awaiting_approval" } else if awaiting_verification && !has_failure { "awaiting_user_verification" } else if has_failure { "failed" } else { "completed" };
     let actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
