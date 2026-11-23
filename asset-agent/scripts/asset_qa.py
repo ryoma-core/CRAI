@@ -49,14 +49,24 @@ def inspect_animation_playback(armatures, actions):
             sampled_vertex_count = 0
             try:
                 animation_data.action = action
-                curves = action_fcurves(action, getattr(animation_data, "action_slot", None))
-                bone_names = [
-                    bone.name for bone in armature.pose.bones
-                    if any(curve.data_path.startswith('pose.bones["' + bone.name + '"].')
-                           and len(curve.keyframe_points) > 0 for curve in curves)
-                ]
+                matching_slot = None
+                bone_names = []
+                candidate_slots = list(action.slots) if hasattr(action, "slots") else [None]
+                for candidate_slot in candidate_slots:
+                    curves = action_fcurves(action, candidate_slot)
+                    candidate_bones = [
+                        bone.name for bone in armature.pose.bones
+                        if any(curve.data_path.startswith('pose.bones["' + bone.name + '"].')
+                               and len(curve.keyframe_points) > 0 for curve in curves)
+                    ]
+                    if candidate_bones:
+                        matching_slot = candidate_slot
+                        bone_names = candidate_bones
+                        break
                 if not bone_names:
                     continue
+                if matching_slot is not None and hasattr(animation_data, "action_slot"):
+                    animation_data.action_slot = matching_slot
                 matched_armatures += 1
                 skinned_meshes = [
                     obj for obj in scene.objects if obj.type == "MESH"
@@ -131,6 +141,7 @@ def inspect_animation_playback(armatures, actions):
                 "armature": armature.name,
                 "sample_frames": sample_frames,
                 "animated_bone_count": len(bone_names),
+                "action_slot": getattr(matching_slot, "identifier", None),
                 "pose_changed": pose_changed,
                 "skinned_mesh_count": len(skinned_meshes),
                 "sampled_vertex_count": sampled_vertex_count,
