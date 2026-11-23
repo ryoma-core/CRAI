@@ -4386,6 +4386,17 @@ mod tests {
         assert_eq!(execution_stage_budget_seconds("tool_feedback"), TOOL_FEEDBACK_STAGE_BUDGET_SECONDS);
         assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
         assert_eq!(plan["limits"]["max_additional_followup_steps"], MAX_ADDITIONAL_FOLLOWUP_STEPS);
+        assert_eq!(plan["role_orchestration"]["parallel_specialist_models"],false);
+        assert_eq!(plan["role_orchestration"]["sequence"][0]["role"],"Architect");
+        assert_eq!(plan["role_orchestration"]["sequence"][5]["role"],"Asset Agent");
+        assert_eq!(AgentRole::additional_cycle(0),AgentRole::Reviewer);
+        assert_eq!(AgentRole::additional_cycle(1),AgentRole::Developer);
+        assert_eq!(AgentRole::additional_cycle(2),AgentRole::Tester);
+        let mut role_results = Vec::new();
+        record_agent_role_step(&mut role_results,AgentRole::Reviewer,"tool_feedback",Some(1),"reviewed");
+        assert_eq!(role_results[0]["type"],"agent_role_step");
+        assert_eq!(role_results[0]["result"]["role"],"Reviewer");
+        assert_eq!(role_results[0]["result"]["cycle"],1);
         assert_eq!(execution_stage_budget_seconds("completed"), 0);
         assert_eq!(bounded_followup_timeout(240,180).unwrap(),180);
         assert_eq!(bounded_followup_timeout(240,90).unwrap(),90);
