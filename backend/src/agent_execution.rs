@@ -271,6 +271,29 @@ fn parse_agent_arbitration(content: &str) -> Value {
     })
 }
 
+fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> Value {
+    if arbitration.get("status").and_then(Value::as_str) != Some("validated") {
+        return arbitration;
+    }
+    for verdict in arbitration.get("verdicts").and_then(Value::as_array).into_iter().flatten() {
+        if verdict.get("decision").and_then(Value::as_str)==Some("defer") {
+            continue;
+        }
+        let refs = verdict.get("evidence_refs").and_then(Value::as_array).cloned().unwrap_or_default();
+        let grounded = refs.iter().filter_map(Value::as_str)
+            .any(|reference| evidence_context.contains(reference));
+        if !grounded {
+            return json!({
+                "status":"invalid",
+                "reason":"Accept/reject verdict cites no evidence reference present in the supplied Reviewer/Tester findings or tool results",
+                "finding_id":verdict.get("finding_id"),
+                "evidence_refs":refs
+            });
+        }
+    }
+    arbitration
+}
+
 fn parse_specialist_findings(content: &str, role: &str) -> Value {
     const OPEN: &str = "<crai_findings>";
     const CLOSE: &str = "</crai_findings>";
@@ -2351,7 +2374,9 @@ async fn run_tool_followup_inner(
     };
     let arbitration = if role == AgentRole::Developer
         && previous_answer.contains("[Independent Reviewer findings]") {
-        parse_agent_arbitration(&content)
+        let parsed = parse_agent_arbitration(&content);
+        let evidence_context = format!("{}\n{}",previous_answer,results);
+        validate_arbitration_evidence(parsed,&evidence_context)
     } else {
         Value::Null
     };
@@ -6352,6 +6377,20 @@ mod tests {
         );
         assert_eq!(invalid_decision["status"],"invalid");
         assert_eq!(parse_agent_arbitration("no arbitration block")["status"],"missing");
+    }
+
+    #[test]
+    fn developer_arbitration_must_reference_supplied_evidence() {
+        let parsed = parse_agent_arbitration(
+            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"Confirmed by the source finding.","evidence_refs":["src/agent.rs:42"]}]}</crai_arbitration>"#
+        );
+        assert_eq!(
+            validate_arbitration_evidence(parsed.clone(),"Reviewer finding evidence: src/agent.rs:42")["status"],
+            "validated"
+        );
+        let rejected = validate_arbitration_evidence(parsed,"Reviewer finding evidence: src/agent.rs:43");
+        assert_eq!(rejected["status"],"invalid");
+        assert_eq!(rejected["finding_id"],"R-1");
     }
 
     #[test]
