@@ -368,7 +368,8 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
     let mut command = AsyncCommand::new("cargo");
-    command.args(["run", "--locked", "--quiet", "--example", &example_name, "--", &asset_relative])
+    command.arg("run").arg("--locked").arg("--quiet").arg("--example")
+        .arg(example_name.as_str()).arg("--").arg(asset_relative.as_str())
         .current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
         .stdout(Stdio::from(stdout_file))
