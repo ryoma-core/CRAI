@@ -6301,6 +6301,12 @@ mod tests {
             &db,"p","r",AgentRole::Reviewer,"parallel_consultation",1,Some("task-42")
         ).await;
         assert!(!excluded.contains("Found a null dereference"));
+        let tester_independent = build_agent_role_state_context(
+            &db,"p","r",AgentRole::Tester,"final_synthesis",2,Some("task-42")
+        ).await;
+        assert!(tester_independent.contains("Test worker timed out"));
+        assert!(!tester_independent.contains("Found a null dereference"),
+            "Tester must not inherit the Reviewer finding before its independent pass");
         db.close().await;
     }
 
