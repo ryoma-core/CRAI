@@ -4921,6 +4921,8 @@ mod tests {
         assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
         assert_eq!(plan["limits"]["max_additional_followup_steps"], MAX_ADDITIONAL_FOLLOWUP_STEPS);
         assert_eq!(plan["role_orchestration"]["parallel_specialist_models"],false);
+        assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_consultation"],"enabled_when_runtime_urls_differ");
+        assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_default"],false);
         assert_eq!(plan["role_orchestration"]["sequence"][0]["role"],"Architect");
         assert_eq!(plan["role_orchestration"]["sequence"][5]["role"],"Asset Agent");
         assert_eq!(AgentRole::additional_cycle(0),AgentRole::Reviewer);
@@ -4953,8 +4955,57 @@ mod tests {
         assert_eq!(next_uncompleted_action_index(3,&completed),3);
     }
 
+    #[tokio::test]
+    async fn reentering_the_same_execution_stage_does_not_reset_its_budget() {
+        let directory=std::env::temp_dir().join(format!("crai-stage-budget-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path=directory.join("user.db");
+        let agent_path=directory.join("agent.db");
+        let databases=crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        let now=now_unix();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('stage-project','Stage')")
+            .execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('stage-run','stage-project','running','stage budget',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_execution_state
+             (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+              stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+             VALUES('stage-run','stage-project','{}','tool_feedback',0,0,240,?,?,?,1)"
+        ).bind(now-60).bind(now+180).bind(now).execute(&databases.agent).await.unwrap();
+
+        set_execution_stage(&databases.agent,"stage-project","stage-run","tool_feedback")
+            .await.unwrap();
+        let preserved=sqlx::query(
+            "SELECT stage_started_at_unix,deadline_at_unix FROM agent_run_execution_state
+             WHERE run_id='stage-run' AND project_id='stage-project'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(preserved.get::<i64,_>("stage_started_at_unix"),now-60);
+        assert_eq!(preserved.get::<i64,_>("deadline_at_unix"),now+180);
+
+        set_execution_stage(&databases.agent,"stage-project","stage-run","final_synthesis")
+            .await.unwrap();
+        let transitioned=sqlx::query(
+            "SELECT current_stage,stage_budget_seconds,stage_started_at_unix,deadline_at_unix
+             FROM agent_run_execution_state WHERE run_id='stage-run' AND project_id='stage-project'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        let started=transitioned.get::<i64,_>("stage_started_at_unix");
+        let deadline=transitioned.get::<i64,_>("deadline_at_unix");
+        assert_eq!(transitioned.get::<String,_>("current_stage"),"final_synthesis");
+        assert_eq!(transitioned.get::<i64,_>("stage_budget_seconds"),FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
+        assert_eq!(deadline-started,FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     #[test]
-    fn repair_attempt_flag_is_a_single_use_persisted_gate() {
+    fn repair_attempt_budget_is_fingerprint_aware_and_bounded() {
         assert_eq!(repair_budget_exhausted(3), true);
         assert_eq!(repair_budget_exhausted(2), false);
         assert_eq!(repair_budget_exhausted(0), false);
