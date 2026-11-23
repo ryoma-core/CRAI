@@ -3969,6 +3969,31 @@ pub async fn resume_run(
     }
     let request_payload = serde_json::from_str::<Value>(&request_payload_raw)
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored Agent Run context is invalid: {error}")))?;
+    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
+        let now = now_unix();
+        let mut dispatch_tx = state.agent_db.begin().await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let linked = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='running',
+             lease_expires_at_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=?
+               AND status IN ('failed','awaiting_approval','running')"
+        ).bind(now.saturating_add(1800)).bind(now).bind(dispatch_id)
+         .bind(&project_id).bind(&run_id).execute(&mut *dispatch_tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if linked.rows_affected() != 1 {
+            let _ = dispatch_tx.rollback().await;
+            return Err(api_error(StatusCode::CONFLICT,"Task dispatch lease cannot be resumed or is bound to another Agent Run"));
+        }
+        sqlx::query(
+            "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
+             WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+               AND project_id=? AND status IN ('failed','in_progress')"
+        ).bind(dispatch_id).bind(&project_id).bind(&project_id)
+         .execute(&mut *dispatch_tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    }
     if request_payload.get("messages").and_then(Value::as_array).is_none() {
         return Err(api_error(StatusCode::CONFLICT,"Stored Agent Run context has no message history"));
     }
@@ -4310,6 +4335,33 @@ pub async fn resume_run(
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,&project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
+        let dispatch_status = match status {
+            "awaiting_approval" => "awaiting_approval",
+            "completed" | "awaiting_user_verification" => "completed",
+            "failed" => "failed",
+            _ => "running"
+        };
+        let mut dispatch_tx = state.agent_db.begin().await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        sqlx::query(
+            "UPDATE agent_task_dispatches SET status=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status IN ('running','awaiting_approval')"
+        ).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(&project_id).bind(&run_id)
+         .execute(&mut *dispatch_tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if matches!(dispatch_status,"completed"|"failed") {
+            let task_status = if dispatch_status == "completed" { "implemented" } else { "failed" };
+            sqlx::query(
+                "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                   AND project_id=? AND status='in_progress'"
+            ).bind(task_status).bind(dispatch_id).bind(&project_id).bind(&project_id)
+             .execute(&mut *dispatch_tx).await
+             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        }
+        dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    }
 
     let mut response = json!({
         "run_id":run_id,"status":status,"resumed":true,
