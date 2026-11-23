@@ -653,6 +653,7 @@ pub(crate) async fn build_agent_work_context(
         "work_package": work_package,
         "execution_queue": queue,
         "dependency_errors": analysis["dependency_errors"],
+        "agent_task_dag": analysis["agent_task_dag"],
         "latest_scan": scan_summary,
         "task_lifecycle": task_lifecycle_catalog()
     }))

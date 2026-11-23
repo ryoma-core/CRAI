@@ -1857,7 +1857,8 @@ fn build_resumable_request_payload(request_payload: &Value) -> Option<String> {
     object.retain(|key,_| matches!(
         key.as_str(),
         "model"|"messages"|"max_tokens"|"temperature"|"top_p"|"top_k"|"min_p"|
-        "typical_p"|"repeat_penalty"|"presence_penalty"|"frequency_penalty"|"seed"|"stop"
+        "typical_p"|"repeat_penalty"|"presence_penalty"|"frequency_penalty"|"seed"|"stop"|
+        "crai_active_task_id"
     ));
     object.insert("stream".to_string(),json!(false));
     let serialized = serde_json::to_string(&bounded).ok()?;
