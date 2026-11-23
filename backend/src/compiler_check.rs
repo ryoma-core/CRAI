@@ -791,7 +791,7 @@ fn run_bounded_command(
 
         if started.elapsed() >= timeout {
             timed_out = true;
-            terminate_process_tree(&mut child, process_tree.as_ref(), true);
+            terminate_process_tree(&mut child, process_tree.as_ref());
             break child.wait()?;
         }
 
@@ -806,7 +806,7 @@ fn run_bounded_command(
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(error) => {
-                terminate_process_tree(&mut child, process_tree.as_ref(), true);
+                terminate_process_tree(&mut child, process_tree.as_ref());
                 let _ = child.wait();
                 let _ = stdout_reader.join();
                 let _ = stderr_reader.join();
