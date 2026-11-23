@@ -470,6 +470,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/projects/{id}/studio/next-step", get(studio_workflow::next_step))
         .route("/api/projects/{id}/manifest", get(workspace_planning::project_manifest))
         .route("/api/projects/{id}/memory", get(workspace::list_project_memory).post(workspace_planning::remember))
+        .route("/api/projects/{project_id}/memory/{memory_id}", axum::routing::delete(workspace_planning::forget_memory))
         .route("/api/projects/{id}/memory/search", get(workspace_planning::search_memory))
         .route("/api/projects/{id}/plan", post(workspace_planning::create_plan))
         .route(
