@@ -1433,7 +1433,7 @@ async fn dispatch_action(
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
                  VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
             ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(&title).bind(&brief)
-                .bind("{}").bind(now).bind(now)
+                .bind(parameters.to_string()).bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
                 "INSERT INTO agent_run_asset_jobs
