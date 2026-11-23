@@ -754,7 +754,18 @@ pub async fn claim_ready_tasks(
     Path(project_id): Path<String>,
     Json(payload): Json<Value>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    claim_ready_tasks_impl(state, project_id, payload, true).await
+}
+
+async fn claim_ready_tasks_impl(
+    state: Arc<AppState>,
+    project_id: String,
+    payload: Value,
+    enforce_user_permission: bool,
+) -> ApiResult {
+    if enforce_user_permission {
+        agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    }
     let requested_raw = payload.get("max_parallelism").and_then(Value::as_u64).unwrap_or(3);
     if !(1..=4).contains(&requested_raw) {
         return Err(api_error(StatusCode::BAD_REQUEST, "max_parallelism must be between 1 and 4"));
@@ -972,6 +983,65 @@ pub async fn claim_ready_tasks(
         "dag":dag,
         "execution_note":"Each claim starts an independent Agent Run. Task completion remains gated by Patch Batch approval and user verification; only implemented tasks can proceed to user verification."
     })))
+}
+
+
+/// Starts the durable project DAG worker. It periodically discovers projects
+/// with planned tasks and claims work through the same transactional lease path
+/// used by the explicit API. Repeated scans are safe: task status transitions
+/// and dispatch leases are committed atomically before any Agent Run is spawned.
+pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
+    if std::env::var("CRAI_DAG_WORKER_ENABLED")
+        .ok()
+        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+    {
+        eprintln!("Persistent DAG worker disabled by CRAI_DAG_WORKER_ENABLED");
+        return;
+    }
+
+    tokio::spawn(async move {
+        let worker_id = format!("crai-dag-worker-{}", std::process::id());
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            ticker.tick().await;
+            let projects = sqlx::query_scalar::<_, String>(
+                "SELECT DISTINCT project_id FROM project_tasks
+                 WHERE status='planned' ORDER BY project_id LIMIT 256"
+            )
+            .fetch_all(&state.agent_db)
+            .await;
+
+            let projects = match projects {
+                Ok(projects) => projects,
+                Err(error) => {
+                    eprintln!("Persistent DAG worker project scan failed: {error}");
+                    continue;
+                }
+            };
+
+            for project_id in projects {
+                let payload = json!({
+                    "max_parallelism": 4,
+                    "worker_id": worker_id
+                });
+                if let Err((status, Json(error))) = claim_ready_tasks_impl(
+                    state.clone(),
+                    project_id.clone(),
+                    payload,
+                    false,
+                ).await {
+                    eprintln!(
+                        "Persistent DAG worker could not dispatch project {}: HTTP {}: {}",
+                        project_id,
+                        status.as_u16(),
+                        error.get("error").and_then(Value::as_str).unwrap_or("unknown error")
+                    );
+                }
+            }
+        }
+    });
 }
 
 pub async fn next_step(
