@@ -330,6 +330,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
 
     let cargo_toml = fs::read_to_string(root.join("Cargo.toml"))
         .map_err(|e| format!("Read project Cargo.toml: {e}"))?;
+    if !cargo_toml.contains("[package]") {
+        return Err("Asset Project root is a Cargo workspace without a package; register the Bevy member directory for this reload check".into());
+    }
     if !cargo_toml.contains("bevy") {
         return Err("Project Cargo.toml does not declare Bevy".into());
     }
