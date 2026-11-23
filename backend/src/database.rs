@@ -203,7 +203,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_execution_state_project
             ON agent_run_execution_state(project_id, current_stage, updated_at_unix DESC);
 
-        -- Idempotency ledger for approval-gated Toolchain Jobs requested by Agent Actions.
+        -- Legacy Toolchain Job idempotency ledger; existing mappings are copied into the shared job ledger during initialization.
         CREATE TABLE IF NOT EXISTS agent_run_toolchain_jobs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
