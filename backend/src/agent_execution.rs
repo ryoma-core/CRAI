@@ -105,6 +105,45 @@ impl AgentRole {
     }
 }
 
+async fn persist_agent_role_state(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    role: AgentRole,
+    stage: &str,
+    cycle: usize,
+    status: &str,
+    output: &Value,
+) -> Result<(), String> {
+    let role_name = role.as_str();
+    if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
+        return Err(format!("Unsupported persistent Agent role: {role_name}"));
+    }
+    if !matches!(status, "running" | "completed" | "warning" | "failed") {
+        return Err(format!("Unsupported persistent Agent state: {status}"));
+    }
+    let encoded = serde_json::to_string(output).map_err(|error| error.to_string())?;
+    if encoded.len() > 64 * 1024 {
+        return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
+    }
+    let now = now_unix();
+    sqlx::query(
+        "INSERT INTO agent_run_role_states
+         (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,?,1,?,?)
+         ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
+            status=excluded.status,
+            output_json=excluded.output_json,
+            revision=agent_run_role_states.revision+1,
+            updated_at_unix=excluded.updated_at_unix
+         WHERE agent_run_role_states.project_id=excluded.project_id"
+    )
+    .bind(run_id).bind(project_id).bind(role_name).bind(stage)
+    .bind(cycle as i64).bind(status).bind(encoded).bind(now).bind(now)
+    .execute(pool).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
+    Ok(())
+}
+
 fn record_agent_role_step(
     results: &mut Vec<Value>,
     role: AgentRole,
@@ -2105,10 +2144,18 @@ async fn run_additional_action_cycles(
             let reviewer_feedback=match reviewer_result {
                 Ok((text,_,_,budget)) => {
                     if !budget.is_null(){context_budgets.push(budget);}
+                    persist_agent_role_state(
+                        &state.agent_db,project_id,run_id,AgentRole::Reviewer,
+                        "parallel_consultation",cycle+1,"completed",&json!({"summary":truncate_text(&text,1200)})
+                    ).await?;
                     record_agent_role_step(results,AgentRole::Reviewer,"parallel_consultation",Some(cycle+1),&text);
                     text
                 }
                 Err(error) => {
+                    persist_agent_role_state(
+                        &state.agent_db,project_id,run_id,AgentRole::Reviewer,
+                        "parallel_consultation",cycle+1,"warning",&json!({"error":truncate_text(&error,1200)})
+                    ).await?;
                     results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Reviewer","stage":"parallel_consultation","cycle":cycle+1,
                         "error":truncate_text(&error,1200)
@@ -2119,10 +2166,18 @@ async fn run_additional_action_cycles(
             let tester_feedback=match tester_result {
                 Ok((text,_,_,budget)) => {
                     if !budget.is_null(){context_budgets.push(budget);}
+                    persist_agent_role_state(
+                        &state.agent_db,project_id,run_id,AgentRole::Tester,
+                        "parallel_consultation",cycle+1,"completed",&json!({"summary":truncate_text(&text,1200)})
+                    ).await?;
                     record_agent_role_step(results,AgentRole::Tester,"parallel_consultation",Some(cycle+1),&text);
                     text
                 }
                 Err(error) => {
+                    persist_agent_role_state(
+                        &state.agent_db,project_id,run_id,AgentRole::Tester,
+                        "parallel_consultation",cycle+1,"warning",&json!({"error":truncate_text(&error,1200)})
+                    ).await?;
                     results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Tester","stage":"parallel_consultation","cycle":cycle+1,
                         "error":truncate_text(&error,1200)
