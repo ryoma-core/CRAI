@@ -221,7 +221,7 @@ mod tests {
                     {"role":"user","content":question}
                 ]
             });
-            apply_to_payload(&mut payload, &make_plan(ResponseMode::Technical)).unwrap();
+            apply_to_payload(&mut payload, &ResponsePlan { mode: ResponseMode::Technical, max_tokens: 4096, require_structure: true, require_completeness_check: false }).unwrap();
             let prompt = payload["messages"][0]["content"].as_str().unwrap();
             assert!(prompt.contains("READABLE OUTPUT CONTRACT"));
             assert!(prompt.contains("short direct conclusion"));
