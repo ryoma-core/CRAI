@@ -3641,9 +3641,9 @@ pub async fn process_chat_response(
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not finalize Agent Run: {error}")))?;
-    record_repair_strategy_outcomes(
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
         &state.agent_db,&project_id,&run_id,&results,&status
-    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    ).await.err();
     if cancelled { followup_status = "cancelled"; }
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status {
@@ -3692,6 +3692,7 @@ pub async fn process_chat_response(
         "approval_required": awaiting_approval,
         "verification_required": awaiting_verification,
         "followup_status": followup_status,
+        "repair_strategy_memory_warning":repair_strategy_memory_warning,
         "action_rounds": action_rounds,
         "max_action_rounds": 2,
         "max_additional_followup_steps": MAX_ADDITIONAL_FOLLOWUP_STEPS,
@@ -4642,9 +4643,9 @@ pub async fn resume_run(
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,&project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    record_repair_strategy_outcomes(
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
         &state.agent_db,&project_id,&run_id,&results,&status
-    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    ).await.err();
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status {
             "awaiting_approval" => "running",
@@ -4686,6 +4687,7 @@ pub async fn resume_run(
         "assistant_message":final_answer,
         "action_rounds":action_rounds,
         "additional_actions_deferred":deferred_actions,
+        "repair_strategy_memory_warning":repair_strategy_memory_warning,
         "cancelled":cancelled,
         "actions":summarize_agent_actions(&all_actions),
         "results":compact_action_results(&results)
