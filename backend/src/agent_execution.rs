@@ -2894,7 +2894,7 @@ pub async fn resume_run(
         !pending_patch && ((has_toolchain_jobs && toolchain_jobs_terminal) || applied_patch)
     } else { false };
     if current_status != "failed" && !can_resume_approval {
-        return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or completed approval-gated Toolchain Jobs can be resumed"));
+        return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or awaiting-approval runs with completed Toolchain Jobs or applied Patch Batches can be resumed"));
     }
     let request_payload_raw: String = row.get("request_payload_json");
     if request_payload_raw == "{}" {
