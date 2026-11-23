@@ -798,6 +798,28 @@ mod tests {
     }
 
     #[test]
+    fn generation_validation_rejects_chunk_id_content_or_metadata_drift() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("identity.md", "Chunk identity integrity fixture");
+        let stats = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        ).unwrap();
+        let generation_dir = workspace.knowledge.join("Generations").join(&stats.generation_id);
+        let manifest = workspace.manifest(&stats.generation_id);
+        let document = manifest.documents.values().next().unwrap();
+        let artifact = generation_dir.join(&document.artifact);
+        let original = fs::read_to_string(&artifact).unwrap();
+        let mut chunk: ChunkRecord = serde_json::from_str(original.trim()).unwrap();
+        chunk.content.push_str(" changed");
+        fs::write(&artifact, serde_json::to_string(&chunk).unwrap() + "\n").unwrap();
+
+        let error = validate_generation(&generation_dir, &manifest).unwrap_err();
+        assert!(error.contains("Chunk ID integrity mismatch"));
+    }
+
+    #[test]
     fn full_rebuild_processes_all_current_documents() {
         let workspace = TestWorkspace::new();
 
