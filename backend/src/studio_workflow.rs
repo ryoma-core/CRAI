@@ -344,7 +344,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
     let cycle_or_downstream: Vec<String> = remaining.into_iter()
         .filter_map(|(id, degree)| (degree > 0).then_some(id))
         .collect();
-    let immediate_ready: Vec<Value> = tasks.iter()
+    let mut immediate_ready: Vec<Value> = tasks.iter()
         .filter(|task| task.status == "planned")
         .filter(|task| !invalid_nodes.contains(&task.id))
         .filter(|task| !lifecycle_blocked_nodes.contains(&task.id))
@@ -1322,6 +1322,38 @@ mod tests {
             details: json!({"depends_on":depends_on,"priority":priority}),
             details_parse_error: false,
         }
+    }
+
+    #[test]
+    fn scheduler_orders_ready_tasks_by_priority_and_unlock_impact() {
+        let tasks = vec![
+            task("low", "planned", &[], 1),
+            task("high", "planned", &[], 5),
+            task("dependent-high", "planned", &["high"], 3),
+            task("dependent-low", "planned", &["low"], 3),
+        ];
+        let dag = build_agent_task_dag(&tasks);
+        let ready = dag["immediately_runnable_parallel_group"].as_array().unwrap();
+        assert_eq!(ready[0]["task_id"], "high");
+        assert_eq!(ready[0]["priority"], 5);
+        assert_eq!(ready[0]["unlock_impact"], 1);
+        assert_eq!(ready[1]["task_id"], "low");
+    }
+
+    #[test]
+    fn scheduler_reports_cycle_members_and_downstream_dependents() {
+        let dag = build_agent_task_dag(&[
+            task("a", "planned", &["b"], 3),
+            task("b", "planned", &["a"], 3),
+            task("downstream", "planned", &["a"], 5),
+            task("independent", "planned", &[], 3),
+        ]);
+        let blocked = dag["cycle_or_cycle_dependent_task_ids"].as_array().unwrap();
+        assert_eq!(blocked.len(), 3);
+        assert!(blocked.iter().any(|id| id == "a"));
+        assert!(blocked.iter().any(|id| id == "b"));
+        assert!(blocked.iter().any(|id| id == "downstream"));
+        assert_eq!(dag["immediately_runnable_parallel_group"][0]["task_id"], "independent");
     }
 
     #[test]
