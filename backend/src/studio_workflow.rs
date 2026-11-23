@@ -909,11 +909,9 @@ async fn claim_ready_tasks_impl(
 
     let active_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches
-         WHERE project_id=? AND (
-             status='running'
-             OR (status='claimed' AND lease_expires_at_unix>=?
-                 AND lease_expires_at_unix<9223372036854775807)
-         )"
+         WHERE project_id=? AND status IN ('claimed','running')
+           AND lease_expires_at_unix>=?
+           AND lease_expires_at_unix<9223372036854775807"
     ).bind(&project_id).bind(now).fetch_one(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
@@ -1423,6 +1421,32 @@ mod tests {
         assert_eq!(scheduler_available_capacity(4,4),0);
         assert_eq!(scheduler_available_capacity(2,9),0);
         assert_eq!(scheduler_available_capacity(4,-1),4);
+    }
+
+    #[tokio::test]
+    async fn scheduler_capacity_excludes_non_expiring_approval_waits() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                project_id TEXT NOT NULL,status TEXT NOT NULL,lease_expires_at_unix INTEGER NOT NULL
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('p','claimed',200),
+                ('p','running',250),
+                ('p','running',9223372036854775807),
+                ('p','running',99),
+                ('p','claimed',9223372036854775807);"
+        ).execute(&db).await.unwrap();
+        let active:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_task_dispatches
+             WHERE project_id='p' AND status IN ('claimed','running')
+               AND lease_expires_at_unix>=150
+               AND lease_expires_at_unix<9223372036854775807"
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(active,2);
+        db.close().await;
     }
 
     #[tokio::test]
