@@ -112,6 +112,18 @@ async fn set_execution_stage(
 ) -> Result<(),String> {
     let now = now_unix();
     let budget = execution_stage_budget_seconds(stage);
+    // Older runs predate the execution-state table. Backfill lazily so their
+    // persisted checkpoints remain resumable without rewriting historical rows.
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_execution_state
+         (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+          stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+         SELECT id,project_id,?,'resume_recovery',0,0,?,?,?,?,1
+         FROM agent_runs WHERE id=? AND project_id=?"
+    )
+    .bind(execution_plan_document().to_string()).bind(budget).bind(now)
+    .bind(now.saturating_add(budget)).bind(now).bind(run_id).bind(project_id)
+    .execute(pool).await.map_err(|error|error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_run_execution_state
          SET current_stage=?,stage_budget_seconds=?,stage_started_at_unix=?,
@@ -137,6 +149,18 @@ async fn execution_stage_budget_remaining(
     ).bind(run_id).bind(project_id).fetch_optional(pool).await
         .map_err(|error|error.to_string())?;
     Ok(deadline.map(|value|value.saturating_sub(now_unix())))
+}
+
+async fn require_execution_stage_budget(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(),String> {
+    match execution_stage_budget_remaining(pool,project_id,run_id).await? {
+        Some(remaining) if remaining > 0 => Ok(()),
+        Some(_) => Err("Agent Run execution stage budget exhausted".into()),
+        None => Err("Agent Run execution state is missing".into()),
+    }
 }
 
 fn valid_relative_path(value: &str) -> bool {
@@ -1941,6 +1965,11 @@ pub async fn process_chat_response(
         }
         if !checkpoint_failed {
             for (index, action) in actions.iter().enumerate() {
+                if let Err(error) = require_execution_stage_budget(&state.agent_db,project_id,&run_id).await {
+                    checkpoint_failed = true;
+                    results.push(json!({"type":"execution_stage_budget","status":"exhausted","error":error}));
+                    break;
+                }
                 if agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
                     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
                     cancellation_requested = true;
@@ -2014,7 +2043,14 @@ pub async fn process_chat_response(
                             }
                         }
                         if !second_round_checkpoint_failed {
+                            set_execution_stage(&state.agent_db,project_id,&run_id,"action_round_2").await
+                                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
                             for (index, action) in next_actions.iter().enumerate() {
+                                if let Err(error) = require_execution_stage_budget(&state.agent_db,project_id,&run_id).await {
+                                    second_round_checkpoint_failed = true;
+                                    results.push(json!({"type":"execution_stage_budget","status":"exhausted","error":error}));
+                                    break;
+                                }
                                 if agent_run_cancel_requested(&state.agent_db,project_id,&run_id).await
                                     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))? {
                                     cancellation_requested = true;
@@ -2493,6 +2529,8 @@ async fn execute_resumable_round(
     all_actions: &[AgentAction],
     results: &mut Vec<Value>,
 ) -> Result<(),String> {
+    let stage = if action_round == 1 { "action_round_1" } else { "action_round_2" };
+    set_execution_stage(&state.agent_db,project_id,run_id,stage).await?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?"
@@ -2505,6 +2543,7 @@ async fn execute_resumable_round(
         if agent_run_cancel_requested(&state.agent_db,project_id,run_id).await? {
             return Err("Agent Run cancellation requested by user".into());
         }
+        require_execution_stage_budget(&state.agent_db,project_id,run_id).await?;
         let global_index = offset + index;
         for previous in results.iter_mut().filter(|item|
             item.get("index").and_then(Value::as_u64) == Some(global_index as u64)
