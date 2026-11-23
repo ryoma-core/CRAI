@@ -35,9 +35,10 @@ def inspect_animation_playback(armatures, actions):
                 for frame in sample_frames:
                     scene.frame_set(frame)
                     bpy.context.view_layer.update()
+                    evaluated_armature = armature.evaluated_get(bpy.context.evaluated_depsgraph_get())
                     snapshot = {}
                     for name in bone_names:
-                        matrix = armature.pose.bones[name].matrix
+                        matrix = evaluated_armature.pose.bones[name].matrix
                         values = tuple(float(component) for row in matrix for component in row)
                         if not all(math.isfinite(value) for value in values):
                             non_finite = True
