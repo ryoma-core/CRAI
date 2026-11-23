@@ -907,8 +907,7 @@ async fn claim_ready_tasks_impl(
                 "messages":[{"role":"user","content":user_message}],
                 "temperature":0.2,
                 "max_tokens":24576,
-                "stream":false,
-                "chat_template_kwargs":{"enable_thinking":false}
+                "stream":false
             });
             // Keep the durable dispatch lease alive while the independent Agent Run
             // is actively executing. Without renewal, a valid long-running run could
