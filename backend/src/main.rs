@@ -3,6 +3,7 @@ mod ann_evaluation;
 mod ann_artifact;
 mod ann_dataset;
 mod ann_hnsw;
+mod ann_api;
 mod bm25;
 mod agent_control;
 mod agent_execution;
@@ -68,6 +69,7 @@ const PROJECT_MANIFEST_CONTEXT_LIMIT: usize = 32 * 1024;
 const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 
 pub struct AppState {
+    pub(crate) knowledge_root: PathBuf,
     client: Client,
     runtime_url: String,
     system_prompt: String,
@@ -309,6 +311,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .build()?,
         runtime_url,
         system_prompt,
+        knowledge_root: knowledge_root_dir(),
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
         embedding_provider,
         user_db: databases.user,
@@ -350,6 +353,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
         .route("/api/evaluation/intent-top-k/run", post(run_intent_top_k_evaluation))
+        .route("/api/evaluation/ann/status", get(ann_api::status))
+        .route("/api/evaluation/ann/bootstrap-query-set", post(ann_api::bootstrap_query_set))
+        .route("/api/evaluation/ann/build", post(ann_api::build_artifact))
+        .route("/api/evaluation/ann/run", post(ann_api::run_benchmark))
         .route("/api/evaluation/workspace/score", post(workspace_evaluation::run_workspace_evaluation))
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
         .route("/api/knowledge/acquisition/requests/{request_id}/candidates", get(list_knowledge_research_candidates))
