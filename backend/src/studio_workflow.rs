@@ -818,9 +818,12 @@ async fn claim_ready_tasks_impl(
         .bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND,"Project not found"))?;
-    let lease_owner = payload.get("worker_id").and_then(Value::as_str)
+    let worker_id = payload.get("worker_id").and_then(Value::as_str)
         .map(str::trim).filter(|value| !value.is_empty() && value.len() <= 128)
         .unwrap_or("crai-project-engineering").to_string();
+    // A lease owner is a per-claim fencing token, not merely a reusable worker name.
+    // A restarted process using the same worker_id must not be able to renew an old lease.
+    let lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let expires = now.saturating_add(2 * 60 * 60);
     let mut tx = state.agent_db.begin().await
@@ -851,7 +854,7 @@ async fn claim_ready_tasks_impl(
              ON CONFLICT(project_id) DO UPDATE SET
                 enabled=1,max_parallelism=excluded.max_parallelism,
                 worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix"
-        ).bind(&project_id).bind(requested as i64).bind(&lease_owner)
+        ).bind(&project_id).bind(requested as i64).bind(&worker_id)
          .bind(now).bind(now).execute(&mut *tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     }
