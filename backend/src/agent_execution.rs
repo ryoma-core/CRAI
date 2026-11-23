@@ -4744,7 +4744,10 @@ pub(crate) async fn resume_run_impl(
                 "UPDATE agent_task_dispatches SET status='running',lease_owner=?,
                  lease_expires_at_unix=?,updated_at_unix=?
                  WHERE id=? AND project_id=? AND agent_run_id=?
-                   AND status IN ('failed','awaiting_approval')"
+                   AND (
+                       status IN ('failed','awaiting_approval')
+                       OR (status='running' AND lease_expires_at_unix=9223372036854775807)
+                   )"
             ).bind(&lease_owner).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id)
              .bind(&project_id).bind(&run_id).execute(&mut *dispatch_tx).await;
             resume_lease_owner = Some(lease_owner);
