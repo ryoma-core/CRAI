@@ -46,13 +46,6 @@ function agentRunRepairLabel(run: AgentRunSummary): string {
   return 'not applicable'
 }
 
-function agentRunCancelLabel(run: AgentRunSummary): string {
-  if (run.cancel_requested && run.status === 'running') return 'cancel requested'
-  if (run.cancel_requested) return 'cancelled'
-  if (run.status === 'running') return 'running'
-  return 'not cancelled'
-}
-
 const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
 ], null, 2)
@@ -692,7 +685,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   ))}
                 </div>
               )}
-              {studioNext.agent_task_dag && typeof studioNext.agent_task_dag === 'object' && (
+              {Boolean(studioNext.agent_task_dag) && typeof studioNext.agent_task_dag === 'object' && (
                 <div className="studio-workflow-task-list">
                   <strong>Agent Task DAG · parallel execution</strong>
                   <small>Ready independent tasks start separate Agent Runs. When enabled, the persistent worker automatically dispatches later DAG waves after dependencies become verified. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>

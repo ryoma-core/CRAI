@@ -187,7 +187,7 @@ export default function EvaluationWorkspace() {
           <span>Model: {String(annStatus?.embedding_model_id ?? '-')}</span>
           <span>Artifacts: {String(annStatus?.artifact_count ?? 0)}</span>
         </div>
-        {annStatus?.error && <p role="status">{String(annStatus.error)}</p>}
+        {Boolean(annStatus?.error) && <p role="status">{String(annStatus.error)}</p>}
         <div className="project-card-actions">
           <button className="secondary-button" disabled={busy} onClick={() => void runAnnAction(loadAnnStatus)}>Refresh ANN status</button>
           <button disabled={busy || annStatus?.ready !== true} onClick={() => void bootstrapAnn()}>Create 40-query starter set</button>
