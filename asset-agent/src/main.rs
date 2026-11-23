@@ -372,7 +372,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
                 return Err("Python test jobs require pyproject.toml, pytest.ini, setup.cfg, or a tests directory".into());
             }
             let mut command = AsyncCommand::new("python");
-            command.args(["-m", "pytest", "-q"]);
+            command.args(["-m", "pytest", "-q", "-p", "no:cacheprovider"]);
             command
         }
         _ => return Err(format!("Unsupported toolchain job: {}", job.job_type)),
@@ -385,7 +385,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         "npm_build" => "npm run build".to_string(),
         "npm_lint" => "npm run lint".to_string(),
         "npm_test" => "npm test".to_string(),
-        "python_test" => "python -m pytest -q".to_string(),
+        "python_test" => "python -m pytest -q -p no:cacheprovider".to_string(),
         _ => unreachable!(),
     };
 
@@ -397,6 +397,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
     command.current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
         .env("CI", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
