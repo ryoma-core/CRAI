@@ -3,6 +3,27 @@ import math
 import os
 import bpy
 
+def action_fcurves(action, slot=None):
+    # Blender 5.0 removed Action.fcurves. Blender 4.4/4.5 already has
+    # slotted Actions, so prefer the matching ActionSlot channelbag whenever possible.
+    if hasattr(action, "layers") and hasattr(action, "slots"):
+        slots = [slot] if slot is not None else list(action.slots)
+        curves = []
+        for layer in action.layers:
+            for strip in layer.strips:
+                if not hasattr(strip, "channelbag"):
+                    continue
+                for action_slot in slots:
+                    channelbag = strip.channelbag(action_slot)
+                    if channelbag is not None:
+                        curves.extend(list(channelbag.fcurves))
+        return curves
+    legacy_curves = getattr(action, "fcurves", None)
+    return list(legacy_curves) if legacy_curves is not None else []
+
+def action_has_keyframes(action):
+    return any(len(curve.keyframe_points) > 0 for curve in action_fcurves(action))
+
 def inspect_animation_playback(armatures, actions):
     scene = bpy.context.scene
     original_frame = scene.frame_current
@@ -17,22 +38,10 @@ def inspect_animation_playback(armatures, actions):
         sample_frames = sorted({int(round(start)), int(round((start + end) / 2)), int(round(end))})
         matched_armatures = 0
         for armature in armatures:
-            bone_names = [
-                bone.name for bone in armature.pose.bones
-                if any(curve.data_path.startswith('pose.bones["' + bone.name + '"].')
-                       and len(curve.keyframe_points) > 0 for curve in action.fcurves)
-            ]
-            if not bone_names:
-                continue
-            matched_armatures += 1
-            skinned_meshes = [
-                obj for obj in scene.objects if obj.type == "MESH"
-                and any(modifier.type == "ARMATURE" and modifier.object == armature
-                        for modifier in obj.modifiers)
-            ]
             had_animation_data = armature.animation_data is not None
             animation_data = armature.animation_data_create()
             previous_action = animation_data.action
+            previous_slot = getattr(animation_data, "action_slot", None)
             pose_samples = []
             mesh_samples = []
             non_finite_pose = False
@@ -40,6 +49,20 @@ def inspect_animation_playback(armatures, actions):
             sampled_vertex_count = 0
             try:
                 animation_data.action = action
+                curves = action_fcurves(action, getattr(animation_data, "action_slot", None))
+                bone_names = [
+                    bone.name for bone in armature.pose.bones
+                    if any(curve.data_path.startswith('pose.bones["' + bone.name + '"].')
+                           and len(curve.keyframe_points) > 0 for curve in curves)
+                ]
+                if not bone_names:
+                    continue
+                matched_armatures += 1
+                skinned_meshes = [
+                    obj for obj in scene.objects if obj.type == "MESH"
+                    and any(modifier.type == "ARMATURE" and modifier.object == armature
+                            for modifier in obj.modifiers)
+                ]
                 for frame in sample_frames:
                     scene.frame_set(frame)
                     bpy.context.view_layer.update()
@@ -77,6 +100,8 @@ def inspect_animation_playback(armatures, actions):
                     mesh_samples.append(mesh_snapshot)
             finally:
                 animation_data.action = previous_action
+                if hasattr(animation_data, "action_slot"):
+                    animation_data.action_slot = previous_slot
                 if not had_animation_data:
                     armature.animation_data_clear()
                 scene.frame_set(original_frame, subframe=original_subframe)
@@ -194,7 +219,7 @@ def inspect_scene(require_rig=False, require_animation=False):
     valid_actions = [
         action for action in bpy.data.actions
         if action.frame_range[1] > action.frame_range[0]
-        and any(len(curve.keyframe_points) > 0 for curve in action.fcurves)
+        and action_has_keyframes(action)
     ]
     actions = [action.name for action in valid_actions]
     available_clip_names = {name.removeprefix("CRAI_") for name in actions}
