@@ -84,6 +84,10 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [schedulerResult, setSchedulerResult] = useState<Record<string, unknown> | null>(null)
   const [studioState, setStudioState] = useState<{ projectId: string; status: 'loaded' | 'error'; data?: Record<string, unknown>; error?: string } | null>(null)
   const studioNext = studioState?.projectId === projectId && studioState.status === 'loaded' ? studioState.data ?? null : null
+  const dagData = studioNext?.agent_task_dag as Record<string, unknown> | undefined
+  const dagReadyTasks = Array.isArray(dagData?.immediately_runnable_parallel_group)
+    ? dagData.immediately_runnable_parallel_group as unknown[]
+    : []
   const studioBusy = studioState?.projectId !== projectId
   const studioError = studioState?.projectId === projectId && studioState.status === 'error' ? studioState.error ?? '' : ''
   const activeProjectId = useRef(projectId)
@@ -660,7 +664,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                 <div className="studio-workflow-task-list">
                   <strong>Agent Task DAG · parallel execution</strong>
                   <small>Ready independent tasks can start separate Agent Runs. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>
-                    <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || !Array.isArray((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group) || ((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group as unknown[]).length === 0}>
+                    <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || dagReadyTasks.length === 0}>
                       {busy ? 'Agent 실행 중...' : 'Ready DAG Tasks 병렬 실행'}
                     </button>
                     {schedulerResult && (
