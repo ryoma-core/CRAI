@@ -2685,7 +2685,7 @@ async fn hydrate_toolchain_job_results(
         let raw_result: Option<String> = row.get("result_json");
         let result = raw_result.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).unwrap_or(Value::Null);
         let execution = json!({
-            "status":status,
+            "status":status.clone(),
             "job_type":job_type,
             "success":status=="succeeded",
             "exit_code":result.get("exit_code"),
@@ -4308,5 +4308,16 @@ mod tests {
             "result":{"status":"failed","exit_code":101,"diagnostics":[{"message":"type mismatch"}]}
         })];
         assert!(has_repairable_failure(&failed_check));
+        let failed_toolchain = vec![json!({
+            "type":"request_toolchain_job","status":"completed",
+            "result":{"job_id":"job-1","toolchain_execution":{"status":"failed","error":"pytest failed"}}
+        })];
+        assert!(has_repairable_failure(&failed_toolchain));
+        assert!(validate_action(&AgentAction::RequestToolchainJob {
+            job_type:"npm_test".into(),title:"Frontend tests".into(),brief:"Run the approved test suite".into()
+        }).is_ok());
+        assert!(validate_action(&AgentAction::RequestToolchainJob {
+            job_type:"powershell".into(),title:"Unsafe".into(),brief:"Do not run".into()
+        }).is_err());
     }
 }
