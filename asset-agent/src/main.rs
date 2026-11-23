@@ -273,7 +273,185 @@ async fn generate_image_to_3d(
     Ok(())
 }
 
+struct BevyReloadTempFiles {
+    example: PathBuf,
+    asset_copy: PathBuf,
+    asset_directory: PathBuf,
+}
+impl Drop for BevyReloadTempFiles {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.example);
+        let _ = fs::remove_file(&self.asset_copy);
+        let _ = fs::remove_dir(&self.asset_directory);
+    }
+}
+
+fn locked_bevy_version(lockfile: &str) -> Option<String> {
+    let marker = "name = \"bevy\"";
+    let position = lockfile.find(marker)?;
+    let remainder = &lockfile[position + marker.len()..];
+    remainder.lines().find_map(|line| {
+        let line = line.trim();
+        line.strip_prefix("version = \"").and_then(|value| value.strip_suffix('"')).map(str::to_string)
+    })
+}
+
+fn terminate_cargo_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        let pid = pid.to_string();
+        let _ = Command::new("taskkill.exe")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.start_kill();
+}
+
+async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
+    let root = PathBuf::from(config.directories.get(&config.asset_project_id)
+        .ok_or("No local directory registered for this Asset Project")?)
+        .canonicalize().map_err(|e| format!("Resolve project root: {e}"))?;
+    let relative = job.parameters.get("asset_path").and_then(Value::as_str)
+        .ok_or("Bevy reload job has no asset_path")?;
+    let asset = root.join(relative).canonicalize().map_err(|e| format!("Resolve GLB path: {e}"))?;
+    if !asset.starts_with(&root) || !asset.is_file() {
+        return Err("GLB path is missing or resolves outside the registered project".into());
+    }
+    let asset_metadata = fs::metadata(&asset).map_err(|e| e.to_string())?;
+    if asset_metadata.len() < 12 || asset_metadata.len() > 128 * 1024 * 1024 {
+        return Err("Bevy reload input GLB must be between 12 bytes and 128 MiB".into());
+    }
+    let mut header = [0u8; 12];
+    use std::io::Read as _;
+    fs::File::open(&asset).and_then(|mut file| file.read_exact(&mut header)).map_err(|e| format!("Read GLB header: {e}"))?;
+    if &header[..4] != b"glTF" || u32::from_le_bytes(header[4..8].try_into().unwrap_or([0; 4])) != 2 {
+        return Err("Bevy reload input is not a GLB 2.0 file".into());
+    }
+
+    let cargo_toml = fs::read_to_string(root.join("Cargo.toml"))
+        .map_err(|e| format!("Read project Cargo.toml: {e}"))?;
+    if !cargo_toml.contains("bevy") {
+        return Err("Project Cargo.toml does not declare Bevy".into());
+    }
+    let lock_path = root.join("Cargo.lock");
+    let lockfile = fs::read_to_string(&lock_path)
+        .map_err(|_| "Bevy reload check requires an existing Cargo.lock; CRAI will not create or modify it".to_string())?;
+    let bevy_version = locked_bevy_version(&lockfile).ok_or("Cargo.lock has no exact bevy package entry")?;
+    if !lockfile.contains("name = \"bevy_gltf\"") {
+        return Err("Cargo.lock does not contain bevy_gltf; enable the project's glTF asset feature first".into());
+    }
+    if cargo_toml.contains("default-features = false") && !cargo_toml.contains("bevy_gltf") {
+        return Err("Bevy default features are disabled and bevy_gltf is not explicitly enabled".into());
+    }
+
+    let work = safe_job_dir(&root, &job.id)?;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let example_name = format!("crai_asset_reload_check_{suffix}");
+    let examples_dir = root.join("examples");
+    let asset_directory = root.join("assets").join("crai_asset_check");
+    fs::create_dir_all(&examples_dir).map_err(|e| format!("Create examples directory: {e}"))?;
+    fs::create_dir_all(&asset_directory).map_err(|e| format!("Create Bevy asset directory: {e}"))?;
+    let example_path = examples_dir.join(format!("{example_name}.rs"));
+    let asset_copy = asset_directory.join(format!("{suffix}.glb"));
+    let asset_relative = format!("crai_asset_check/{suffix}.glb");
+    let _temporary = BevyReloadTempFiles {
+        example: example_path.clone(),
+        asset_copy: asset_copy.clone(),
+        asset_directory: asset_directory.clone(),
+    };
+    fs::copy(&asset, &asset_copy).map_err(|e| format!("Copy GLB into temporary Bevy asset directory: {e}"))?;
+    fs::write(&example_path, include_str!("../scripts/bevy_asset_reload_check.rs"))
+        .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
+
+    let stdout_path = work.join("bevy-reload.stdout.log");
+    let stderr_path = work.join("bevy-reload.stderr.log");
+    let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
+    let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
+    let mut command = AsyncCommand::new("cargo");
+    command.args(["run", "--locked", "--quiet", "--example", &example_name, "--", &asset_relative])
+        .current_dir(&root)
+        .env("CARGO_TERM_COLOR", "never")
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|e| format!("Launch approved Bevy reload check: {e}"))?;
+    let started = tokio::time::Instant::now();
+    let mut cancelled = false;
+    let mut timed_out = false;
+    let status = loop {
+        if started.elapsed() >= Duration::from_secs(900) {
+            timed_out = true;
+            terminate_cargo_tree(&mut child);
+            break child.wait().await.map_err(|e| format!("Wait for timed-out Cargo process: {e}"))?;
+        }
+        let completed = tokio::select! {
+            result = child.wait() => Some(result),
+            _ = sleep(Duration::from_secs(2)) => None,
+        };
+        if let Some(result) = completed {
+            let status = result.map_err(|e| format!("Wait for Cargo: {e}"))?;
+            terminate_cargo_tree(&mut child);
+            break status;
+        }
+        let response = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await;
+        if let Ok(response) = response {
+            if response.status().is_success() {
+                if let Ok(state) = response.json::<Value>().await {
+                    if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                        cancelled = true;
+                        terminate_cargo_tree(&mut child);
+                        break child.wait().await.map_err(|e| format!("Wait after Cargo cancellation: {e}"))?;
+                    }
+                }
+            }
+        }
+    };
+    let log = format!("{}{}", read_tail(&stdout_path, 6000), read_tail(&stderr_path, 10000));
+    let success = status.success() && log.contains("CRAI_BEvy_RELOAD_OK") && !cancelled && !timed_out;
+    let error = if cancelled {
+        Some("Bevy reload check cancelled by user".to_string())
+    } else if timed_out {
+        Some("Bevy reload check exceeded the 15-minute timeout".to_string())
+    } else if !success {
+        Some("Cargo run failed or Bevy did not load the GLB and all recursive dependencies".to_string())
+    } else {
+        None
+    };
+    let report_path = work.join("bevy-reload-report.json");
+    let report = json!({
+        "schema_version": 1,
+        "job_id": job.id,
+        "asset_path": relative,
+        "bevy_version": bevy_version,
+        "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}"),
+        "success": success,
+        "exit_code": status.code(),
+        "timed_out": timed_out,
+        "cancelled": cancelled,
+        "log_tail": log,
+        "error": error
+    });
+    fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("Write Bevy reload report: {e}"))?;
+    if !cancelled {
+        upload_artifact(client, config, &job.id, &report_path, "bevy-reload-report.json", "application/json").await?;
+    }
+    let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
+    post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
+        "success": success,
+        "output_files": relative_report.into_iter().collect::<Vec<_>>(),
+        "blender_version": Value::Null,
+        "exit_code": status.code(),
+        "log_tail": log,
+        "error": error
+    })).await?;
+    Ok(())
+}
+
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
+    if job.job_type=="bevy_reload_check" {
+        return run_bevy_reload_check(client,config,job).await;
+    }
     if job.job_type!="static_prop" && job.job_type!="humanoid_character" && job.job_type!="image_to_3d" {return Err(format!("Unsupported job type: {}",job.job_type));}
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
     let root=PathBuf::from(root);
