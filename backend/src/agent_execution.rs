@@ -1822,6 +1822,12 @@ async fn run_tool_followup(
 ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
     if action_results.is_empty() { return Ok((previous_answer.to_string(), Vec::new(), false, Value::Null)); }
     let stage = if allow_one_more_action_round { "tool_feedback" } else { "final_synthesis" };
+    // The action cursor is a stable invocation key for this bounded run. Persist
+    // dispatch before network I/O so a restart can identify in-flight role work.
+    persist_agent_role_state(
+        &state.agent_db,project_id,run_id,role,stage,current_action_count,
+        "running",&json!({"dispatch":"model_request","action_count":current_action_count})
+    ).await?;
     set_execution_stage(&state.agent_db,project_id,run_id,stage).await?;
     let remaining = execution_stage_budget_remaining(&state.agent_db,project_id,run_id).await?
         .ok_or_else(||"Agent Run execution state is missing".to_string())?;
@@ -1971,6 +1977,15 @@ async fn run_tool_followup(
         ),
         Err(_) => (generated.to_string(), Vec::new(), false),
     };
+    persist_agent_role_state(
+        &state.agent_db,project_id,run_id,role,stage,current_action_count,
+        "completed",&json!({
+            "summary":truncate_text(&content,1200),
+            "next_action_count":next_actions.len(),
+            "actions_deferred":deferred,
+            "context_budget":budget
+        })
+    ).await?;
     Ok((content, next_actions, deferred, budget))
 }
 
@@ -2136,17 +2151,6 @@ async fn run_additional_action_cycles(
         let parallel_consultation = cycle==0
             && parallel_specialist_consultation_enabled(request_payload,&state.runtime_url);
         let (analysis,next_actions,deferred,budget_metadata) = if parallel_consultation {
-            // Persist the dispatch before launching either specialist. If the
-            // process exits mid-flight, Resume can distinguish interrupted work
-            // from a role that was never scheduled.
-            persist_agent_role_state(
-                &state.agent_db,project_id,run_id,AgentRole::Reviewer,
-                "parallel_consultation",cycle+1,"running",&json!({"dispatch":"parallel"})
-            ).await?;
-            persist_agent_role_state(
-                &state.agent_db,project_id,run_id,AgentRole::Tester,
-                "parallel_consultation",cycle+1,"running",&json!({"dispatch":"parallel"})
-            ).await?;
             let (reviewer_result,tester_result)=tokio::join!(
                 run_tool_followup(
                     state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
@@ -2160,18 +2164,10 @@ async fn run_additional_action_cycles(
             let reviewer_feedback=match reviewer_result {
                 Ok((text,_,_,budget)) => {
                     if !budget.is_null(){context_budgets.push(budget);}
-                    persist_agent_role_state(
-                        &state.agent_db,project_id,run_id,AgentRole::Reviewer,
-                        "parallel_consultation",cycle+1,"completed",&json!({"summary":truncate_text(&text,1200)})
-                    ).await?;
                     record_agent_role_step(results,AgentRole::Reviewer,"parallel_consultation",Some(cycle+1),&text);
                     text
                 }
                 Err(error) => {
-                    persist_agent_role_state(
-                        &state.agent_db,project_id,run_id,AgentRole::Reviewer,
-                        "parallel_consultation",cycle+1,"warning",&json!({"error":truncate_text(&error,1200)})
-                    ).await?;
                     results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Reviewer","stage":"parallel_consultation","cycle":cycle+1,
                         "error":truncate_text(&error,1200)
@@ -2182,18 +2178,10 @@ async fn run_additional_action_cycles(
             let tester_feedback=match tester_result {
                 Ok((text,_,_,budget)) => {
                     if !budget.is_null(){context_budgets.push(budget);}
-                    persist_agent_role_state(
-                        &state.agent_db,project_id,run_id,AgentRole::Tester,
-                        "parallel_consultation",cycle+1,"completed",&json!({"summary":truncate_text(&text,1200)})
-                    ).await?;
                     record_agent_role_step(results,AgentRole::Tester,"parallel_consultation",Some(cycle+1),&text);
                     text
                 }
                 Err(error) => {
-                    persist_agent_role_state(
-                        &state.agent_db,project_id,run_id,AgentRole::Tester,
-                        "parallel_consultation",cycle+1,"warning",&json!({"error":truncate_text(&error,1200)})
-                    ).await?;
                     results.push(json!({"type":"agent_role_step","status":"warning","result":{
                         "role":"Tester","stage":"parallel_consultation","cycle":cycle+1,
                         "error":truncate_text(&error,1200)
