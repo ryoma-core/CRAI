@@ -1,0 +1,340 @@
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AnswerEvaluationDataset {
+    pub version: String,
+    pub cases: Vec<AnswerEvaluationCase>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AnswerEvaluationCase {
+    pub id: String,
+    pub question: String,
+    pub expected_claims: Vec<ExpectedClaim>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ExpectedClaim {
+    pub id: String,
+    pub text: String,
+    pub required_sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AnswerResponse {
+    pub case_id: String,
+    pub answer: String,
+    pub claims: Vec<ObservedClaim>,
+    pub citation_sources: Vec<CitationSource>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ObservedClaim {
+    pub text: String,
+    #[serde(default)]
+    pub citation_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CitationSource {
+    pub id: String,
+    pub source_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnswerEvaluationReport {
+    pub run_id: String,
+    pub created_at_unix: u64,
+    pub dataset_version: String,
+    pub dataset_fingerprint: String,
+    pub evaluation_scope: &'static str,
+    pub metrics: AnswerEvaluationMetrics,
+    pub cases: Vec<AnswerCaseResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnswerEvaluationMetrics {
+    pub expected_claim_coverage: f64,
+    pub citation_source_precision: f64,
+    pub citation_id_validity: f64,
+    pub unsupported_claim_rate: f64,
+    pub completeness: f64,
+    pub semantic_correctness: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnswerCaseResult {
+    pub case_id: String,
+    pub expected_claim_count: usize,
+    pub observed_claim_count: usize,
+    pub matched_expected_claims: usize,
+    pub expected_claim_coverage: f64,
+    pub citation_source_precision: f64,
+    pub citation_id_validity: f64,
+    pub unsupported_claim_rate: f64,
+    pub invalid_citation_ids: Vec<String>,
+    pub unmatched_claims: Vec<String>,
+}
+
+const CLAIM_MATCH_THRESHOLD: f64 = 0.35;
+
+pub fn evaluate(
+    dataset: AnswerEvaluationDataset,
+    responses: Vec<AnswerResponse>,
+) -> Result<AnswerEvaluationReport, String> {
+    validate_dataset(&dataset)?;
+    let fingerprint_bytes = serde_json::to_vec(&dataset)
+        .map_err(|error| format!("Could not fingerprint answer dataset: {error}"))?;
+    let dataset_fingerprint = hex::encode(Sha256::digest(&fingerprint_bytes));
+
+    let mut response_by_id = HashMap::new();
+    for response in responses {
+        if response_by_id.insert(response.case_id.clone(), response).is_some() {
+            return Err("Duplicate response case_id".to_string());
+        }
+    }
+
+    let expected_ids = dataset.cases.iter().map(|case| case.id.as_str()).collect::<HashSet<_>>();
+    if response_by_id.keys().any(|id| !expected_ids.contains(id.as_str())) {
+        return Err("Response contains a case_id not present in the dataset".to_string());
+    }
+
+    let mut cases = Vec::with_capacity(dataset.cases.len());
+    for case in &dataset.cases {
+        let response = response_by_id.get(&case.id)
+            .ok_or_else(|| format!("Missing response for case {}", case.id))?;
+        cases.push(evaluate_case(case, response)?);
+    }
+
+    let count = cases.len() as f64;
+    let expected_claim_coverage = cases.iter().map(|case| case.expected_claim_coverage).sum::<f64>() / count;
+    let citation_source_precision = mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
+    let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
+    let unsupported_claim_rate = mean_non_empty(cases.iter().map(|case| case.unsupported_claim_rate));
+
+    let created_at_unix = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?.as_secs();
+
+    Ok(AnswerEvaluationReport {
+        run_id: Uuid::new_v4().to_string(),
+        created_at_unix,
+        dataset_version: dataset.version,
+        dataset_fingerprint,
+        evaluation_scope: "deterministic_lexical_and_citation_structure_only",
+        metrics: AnswerEvaluationMetrics {
+            expected_claim_coverage,
+            citation_source_precision,
+            citation_id_validity,
+            unsupported_claim_rate,
+            completeness: expected_claim_coverage,
+            semantic_correctness: "not_evaluated_requires_human_review_or_independent_judge",
+        },
+        cases,
+    })
+}
+
+fn evaluate_case(
+    expected: &AnswerEvaluationCase,
+    response: &AnswerResponse,
+) -> Result<AnswerCaseResult, String> {
+    let citation_map = response.citation_sources.iter()
+        .map(|source| (source.id.as_str(), source.source_path.as_str()))
+        .collect::<HashMap<_, _>>();
+    if citation_map.len() != response.citation_sources.len() {
+        return Err(format!("Case {} contains duplicate citation source IDs", expected.id));
+    }
+
+    let mut invalid_citation_ids = Vec::new();
+    let mut valid_citation_count = 0usize;
+    let mut total_citation_count = 0usize;
+    let mut supported_citation_count = 0usize;
+    let mut matched_expected = HashSet::new();
+    let mut unmatched_claims = Vec::new();
+    let mut unsupported_claim_count = 0usize;
+
+    for claim in &response.claims {
+        let cited_sources = claim.citation_ids.iter().filter_map(|id| {
+            total_citation_count += 1;
+            match citation_map.get(id.as_str()) {
+                Some(path) => {
+                    valid_citation_count += 1;
+                    Some(normalize(path))
+                }
+                None => {
+                    invalid_citation_ids.push(id.clone());
+                    None
+                }
+            }
+        }).collect::<Vec<_>>();
+
+        let best = expected.expected_claims.iter().enumerate()
+            .map(|(index, reference)| (index, lexical_similarity(&claim.text, &reference.text)))
+            .max_by(|left, right| left.1.total_cmp(&right.1));
+
+        let matched = best.filter(|(_, score)| *score >= CLAIM_MATCH_THRESHOLD);
+        if let Some((index, _)) = matched {
+            matched_expected.insert(index);
+            let reference = &expected.expected_claims[index];
+            let required = reference.required_sources.iter().map(|path| normalize(path)).collect::<HashSet<_>>();
+            if !cited_sources.is_empty() && cited_sources.iter().any(|source| required.contains(source)) {
+                supported_citation_count += claim.citation_ids.len().min(1);
+            } else {
+                unsupported_claim_count += 1;
+                unmatched_claims.push(claim.text.clone());
+            }
+        } else {
+            unsupported_claim_count += 1;
+            unmatched_claims.push(claim.text.clone());
+        }
+    }
+
+    let expected_count = expected.expected_claims.len();
+    let observed_count = response.claims.len();
+    let expected_claim_coverage = matched_expected.len() as f64 / expected_count as f64;
+    let citation_source_precision = if total_citation_count == 0 { 0.0 } else {
+        supported_citation_count as f64 / total_citation_count as f64
+    };
+    let citation_id_validity = if total_citation_count == 0 { 1.0 } else {
+        valid_citation_count as f64 / total_citation_count as f64
+    };
+    let unsupported_claim_rate = if observed_count == 0 { 0.0 } else {
+        unsupported_claim_count as f64 / observed_count as f64
+    };
+
+    Ok(AnswerCaseResult {
+        case_id: expected.id.clone(),
+        expected_claim_count: expected_count,
+        observed_claim_count: observed_count,
+        matched_expected_claims: matched_expected.len(),
+        expected_claim_coverage,
+        citation_source_precision,
+        citation_id_validity,
+        unsupported_claim_rate,
+        invalid_citation_ids,
+        unmatched_claims,
+    })
+}
+
+fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
+    if dataset.version.trim().is_empty() || dataset.cases.is_empty() || dataset.cases.len() > 1000 {
+        return Err("Answer dataset requires a version and 1..=1000 cases".to_string());
+    }
+    let mut case_ids = HashSet::new();
+    for case in &dataset.cases {
+        if case.id.trim().is_empty() || !case_ids.insert(case.id.as_str()) || case.question.trim().is_empty() {
+            return Err(format!("Invalid or duplicate answer evaluation case: {}", case.id));
+        }
+        if case.expected_claims.is_empty() {
+            return Err(format!("Case {} has no expected claims", case.id));
+        }
+        let mut claim_ids = HashSet::new();
+        for claim in &case.expected_claims {
+            if claim.id.trim().is_empty() || !claim_ids.insert(claim.id.as_str()) || claim.text.trim().is_empty() || claim.required_sources.is_empty() {
+                return Err(format!("Case {} has an invalid expected claim", case.id));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize(value: &str) -> String {
+    value.replace('\\', "/").trim_matches('/').to_lowercase()
+}
+
+fn lexical_similarity(left: &str, right: &str) -> f64 {
+    let left = tokens(left);
+    let right = tokens(right);
+    if left.is_empty() || right.is_empty() { return 0.0; }
+    let intersection = left.intersection(&right).count() as f64;
+    intersection / left.union(&right).count() as f64
+}
+
+fn tokens(value: &str) -> HashSet<String> {
+    value.to_lowercase().split(|character: char| !character.is_alphanumeric())
+        .filter(|token| token.chars().count() > 1)
+        .map(str::to_string)
+        .collect()
+}
+
+fn mean_non_empty(values: impl Iterator<Item = f64>) -> f64 {
+    let values = values.collect::<Vec<_>>();
+    let non_zero_cases = values.iter().filter(|value| **value != 0.0).count();
+    if values.is_empty() || non_zero_cases == 0 { 0.0 } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (AnswerEvaluationDataset, AnswerResponse) {
+        (
+            AnswerEvaluationDataset {
+                version: "answer-v1".into(),
+                cases: vec![AnswerEvaluationCase {
+                    id: "case-1".into(),
+                    question: "How does Kerberos validate tickets?".into(),
+                    expected_claims: vec![
+                        ExpectedClaim {
+                            id: "claim-1".into(),
+                            text: "Kerberos validates tickets using the service ticket and session key".into(),
+                            required_sources: vec!["Security/kerberos.md".into()],
+                        },
+                        ExpectedClaim {
+                            id: "claim-2".into(),
+                            text: "The KDC issues ticket granting tickets".into(),
+                            required_sources: vec!["Security/kdc.md".into()],
+                        },
+                    ],
+                }],
+            },
+            AnswerResponse {
+                case_id: "case-1".into(),
+                answer: "Kerberos validates tickets and the KDC issues TGTs.".into(),
+                claims: vec![
+                    ObservedClaim {
+                        text: "Kerberos validates tickets using the service ticket and session key".into(),
+                        citation_ids: vec!["K1".into()],
+                    },
+                    ObservedClaim {
+                        text: "The KDC issues ticket granting tickets".into(),
+                        citation_ids: vec!["K9".into()],
+                    },
+                ],
+                citation_sources: vec![CitationSource {
+                    id: "K1".into(),
+                    source_path: "Security/kerberos.md".into(),
+                }],
+            },
+        )
+    }
+
+    #[test]
+    fn evaluates_claim_coverage_and_citation_structure_without_claiming_semantic_truth() {
+        let (dataset, response) = fixture();
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.metrics.expected_claim_coverage, 1.0);
+        assert_eq!(report.metrics.citation_id_validity, 0.5);
+        assert_eq!(report.metrics.citation_source_precision, 0.5);
+        assert_eq!(report.metrics.semantic_correctness, "not_evaluated_requires_human_review_or_independent_judge");
+        assert_eq!(report.cases[0].invalid_citation_ids, vec!["K9"]);
+    }
+
+    #[test]
+    fn rejects_missing_and_duplicate_responses() {
+        let (dataset, response) = fixture();
+        assert!(evaluate(dataset.clone(), Vec::new()).is_err());
+        assert!(evaluate(dataset, vec![response.clone(), response]).is_err());
+    }
+
+    #[test]
+    fn lexical_similarity_does_not_treat_empty_claims_as_matches() {
+        assert_eq!(lexical_similarity("", "some evidence"), 0.0);
+        assert_eq!(lexical_similarity("alpha beta", "alpha beta"), 1.0);
+    }
+}

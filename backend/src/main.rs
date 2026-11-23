@@ -14,6 +14,7 @@ mod database;
 mod embedding;
 mod embedding_pipeline;
 mod evaluation;
+mod answer_evaluation;
 mod knowledge_acquisition;
 mod knowledge_diff;
 mod knowledge_acquisition_eval;
@@ -342,6 +343,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/reports", get(list_evaluation_reports))
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
+        .route("/api/evaluation/answers/run", post(run_answer_evaluation))
         .route("/api/evaluation/workspace/score", post(workspace_evaluation::run_workspace_evaluation))
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
         .route("/api/knowledge/acquisition/requests/{request_id}/candidates", get(list_knowledge_research_candidates))
@@ -2893,6 +2895,54 @@ fn evaluation_dataset_dir() -> PathBuf {
     env::var_os("CRAI_EVALUATION_DATASET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| evaluation_root_dir().join("Datasets"))
+}
+
+#[derive(Deserialize)]
+struct AnswerEvaluationRunRequest {
+    dataset: answer_evaluation::AnswerEvaluationDataset,
+    responses: Vec<answer_evaluation::AnswerResponse>,
+}
+
+async fn run_answer_evaluation(
+    Json(request): Json<AnswerEvaluationRunRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let report = answer_evaluation::evaluate(request.dataset, request.responses)
+        .map_err(|error| (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Answer evaluation failed", "details": error })),
+        ))?;
+
+    let result = tokio::task::spawn_blocking(move || {
+        let reports_dir = evaluation_root_dir().join("AnswerReports");
+        std::fs::create_dir_all(&reports_dir)
+            .map_err(|error| format!("Failed to create answer report directory: {error}"))?;
+        let filename = format!("{}_{}.json", report.created_at_unix, report.run_id);
+        let report_path = reports_dir.join(&filename);
+        let temporary_path = report_path.with_extension("json.tmp");
+        let serialized = serde_json::to_vec_pretty(&report)
+            .map_err(|error| format!("Failed to serialize answer report: {error}"))?;
+        std::fs::write(&temporary_path, serialized)
+            .map_err(|error| format!("Failed to write answer report: {error}"))?;
+        std::fs::rename(&temporary_path, &report_path)
+            .map_err(|error| format!("Failed to finalize answer report: {error}"))?;
+        Ok::<_, String>((filename, report_path))
+    })
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Answer report task failed", "details": error.to_string() })),
+    ))?
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Answer report persistence failed", "details": error })),
+    ))?;
+
+    Ok(Json(json!({
+        "success": true,
+        "report": report,
+        "report_file": result.0,
+        "report_path": result.1
+    })))
 }
 
 async fn run_evaluation(
