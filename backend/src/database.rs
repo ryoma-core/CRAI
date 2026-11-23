@@ -221,7 +221,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_toolchain_jobs_run
             ON agent_run_toolchain_jobs(project_id,run_id);
 
-        -- Separate idempotency ledger for approval-gated Blender/Bevy Asset Jobs.
+        -- Shared idempotency ledger for approval-gated Asset and Toolchain Jobs.
         -- job_id intentionally has no FK so a deleted job cannot erase the retry tombstone.
         CREATE TABLE IF NOT EXISTS agent_run_asset_jobs (
             id TEXT PRIMARY KEY,
