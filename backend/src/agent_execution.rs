@@ -746,6 +746,44 @@ async fn dispatch_action(
             Ok(value)
         }
         AgentAction::RequestToolchainJob { job_type, title, brief } => {
+            let action_key = action_key.map(str::to_string).unwrap_or_else(||Uuid::new_v4().to_string());
+            let existing = sqlx::query(
+                "SELECT job_id,asset_project_id FROM agent_run_toolchain_jobs
+                 WHERE project_id=? AND run_id=? AND action_key=?"
+            ).bind(project_id).bind(run_id).bind(&action_key)
+                .fetch_optional(&state.agent_db).await.map_err(|error|error.to_string())?;
+            if let Some(existing) = existing {
+                let job_id: String = existing.get("job_id");
+                let asset_project_id: String = existing.get("asset_project_id");
+                let row = sqlx::query(
+                    "SELECT status,job_type,result_json FROM asset_jobs
+                     WHERE id=? AND asset_project_id=?"
+                ).bind(&job_id).bind(&asset_project_id)
+                    .fetch_optional(&state.agent_db).await.map_err(|error|error.to_string())?
+                    .ok_or_else(||"Previously requested Toolchain Job no longer exists".to_string())?;
+                let status: String = row.get("status");
+                let job_type: String = row.get("job_type");
+                let raw_result: Option<String> = row.get("result_json");
+                let job_result = raw_result.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).unwrap_or(Value::Null);
+                let terminal = matches!(status.as_str(),"succeeded"|"failed"|"cancelled");
+                let mut output = json!({
+                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type,
+                    "status":status,"approval_required":!terminal,
+                    "message":if terminal {"The previously requested Toolchain Job has completed."} else {"The previously requested Toolchain Job is still awaiting approval or execution."}
+                });
+                if terminal {
+                    output["toolchain_execution"] = json!({
+                        "status":status.clone(),"job_type":job_type,
+                        "success":status=="succeeded",
+                        "exit_code":job_result.get("exit_code"),
+                        "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
+                        "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
+                        "output_files":job_result.get("output_files")
+                    });
+                }
+                return Ok(output);
+            }
+
             agent_control::require_permission(state,project_id,"workspace.write","project").await
                 .map_err(|(_,Json(error))|error.get("error").and_then(Value::as_str)
                     .unwrap_or("workspace.write permission is required to create a Toolchain Job").to_string())?;
@@ -761,18 +799,34 @@ async fn dispatch_action(
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
                 _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Toolchain Job.".into()),
             };
-            let request = crate::asset::CreateJob {
-                title: title.clone(),
-                brief: brief.clone(),
-                job_type: Some(job_type.clone()),
-                parameters: json!({})
-            };
-            let Json(created) = crate::asset::create_job(
-                State(state.clone()),Path(asset_project_id.clone()),Json(request)
-            ).await.map_err(|(_,Json(error))|error.get("error").and_then(Value::as_str)
-                .unwrap_or("Toolchain Job creation was rejected").to_string())?;
-            let job_id = created.get("id").and_then(Value::as_str)
-                .ok_or_else(||"Toolchain Job response did not include an ID".to_string())?;
+            let directory_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?"
+            ).bind(&asset_project_id).fetch_one(&state.agent_db).await.map_err(|error|error.to_string())?;
+            if directory_count == 0 {
+                return Err("Register a local Asset Project directory before requesting a Toolchain Job".into());
+            }
+            let now = now_unix();
+            let job_id = Uuid::new_v4().to_string();
+            let mut tx = state.agent_db.begin().await.map_err(|error|error.to_string())?;
+            sqlx::query(
+                "INSERT INTO asset_jobs
+                 (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
+                 VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
+            ).bind(&job_id).bind(&asset_project_id).bind(job_type).bind(title).bind(brief)
+                .bind("{}").bind(now).bind(now)
+                .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+            sqlx::query(
+                "INSERT INTO agent_run_toolchain_jobs
+                 (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+                 VALUES(?,?,?,?,?,?,?)"
+            ).bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id)
+                .bind(&action_key).bind(&asset_project_id).bind(&job_id).bind(now)
+                .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+            agent_control::record_event_in_transaction(
+                &mut *tx,project_id,"agent.toolchain_job.requested",Some(run_id),
+                json!({"job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type,"action_key":action_key})
+            ).await.map_err(|error|error.to_string())?;
+            tx.commit().await.map_err(|error|error.to_string())?;
             Ok(json!({
                 "job_id":job_id,"asset_project_id":asset_project_id,
                 "job_type":job_type,"status":"awaiting_approval",
