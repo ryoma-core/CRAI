@@ -1767,7 +1767,7 @@ fn has_repairable_failure(results: &[Value]) -> bool {
             || matches!(item.pointer("/result/status").and_then(Value::as_str),
                 Some("failed"|"timed_out"|"output_limited"|"unavailable"))
             || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),
-                Some("failed"|"cancelled"));
+                Some("failed"));
         if !failed { return false; }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         !matches!(kind,
