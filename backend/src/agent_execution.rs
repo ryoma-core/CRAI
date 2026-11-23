@@ -2520,6 +2520,8 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
         item.get("type").and_then(Value::as_str).unwrap_or_default(),
         item.get("error").and_then(Value::as_str).unwrap_or_default(),
         item.get("summary").and_then(Value::as_str).unwrap_or_default(),
+        item.get("command").and_then(Value::as_str).unwrap_or_default(),
+        item.get("diagnostics").map(Value::to_string).unwrap_or_default(),
         item.pointer("/result/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/summary").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/command").and_then(Value::as_str).unwrap_or_default(),
@@ -2593,8 +2595,8 @@ fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,
             "error":item.get("error").and_then(Value::as_str)
                 .or_else(||item.pointer("/result/error").and_then(Value::as_str)),
             "summary":item.get("summary").or_else(||item.pointer("/result/summary")),
-            "error_code":item.pointer("/result/error_code"),
-            "diagnostics":item.pointer("/result/diagnostics"),
+            "error_code":item.get("error_code").or_else(||item.pointer("/result/error_code")),
+            "diagnostics":item.get("diagnostics").or_else(||item.pointer("/result/diagnostics")),
             "quality_issues":item.pointer("/result/asset_execution/quality_report/issues"),
             "verification_report":item.pointer("/result/asset_execution/verification_report"),
             "toolchain_error":item.pointer("/result/toolchain_execution/error").and_then(Value::as_str),
@@ -5424,6 +5426,7 @@ mod tests {
     fn repair_failure_classifier_separates_actionable_error_families() {
         let cases = [
             (vec![json!({"type":"run_compiler_check","status":"completed","result":{"status":"failed","diagnostics":[{"message":"error[E0308]: mismatched types"}]}})],"compile_or_type_error"),
+            (vec![json!({"type":"controlled_verification","status":"failed","command":"cargo check","diagnostics":[{"message":"error[E0277]: trait bound is not satisfied"}]})],"compile_or_type_error"),
             (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"passed":false,"issues":[{"code":"animation_no_pose_motion","message":"Action CRAI_Walk has keyed deform-bone channels but no evaluated pose change"}]}}})],"blender_scene_or_animation_validation"),
             (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"verification_report":{"success":false,"error":"Bevy scene spawn timed out"}}}})],"timeout"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed: expected 4"})],"test_assertion_or_panic"),
