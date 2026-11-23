@@ -258,7 +258,8 @@ async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     let (script_name,script_source)=match job.job_type.as_str() {
         "static_prop"=>("create_static_prop.py",include_str!("../scripts/create_static_prop.py")),
         "humanoid_character"=>("create_humanoid_character.py",include_str!("../scripts/create_humanoid_character.py")),
-        _=>return Err("Unsupported asset job type".into()),
+        "image_to_3d"=>("create_image_to_3d.py",include_str!("../scripts/create_image_to_3d.py")),
+        _=>return Err("Unsupported job type".into()),
     };
     let script=work.join(script_name);
     fs::write(&script, script_source).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
