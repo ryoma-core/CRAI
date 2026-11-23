@@ -774,6 +774,7 @@ async fn renew_dispatch_lease(
     pool: &SqlitePool,
     dispatch_id: &str,
     project_id: &str,
+    lease_owner: &str,
     now: i64,
     renewed_until: i64,
 ) -> Result<bool, sqlx::Error> {
@@ -782,10 +783,11 @@ async fn renew_dispatch_lease(
          SET lease_expires_at_unix=?,updated_at_unix=?
          WHERE id=? AND project_id=?
            AND status IN ('claimed','running')
+           AND lease_owner=?
            AND lease_expires_at_unix>=?
             AND lease_expires_at_unix<9223372036854775807"
     ).bind(renewed_until).bind(now).bind(dispatch_id)
-     .bind(project_id).bind(now)
+     .bind(project_id).bind(lease_owner).bind(now)
      .execute(pool).await?;
     Ok(renewed.rows_affected() == 1)
 }
@@ -1005,6 +1007,7 @@ async fn claim_ready_tasks_impl(
         let task_id = claim["task_id"].as_str().unwrap_or_default().to_string();
         let dispatch_id = claim["dispatch_id"].as_str().unwrap_or_default().to_string();
         let task_role = claim["agent_role"].as_str().unwrap_or("Developer").to_string();
+        let lease_owner = claim["lease_owner"].as_str().unwrap_or_default().to_string();
         let task_title = claim.pointer("/work_package/task/title").and_then(Value::as_str)
             .unwrap_or("Untitled task").to_string();
         let task_intent = claim.pointer("/work_package/intent").cloned().unwrap_or(Value::Null);
@@ -1031,6 +1034,7 @@ async fn claim_ready_tasks_impl(
             let heartbeat_state = state_for_task.clone();
             let heartbeat_dispatch = dispatch_id.clone();
             let heartbeat_project = project_for_task.clone();
+            let heartbeat_owner = lease_owner.clone();
             let heartbeat = tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(300)).await;
@@ -1042,6 +1046,7 @@ async fn claim_ready_tasks_impl(
                             &heartbeat_state.agent_db,
                             &heartbeat_dispatch,
                             &heartbeat_project,
+                            &heartbeat_owner,
                             now,
                             renewed_until
                         ).await,
@@ -1066,8 +1071,9 @@ async fn claim_ready_tasks_impl(
                 };
                 let updated = sqlx::query(
                     "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
-                     WHERE id=? AND project_id=? AND status IN ('claimed','running')"
-                ).bind(now).bind(&dispatch_id).bind(&project_for_task)
+                     WHERE id=? AND project_id=? AND lease_owner=?
+                       AND status IN ('claimed','running')"
+                ).bind(now).bind(&dispatch_id).bind(&project_for_task).bind(&lease_owner)
                  .execute(&mut *failure_tx).await;
                 if updated.as_ref().is_ok_and(|result| result.rows_affected()==1) {
                     let _ = sqlx::query(
@@ -1415,17 +1421,20 @@ mod tests {
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
-                lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL
+                lease_owner TEXT NOT NULL, lease_expires_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL
             );
              INSERT INTO agent_task_dispatches VALUES
-                ('live','p1','running',200,100),
-                ('expired','p1','running',99,90),
-                ('paused','p1','running',9223372036854775807,100);"
+                ('live','p1','running','worker-a',200,100),
+                ('expired','p1','running','worker-a',99,90),
+                ('paused','p1','running','worker-a',9223372036854775807,100),
+                ('stolen','p1','running','worker-b',200,100);"
         ).execute(&db).await.unwrap();
 
-        assert!(renew_dispatch_lease(&db,"live","p1",150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"expired","p1",150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"paused","p1",150,900).await.unwrap());
+        assert!(renew_dispatch_lease(&db,"live","p1","worker-a",150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"expired","p1","worker-a",150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"paused","p1","worker-a",150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"stolen","p1","worker-a",150,900).await.unwrap());
         let renewed_until: i64 = sqlx::query_scalar(
             "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='live'"
         ).fetch_one(&db).await.unwrap();
