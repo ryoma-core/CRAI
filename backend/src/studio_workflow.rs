@@ -1239,16 +1239,29 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     "UPDATE agent_task_dispatches
                      SET status='claimed',attempt=attempt+1,lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
                      WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
-                       AND retry_after_unix<=?"
+                       AND retry_after_unix<=?
+                       AND EXISTS (SELECT 1 FROM agent_project_dag_schedulers
+                                   WHERE project_id=? AND enabled=1)"
                 ).bind(&recovery_lease_owner).bind(now.saturating_add(2*60*60)).bind(now)
-                 .bind(&dispatch_id).bind(attempt).bind(now).execute(&state.agent_db).await;
+                 .bind(&dispatch_id).bind(attempt).bind(now).bind(&project_id)
+                 .execute(&state.agent_db).await;
                 if !matches!(claimed,Ok(result) if result.rows_affected()==1) {
                     continue;
                 }
-                let run_id: Option<String> = sqlx::query_scalar(
-                    "SELECT agent_run_id FROM agent_task_dispatches WHERE id=?"
-                ).bind(&dispatch_id).fetch_optional(&state.agent_db).await.ok().flatten();
-                let Some(run_id) = run_id else { continue; };
+                let run_id: Option<String> = sqlx::query_scalar::<_,String>(
+                    "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL"
+                ).bind(&dispatch_id).fetch_optional(&state.agent_db).await.unwrap_or(None);
+                let Some(run_id) = run_id else {
+                    let reset_now = SystemTime::now().duration_since(UNIX_EPOCH)
+                        .unwrap_or_default().as_secs() as i64;
+                    let _ = sqlx::query(
+                        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                         retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
+                         WHERE id=? AND lease_owner=? AND status='claimed'"
+                    ).bind(reset_now).bind(reset_now).bind(reset_now).bind(&dispatch_id)
+                     .bind(&recovery_lease_owner).execute(&state.agent_db).await;
+                    continue;
+                };
                 if let Err((status,Json(error))) = crate::agent_execution::resume_run_impl(
                     state.clone(),project_id.clone(),run_id,false,Some(recovery_lease_owner.clone())
                 ).await {
