@@ -343,7 +343,7 @@ async fn run_cargo_project_job(client: &Client, config: &Config, job: AgentJob) 
             parsed_args.push(argument.to_string());
         }
         command.arg("run").arg("--locked").arg("--bin").arg(binary).arg("--");
-        command.args(parsed_args.iter());
+        command.args(parsed_args.iter().map(String::as_str));
         command_description = format!("cargo run --locked --bin {binary} -- [approved arguments]");
     } else {
         return Err(format!("Unsupported Cargo execution job: {}", job.job_type));
