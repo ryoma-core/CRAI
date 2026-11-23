@@ -43,6 +43,20 @@ fn resolve_dependency_file(
     if direct.len()==1 { return direct.into_iter().next(); }
     if !direct.is_empty() { return None; }
 
+    if kind=="import" {
+        let mut candidates=BTreeSet::<String>::new();
+        for extension in ["ts","tsx","js","jsx","mts","cts","mjs","cjs"] {
+            for candidate in all_paths.iter().filter(|candidate|
+                candidate.ends_with(&format!("/{normalized}.{extension}"))
+                    || candidate.ends_with(&format!("/{normalized}/index.{extension}"))
+            ) {
+                candidates.insert(candidate.clone());
+            }
+        }
+        if candidates.len()==1 { return candidates.into_iter().next(); }
+        if candidates.len()>1 { return None; }
+    }
+
     if matches!(kind,"use"|"glob_use") {
         let local = normalized.strip_prefix("crate::")
             .or_else(||normalized.strip_prefix("self::"))
@@ -343,6 +357,10 @@ mod tests {
         );
         assert_eq!(
             resolve_dependency_file("import","./components/button.ts",&paths).as_deref(),
+            Some("src/components/button.ts")
+        );
+        assert_eq!(
+            resolve_dependency_file("import","./components/button",&paths).as_deref(),
             Some("src/components/button.ts")
         );
         assert_eq!(resolve_dependency_file("use","std::sync::Arc",&paths),None);
