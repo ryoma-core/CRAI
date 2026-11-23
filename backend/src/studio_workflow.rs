@@ -782,6 +782,24 @@ async fn claim_ready_tasks_impl(
     let expires = now.saturating_add(2 * 60 * 60);
     let mut tx = state.agent_db.begin().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !enforce_user_permission {
+        let enabled: Option<i64> = sqlx::query_scalar(
+            "SELECT enabled FROM agent_project_dag_schedulers WHERE project_id=?"
+        ).bind(&project_id).fetch_optional(&mut *tx).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if enabled != Some(1) {
+            tx.rollback().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            return Ok(Json(json!({
+                "project_id":project_id,
+                "scheduler":"durable_dag_parallel_agent_v1",
+                "scheduler_enabled":false,
+                "claimed_count":0,
+                "launched_count":0,
+                "claims":[],
+                "message":"Project DAG scheduler was stopped before this dispatch cycle."
+            })));
+        }
+    }
     if enforce_user_permission {
         sqlx::query(
             "INSERT INTO agent_project_dag_schedulers
