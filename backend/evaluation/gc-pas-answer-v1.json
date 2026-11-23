@@ -7,21 +7,21 @@
       "expected_claims": [
         {
           "id": "gc-own-domain-replica",
-          "text": "A Global Catalog server holds a full writable replica of its own domain naming context and partial read-only replicas of the other domains' naming contexts in the forest.",
+          "text": "Global Catalog 서버는 자신의 도메인 Naming Context에 대한 전체 쓰기 가능 복제본과 Forest 내 다른 도메인의 Naming Context에 대한 부분 읽기 전용 복제본을 보유한다.",
           "required_sources": [
             "Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md"
           ]
         },
         {
           "id": "gc-partial-attribute-set",
-          "text": "The partial replicas contain only attributes selected for the Global Catalog by the schema Partial Attribute Set, not every attribute from every domain.",
+          "text": "다른 도메인에서 복제되는 부분 복제본에는 Schema의 Partial Attribute Set에 선택된 속성만 포함되며 모든 속성이 복제되는 것은 아니다.",
           "required_sources": [
             "Windows/Win32/win32-docs/desktop-src/AD/attributes-included-in-the-global-catalog.md"
           ]
         },
         {
           "id": "gc-forest-search",
-          "text": "The Global Catalog supports forest-wide searches over the objects and attributes available in its partial replicas.",
+          "text": "Global Catalog는 부분 복제본에 포함된 객체와 속성을 대상으로 Forest 전체 검색을 지원한다.",
           "required_sources": [
             "Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md",
             "Windows/Win32/win32-docs/desktop-src/AD/binding-to-the-global-catalog.md"
@@ -35,14 +35,14 @@
       "expected_claims": [
         {
           "id": "pas-schema-attribute",
-          "text": "The Partial Attribute Set is controlled by the schema attribute isMemberOfPartialAttributeSet, which determines whether an attribute is replicated to Global Catalog partial replicas.",
+          "text": "Partial Attribute Set은 Schema 속성 isMemberOfPartialAttributeSet으로 제어되며, 이 값이 해당 속성이 Global Catalog 부분 복제본에 복제되는지를 결정한다.",
           "required_sources": [
             "Windows/Win32/win32-docs/desktop-src/AD/attributes-included-in-the-global-catalog.md"
           ]
         },
         {
           "id": "pas-not-object-selection",
-          "text": "The Partial Attribute Set selects attributes for Global Catalog replication; it does not select which domain objects or complete naming contexts are replicated.",
+          "text": "Partial Attribute Set은 Global Catalog 복제 대상 속성을 선택하며, 도메인 객체나 Naming Context 자체를 선택하는 기능이 아니다.",
           "required_sources": [
             "Windows/Win32/win32-docs/desktop-src/AD/attributes-included-in-the-global-catalog.md"
           ]
@@ -55,14 +55,14 @@
       "expected_claims": [
         {
           "id": "gc-universal-group-membership",
-          "text": "A Global Catalog is normally used to obtain universal group membership during logon, so its availability can affect logon processing.",
+          "text": "로그온 과정에서 Global Catalog는 일반적으로 Universal Group Membership을 조회하므로 GC 가용성이 로그온 처리에 영향을 줄 수 있다.",
           "required_sources": [
             "Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md"
           ]
         },
         {
           "id": "gc-cached-membership-qualification",
-          "text": "Universal Group Membership Caching can allow a domain controller to authenticate a user without contacting a Global Catalog when a valid cached membership is available and the feature is configured.",
+          "text": "Universal Group Membership Caching이 설정되어 있고 유효한 캐시 멤버십이 존재하면, Domain Controller는 Global Catalog에 연결하지 않고도 사용자를 인증할 수 있다.",
           "required_sources": [
             "Windows/Win32/win32-docs/desktop-src/AD/searching-global-catalog-contents.md"
           ]
