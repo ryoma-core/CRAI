@@ -6480,7 +6480,7 @@ mod tests {
         let cases = [
             (vec![json!({"type":"run_compiler_check","status":"completed","result":{"status":"failed","diagnostics":[{"message":"error[E0308]: mismatched types"}]}})],"compile_or_type_error"),
             (vec![json!({"type":"controlled_verification","status":"failed","command":"cargo check","diagnostics":[{"message":"error[E0277]: trait bound is not satisfied"}]})],"compile_or_type_error"),
-            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"passed":false,"issues":[{"code":"animation_no_pose_motion","message":"Action CRAI_Walk has keyed deform-bone channels but no evaluated pose change"}]}}})],"blender_scene_or_animation_validation"),
+            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"passed":false,"issues":[{"code":"animation_no_pose_motion","message":"Action CRAI_Walk has keyed deform-bone channels but no evaluated pose change"}]}}}})],"blender_scene_or_animation_validation"),
             (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"verification_report":{"success":false,"error":"Bevy scene spawn timed out"}}}})],"timeout"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed: expected 4"})],"test_assertion_or_panic"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Blender missing required animation clips"})],"blender_scene_or_animation_validation"),
