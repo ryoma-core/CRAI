@@ -82,6 +82,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const [planSteps, setPlanSteps] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
   const [schedulerResult, setSchedulerResult] = useState<Record<string, unknown> | null>(null)
+  const [schedulerStatus, setSchedulerStatus] = useState<Record<string, unknown> | null>(null)
   const [studioState, setStudioState] = useState<{ projectId: string; status: 'loaded' | 'error'; data?: Record<string, unknown>; error?: string } | null>(null)
   const studioNext = studioState?.projectId === projectId && studioState.status === 'loaded' ? studioState.data ?? null : null
   const dagData = studioNext?.agent_task_dag as Record<string, unknown> | undefined
@@ -303,6 +304,14 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   useEffect(() => {
     let cancelled = false
+    void api<Record<string, unknown>>('/api/projects/' + encodeURIComponent(projectId) + '/agent-task-scheduler')
+      .then((status) => { if (!cancelled) setSchedulerStatus(status) })
+      .catch(() => { if (!cancelled) setSchedulerStatus(null) })
+    return () => { cancelled = true }
+  }, [projectId])
+
+  useEffect(() => {
+    let cancelled = false
     void api<Record<string, unknown>>('/api/projects/' + projectPath + '/studio/next-step')
       .then((data) => {
         if (!cancelled) setStudioState({ projectId, status: 'loaded', data })
@@ -377,10 +386,31 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
       )
       if (!isCurrentProject(requestProjectId)) return
       setSchedulerResult(result)
+      setSchedulerStatus(await api<Record<string, unknown>>(
+        '/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-task-scheduler',
+      ))
       await refreshTasksSafely(requestProjectId)
       setAgentRuns(await loadAgentRuns())
     } catch (err) {
       if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'DAG Agent 실행 요청에 실패했습니다.')
+    } finally {
+      if (isCurrentProject(requestProjectId)) setBusy(false)
+    }
+  }
+
+  const stopDagScheduler = async () => {
+    const requestProjectId = projectId
+    setBusy(true); setError('')
+    try {
+      const result = await api<Record<string, unknown>>(
+        '/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-task-scheduler/stop',
+        { method: 'POST', body: JSON.stringify({}) },
+      )
+      if (!isCurrentProject(requestProjectId)) return
+      setSchedulerStatus(result)
+      setSchedulerResult(result)
+    } catch (err) {
+      if (isCurrentProject(requestProjectId)) setError(err instanceof Error ? err.message : 'DAG Scheduler 중지에 실패했습니다.')
     } finally {
       if (isCurrentProject(requestProjectId)) setBusy(false)
     }
@@ -663,9 +693,13 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
               {studioNext.agent_task_dag && typeof studioNext.agent_task_dag === 'object' && (
                 <div className="studio-workflow-task-list">
                   <strong>Agent Task DAG · parallel execution</strong>
-                  <small>Ready independent tasks can start separate Agent Runs. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>
+                  <small>Ready independent tasks start separate Agent Runs. When enabled, the persistent worker automatically dispatches later DAG waves after dependencies become verified. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>
+                    <small>Scheduler: {schedulerStatus?.enabled === true ? 'Enabled' : 'Disabled'} · Active: {String(schedulerStatus?.active_dispatches ?? 0)} · Planned: {String(schedulerStatus?.planned_tasks ?? dagReadyTasks.length)}</small>
                     <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || dagReadyTasks.length === 0}>
-                      {busy ? 'Agent 실행 중...' : 'Ready DAG Tasks 병렬 실행'}
+                      {busy ? 'Agent 실행 중...' : 'Start / Continue DAG Scheduler'}
+                    </button>
+                    <button className="new-chat-button" onClick={() => void stopDagScheduler()} disabled={busy || schedulerStatus?.enabled !== true}>
+                      Stop DAG Scheduler
                     </button>
                     {schedulerResult && (
                       <div>
