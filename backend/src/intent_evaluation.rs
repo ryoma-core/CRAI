@@ -1,5 +1,6 @@
-use crate::cognitive_core::{CognitivePlan, TaskIntent};
-use crate::evaluation::{self, EvaluationDataset, EvaluationMetrics, RetrievalMode, Retriever};
+use crate::cognitive_core::CognitivePlan;
+use crate::evaluation::{self, EvaluationDataset, EvaluationMetrics, RetrievalMode};
+use crate::retriever::Retriever;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -151,6 +152,5 @@ mod tests {
         for (question, expected) in questions {
             assert_eq!(CognitivePlan::from_question(question).intent.as_str(), expected);
         }
-        let _ = TaskIntent::Troubleshooting;
     }
 }
