@@ -1027,8 +1027,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                  )"
             ).bind(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64)
              .execute(&state.agent_db).await;
-            let projects = sqlx::query_scalar::<_, String>(
-                "SELECT scheduler.project_id FROM agent_project_dag_schedulers AS scheduler
+            let projects = sqlx::query_as::<_,(String,i64)>(
+                "SELECT scheduler.project_id,scheduler.max_parallelism
+                 FROM agent_project_dag_schedulers AS scheduler
                  WHERE scheduler.enabled=1
                    AND EXISTS (
                      SELECT 1 FROM project_tasks
@@ -1048,9 +1049,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 }
             };
 
-            for project_id in projects {
+            for (project_id,max_parallelism) in projects {
                 let payload = json!({
-                    "max_parallelism": 4,
+                    "max_parallelism": max_parallelism,
                     "worker_id": worker_id
                 });
                 if let Err((status, Json(error))) = claim_ready_tasks_impl(
