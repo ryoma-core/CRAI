@@ -119,7 +119,7 @@ async fn build_agent_role_state_context(
     let Ok(rows) = sqlx::query(
         "SELECT role,stage,cycle,status,output_json
          FROM agent_run_role_states
-         WHERE project_id=? AND run_id=?
+         WHERE project_id=? AND run_id=? AND stage NOT LIKE 'task:%'
            AND NOT(role=? AND stage=? AND cycle=?)
          ORDER BY updated_at_unix DESC,role,stage LIMIT 8"
     )
@@ -4775,6 +4775,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
             "task_id":output.get("task_id"),
             "summary":truncate_text(summary,1200),
             "arbitration":output.get("arbitration"),
+            "specialist_findings":output.get("specialist_findings"),
             "revision":role_state.get::<i64,_>("revision"),
             "started_at_unix":role_state.get::<i64,_>("started_at_unix"),
             "updated_at_unix":role_state.get::<i64,_>("updated_at_unix")
