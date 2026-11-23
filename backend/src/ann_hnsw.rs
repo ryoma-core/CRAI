@@ -413,7 +413,7 @@ mod tests {
         let mut bytes = Vec::new();
         for record in &records {
             serde_json::to_writer(&mut bytes, record).unwrap();
-            bytes.push(b'\\n');
+            bytes.push(b'\n');
         }
         fs::write(&source, &bytes).unwrap();
         let original = fs::read(&source).unwrap();
