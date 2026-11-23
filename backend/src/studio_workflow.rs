@@ -1061,7 +1061,7 @@ mod tests {
              INSERT INTO agent_task_dispatches VALUES
                 ('live','p1','running',200,100),
                 ('expired','p1','running',99,90),
-                ('paused','p1','awaiting_approval',300,100);"
+                ('paused','p1','running',9223372036854775807,100);"
         ).execute(&db).await.unwrap();
 
         assert!(renew_dispatch_lease(&db,"live","p1",150,900).await.unwrap());
