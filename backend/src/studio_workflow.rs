@@ -838,6 +838,8 @@ mod tests {
         assert_eq!(context["work_package"]["intent"], "Persist player progress");
         assert_eq!(context["work_package"]["acceptance_criteria"][0], "Save survives restart");
         assert_eq!(context["execution_queue"][0]["id"], "task-1");
+        assert_eq!(context["agent_task_dag"]["mode"], "declarative_plan_only");
+        assert_eq!(context["agent_task_dag"]["immediately_runnable_parallel_group"][0]["task_id"], "task-1");
         assert_eq!(context["latest_scan"]["coverage_status"], "complete");
     }
 
