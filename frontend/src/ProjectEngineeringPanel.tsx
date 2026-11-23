@@ -635,6 +635,29 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   ))}
                 </div>
               )}
+              {studioNext.agent_task_dag && typeof studioNext.agent_task_dag === 'object' && (
+                <div className="studio-workflow-task-list">
+                  <strong>Agent Task DAG · declarative planning</strong>
+                  <small>Planning only. Automatic DAG-wide dispatch is not enabled; every Patch Batch and Toolchain/Asset Job keeps its approval gate.</small>
+                  {Array.isArray((studioNext.agent_task_dag as Record<string, unknown>).topological_waves) &&
+                    ((studioNext.agent_task_dag as Record<string, unknown>).topological_waves as unknown[][]).map((wave, index) => (
+                      <div key={index}>
+                        <strong>Wave {index + 1} · {wave.length} task(s)</strong>
+                        <small>{wave.map((item) => {
+                          const task = item as Record<string, unknown>
+                          return `${String(task.task_id)} · ${String(task.agent_role)}`
+                        }).join(' / ')}</small>
+                      </div>
+                    ))}
+                  <small>Immediately runnable parallel candidates: {Array.isArray((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group) ? ((studioNext.agent_task_dag as Record<string, unknown>).immediately_runnable_parallel_group as unknown[]).length : 0}</small>
+                  {(['invalid_task_ids', 'lifecycle_blocked_task_ids', 'cycle_or_cycle_dependent_task_ids'] as const).map((field) => {
+                    const ids = (studioNext.agent_task_dag as Record<string, unknown>)[field]
+                    return Array.isArray(ids) && ids.length > 0
+                      ? <small key={field}>{field.replaceAll('_', ' ')}: {ids.map(String).join(', ')}</small>
+                      : null
+                  })}
+                </div>
+              )}
               {Array.isArray(studioNext.dependency_errors) && studioNext.dependency_errors.length > 0 && (
                 <div className="studio-workflow-task-list">
                   {(studioNext.dependency_errors as Record<string, unknown>[]).slice(0, 5).map((issue) => (
