@@ -384,3 +384,48 @@ pub async fn revoke_agent(State(state):State<Arc<AppState>>,Path(agent_id):Path<
     if changed.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Agent not found or already revoked"));}
     Ok(Json(json!({"agent_id":agent_id,"status":"revoked"})))
 }
+
+
+#[cfg(test)]
+mod job_result_tests {
+    use super::*;
+
+    #[test]
+    fn job_result_accepts_structured_blender_and_bevy_reports() {
+        let result: JobResult = serde_json::from_value(json!({
+            "success":true,
+            "output_files":["assets/character.glb"],
+            "blender_version":"4.5.0",
+            "bevy_version":"0.16.1",
+            "asset_path":"assets/character.glb",
+            "quality_report":{"passed":true,"weighted_mesh_count":1},
+            "verification_report":{"success":true,"scene_count":1},
+            "timed_out":false,
+            "cancelled":false,
+            "exit_code":0,
+            "log_tail":"asset checks passed",
+            "error":null
+        })).unwrap();
+        assert_eq!(result.quality_report.as_ref().unwrap()["passed"],true);
+        assert_eq!(result.verification_report.as_ref().unwrap()["success"],true);
+        assert_eq!(result.bevy_version.as_deref(),Some("0.16.1"));
+        assert_eq!(result.asset_path.as_deref(),Some("assets/character.glb"));
+        assert_eq!(result.timed_out,Some(false));
+        assert_eq!(result.cancelled,Some(false));
+    }
+
+    #[test]
+    fn job_result_remains_compatible_with_legacy_worker_payloads() {
+        let result: JobResult = serde_json::from_value(json!({
+            "success":false,
+            "output_files":[],
+            "blender_version":null,
+            "exit_code":1,
+            "log_tail":"legacy worker",
+            "error":"failed"
+        })).unwrap();
+        assert!(result.quality_report.is_none());
+        assert!(result.verification_report.is_none());
+        assert!(result.bevy_version.is_none());
+    }
+}
