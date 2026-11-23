@@ -4095,7 +4095,16 @@ async fn run_knowledge_pipeline(
         "message": "Knowledge generation activated",
         "stats": stats,
         "loaded_chunks": loaded_count,
-        "embeddings": embedding_stats
+        "embeddings": embedding_stats,
+        "incremental_reuse": {
+            "unchanged_files_reused_without_re_extraction": stats.unchanged,
+            "modified_files_re_extracted": stats.modified,
+            "new_files_extracted": stats.added,
+            "deleted_files": stats.deleted,
+            "chunk_embeddings_reused_without_regeneration": embedding_stats.reused_embeddings,
+            "chunk_embeddings_generated": embedding_stats.generated_embeddings,
+            "total_chunk_embeddings": embedding_stats.total_chunks
+        }
     })))
 }
 
