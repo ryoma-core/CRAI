@@ -127,7 +127,7 @@ pub async fn next_command(State(state):State<Arc<AppState>>,headers:HeaderMap)->
 pub struct CommandResult { success:bool, directory_id:Option<String>, display_label:Option<String>, error:Option<String> }
 pub async fn complete_command(State(state):State<Arc<AppState>>,Path(command_id):Path<String>,headers:HeaderMap,Json(p):Json<CommandResult>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
-    let row=sqlx::query("SELECT id FROM asset_agent_commands WHERE id=? AND agent_id=? AND status='running'").bind(&command_id).bind(&device_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    let row=sqlx::query("SELECT id FROM asset_agent_commands undefined").bind(&command_id).bind(&device_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Command not found or already completed"))?;
     let _=row;
     if p.success {
@@ -253,10 +253,41 @@ pub async fn report_job_result(State(state):State<Arc<AppState>>,Path(job_id):Pa
     let (device_id,_)=authenticate_agent(&state,&headers).await?;
     if p.output_files.len()>32 || p.log_tail.as_ref().is_some_and(|v|v.len()>16000){return Err(err(StatusCode::BAD_REQUEST,"Result payload exceeds limits"));}
     let result=json!({"output_files":p.output_files,"blender_version":p.blender_version,"exit_code":p.exit_code,"log_tail":p.log_tail,"error":p.error});
-    let changed=sqlx::query("UPDATE asset_jobs SET status=?,result_json=?,updated_at_unix=? WHERE id=? AND agent_id=? AND status='running'")
+    let changed=sqlx::query("UPDATE asset_jobs SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE ? END,result_json=?,updated_at_unix=? WHERE id=? AND agent_id=? AND status IN ('running','cancelled')")
         .bind(if p.success{"succeeded"}else{"failed"}).bind(result.to_string()).bind(now()).bind(&job_id).bind(&device_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if changed.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Running job not found for this agent"));}
     Ok(Json(json!({"accepted":true,"status":if p.success{"succeeded"}else{"failed"}})))
+}
+
+pub async fn cancel_job(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, job_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let changed = sqlx::query(
+        "UPDATE asset_jobs SET status='cancelled', updated_at_unix=?
+         WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued','running')"
+    )
+    .bind(now()).bind(&job_id).bind(&project_id)
+    .execute(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if changed.rows_affected() == 0 {
+        return Err(err(StatusCode::CONFLICT, "Job not found or already finished"));
+    }
+    Ok(Json(json!({"job_id":job_id,"status":"cancelled","worker_stop":"requested"})))
+}
+
+pub async fn job_cancel_status(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=?"
+    )
+    .bind(&job_id).bind(&project_id).bind(&device_id)
+    .fetch_optional(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Job not found for this agent"))?;
+    Ok(Json(json!({"job_id":job_id,"status":status,"cancelled":status=="cancelled"})))
 }
 
 pub async fn revoke_agent(State(state):State<Arc<AppState>>,Path(agent_id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
