@@ -19,7 +19,14 @@ def inspect_scene(require_rig=False, require_animation=False):
         if armatures and any(mod.type == "ARMATURE" and mod.object in armatures for mod in obj.modifiers):
             if len(obj.vertex_groups) > 0:
                 weighted_meshes += 1
-    actions = [action.name for action in bpy.data.actions if action.frame_range[1] > action.frame_range[0]]
+    valid_actions = [
+        action for action in bpy.data.actions
+        if action.frame_range[1] > action.frame_range[0]
+        and any(len(curve.keyframe_points) > 0 for curve in action.fcurves)
+    ]
+    actions = [action.name for action in valid_actions]
+    expected_clips = ("Idle", "Walk", "Run")
+    missing_clips = [name for name in expected_clips if name not in actions] if require_animation else []
     if not meshes:
         issues.append({"severity": "error", "code": "no_meshes", "message": "No mesh objects were found."})
     if triangle_count <= 0:
@@ -32,8 +39,12 @@ def inspect_scene(require_rig=False, require_animation=False):
         issues.append({"severity": "error", "code": "missing_armature", "message": "Humanoid asset has no armature."})
     if require_rig and meshes and weighted_meshes == 0:
         issues.append({"severity": "error", "code": "missing_skin_weights", "message": "No mesh has both an armature modifier and vertex groups."})
-    if require_animation and not actions:
-        issues.append({"severity": "error", "code": "missing_animation", "message": "No animation actions were found."})
+    if require_animation and missing_clips:
+        issues.append({
+            "severity": "error",
+            "code": "missing_required_animation_clips",
+            "message": "Missing or empty required animation clips: " + ", ".join(missing_clips)
+        })
     report = {
         "schema_version": 1,
         "blender_version": bpy.app.version_string,
@@ -44,6 +55,8 @@ def inspect_scene(require_rig=False, require_animation=False):
         "material_slot_count": material_slots,
         "weighted_mesh_count": weighted_meshes,
         "animation_actions": actions,
+        "required_animation_clips": list(expected_clips) if require_animation else [],
+        "missing_animation_clips": missing_clips,
         "issues": issues,
         "passed": not any(item["severity"] == "error" for item in issues),
         "scope": "structural_scene_checks_only_visual_quality_and_engine_import_not_evaluated"
