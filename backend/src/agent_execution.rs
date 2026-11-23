@@ -2986,17 +2986,27 @@ fn completion_gate_failure(results: &[Value]) -> Option<&'static str> {
     let patch_applied = results.iter().any(|item| {
         item.get("type").and_then(Value::as_str) == Some("patch_lifecycle")
             && (matches!(item.get("status").and_then(Value::as_str),Some("applied"|"completed"))
-                || item.pointer("/result/applied").and_then(Value::as_bool) == Some(true))
+                || item.pointer("/result/applied").and_then(Value::as_bool) == Some(true)
+                || item.pointer("/result/batches").and_then(Value::as_array).is_some_and(|batches|
+                    batches.iter().any(|batch|
+                        matches!(batch.get("status").and_then(Value::as_str),Some("applied"|"completed"))
+                    )
+                ))
     });
     if patch_applied {
         let review_passed = review.is_some_and(|item|
             item.get("status").and_then(Value::as_str) == Some("evidence_consistent")
         );
-        let executable_passed = results.iter().any(|item|
+        let controlled_check_passed = results.iter().any(|item|
             item.get("type").and_then(Value::as_str) == Some("controlled_verification")
                 && item.get("passed").and_then(Value::as_bool) == Some(true)
-                && item.get("status").and_then(Value::as_str) != Some("failed")
+                && item.get("status").and_then(Value::as_str) == Some("succeeded")
         );
+        let toolchain_check_passed = results.iter().any(|item|
+            item.pointer("/result/toolchain_execution/status").and_then(Value::as_str) == Some("succeeded")
+                && item.pointer("/result/toolchain_execution/success").and_then(Value::as_bool) == Some(true)
+        );
+        let executable_passed = controlled_check_passed || toolchain_check_passed;
         if !review_passed || !executable_passed {
             return Some("Applied project changes require a consistent independent review and successful executable verification.");
         }
@@ -6874,16 +6884,19 @@ mod tests {
     #[test]
     fn completion_gate_requires_review_and_executable_proof_for_applied_patches() {
         let applied_without_proof = json!([{
-            "type":"patch_lifecycle","status":"applied"
+            "type":"patch_lifecycle","status":"current_state",
+            "result":{"batches":[{"status":"applied"}]}
         }]);
         assert!(completion_gate_failure(applied_without_proof.as_array().unwrap()).is_some());
 
         let complete = json!([{
-            "type":"patch_lifecycle","status":"applied"
+            "type":"patch_lifecycle","status":"current_state",
+            "result":{"batches":[{"status":"applied"}]}
         },{
             "type":"independent_post_change_review","status":"evidence_consistent"
         },{
-            "type":"controlled_verification","status":"passed","passed":true
+            "type":"llm_tool_followup",
+            "result":{"toolchain_execution":{"status":"succeeded","success":true}}
         }]);
         assert_eq!(completion_gate_failure(complete.as_array().unwrap()),None);
     }
