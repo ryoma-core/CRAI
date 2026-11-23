@@ -538,15 +538,9 @@ fn evaluate_case(
     }
 
     let recall_at_k = relevant_sources_found as f64 / expected.len() as f64;
-    // If fewer than K distinct sources were actually returned, precision
-    // uses the number of returned items rather than penalizing unavailable
-    // result slots as irrelevant documents.
-    let precision_denominator = retrieved.len().min(top_k);
-    let precision_at_k = if precision_denominator == 0 {
-        0.0
-    } else {
-        relevant_sources_found as f64 / precision_denominator as f64
-    };
+    // Precision@K is normalized by the requested K slots, matching the
+    // benchmark definition documented for CRAI retrieval reports.
+    let precision_at_k = relevant_sources_found as f64 / top_k as f64;
     let ideal_relevant = expected.len().min(top_k);
     let idcg: f64 = (0..ideal_relevant)
         .map(|index| 1.0 / ((index + 2) as f64).log2())
@@ -636,7 +630,7 @@ mod tests {
         );
 
         assert!((result.recall_at_k - 1.0).abs() < f64::EPSILON);
-        assert!((result.precision_at_k - 1.0).abs() < f64::EPSILON);
+        assert!((result.precision_at_k - 0.2).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -650,33 +644,6 @@ mod tests {
         assert_eq!(result.relevant_sources_found, 1);
         assert!((result.recall_at_k - 1.0).abs() < f64::EPSILON);
         assert!((result.precision_at_k - 0.2).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn precision_uses_actual_result_count_when_fewer_than_k_are_returned() {
-        let result = evaluate_case(
-            case(&["docs/a.md"]),
-            vec!["docs/a.md".to_string()],
-            5,
-        );
-
-        assert_eq!(result.recall_at_k, 1.0);
-        assert_eq!(result.precision_at_k, 1.0);
-    }
-
-    #[test]
-    fn precision_remains_k_normalized_when_k_results_are_returned() {
-        let result = evaluate_case(
-            case(&["docs/a.md"]),
-            vec![
-                "docs/a.md".to_string(),
-                "docs/b.md".to_string(),
-                "docs/c.md".to_string(),
-            ],
-            5,
-        );
-
-        assert!((result.precision_at_k - (1.0 / 3.0)).abs() < f64::EPSILON);
     }
 
     #[test]
