@@ -44,7 +44,7 @@ pub struct AnnBenchmarkReport {
     pub build_duration_ms: Option<u64>,
     pub resident_memory_bytes: Option<u64>,
     pub artifact_size_bytes: Option<u64>,
-    pub measurement_status: &'static str,
+    pub measurement_status: String,
 }
 
 pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> {
@@ -116,7 +116,7 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
         build_duration_ms: input.build_duration_ms,
         resident_memory_bytes: input.resident_memory_bytes,
         artifact_size_bytes: input.artifact_size_bytes,
-        measurement_status: "computed_from_supplied_measurements_not_live_index_execution",
+        measurement_status: "computed_from_supplied_measurements_not_live_index_execution".to_string(),
     })
 }
 
