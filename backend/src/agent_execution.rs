@@ -2948,6 +2948,8 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
     }
     match run_status {
         "failed" => "unresolved",
+        "awaiting_user_verification" => "awaiting_user_verification",
+        "completed" => "unverified",
         _ => "pending"
     }
 }
@@ -6134,6 +6136,8 @@ mod tests {
         assert_eq!(repair_outcome(&failure_then_success,"awaiting_user_verification"),"verified_success");
         assert_eq!(repair_outcome(&failure_then_success,"awaiting_approval"),"verified_success");
         assert_eq!(repair_outcome(&[], "awaiting_approval"),"pending");
+        assert_eq!(repair_outcome(&[], "awaiting_user_verification"),"awaiting_user_verification");
+        assert_eq!(repair_outcome(&[], "completed"),"unverified");
         assert_eq!(repair_outcome(&[], "failed"),"unresolved");
     }
 
