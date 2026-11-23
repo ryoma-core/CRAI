@@ -2042,7 +2042,7 @@ fn has_repairable_failure(results: &[Value]) -> bool {
     action_failure || latest_verification_failed(results)
 }
 
-fn repair_attempted_state_is_used(persisted_attempt_count: i64) -> bool {
+fn repair_budget_exhausted(persisted_attempt_count: i64) -> bool {
     persisted_attempt_count >= 3
 }
 
@@ -3081,7 +3081,7 @@ async fn claim_agent_run_resume(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     run_id: &str,
-    repair_attempt_already_used: bool,
+    repair_budget_exhausted: bool,
 ) -> Result<bool,String> {
     let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
     let updated = sqlx::query(
@@ -3095,7 +3095,7 @@ async fn claim_agent_run_resume(
     }
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,project_id,"agent_run.resumed",Some(run_id),
-        json!({"run_id":run_id,"repair_attempt_already_used":repair_attempt_already_used})
+        json!({"run_id":run_id,"repair_budget_exhausted":repair_budget_exhausted})
     ).await {
         let _ = tx.rollback().await;
         return Err(format!("Could not audit Agent Run resume: {error}"));
@@ -3248,7 +3248,7 @@ pub async fn resume_run(
     let current_status: String = row.get("status");
     let repair_attempts = repair_attempt_count(&state.agent_db,&project_id,&run_id).await
         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let repair_exhausted = repair_attempted_state_is_used(repair_attempts);
+    let repair_exhausted = repair_budget_exhausted(repair_attempts);
     let cancel_requested_at: Option<i64> = row.get("cancel_requested_at_unix");
     if cancel_requested_at.is_some() {
         return Err(api_error(StatusCode::CONFLICT,"A cancelled Agent Run cannot be resumed"));
@@ -3649,7 +3649,7 @@ pub async fn resume_run(
 
 pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted,r.cancel_requested_at_unix,(SELECT current_stage FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_stage,(SELECT current_round FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_round,(SELECT current_action_index FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_action_index FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
+    let rows = sqlx::query("SELECT r.id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted,r.cancel_requested_at_unix,(SELECT current_stage FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_stage,(SELECT current_round FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_round,(SELECT current_action_index FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_action_index,(SELECT COUNT(*) FROM agent_run_repair_attempts ra WHERE ra.run_id=r.id AND ra.project_id=r.project_id) AS repair_attempt_count FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
         .bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows.into_iter().map(|row| json!({
@@ -3663,6 +3663,7 @@ pub async fn list_runs(State(state): State<Arc<AppState>>, Path(project_id): Pat
         "round_count": row.get::<i64,_>("round_count"),
         "resume_available": row.get::<bool,_>("resume_available"),
         "repair_attempted": row.get::<i64,_>("repair_attempted") != 0,
+        "repair_attempt_count": row.get::<i64,_>("repair_attempt_count"),
         "cancel_requested": row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
         "execution_stage": row.get::<Option<String>,_>("execution_stage"),
         "execution_round": row.get::<Option<i64>,_>("execution_round"),
@@ -3675,7 +3676,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     recover_stale_agent_runs(&state.agent_db, &project_id).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,repair_attempted,cancel_requested_at_unix,started_at_unix,updated_at_unix,finished_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+    let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,repair_attempted,cancel_requested_at_unix,started_at_unix,updated_at_unix,finished_at_unix,(SELECT COUNT(*) FROM agent_run_repair_attempts ra WHERE ra.run_id=agent_runs.id AND ra.project_id=agent_runs.project_id) AS repair_attempt_count FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
@@ -3766,6 +3767,7 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
         "checkpoints": checkpoints,
         "resume_available": row.get::<String,_>("request_payload_json") != "{}",
         "repair_attempted": row.get::<i64,_>("repair_attempted") != 0,
+        "repair_attempt_count": row.get::<i64,_>("repair_attempt_count"),
         "cancel_requested": row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
         "error": row.get::<Option<String>,_>("error_text"),
         "initial_answer": truncate_text(&initial_answer,12000),
@@ -4706,9 +4708,9 @@ mod tests {
 
     #[test]
     fn repair_attempt_flag_is_a_single_use_persisted_gate() {
-        assert_eq!(repair_attempted_state_is_used(3), true);
-        assert_eq!(repair_attempted_state_is_used(2), false);
-        assert_eq!(repair_attempted_state_is_used(0), false);
+        assert_eq!(repair_budget_exhausted(3), true);
+        assert_eq!(repair_budget_exhausted(2), false);
+        assert_eq!(repair_budget_exhausted(0), false);
         let results = vec![json!({"type":"run_compiler_check","status":"failed","error":"missing type"})];
         let (fingerprint_a,_) = repair_error_fingerprint(&results,false);
         let (fingerprint_b,_) = repair_error_fingerprint(&results,false);
