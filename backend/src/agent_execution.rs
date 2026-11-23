@@ -174,7 +174,7 @@ async fn persist_agent_role_state(
         return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
     }
     let now = now_unix();
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO agent_run_role_states
          (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
          VALUES(?,?,?,?,?,?,?,1,?,?)
