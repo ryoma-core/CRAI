@@ -2878,24 +2878,6 @@ async fn claim_repair_attempt(
         tx.rollback().await.map_err(|error|error.to_string())?;
         return Ok(false);
     }
-    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
-        let task_id = request_payload.get("crai_task_id").and_then(Value::as_str)
-            .or_else(|| request_payload.get("crai_active_task_id").and_then(Value::as_str));
-        let Some(task_id) = task_id else {
-            let _ = run_tx.rollback().await;
-            return Err(api_error(StatusCode::BAD_REQUEST,"Task dispatch requires a task id"));
-        };
-        let linked = sqlx::query(
-            "UPDATE agent_task_dispatches SET status='running',agent_run_id=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND task_id=? AND status='claimed' AND lease_expires_at_unix>=?"
-        ).bind(&run_id).bind(now).bind(dispatch_id).bind(project_id).bind(task_id).bind(now)
-         .execute(&mut *run_tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not bind task dispatch to Agent Run: {error}")))?;
-        if linked.rows_affected() != 1 {
-            let _ = run_tx.rollback().await;
-            return Err(api_error(StatusCode::CONFLICT,"Task dispatch lease was consumed, expired, or belongs to another task"));
-        }
-    }
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,project_id,"agent_run.repair_claimed",Some(run_id),
         json!({
@@ -3224,6 +3206,24 @@ pub async fn process_chat_response(
     .bind(now.saturating_add(initial_budget.min(MAX_AGENT_RUN_DURATION_SECONDS)))
     .bind(now).execute(&mut *run_tx).await
     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not persist Agent execution plan: {error}")))?;
+    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
+        let task_id = request_payload.get("crai_task_id").and_then(Value::as_str)
+            .or_else(|| request_payload.get("crai_active_task_id").and_then(Value::as_str));
+        let Some(task_id) = task_id else {
+            let _ = run_tx.rollback().await;
+            return Err(api_error(StatusCode::BAD_REQUEST,"Task dispatch requires a task id"));
+        };
+        let linked = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='running',agent_run_id=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND task_id=? AND status='claimed' AND lease_expires_at_unix>=?"
+        ).bind(&run_id).bind(now).bind(dispatch_id).bind(project_id).bind(task_id).bind(now)
+         .execute(&mut *run_tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not bind task dispatch to Agent Run: {error}")))?;
+        if linked.rows_affected() != 1 {
+            let _ = run_tx.rollback().await;
+            return Err(api_error(StatusCode::CONFLICT,"Task dispatch lease was consumed, expired, or belongs to another task"));
+        }
+    }
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *run_tx,project_id,"agent_run.started",Some(&run_id),
         json!({
