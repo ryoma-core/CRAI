@@ -460,6 +460,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn windows_queries_keep_cross_domain_knowledge_candidates() {
+        let root = std::env::temp_dir().join(format!("crai-cross-domain-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+
+        std::fs::write(
+            &chunks_path,
+            concat!(
+                r#"{"chunk_id":"security-kerberos","document_id":"doc-1","source_path":"Security/Identity/kerberos.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Windows Kerberos authentication depends on ticket validation and secure identity protocols"}"#, "\n",
+                r#"{"chunk_id":"windows-process","document_id":"doc-2","source_path":"Windows/Internals/process.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"Windows process and memory internals"}"#, "\n"
+            ),
+        )
+        .unwrap();
+
+        let mut retriever = Retriever::new();
+        retriever.load(&chunks_path).unwrap();
+
+        let results = retriever.search("Windows Kerberos authentication", 2);
+        assert!(results.iter().any(|chunk| chunk.chunk_id == "security-kerberos"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn hybrid_retrieval_finds_semantic_match_without_bm25_match() {
         let root = std::env::temp_dir().join(format!("crai-hybrid-{}", uuid::Uuid::new_v4()));
