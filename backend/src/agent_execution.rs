@@ -2365,7 +2365,53 @@ async fn repair_attempt_count(
         .map_err(|error|error.to_string())
 }
 
+fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static str {
+    if rejected_patch { return "patch_rejected"; }
+    let text = results.iter().filter(|item| {
+        item.get("status").and_then(Value::as_str)==Some("failed")
+            || item.pointer("/result/status").and_then(Value::as_str)==Some("failed")
+            || matches!(
+                item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
+                    .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
+                Some("failed"|"cancelled")
+            )
+    }).map(|item| [
+        item.get("type").and_then(Value::as_str).unwrap_or_default(),
+        item.get("error").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/error").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/asset_execution/log_tail").and_then(Value::as_str).unwrap_or_default()
+    ].join(" ").to_lowercase()).collect::<Vec<_>>().join(" ");
+    if text.contains("cancelled") || text.contains("canceled") {
+        "cancelled"
+    } else if text.contains("timed out") || text.contains("timeout") || text.contains("deadline exceeded") {
+        "timeout"
+    } else if text.contains("permission denied") || text.contains("forbidden") || text.contains("unauthorized") {
+        "permission_or_policy"
+    } else if text.contains("blender") || text.contains("armature") || text.contains("skin weight")
+        || text.contains("animation clip") || text.contains("missing_skin_weights") {
+        "blender_scene_or_animation_validation"
+    } else if text.contains("bevy") || text.contains("gltf") || text.contains("glb")
+        || text.contains("asset load") || text.contains("scene spawn") {
+        "bevy_asset_or_scene_runtime"
+    } else if text.contains("assertion") || text.contains("test failed") || text.contains("panicked")
+        || text.contains("test result: failed") {
+        "test_assertion_or_panic"
+    } else if text.contains("could not resolve") || text.contains("failed to select a version")
+        || text.contains("dependency") || text.contains("lock file") {
+        "dependency_resolution"
+    } else if text.contains("error[e") || text.contains("rustc") || text.contains("compiler")
+        || text.contains("type mismatch") || text.contains("cannot find") {
+        "compile_or_type_error"
+    } else if text.is_empty() {
+        "unknown"
+    } else {
+        "tool_or_runtime_failure"
+    }
+}
+
 fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,String) {
+    let failure_class = classify_repair_failure(results,rejected_patch);
     let evidence: Vec<Value> = results.iter().filter(|item| {
         item.get("status").and_then(Value::as_str)==Some("failed")
             || item.pointer("/result/status").and_then(Value::as_str)==Some("failed")
@@ -2377,6 +2423,7 @@ fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,
     }).map(|item| {
         json!({
             "type":item.get("type").and_then(Value::as_str),
+            "failure_class":classify_repair_failure(std::slice::from_ref(item),false),
             "error":item.get("error").and_then(Value::as_str)
                 .or_else(||item.pointer("/result/error").and_then(Value::as_str)),
             "toolchain_error":item.pointer("/result/toolchain_execution/error").and_then(Value::as_str),
@@ -2390,15 +2437,16 @@ fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,
     }).collect();
     let canonical = json!({
         "rejected_patch":rejected_patch,
+        "failure_class":failure_class,
         "failures":evidence
     }).to_string();
     let fingerprint = format!("{:x}",Sha256::digest(canonical.as_bytes()));
     let summary = truncate_text(
-        &if evidence.is_empty() {
+        &format!("failure_class={failure_class}; {}", if evidence.is_empty() {
             "Patch rejection requires a repair attempt".to_string()
         } else {
             evidence.iter().map(Value::to_string).collect::<Vec<_>>().join(" | ")
-        },1200
+        }),1200
     );
     (fingerprint,summary)
 }
@@ -3777,8 +3825,12 @@ pub async fn resume_run(
                 execution_error = Some("The identical repair failure was already attempted, the three-attempt budget is exhausted, or the run stopped accepting repair work".into());
             } else {
                 repair_turn_used = true;
-                let repair_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
-                match run_tool_followup(&state,&project_id,&run_id,&request_payload,repair_context,&results,all_actions.len(),AgentRole::Developer,true).await {
+                let prior_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
+                let failure_class = classify_repair_failure(&results,rejected_patch);
+                let repair_context = format!(
+                    "{prior_context}\n\n[CRAI Self-Repair Diagnosis]\nFailure class: {failure_class}. Use this classification to choose a targeted correction. Do not repeat an identical patch or retry a deterministic failure without new evidence. Permission/policy failures and cancellation are not solved by code edits. Preserve the existing approval gates."
+                );
+                match run_tool_followup(&state,&project_id,&run_id,&request_payload,&repair_context,&results,all_actions.len(),AgentRole::Developer,true).await {
                     Ok((analysis,next_actions,deferred,budget_metadata)) => {
                         record_agent_role_step(&mut results,AgentRole::Developer,"repair",None,&analysis);
                         if !budget_metadata.is_null() {
@@ -5148,6 +5200,24 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn repair_failure_classifier_separates_actionable_error_families() {
+        let cases = [
+            (vec![json!({"type":"run_compiler_check","status":"failed","error":"rustc error[E0308]: mismatched types"})],"compile_or_type_error"),
+            (vec![json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed: expected 4"})],"test_assertion_or_panic"),
+            (vec![json!({"type":"request_asset_job","status":"failed","error":"Blender missing required animation clips"})],"blender_scene_or_animation_validation"),
+            (vec![json!({"type":"request_asset_job","status":"failed","error":"Bevy glTF scene load failed"})],"bevy_asset_or_scene_runtime"),
+            (vec![json!({"type":"request_toolchain_job","status":"failed","error":"permission denied"})],"permission_or_policy"),
+            (vec![json!({"type":"request_toolchain_job","status":"failed","error":"job timed out"})],"timeout"),
+            (vec![json!({"type":"request_toolchain_job","status":"failed","error":"failed to select a version for dependency"})],"dependency_resolution"),
+        ];
+        for (results,expected) in cases {
+            assert_eq!(classify_repair_failure(&results,false),expected);
+        }
+        assert_eq!(classify_repair_failure(&[],true),"patch_rejected");
+        assert_eq!(classify_repair_failure(&[],false),"unknown");
     }
 
     #[test]
