@@ -35,7 +35,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
 type ProjectTask = { id: string; title: string; status: string; allowed_transitions: string[]; details?: Record<string, unknown> | null; updated_at: string }
-type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number; round_count?: number; resume_available?: boolean; repair_attempted?: boolean; cancel_requested?: boolean }
+type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number; round_count?: number; execution_stage?: string | null; execution_round?: number | null; execution_action_index?: number | null; resume_available?: boolean; repair_attempted?: boolean; cancel_requested?: boolean }
 
 function agentRunRepairLabel(run: AgentRunSummary): string {
   if (run.repair_attempted) return 'used'
@@ -185,8 +185,9 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
 
   const resumeAgentRun = async () => {
     const runId = typeof selectedAgentRun?.run_id === 'string' ? selectedAgentRun.run_id : ''
-    if (!runId || selectedAgentRun?.status !== 'failed' || selectedAgentRun?.resume_available !== true || selectedAgentRun?.cancel_requested === true) {
-      setError('이어 실행할 수 있는 실패 상태의 Agent Run을 선택해 줘.')
+    const resumableStatus = selectedAgentRun?.status === 'failed' || selectedAgentRun?.status === 'awaiting_approval'
+    if (!runId || !resumableStatus || selectedAgentRun?.resume_available !== true || selectedAgentRun?.cancel_requested === true) {
+      setError('실패 상태이거나 승인된 Toolchain Job이 완료된 Agent Run을 선택해 줘.')
       return
     }
     const requestProjectId = projectId
@@ -648,24 +649,24 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
         {!studioNext && !studioBusy && !studioError && <p>Studio Workflow 데이터를 사용할 수 없습니다.</p>}
         <small className="studio-workflow-disclaimer">추천 전용 · 명령 실행이나 파일 변경은 하지 않습니다. CRAI Phase 0-18은 유지됩니다.</small>
       </section>
-      <p className="project-engineering-help">Workspace 분석과 파일 읽기에는 workspace.read가 필요해. Patch 제안·승인·적용·롤백, Task 생성·상태 변경·예약, Agent Run 취소·재개 및 검증 첨부에는 workspace.write가 필요해. Plan 변경도 workspace.write 권한으로 보호돼.</p>
+      <p className="project-engineering-help">Workspace 분석과 파일 읽기에는 workspace.read가 필요해. Patch 제안·승인·적용·롤백, Task 생성·상태 변경·예약, Agent Run 취소·재개 및 검증 첨부에는 workspace.write가 필요해. Plan 변경도 workspace.write 권한으로 보호돼. Agent가 요청한 Toolchain Job은 Asset Workspace에서 별도 승인해야 실행돼.</p>
       <details className="project-engineering-patch">
         <summary>Agent 실행 기록 · {agentRuns.length}</summary>
         <div className="project-engineering-batch-list">
           {agentRuns.map((run) => <button key={run.run_id} onClick={() => void inspectAgentRun(run.run_id)}>
-            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · rounds {run.round_count ?? 0} / checkpoints {run.checkpoint_count ?? 0} · {run.status === 'failed' && run.resume_available && !run.cancel_requested ? 'resume ready' : run.resume_available ? 'context saved' : 'resume unavailable'} · repair {agentRunRepairLabel(run)} · {agentRunCancelLabel(run)} · {run.run_id}</small>
+            <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · stage {run.execution_stage ?? 'unknown'} · round {run.execution_round ?? 0} / action {run.execution_action_index ?? 0} · rounds {run.round_count ?? 0} / checkpoints {run.checkpoint_count ?? 0} · {run.status === 'failed' && run.resume_available && !run.cancel_requested ? 'resume ready' : run.status === 'awaiting_approval' && run.resume_available ? 'waiting for approved job completion' : run.resume_available ? 'context saved' : 'resume unavailable'} · repair {agentRunRepairLabel(run)} · {run.run_id}</small>
           </button>)}
           {!agentRuns.length && <small>아직 저장된 Agent 실행 기록이 없습니다.</small>}
         </div>
         {selectedAgentRun && <>
           {selectedAgentRun.status === 'running' && selectedAgentRun.cancel_requested !== true &&
             <button onClick={() => void cancelAgentRun()} disabled={busy}>실행 중단 요청</button>}
-          {selectedAgentRun.status === 'failed' && selectedAgentRun.resume_available === true && selectedAgentRun.cancel_requested !== true &&
-            <button onClick={() => void resumeAgentRun()} disabled={busy}>중단된 Agent Run 이어서 실행</button>}
+          {(selectedAgentRun.status === 'failed' || selectedAgentRun.status === 'awaiting_approval') && selectedAgentRun.resume_available === true && selectedAgentRun.cancel_requested !== true &&
+            <button onClick={() => void resumeAgentRun()} disabled={busy}>{selectedAgentRun.status === 'awaiting_approval' ? 'Toolchain Job 완료 후 Agent Run 이어서 실행' : '중단된 Agent Run 이어서 실행'}</button>}
           <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>
         </>}
         <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
-        <button onClick={() => void recoverStaleAgentRuns()} disabled={busy}>15분 이상 멈춘 Agent Run 복구</button>
+        <button onClick={() => void recoverStaleAgentRuns()} disabled={busy}>65분 이상 멈춘 Agent Run 복구</button>
         <small>명시적으로 복구를 요청해. 완료된 Checkpoint는 보존하고 미완료 Action은 자동 재실행하지 않아. workspace.write 권한이 필요해.</small>
         <div className="project-engineering-actions">
           <button onClick={() => void runCargoCheck()} disabled={busy}>허용된 cargo check 실행</button>
