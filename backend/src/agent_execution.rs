@@ -6429,10 +6429,10 @@ mod tests {
             r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"null dereference","severity":"high","claim":"Potential null dereference exists.","evidence_refs":["backend/src/agent.rs:42"]}]}</crai_findings>"#,
             "Reviewer"
         );
-        assert_eq!(
-            validate_specialist_finding_evidence(parsed.clone(),"Tool output backend/src/agent.rs:42").get("status"),
-            Some(&json!("validated"))
+        let grounded = validate_specialist_finding_evidence(
+            parsed.clone(),"Tool output backend/src/agent.rs:42"
         );
+        assert_eq!(grounded["status"],"validated");
         let unsupported = validate_specialist_finding_evidence(parsed,"No matching file or tool evidence exists");
         assert_eq!(unsupported["status"],"invalid");
         assert_eq!(unsupported["findings"].as_array().unwrap().len(),0);
