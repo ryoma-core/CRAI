@@ -106,10 +106,21 @@ impl CognitivePlan {
             TaskIntent::GeneralConversation
         };
 
+        // Initial intent-aware candidate budgets. These control retrieval
+        // breadth, not answer length. Keep the policy explicit and covered by
+        // tests so evaluation can tune it against the same golden dataset.
+        let retrieval_top_k = match intent {
+            TaskIntent::Troubleshooting => 32,
+            TaskIntent::CodeEngineering => 28,
+            TaskIntent::TechnicalAnalysis => 24,
+            TaskIntent::KnowledgeLookup => 16,
+            TaskIntent::GeneralConversation => 8,
+        };
+
         Self {
             intent,
             response: ResponsePlan::from_question(question),
-            retrieval_top_k: 20,
+            retrieval_top_k,
         }
     }
 }
@@ -143,9 +154,22 @@ mod tests {
     }
 
     #[test]
+    fn retrieval_budget_prioritizes_diagnostic_and_code_tasks() {
+        let troubleshooting = CognitivePlan::from_question("Windows 서비스 오류 원인을 분석해 줘");
+        let code = CognitivePlan::from_question("Rust 함수 구현해 줘");
+        let lookup = CognitivePlan::from_question("BM25가 무엇이야?");
+        let general = CognitivePlan::from_question("안녕");
+
+        assert_eq!(troubleshooting.retrieval_top_k, 32);
+        assert_eq!(code.retrieval_top_k, 28);
+        assert_eq!(lookup.retrieval_top_k, 16);
+        assert_eq!(general.retrieval_top_k, 8);
+    }
+
+    #[test]
     fn preserves_existing_response_planning() {
         let plan = CognitivePlan::from_question("Rust Ownership을 설명해 줘.");
         assert_eq!(plan.response.max_tokens, 24_576);
-        assert_eq!(plan.retrieval_top_k, 20);
+        assert_eq!(plan.retrieval_top_k, 16);
     }
 }
