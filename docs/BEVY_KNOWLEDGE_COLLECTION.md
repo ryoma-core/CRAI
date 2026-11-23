@@ -16,9 +16,15 @@ Run from PowerShell:
 
     .\scripts\Download-BevyKnowledge.ps1
 
-By default, the script writes to CRAI_HOME\Knowledge\Sources\Bevy\0.20.1 (or USERPROFILE\CRAI\Knowledge\Sources\Bevy\0.20.1 when CRAI_HOME is unset). It fetches the upstream Git tree for the exact tag, rejects truncated tree responses, and downloads up to 100 official source files selected from Animation, glTF, 3D, Asset, and ECS examples; bevy_animation, bevy_asset, bevy_gltf, and bevy_scene source modules; repository README and Cargo feature documentation.
+By default, the script writes to CRAI_HOME\Knowledge\Sources\Bevy\0.20.1 (or USERPROFILE\CRAI\Knowledge\Sources\Bevy\0.20.1 when CRAI_HOME is unset). It fetches the upstream Bevy Git tree for the exact tag and the official bevy-website Git tree at a recorded commit. It rejects truncated tree responses and downloads selected official sources from:
+- Animation, glTF, 3D, Asset, and ECS engine examples
+- bevy_animation, bevy_asset, bevy_gltf, and bevy_scene source modules
+- Repository README and Cargo feature documentation
+- Official Quick Start and Book pages
+- The version-matched 0.19-to-0.20 migration guide
+- Official learning-code examples for animation, glTF, assets, 3D, and scenes
 
-The generated CRAI_SOURCE_MANIFEST.json records the tag, resolved commit SHA, collection timestamp, and downloaded paths. The knowledge pipeline must be run separately after review. The script never triggers a full knowledge rebuild.
+Bevy engine sources are stored under the version directory. Website material is stored under website/<website-commit>/ so refreshed website snapshots cannot silently overwrite older documentation. CRAI_SOURCE_MANIFEST.json records both commit SHAs, collection timestamp, file counts, and downloaded paths. The knowledge pipeline must be run separately after review. The script never triggers a full knowledge rebuild.
 
 ## Version discipline
 
