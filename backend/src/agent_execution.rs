@@ -2463,9 +2463,7 @@ async fn run_tool_followup_inner(
         let requested_matches = runtime_identity.get("requested_model").and_then(Value::as_str)
             .map(|requested| requested == actual_model);
         runtime_identity["response_matches_requested"] = json!(requested_matches);
-        if requested_matches == Some(true) {
-            runtime_identity["identity_verified"] = json!(true);
-        }
+        runtime_identity["identity_verified"] = json!(requested_matches == Some(true));
         budget["runtime_identity"] = runtime_identity.clone();
     }
     let generated = body.pointer("/choices/0/message/content").and_then(Value::as_str)
