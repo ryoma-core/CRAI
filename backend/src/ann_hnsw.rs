@@ -337,11 +337,40 @@ pub async fn run_query_set_benchmark(
 
 /// Reads source metadata without modifying the embedding artifact.
 pub fn inspect_source(embeddings_path: &Path, expected_model: &str) -> Result<(usize, usize, String), String> {
-    let (vectors, fingerprint) = read_source_vectors(embeddings_path, expected_model)?;
-    if vectors.is_empty() {
-        return Err("Embedding source is empty".into());
+    // Status/bootstrap inspection is streaming: never retain the complete
+    // embedding corpus in RAM just to report dimensions, count and fingerprint.
+    let file = File::open(embeddings_path)
+        .map_err(|error| format!("Embedding source open failed: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut count = 0usize;
+    let mut dimensions = None;
+    let mut line_number = 0usize;
+    loop {
+        let mut line = String::new();
+        let bytes = reader.read_line(&mut line)
+            .map_err(|error| format!("Embedding source read failed: {error}"))?;
+        if bytes == 0 { break; }
+        hasher.update(line.as_bytes());
+        line_number += 1;
+        if line.trim().is_empty() { continue; }
+        let record: EmbeddingRecord = serde_json::from_str(&line)
+            .map_err(|error| format!("Invalid embedding JSON at line {line_number}: {error}"))?;
+        if record.chunk_id.trim().is_empty() || record.model_id != expected_model
+            || record.embedding.is_empty() || !record.embedding.iter().all(|value| value.is_finite())
+            || record.dimensions != record.embedding.len() {
+            return Err(format!("Invalid embedding identity/model/vector at line {line_number}"));
+        }
+        match dimensions {
+            Some(expected) if expected != record.dimensions =>
+                return Err(format!("Embedding dimension mismatch at line {line_number}")),
+            None => dimensions = Some(record.dimensions),
+            _ => {}
+        }
+        count = count.checked_add(1).ok_or("Embedding record count overflow")?;
     }
-    Ok((vectors.len(), vectors[0].embedding.len(), fingerprint))
+    let dimensions = dimensions.ok_or("Embedding source is empty")?;
+    Ok((count, dimensions, hex::encode(hasher.finalize())))
 }
 
 fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceVector>, String), String> {
