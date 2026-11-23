@@ -787,7 +787,7 @@ fn run_bounded_command(
 
         if started.elapsed() >= timeout {
             timed_out = true;
-            terminate_process_tree(&mut child, process_tree.as_ref(), false);
+            terminate_process_tree(&mut child, process_tree.as_ref(), true);
             break child.wait()?;
         }
 
@@ -797,12 +797,12 @@ fn run_bounded_command(
                 // holds inherited stdout/stderr pipes open. The process-group
                 // leader is gone, but its descendants can keep reader joins
                 // blocked forever. Reap the whole isolated group before joining.
-                terminate_process_tree(&mut child);
+                terminate_process_tree(&mut child, process_tree.as_ref(), false);
                 break status;
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(error) => {
-                terminate_process_tree(&mut child);
+                terminate_process_tree(&mut child, process_tree.as_ref(), true);
                 let _ = child.wait();
                 let _ = stdout_reader.join();
                 let _ = stderr_reader.join();
