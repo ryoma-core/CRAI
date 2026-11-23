@@ -745,6 +745,10 @@ fn valid_task_transition(current: &str, next: &str) -> bool {
     current == next || allowed_task_transitions(current).contains(&next)
 }
 
+fn should_dispatch_next_dag_wave(status: &str) -> bool {
+    matches!(status, "verified" | "completed")
+}
+
 fn valid_verification_evidence(evidence: &str) -> bool {
     let length = evidence.trim().chars().count();
     (1..=16_384).contains(&length)
@@ -948,7 +952,7 @@ pub async fn update_project_task(
     // completes an already-verified task). Implemented/awaiting-verification
     // tasks never unlock dependents. Reuse the durable lease/claim path rather
     // than creating a second scheduler implementation.
-    let scheduler_dispatch = if matches!(payload.status.as_str(), "verified" | "completed") {
+    let scheduler_dispatch = if should_dispatch_next_dag_wave(&payload.status) {
         match crate::studio_workflow::claim_ready_tasks(
             State(state.clone()),
             Path(project_id.clone()),
@@ -1989,9 +1993,19 @@ mod tests {
         rejected_patch_fingerprint_matches, BatchApplyPreflight,
         restore_file_if_hash_matches, valid_relative_file_path,
         valid_task_status, valid_task_title, valid_task_transition, allowed_task_transitions,
-        valid_verification_evidence, RESTORE_ARCHIVE_SQL, Uuid,
+        valid_verification_evidence, should_dispatch_next_dag_wave, RESTORE_ARCHIVE_SQL, Uuid,
     };
 
+
+    #[test]
+    fn dag_wave_dispatch_requires_verified_dependency_state() {
+        assert!(should_dispatch_next_dag_wave("verified"));
+        assert!(should_dispatch_next_dag_wave("completed"));
+        assert!(!should_dispatch_next_dag_wave("implemented"));
+        assert!(!should_dispatch_next_dag_wave("awaiting_user_verification"));
+        assert!(!should_dispatch_next_dag_wave("failed"));
+        assert!(!should_dispatch_next_dag_wave("planned"));
+    }
 
     #[test]
     fn rejected_patch_fingerprint_blocks_identical_or_subset_retries_only() {
