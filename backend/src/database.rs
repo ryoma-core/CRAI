@@ -239,6 +239,30 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_asset_jobs_run
             ON agent_run_asset_jobs(project_id,run_id);
 
+        -- Bounded repair history with one attempt per distinct failure fingerprint.
+        CREATE TABLE IF NOT EXISTS agent_run_repair_attempts (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attempt_number INTEGER NOT NULL CHECK(attempt_number BETWEEN 1 AND 3),
+            error_fingerprint TEXT NOT NULL,
+            error_summary TEXT NOT NULL DEFAULT '',
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(project_id,run_id,attempt_number),
+            UNIQUE(project_id,run_id,error_fingerprint),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_run_repair_attempts_run
+            ON agent_run_repair_attempts(project_id,run_id,attempt_number);
+
+        -- Preserve the historical one-shot repair marker as the first consumed slot.
+        INSERT OR IGNORE INTO agent_run_repair_attempts
+            (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
+        SELECT 'legacy-repair-' || id,project_id,id,1,'legacy-single-use',
+               'Migrated from the historical single-use repair marker',updated_at_unix
+        FROM agent_runs WHERE repair_attempted=1;
+
         CREATE TABLE IF NOT EXISTS agent_run_checkpoints (
             id TEXT PRIMARY KEY,
             run_id TEXT NOT NULL,
