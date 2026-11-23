@@ -553,14 +553,23 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         upload_artifact(client, config, &job.id, &report_path, &report_filename, "application/json").await?;
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
+    let mut output_files = vec![relative.to_string()];
+    for filename in ["asset.blend","preview.png","quality-report.json"] {
+        let path = blender_work.join(filename);
+        if path.is_file() {
+            if let Ok(relative_path) = path.strip_prefix(&root) {
+                output_files.push(relative_path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    if let Some(path) = relative_report {
+        output_files.push(path);
+    }
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": success,
-        "output_files": if cancelled { Vec::<String>::new() } else {
-            std::iter::once(relative.to_string())
-                .chain(relative_report.into_iter())
-                .collect::<Vec<_>>()
-        },
-        "blender_version": Value::Null,
+        "output_files": if cancelled { Vec::<String>::new() } else { output_files },
+        "quality_report": quality_report,
+        "blender_version": blender_version,
         "bevy_version": bevy_version,
         "asset_path": relative,
         "verification_report": report.clone(),
@@ -692,10 +701,21 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         None
     };
     let report_path = work.join("bevy-reload-report.json");
+    let blender_version = job.parameters.get("asset_pipeline_blender_version").cloned().unwrap_or(Value::Null);
+    let quality_report = job.parameters.get("asset_pipeline_quality_report").cloned().unwrap_or(Value::Null);
+    let blender_work = safe_job_dir(&root,&job.id)?;
+    let blender_log = format!(
+        "{}{}",
+        read_tail(&blender_work.join("blender.stdout.log"),4000),
+        read_tail(&blender_work.join("blender.stderr.log"),6000)
+    );
     let report = json!({
-        "schema_version": 2,
+        "schema_version": 3,
         "job_id": job.id,
         "asset_path": relative,
+        "blender_version": blender_version,
+        "quality_report": quality_report,
+        "blender_log_tail": blender_log,
         "bevy_version": bevy_version,
         "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}"),
         "scene_spawn_summary": scene_spawn_summary,
@@ -755,9 +775,21 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         let mut blender_job = job.clone();
         blender_job.job_type = blender_job_type.to_string();
         Box::pin(run_job_internal(client,config,blender_job,false)).await?;
+        let project_root = PathBuf::from(config.directories.get(&config.asset_project_id)
+            .ok_or("No local directory registered for this Asset Project")?)
+            .canonicalize().map_err(|error|format!("Resolve Asset Project root: {error}"))?;
+        let blender_work = safe_job_dir(&project_root,&job.id)?;
+        let quality_report = fs::read(blender_work.join("quality-report.json")).ok()
+            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())
+            .ok_or("Blender stage completed without a readable quality-report.json")?;
+        if quality_report.get("passed").and_then(Value::as_bool)!=Some(true) {
+            return Err("Blender stage quality report did not pass; Bevy verification was not started".into());
+        }
         let mut bevy_job = job.clone();
         bevy_job.job_type = "bevy_reload_check".into();
         bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
+        bevy_job.parameters["asset_pipeline_blender_version"] = json!(blender_version());
+        bevy_job.parameters["asset_pipeline_quality_report"] = quality_report;
         return run_bevy_reload_check(client,config,bevy_job).await;
     }
     if job.job_type=="bevy_reload_check" {
