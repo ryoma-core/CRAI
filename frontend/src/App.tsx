@@ -33,6 +33,12 @@ type Message = {
     citation_coverage?: number
     claims?: { claim: string; citations: string[]; status: string }[]
   }
+  grounding?: {
+    status?: string
+    user_notice?: string | null
+    semantic_grounding?: string
+    weak_evidence_claims?: { claim: string; citation_ids: string[]; lexical_overlap: number; status: string }[]
+  }
 }
 
 type WorkspaceView = 'general' | 'archives' | 'projects' | 'assets' | 'knowledge' | 'evaluation' | 'intelligence'
@@ -765,6 +771,7 @@ function App() {
     completionStatus?: Message['completionStatus'],
     projectEvidence?: Message['projectEvidence'],
     projectGrounding?: Message['projectGrounding'],
+    grounding?: Message['grounding'],
   ): Message => ({
     id: ++messageIdRef.current,
     role,
@@ -772,6 +779,7 @@ function App() {
     completionStatus,
     projectEvidence,
     projectGrounding,
+    grounding,
     time: new Date().toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
@@ -861,6 +869,7 @@ ${fileContext}`
         }
         crai_project_evidence?: Message['projectEvidence']
         crai_project_grounding?: Message['projectGrounding']
+        crai_grounding?: Message['grounding']
         choices?: { message?: { content?: string }; finish_reason?: string }[]
       }>(`${API_BASE}/chat`, {
         method: 'POST',
@@ -910,6 +919,7 @@ ${fileContext}`
         truncated ? 'truncated' : undefined,
         data.crai_project_evidence,
         data.crai_project_grounding,
+        data.crai_grounding,
       )
       const updatedMessages = [...messages, userMessage, assistantMessage]
 
@@ -2229,6 +2239,25 @@ ${fileContext}`
                                     : '검증된 인용 ' + (message.projectGrounding.checked_citations?.length ?? 0) + '개'
                             }
                           </p>
+                        )}
+                        {message.grounding?.user_notice && (
+                          <div className="project-grounding-warning" role="status">
+                            <strong>인용 근거 확인 필요</strong>
+                            <p>{message.grounding.user_notice}</p>
+                            {!!message.grounding.weak_evidence_claims?.length && (
+                              <details>
+                                <summary>어휘 근거가 약한 주장 보기 ({message.grounding.weak_evidence_claims.length})</summary>
+                                <ul>
+                                  {message.grounding.weak_evidence_claims.map((claim, index) => (
+                                    <li key={index}>
+                                      <p>{claim.claim}</p>
+                                      <small>인용: {claim.citation_ids.join(', ')} · 어휘 일치: {(claim.lexical_overlap * 100).toFixed(1)}%</small>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            )}
+                          </div>
                         )}
                         {!!message.projectEvidence.matches?.length && (
                           <details className="project-evidence-details">
