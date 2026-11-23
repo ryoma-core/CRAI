@@ -2491,14 +2491,14 @@ async fn run_tool_followup_inner(
         &state.client, &runtime_url, requested_model
     ).await;
     budget["runtime_identity"] = runtime_identity.clone();
-    let _ = persist_agent_role_state(
+    persist_agent_role_state(
         &state.agent_db,project_id,run_id,role,stage,current_action_count,
         "running",&json!({
             "dispatch":"model_request",
             "task_id":request_payload.get("crai_active_task_id"),
             "runtime_identity":runtime_identity
         })
-    ).await;
+    ).await?;
     eprintln!("Agent follow-up context budget: {budget}");
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         return Err(format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}"));
