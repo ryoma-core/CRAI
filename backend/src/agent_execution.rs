@@ -138,12 +138,14 @@ async fn build_agent_role_state_context(
             .or_else(|| output.get("error").and_then(Value::as_str))
             .unwrap_or("No textual summary was recorded.");
         entries.push(format!(
-            "{{\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"summary\":{}}}",
+            "{{\"role\":{},\"stage\":{},\"cycle\":{},\"status\":{},\"summary\":{},\"arbitration\":{}}}",
             serde_json::to_string(&role).unwrap_or_else(|_| "\"unknown\"".into()),
             serde_json::to_string(&stage).unwrap_or_else(|_| "\"unknown\"".into()),
             cycle,
             serde_json::to_string(&status).unwrap_or_else(|_| "\"unknown\"".into()),
-            serde_json::to_string(&truncate_text(summary,1200)).unwrap_or_else(|_| "\"unavailable\"".into())
+            serde_json::to_string(&truncate_text(summary,1200)).unwrap_or_else(|_| "\"unavailable\"".into()),
+            serde_json::to_string(output.get("arbitration").unwrap_or(&Value::Null))
+                .unwrap_or_else(|_| "null".into())
         ));
     }
     format!(
