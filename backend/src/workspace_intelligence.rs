@@ -23,6 +23,20 @@ fn dependency_matches(target: &str, query: &str) -> bool {
         || target.ends_with(&format!(".{query}"))
 }
 
+fn impact_risk_tier(incoming_references: usize, impacted_files: usize) -> &'static str {
+    if impacted_files >= 20 || incoming_references >= 50 {
+        "critical"
+    } else if impacted_files >= 8 || incoming_references >= 20 {
+        "high"
+    } else if impacted_files >= 3 || incoming_references >= 5 {
+        "medium"
+    } else {
+        "low"
+    }
+}
+
+
+
 /// Returns bounded dependency cycles using a color-marked DFS.
 /// Nodes are file paths and edges are statically resolved workspace file dependencies.
 fn find_dependency_cycles(adjacency: &BTreeMap<String, BTreeSet<String>>, limit: usize) -> Vec<Vec<String>> {
@@ -209,10 +223,14 @@ pub async fn analyze_impact(
         }
     }
     let files: Vec<Value> = impacted.iter().take(limit).map(|path| json!({"path":path})).collect();
+    let risk_tier = impact_risk_tier(incoming,impacted.len());
+    let ambiguous = definitions.len() != 1;
     Ok(Json(json!({
         "project_id":project_id,"scan_id":scan_id,"query":symbol,
-        "resolution":{"status":if definitions.len()==1 {"unique"} else {"ambiguous"},"definition_count":definitions.len(),"definitions":definitions},
-        "impact":{"incoming_references":incoming,"impacted_file_count":impacted.len(),"returned_file_count":files.len(),"files":files,"unresolved_source_modules":unresolved},
+        "resolution":{"status":if ambiguous {"ambiguous"} else {"unique"},"definition_count":definitions.len(),"definitions":definitions},
+        "impact":{"incoming_references":incoming,"impacted_file_count":impacted.len(),"returned_file_count":files.len(),"files":files,"unresolved_source_modules":unresolved,
+            "assessment":{"risk_tier":risk_tier,"requires_manual_review":ambiguous || matches!(risk_tier,"high"|"critical"),
+                "basis":"bounded static dependency/reference counts; heuristic prioritization, not a correctness or blast-radius guarantee"}},
         "index":{"semantic_files":rows.len(),"parsed_files":parsed,"malformed_files":malformed,"truncated":impacted.len()>limit},
         "limitations":["Static dependency extraction only; this is not compiler-grade name resolution.",
             "Dynamic dispatch, macro expansion, conditional compilation, and runtime-generated references may be absent.",
@@ -223,6 +241,14 @@ pub async fn analyze_impact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impact_risk_tier_uses_bounded_fanout_thresholds() {
+        assert_eq!(impact_risk_tier(0,0),"low");
+        assert_eq!(impact_risk_tier(5,2),"medium");
+        assert_eq!(impact_risk_tier(20,1),"high");
+        assert_eq!(impact_risk_tier(2,20),"critical");
+    }
 
     #[test]
     fn matches_qualified_and_short_names() {
