@@ -607,10 +607,139 @@ extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
-fn terminate_process_tree(child: &mut Child) {
+#[cfg(windows)]
+mod windows_job {
+    use std::{ffi::c_void, io, os::windows::io::AsRawHandle, process::{Child, Command}};
+
+    type Handle = *mut c_void;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
+
+    #[repr(C)]
+    struct BasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+    #[repr(C)]
+    struct ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    pub struct JobGuard { handle: Handle, assigned: bool }
+
+    impl JobGuard {
+        pub fn attach(child: &Child) -> io::Result<Self> {
+            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+            if handle.is_null() { return Err(io::Error::last_os_error()); }
+            let mut guard = Self { handle, assigned: false };
+            let mut limits = ExtendedLimitInformation {
+                basic_limit_information: BasicLimitInformation {
+                    per_process_user_time_limit: 0,
+                    per_job_user_time_limit: 0,
+                    limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    minimum_working_set_size: 0,
+                    maximum_working_set_size: 0,
+                    active_process_limit: 0,
+                    affinity: 0,
+                    priority_class: 0,
+                    scheduling_class: 0,
+                },
+                io_info: IoCounters {
+                    read_operation_count: 0, write_operation_count: 0, other_operation_count: 0,
+                    read_transfer_count: 0, write_transfer_count: 0, other_transfer_count: 0,
+                },
+                process_memory_limit: 0, job_memory_limit: 0,
+                peak_process_memory_used: 0, peak_job_memory_used: 0,
+            };
+            let configured = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &mut limits as *mut _ as *const c_void,
+                    std::mem::size_of::<ExtendedLimitInformation>() as u32,
+                )
+            };
+            if configured == 0 { return Err(io::Error::last_os_error()); }
+            let assigned = unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as Handle) };
+            if assigned == 0 { return Err(io::Error::last_os_error()); }
+            guard.assigned = true;
+            Ok(guard)
+        }
+
+        pub fn terminate(&self) {
+            if self.assigned { unsafe { let _ = TerminateJobObject(self.handle, 1); } }
+        }
+    }
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            if !self.handle.is_null() { unsafe { let _ = CloseHandle(self.handle); } }
+        }
+    }
+
+    pub fn fallback_kill_tree(child: &Child) {
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill.exe").args(["/PID", &pid, "/T", "/F"]).status();
+    }
+}
+
+#[cfg(windows)]
+type ProcessTreeGuard = windows_job::JobGuard;
+#[cfg(unix)]
+struct ProcessTreeGuard;
+#[cfg(not(any(unix, windows)))]
+struct ProcessTreeGuard;
+
+fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
+    #[cfg(windows)]
+    { windows_job::JobGuard::attach(child).ok() }
+    #[cfg(unix)]
+    { let _ = child; Some(ProcessTreeGuard) }
+    #[cfg(not(any(unix, windows)))]
+    { let _ = child; None }
+}
+
+fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
     #[cfg(unix)]
     unsafe {
         let _ = kill(-(child.id() as i32), 9);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(job) = guard {
+            job.terminate();
+        } else {
+            windows_job::fallback_kill_tree(child);
+        }
     }
     let _ = child.kill();
 }
@@ -625,6 +754,9 @@ fn run_bounded_command(
         Ok(child) => child,
         Err(error) => return Err(error),
     };
+    // Windows Job Objects keep Cargo build scripts and proc-macro descendants
+    // attached to the check. Closing/terminating the job kills the whole tree.
+    let process_tree = attach_process_tree(&child);
 
     let stdout = child
         .stdout
@@ -649,7 +781,7 @@ fn run_bounded_command(
     let status: ExitStatus = loop {
         if output_exceeded.load(Ordering::Acquire) {
             output_limited = true;
-            terminate_process_tree(&mut child);
+            terminate_process_tree(&mut child, process_tree.as_ref());
             break child.wait()?;
         }
 
