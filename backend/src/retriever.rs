@@ -413,7 +413,7 @@ impl Retriever {
                 // Linux and does not require a "Sources" prefix.
                 chunk
                     .source_path
-                    .replace('\\\\', "/")
+                    .replace('\\', "/")
                     .split('/')
                     .any(|component| component.eq_ignore_ascii_case("windows"))
             })
