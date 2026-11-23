@@ -78,6 +78,7 @@ Implemented:
 - Cognitive experience recall now weights category, decision, tags, situation, rationale, outcome, confidence, recency, and classified outcome rather than using raw token frequency alone.
 - Successful experiences are marked reusable only when their preconditions match; failed/unresolved experiences are surfaced as anti-patterns. Low-confidence examples are excluded from cognitive context.
 - Cognitive experience search/create/delete endpoints are now routed. Individual deletion is explicit; no automatic deletion or silent preference inference is performed.
+- Project memory upserts now return the stable persisted record ID, and a permission-checked DELETE route removes one project memory record with an atomic audit event.
 - Existing project-scoped repair strategy memory continues to retain failure classes, attempted strategies, and verified/unresolved outcomes.
 - Existing user-authored Personality, Philosophy, Communication, and Boundaries profile remains explicit and takes precedence over inferred experience examples.
 
