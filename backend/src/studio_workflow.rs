@@ -854,9 +854,9 @@ pub async fn claim_ready_tasks(
                 "Execute this independently claimed CRAI Project Task.\nTask ID: {task_id}\nAssigned specialist role: {task_role}\nTitle: {task_title}\nIntent: {task_intent}\nAcceptance criteria: {acceptance}\nConstraints: {constraints}\n\nInspect the current project evidence before proposing changes. Stay within this task's scope. Use the existing Patch Batch approval flow for file changes and explicit approval for Toolchain/Asset Jobs. Do not claim verification without terminal evidence."
             );
             let request = json!({
-                "project_id":project_for_task,
-                "crai_task_dispatch_id":dispatch_id,
-                "crai_task_id":task_id,
+                "project_id":project_for_task.clone(),
+                "crai_task_dispatch_id":dispatch_id.clone(),
+                "crai_task_id":task_id.clone(),
                 "messages":[{"role":"user","content":user_message}],
                 "temperature":0.2,
                 "max_tokens":24576,
