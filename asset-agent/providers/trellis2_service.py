@@ -125,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
                 with tempfile.NamedTemporaryFile(suffix=".glb", delete=False) as temp:
                     output_path = temp.name
                 try:
-                    glb.export(output_path, extension_webp=True)
+                    glb.export(output_path, extension_webp=False)
                     with open(output_path, "rb") as handle:
                         output = handle.read(MAX_OUTPUT_BYTES + 1)
                 finally:
