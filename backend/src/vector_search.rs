@@ -202,14 +202,16 @@ pub fn reciprocal_rank_fusion(
 
     for ranked_list in ranked_lists {
         let mut seen_in_list = std::collections::HashSet::new();
+        let mut unique_rank = 0usize;
 
-        for (rank, document_id) in ranked_list.iter().enumerate() {
+        for document_id in ranked_list {
             if !seen_in_list.insert(document_id) {
                 continue;
             }
 
-            let contribution = 1.0 / (constant + rank as f32 + 1.0);
+            let contribution = 1.0 / (constant + unique_rank as f32 + 1.0);
             *scores.entry(document_id.clone()).or_insert(0.0) += contribution;
+            unique_rank += 1;
         }
     }
 
@@ -335,10 +337,13 @@ mod tests {
     }
 
     #[test]
-    fn reciprocal_rank_fusion_ignores_duplicates_per_list() {
+    fn reciprocal_rank_fusion_ignores_duplicates_per_list_without_penalizing_later_candidates() {
         let results = reciprocal_rank_fusion(&[vec!["a".into(), "a".into(), "b".into()]], 5, 60);
 
         assert_eq!(results.len(), 2);
-        assert!(results[0].score > results[1].score);
+        let score_a = results.iter().find(|item| item.document_id == "a").unwrap().score;
+        let score_b = results.iter().find(|item| item.document_id == "b").unwrap().score;
+        assert!((score_a - (1.0 / 61.0)).abs() < 1e-6);
+        assert!((score_b - (1.0 / 62.0)).abs() < 1e-6);
     }
 }
