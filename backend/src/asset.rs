@@ -204,7 +204,7 @@ pub async fn upload_artifact(
     body:Bytes
 )->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
-    if !matches!(filename.as_str(),"asset.glb"|"preview.png") { return Err(err(StatusCode::BAD_REQUEST,"Only asset.glb and preview.png artifacts are accepted")); }
+    if !matches!(filename.as_str(),"asset.glb"|"preview.png"|"quality-report.json") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset artifact filename")); }
     if body.is_empty() || body.len()>128*1024*1024 { return Err(err(StatusCode::PAYLOAD_TOO_LARGE,"Artifact must be between 1 byte and 128 MiB")); }
     let job=sqlx::query("SELECT id FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'")
         .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await
@@ -219,7 +219,7 @@ pub async fn upload_artifact(
     tokio::fs::write(&temporary,&body).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tokio::fs::rename(&temporary,&path).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let digest=hex::encode(Sha256::digest(&body));
-    let content_type=if filename=="asset.glb"{"model/gltf-binary"}else{"image/png"};
+    let content_type=match filename.as_str(){"asset.glb"=>"model/gltf-binary","preview.png"=>"image/png","quality-report.json"=>"application/json",_=>return Err(err(StatusCode::BAD_REQUEST,"Unsupported artifact"))};
     sqlx::query("INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
         .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&job_id).bind(&filename).bind(content_type)
         .bind(body.len() as i64).bind(&digest).bind(path.to_string_lossy().to_string()).bind(now())
@@ -230,7 +230,7 @@ pub async fn get_artifact(
     State(state):State<Arc<AppState>>,
     Path((project_id,job_id,filename)):Path<(String,String,String)>
 )->Result<Response,(StatusCode,Json<Value>)>{
-    if !matches!(filename.as_str(),"asset.glb"|"preview.png") { return Err(err(StatusCode::NOT_FOUND,"Artifact not found")); }
+    if !matches!(filename.as_str(),"asset.glb"|"preview.png"|"quality-report.json") { return Err(err(StatusCode::NOT_FOUND,"Artifact not found")); }
     let row=sqlx::query("SELECT content_type,storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
         .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(&state.agent_db).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
@@ -239,13 +239,15 @@ pub async fn get_artifact(
     let storage_path:String=row.get("storage_path");
     let bytes=tokio::fs::read(&storage_path).await.map_err(|_|err(StatusCode::NOT_FOUND,"Artifact file is missing from storage"))?;
     let mut response=Response::new(Body::from(bytes));
-    let content_type=if content_type=="model/gltf-binary"{HeaderValue::from_static("model/gltf-binary")}else{HeaderValue::from_static("image/png")};
+    let content_type=match content_type.as_str(){"model/gltf-binary"=>HeaderValue::from_static("model/gltf-binary"),"application/json"=>HeaderValue::from_static("application/json; charset=utf-8"),_=>HeaderValue::from_static("image/png")};
     response.headers_mut().insert(header::CONTENT_TYPE,content_type);
     response.headers_mut().insert(header::CACHE_CONTROL,HeaderValue::from_static("private, max-age=60"));
     if filename=="asset.glb" {
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"asset.glb\""));
-    } else {
+    } else if filename=="preview.png" {
         response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("inline; filename=\"preview.png\""));
+    } else {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION,HeaderValue::from_static("attachment; filename=\"quality-report.json\""));
     }
     Ok(response)
 }
