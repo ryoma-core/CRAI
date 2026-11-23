@@ -1638,6 +1638,15 @@ fn compact_asset_execution(value: &Value) -> Value {
             .map(|items|items.iter().take(16).cloned().collect::<Vec<_>>());
         let missing_clips = report.get("missing_animation_clips").and_then(Value::as_array)
             .map(|items|items.iter().take(16).cloned().collect::<Vec<_>>());
+        let animation_playback = report.get("animation_playback").and_then(Value::as_array)
+            .map(|items|items.iter().take(16).map(|item|json!({
+                "action":item.get("action"),
+                "armature":item.get("armature"),
+                "sample_frames":item.get("sample_frames"),
+                "animated_bone_count":item.get("animated_bone_count"),
+                "pose_changed":item.get("pose_changed"),
+                "non_finite_transform":item.get("non_finite_transform")
+            })).collect::<Vec<_>>());
         let issues = report.get("issues").and_then(Value::as_array)
             .map(|items|items.iter().take(8).map(|item|json!({
                 "severity":item.get("severity"),
@@ -1658,6 +1667,7 @@ fn compact_asset_execution(value: &Value) -> Value {
             "skin_weight_coverage":report.get("skin_weight_coverage"),
             "deform_group_count":report.get("deform_group_count"),
             "animation_actions":actions,
+            "animation_playback":animation_playback,
             "missing_animation_clips":missing_clips,
             "issues":issues,
             "scope":report.get("scope")
@@ -1668,6 +1678,7 @@ fn compact_asset_execution(value: &Value) -> Value {
         "asset_path":report.get("asset_path"),
         "bevy_version":report.get("bevy_version"),
         "exit_code":report.get("exit_code"),
+        "scene_spawn_summary":report.get("scene_spawn_summary"),
         "timed_out":report.get("timed_out"),
         "cancelled":report.get("cancelled"),
         "error":report.get("error").and_then(Value::as_str).map(|error|truncate_text(error,1000))
@@ -4347,6 +4358,7 @@ mod tests {
                 "weighted_vertex_count":850,"rigged_vertex_count":1000,
                 "skin_weight_coverage":0.85,"deform_group_count":20,
                 "animation_actions":["CRAI_Idle","CRAI_Walk","CRAI_Run"],
+                "animation_playback":[{"action":"CRAI_Walk","armature":"Rig","sample_frames":[1,12,24],"animated_bone_count":18,"pose_changed":true,"non_finite_transform":false}],
                 "issues":[{"severity":"warning","code":"missing_uv","message":"UV warning"}]
             }
         }));
@@ -4357,6 +4369,8 @@ mod tests {
         assert_eq!(compact["quality_report"]["skin_weight_coverage"],0.85);
         assert_eq!(compact["quality_report"]["deform_group_count"],20);
         assert_eq!(compact["quality_report"]["animation_actions"].as_array().unwrap().len(),3);
+        assert_eq!(compact["quality_report"]["animation_playback"][0]["pose_changed"],true);
+        assert_eq!(compact["quality_report"]["animation_playback"][0]["animated_bone_count"],18);
         assert!(compact["log_tail"].as_str().unwrap().len()<=2400);
     }
 
@@ -4441,7 +4455,7 @@ mod tests {
             "exit_code":0,"log_tail":"CRAI_BEvy_RELOAD_OK",
             "error":null,"output_files":["asset-jobs/bevy-check/bevy-reload-report.json"],
             "bevy_version":"0.16.1","asset_path":"asset-jobs/humanoid/asset.glb",
-            "verification_report":{"success":true,"asset_path":"asset-jobs/humanoid/asset.glb","bevy_version":"0.16.1","exit_code":0}
+            "verification_report":{"success":true,"asset_path":"asset-jobs/humanoid/asset.glb","bevy_version":"0.16.1","exit_code":0,"scene_spawn_summary":"CRAI_BEVY_SCENE_SPAWN_OK entities=12 transformed_entities=8"}
         });
         sqlx::query(
             "INSERT INTO asset_jobs
