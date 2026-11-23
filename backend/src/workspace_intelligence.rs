@@ -23,6 +23,45 @@ fn dependency_matches(target: &str, query: &str) -> bool {
         || target.ends_with(&format!(".{query}"))
 }
 
+fn resolve_dependency_file(
+    kind: &str,
+    target: &str,
+    all_paths: &BTreeSet<String>,
+) -> Option<String> {
+    let normalized = target.trim()
+        .trim_matches(|character:char|matches!(character,'<'|'>'|'"'))
+        .replace('\\',"/");
+    let direct: BTreeSet<String> = all_paths.iter().filter(|candidate| {
+        candidate.as_str()==normalized
+            || candidate.ends_with(&format!("/{normalized}"))
+            || (kind=="mod" && (
+                candidate.ends_with(&format!("/{normalized}.rs"))
+                    || candidate.ends_with(&format!("/{normalized}/mod.rs"))
+            ))
+    }).cloned().collect();
+    if direct.len()==1 { return direct.into_iter().next(); }
+    if !direct.is_empty() { return None; }
+
+    if matches!(kind,"use"|"glob_use") {
+        let local = normalized.strip_prefix("crate::")
+            .or_else(||normalized.strip_prefix("self::"))
+            .or_else(||normalized.strip_prefix("super::"));
+        let Some(local) = local else { return None; };
+        let local = local.trim_end_matches("::*");
+        let segments: Vec<&str> = local.split("::").filter(|segment|!segment.is_empty()).collect();
+        for count in (1..=segments.len()).rev() {
+            let module = segments[..count].join("/");
+            let candidates: BTreeSet<String> = all_paths.iter().filter(|candidate|
+                candidate.ends_with(&format!("/{module}.rs"))
+                    || candidate.ends_with(&format!("/{module}/mod.rs"))
+            ).cloned().collect();
+            if candidates.len()==1 { return candidates.into_iter().next(); }
+            if candidates.len()>1 { return None; }
+        }
+    }
+    None
+}
+
 fn transitive_file_dependents(
     seeds: &BTreeSet<String>,
     reverse_dependencies: &BTreeMap<String,BTreeSet<String>>,
@@ -245,15 +284,9 @@ pub async fn analyze_impact(
                     if dependency.get("source_module").and_then(Value::as_str).unwrap_or_default().is_empty() { unresolved += 1; }
                 }
                 let kind = dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or_default();
-                if matches!(kind,"include"|"import"|"mod") {
-                    let normalized = target.trim().trim_matches(|character:char|matches!(character,'<'|'>'|'"')).replace('\\',"/");
-                    let destination = all_paths.iter().find(|candidate| {
-                        candidate.as_str()==normalized
-                            || candidate.ends_with(&format!("/{normalized}"))
-                            || (kind=="mod" && candidate.ends_with(&format!("/{normalized}.rs")))
-                    });
-                    if let Some(destination) = destination {
-                        reverse_dependencies.entry(destination.clone()).or_default().insert(path.clone());
+                if matches!(kind,"include"|"import"|"mod"|"use"|"glob_use") {
+                    if let Some(destination) = resolve_dependency_file(kind,target,&all_paths) {
+                        reverse_dependencies.entry(destination).or_default().insert(path.clone());
                     }
                 }
             }
@@ -284,6 +317,35 @@ pub async fn analyze_impact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependency_file_resolution_handles_cpp_import_and_rust_module_paths() {
+        let paths=BTreeSet::from([
+            "src/lib.rs".to_string(),
+            "src/engine.rs".to_string(),
+            "src/engine/audio.rs".to_string(),
+            "include/engine/audio.hpp".to_string(),
+            "src/app.ts".to_string(),
+            "src/components/button.ts".to_string(),
+        ]);
+        assert_eq!(
+            resolve_dependency_file("use","crate::engine::audio::Mixer",&paths).as_deref(),
+            Some("src/engine/audio.rs")
+        );
+        assert_eq!(
+            resolve_dependency_file("mod","engine",&paths).as_deref(),
+            Some("src/engine.rs")
+        );
+        assert_eq!(
+            resolve_dependency_file("include","engine/audio.hpp",&paths).as_deref(),
+            Some("include/engine/audio.hpp")
+        );
+        assert_eq!(
+            resolve_dependency_file("import","./components/button.ts",&paths).as_deref(),
+            Some("src/components/button.ts")
+        );
+        assert_eq!(resolve_dependency_file("use","std::sync::Arc",&paths),None);
+    }
 
     #[test]
     fn transitive_impact_follows_reverse_file_dependencies_without_cycles() {
