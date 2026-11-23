@@ -60,6 +60,30 @@ impl AgentRole {
         }
     }
 
+    fn model_env_key(self) -> Option<&'static str> {
+        match self {
+            Self::Architect => Some("CRAI_AGENT_ARCHITECT_MODEL"),
+            Self::Developer => Some("CRAI_AGENT_DEVELOPER_MODEL"),
+            Self::Reviewer => Some("CRAI_AGENT_REVIEWER_MODEL"),
+            Self::Tester => Some("CRAI_AGENT_TESTER_MODEL"),
+            Self::AssetAgent => None,
+        }
+    }
+
+    fn model_for_request(self, request_payload: &Value, fallback: &str) -> String {
+        let persisted = self.runtime_key()
+            .and_then(|key|request_payload.pointer("/crai_agent_runtime_models").and_then(|models|models.get(key)))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value|!value.is_empty() && value.len()<=256 && !value.chars().any(char::is_whitespace))
+            .map(str::to_string);
+        let configured = self.model_env_key()
+            .and_then(|key|std::env::var(key).ok())
+            .map(|value|value.trim().to_string())
+            .filter(|value|!value.is_empty() && value.len()<=256 && !value.chars().any(char::is_whitespace));
+        persisted.or(configured).unwrap_or_else(||fallback.trim().to_string())
+    }
+
     fn runtime_url_for_request(self, request_payload: &Value, fallback: &str) -> String {
         let persisted = self.runtime_key()
             .and_then(|key|request_payload.pointer("/crai_agent_runtime_urls").and_then(|routes|routes.get(key)))
@@ -2326,7 +2350,13 @@ async fn run_tool_followup_inner(
     }
     let runtime_url = role.runtime_url_for_request(request_payload,&state.runtime_url);
     let mut payload = request_payload.clone();
+    let fallback_model = payload.get("model").and_then(Value::as_str).unwrap_or_default();
+    let selected_model = role.model_for_request(request_payload,fallback_model);
+    if !selected_model.is_empty() {
+        payload["model"] = json!(selected_model);
+    }
     if let Some(object)=payload.as_object_mut() {
+        object.remove("crai_agent_runtime_models");
         object.remove("crai_agent_runtime_urls");
         object.remove("crai_active_task_id");
         object.remove("crai_task_id");
@@ -2675,8 +2705,11 @@ async fn append_round_two_actions(
 }
 
 fn parallel_specialist_consultation_enabled(request_payload: &Value, fallback_runtime_url: &str) -> bool {
+    let fallback_model = request_payload.get("model").and_then(Value::as_str).unwrap_or_default();
     AgentRole::Reviewer.runtime_url_for_request(request_payload,fallback_runtime_url)
         != AgentRole::Tester.runtime_url_for_request(request_payload,fallback_runtime_url)
+        || AgentRole::Reviewer.model_for_request(request_payload,fallback_model)
+            != AgentRole::Tester.model_for_request(request_payload,fallback_model)
 }
 
 async fn run_additional_action_cycles(
