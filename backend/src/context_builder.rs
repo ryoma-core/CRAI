@@ -135,6 +135,8 @@ pub struct CitationSource {
     pub source_path: String,
     pub chunk_index: usize,
     pub score: f64,
+    #[serde(skip)]
+    pub evidence_content: String,
 }
 
 /// Inject retrieved Knowledge and return the exact citation registry.
@@ -235,6 +237,7 @@ pub fn apply_knowledge_context(
             source_path: chunk.source_path.clone(),
             chunk_index: chunk.chunk_index,
             score: chunk.score,
+            evidence_content: content.clone(),
         });
     }
 
@@ -253,7 +256,39 @@ pub fn apply_knowledge_context(
     Ok(citations)
 }
 
-/// Validate citation identifiers against the exact sources injected into the prompt.
+
+fn extract_citation_ids(sentence: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut remaining = sentence;
+    while let Some(position) = remaining.find("[K") {
+        let after = &remaining[position + 2..];
+        let Some(close) = after.find(']') else { break; };
+        let digits = &after[..close];
+        if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            let id = format!("K{digits}");
+            if !ids.contains(&id) { ids.push(id); }
+        }
+        remaining = &after[close + 1..];
+    }
+    ids
+}
+
+/// A deliberately conservative lexical signal, not semantic entailment.
+/// Latin text uses token overlap; Korean text uses normalized character bigrams.
+fn lexical_evidence_signal(claim: &str, evidence: &str) -> f64 {
+    fn normalized_chars(value: &str) -> Vec<char> {
+        value.chars().filter(|character| character.is_alphanumeric()).collect()
+    }
+    let claim_chars = normalized_chars(claim);
+    let evidence_chars = normalized_chars(evidence);
+    if claim_chars.len() < 2 || evidence_chars.len() < 2 { return 0.0; }
+    let claim_grams = claim_chars.windows(2).map(|pair| pair.iter().collect::<String>().to_lowercase()).collect::<HashSet<_>>();
+    let evidence_grams = evidence_chars.windows(2).map(|pair| pair.iter().collect::<String>().to_lowercase()).collect::<HashSet<_>>();
+    if claim_grams.is_empty() { return 0.0; }
+    claim_grams.intersection(&evidence_grams).count() as f64 / claim_grams.len() as f64
+}
+
+/// Validate citation identifiers and attach a conservative lexical evidence signal.
 pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
     let valid_ids: HashSet<String> = citations.iter().map(|source| source.id.clone()).collect();
 
@@ -305,12 +340,48 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         "citation_ids_validated"
     };
 
+    let evidence_by_id = citations.iter()
+        .map(|source| (source.id.as_str(), source.evidence_content.as_str()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut weak_evidence_claims = Vec::new();
+    if let Some(choices) = response.get("choices").and_then(Value::as_array) {
+        for choice in choices {
+            let Some(answer) = choice.pointer("/message/content").and_then(Value::as_str) else { continue; };
+            for sentence in answer.split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？')) {
+                let cited = extract_citation_ids(sentence);
+                if cited.is_empty() { continue; }
+                let claim = sentence.replace("[", " ").replace("]", " ");
+                let best = cited.iter().filter_map(|id| evidence_by_id.get(id.as_str()))
+                    .map(|evidence| lexical_evidence_signal(&claim, evidence))
+                    .fold(0.0_f64, f64::max);
+                if best < 0.06 {
+                    weak_evidence_claims.push(json!({
+                        "claim": sentence.trim(),
+                        "citation_ids": cited,
+                        "lexical_overlap": best,
+                        "status": "insufficient_lexical_evidence"
+                    }));
+                }
+            }
+        }
+    }
+    let grounding_status = if !invalid_ids.is_empty() {
+        "invalid_references_found"
+    } else if citations.is_empty() {
+        "no_retrieved_sources"
+    } else if !weak_evidence_claims.is_empty() {
+        "weak_evidence_detected"
+    } else {
+        status
+    };
     response["crai_grounding"] = json!({
-        "status": status,
-        "validation_scope": "citation_id_membership_only",
-        "semantic_grounding": "not_evaluated",
+        "status": grounding_status,
+        "validation_scope": "citation_id_membership_plus_lexical_evidence_signal",
+        "semantic_grounding": "lexical_heuristic_only_not_entailment_or_fact_verification",
         "citations": citation_metadata,
-        "invalid_citations": invalid_ids
+        "invalid_citations": invalid_ids,
+        "weak_evidence_claims": weak_evidence_claims,
+        "user_notice": if weak_evidence_claims.is_empty() { Value::Null } else { json!("일부 인용 문장과 출처 청크 사이의 어휘적 근거가 약합니다. 해당 주장은 근거 부족으로 취급하고 원문을 확인하세요.") }
     });
 }
 
@@ -470,6 +541,7 @@ mod citation_tests {
             source_path: "Security/Identity/kerberos.md".to_string(),
             chunk_index: 0,
             score: 0.01,
+            evidence_content: "Kerberos tickets are validated using a service ticket and session key.".into(),
         }];
 
         validate_response(&mut response, &citations);
