@@ -18,6 +18,15 @@ The target is project-owned. Add `tests/crai_e2e.rs` to a workspace member packa
 - Verify scene transition and teardown do not leave invalid state.
 - Load a representative production GLB and assert its expected scene entities are instantiated.
 
+The Asset Agent performs a bounded workspace scan for one or more `tests/crai_e2e.rs` integration targets before execution. The combined harness must declare test functions with these exact prefixes and test attributes:
+
+- `crai_e2e_startup`
+- `crai_e2e_scene_spawn`
+- `crai_e2e_player_input`
+- `crai_e2e_gameplay_interaction`
+
+This is a structural coverage gate, not proof that each test contains meaningful assertions. The terminal Cargo result remains the evidence for the code that the project actually executes.
+
 ## Test design constraints
 
 - Prefer `MinimalPlugins` and project-specific headless plugins where possible. Avoid opening a display window or requiring a physical GPU for logic-level E2E.

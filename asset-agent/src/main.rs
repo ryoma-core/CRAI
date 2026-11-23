@@ -899,6 +899,36 @@ mod toolchain_policy_tests {
     use super::is_toolchain_job_type;
 
     #[test]
+    fn game_e2e_harness_requires_startup_scene_input_and_interaction_tests() {
+        let root = std::env::temp_dir().join(format!("crai-game-e2e-{}",uuid::Uuid::new_v4()));
+        let tests = root.join("crates").join("game").join("tests");
+        std::fs::create_dir_all(&tests).unwrap();
+        let harness = tests.join("crai_e2e.rs");
+        std::fs::write(&harness,r#"
+            #[test] fn crai_e2e_startup_boots_game_plugin() {}
+            #[test] fn crai_e2e_scene_spawn_loads_initial_scene() {}
+            #[tokio::test] async fn crai_e2e_player_input_changes_state() {}
+            #[test] fn crai_e2e_gameplay_interaction_updates_world() {}
+        "#).unwrap();
+        let (paths,coverage)=super::validate_game_e2e_harness(&root).unwrap();
+        assert_eq!(paths,vec!["crates/game/tests/crai_e2e.rs"]);
+        assert_eq!(coverage.len(),4);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn game_e2e_harness_rejects_missing_runtime_coverage() {
+        let root = std::env::temp_dir().join(format!("crai-game-e2e-incomplete-{}",uuid::Uuid::new_v4()));
+        let tests = root.join("tests");
+        std::fs::create_dir_all(&tests).unwrap();
+        std::fs::write(tests.join("crai_e2e.rs"),
+            "#[test] fn crai_e2e_startup_boots_game_plugin() {}"
+        ).unwrap();
+        assert!(super::validate_game_e2e_harness(&root).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn toolchain_dispatch_is_an_explicit_allowlist() {
         for allowed in [
             "cargo_test", "cargo_build", "cargo_run", "game_e2e",
