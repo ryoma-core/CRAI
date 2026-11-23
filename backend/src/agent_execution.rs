@@ -179,7 +179,7 @@ fn execution_plan_document() -> Value {
         "version": 1,
         "mode": "bounded_checkpointed_sequential_roles",
         "role_orchestration": {
-            "execution_model":"sequential_role_calls_with_persisted_per_role_runtime_routing",
+            "execution_model":"hybrid_sequential_and_conditional_parallel_role_calls",
             "runtime_overrides":[
                 "CRAI_AGENT_ARCHITECT_URL",
                 "CRAI_AGENT_DEVELOPER_URL",
@@ -197,7 +197,7 @@ fn execution_plan_document() -> Value {
                 {"role":"Tester","stage":"additional_cycle_3"},
                 {"role":"Asset Agent","stage":"separately_approved_paired_worker"}
             ],
-            "parallel_specialist_models":false
+            "parallel_specialist_models":"conditional"
         },
         "stages": [
             {"id":"action_round_1","budget_seconds":DEFAULT_EXECUTION_STAGE_BUDGET_SECONDS},
@@ -4920,7 +4920,7 @@ mod tests {
         assert_eq!(execution_stage_budget_seconds("tool_feedback"), TOOL_FEEDBACK_STAGE_BUDGET_SECONDS);
         assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
         assert_eq!(plan["limits"]["max_additional_followup_steps"], MAX_ADDITIONAL_FOLLOWUP_STEPS);
-        assert_eq!(plan["role_orchestration"]["parallel_specialist_models"],false);
+        assert_eq!(plan["role_orchestration"]["parallel_specialist_models"],"conditional");
         assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_consultation"],"enabled_when_runtime_urls_differ");
         assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_default"],false);
         assert_eq!(plan["role_orchestration"]["sequence"][0]["role"],"Architect");
