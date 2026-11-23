@@ -870,9 +870,7 @@ async fn persist_action_experiences(
             .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
             .cloned().unwrap_or_else(|| json!({"status":"unknown"}));
         let outcome = result.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
-            .filter(|status| matches!(*status,"failed"|"cancelled"))
-            .or_else(||result.pointer("/result/status").and_then(Value::as_str)
-                .filter(|status| matches!(*status,"failed"|"timed_out"|"output_limited"|"unavailable")))
+            .or_else(||result.pointer("/result/status").and_then(Value::as_str))
             .or_else(||result.get("status").and_then(Value::as_str)).unwrap_or("unknown");
         let detail = describe_action(action);
         let summary = if outcome == "failed" || outcome == "rejected" {
