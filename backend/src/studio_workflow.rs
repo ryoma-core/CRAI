@@ -1476,6 +1476,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduler_reserves_slots_for_ready_agent_run_recovery() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                project_id TEXT,status TEXT,lease_expires_at_unix INTEGER,
+                agent_run_id TEXT,attempt INTEGER,retry_after_unix INTEGER
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('p','running',200,'live-run',1,0),
+                ('p','failed',0,'recover-1',1,0),
+                ('p','failed',0,'recover-2',2,0),
+                ('p','failed',0,'backoff-run',1,500),
+                ('p','failed',0,'exhausted-run',3,0),
+                ('p','running',9223372036854775807,'approval-wait',1,0);"
+        ).execute(&db).await.unwrap();
+        let reserved:i64=sqlx::query_scalar(
+            "SELECT
+                (SELECT COUNT(*) FROM agent_task_dispatches
+                 WHERE project_id='p' AND status IN ('claimed','running')
+                   AND lease_expires_at_unix>=100
+                   AND lease_expires_at_unix<9223372036854775807)
+                +
+                (SELECT COUNT(*) FROM agent_task_dispatches
+                 WHERE project_id='p' AND status='failed' AND agent_run_id IS NOT NULL
+                   AND attempt<3 AND retry_after_unix<=100)"
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(reserved,3);
+        assert_eq!(scheduler_available_capacity(4,reserved),1);
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn active_dispatch_constraint_prevents_duplicate_task_claims() {
         use sqlx::sqlite::SqlitePoolOptions;
         let db=SqlitePoolOptions::new().max_connections(1)
