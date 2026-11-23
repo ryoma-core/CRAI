@@ -196,8 +196,9 @@ fn task_priority_from_json(task: &Value) -> i64 {
     task["priority"].as_i64().unwrap_or(3)
 }
 
-// Build a deterministic, declarative DAG for Agent planning. This does not
-// dispatch work: only the existing lifecycle/permission/approval paths may do so.
+// Build a deterministic dependency graph and identify currently claimable tasks.
+// The lease-backed scheduler below performs dispatch through the normal Agent Run
+// and Patch Batch / Toolchain / Asset approval lifecycle.
 fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
     requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active.max(0) as usize))
