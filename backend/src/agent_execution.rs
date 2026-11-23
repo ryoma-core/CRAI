@@ -2504,7 +2504,10 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
     if rejected_patch { return "patch_rejected"; }
     let text = results.iter().filter(|item| {
         item.get("status").and_then(Value::as_str)==Some("failed")
+            || item.get("status").and_then(Value::as_str)==Some("rejected")
             || item.pointer("/result/status").and_then(Value::as_str)==Some("failed")
+            || item.pointer("/result/passed").and_then(Value::as_bool)==Some(false)
+            || item.pointer("/result/verification_report/success").and_then(Value::as_bool)==Some(false)
             || matches!(
                 item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)
                     .or_else(||item.pointer("/result/asset_execution/status").and_then(Value::as_str)),
@@ -2513,9 +2516,20 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
     }).map(|item| [
         item.get("type").and_then(Value::as_str).unwrap_or_default(),
         item.get("error").and_then(Value::as_str).unwrap_or_default(),
+        item.get("summary").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/error").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/summary").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/command").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/error_code").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/diagnostics").map(Value::to_string).unwrap_or_default(),
+        item.pointer("/result/toolchain_execution/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str).unwrap_or_default(),
-        item.pointer("/result/asset_execution/log_tail").and_then(Value::as_str).unwrap_or_default()
+        item.pointer("/result/asset_execution/error").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/asset_execution/log_tail").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/asset_execution/quality_report/issues").map(Value::to_string).unwrap_or_default(),
+        item.pointer("/result/asset_execution/verification_report/error").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/asset_execution/verification_report/scene_spawn_summary").and_then(Value::as_str).unwrap_or_default(),
+        item.pointer("/result/verification_report/error").and_then(Value::as_str).unwrap_or_default()
     ].join(" ").to_lowercase()).collect::<Vec<_>>().join(" ");
     if text.contains("cancelled") || text.contains("canceled") {
         "cancelled"
@@ -2573,6 +2587,11 @@ fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,
             "failure_class":classify_repair_failure(std::slice::from_ref(item),false),
             "error":item.get("error").and_then(Value::as_str)
                 .or_else(||item.pointer("/result/error").and_then(Value::as_str)),
+            "summary":item.get("summary").or_else(||item.pointer("/result/summary")),
+            "error_code":item.pointer("/result/error_code"),
+            "diagnostics":item.pointer("/result/diagnostics"),
+            "quality_issues":item.pointer("/result/asset_execution/quality_report/issues"),
+            "verification_report":item.pointer("/result/asset_execution/verification_report"),
             "toolchain_error":item.pointer("/result/toolchain_execution/error").and_then(Value::as_str),
             "asset_error":item.pointer("/result/asset_execution/error").and_then(Value::as_str),
             "toolchain_log":item.pointer("/result/toolchain_execution/log_tail").and_then(Value::as_str)
@@ -5399,7 +5418,9 @@ mod tests {
     #[test]
     fn repair_failure_classifier_separates_actionable_error_families() {
         let cases = [
-            (vec![json!({"type":"run_compiler_check","status":"failed","error":"rustc error[E0308]: mismatched types"})],"compile_or_type_error"),
+            (vec![json!({"type":"run_compiler_check","status":"completed","result":{"status":"failed","diagnostics":[{"message":"error[E0308]: mismatched types"}]}})],"compile_or_type_error"),
+            (vec![json!({"type":"request_asset_job","status":"completed","result":{"asset_execution":{"quality_report":{"issues":[{"code":"animation_no_pose_motion","message":"Blender Walk action has no evaluated pose change"}]}}})],"blender_scene_or_animation_validation"),
+            (vec![json!({"type":"request_asset_job","status":"completed","result":{"verification_report":{"success":false,"error":"Bevy scene spawn timed out"}}})],"timeout"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed: expected 4"})],"test_assertion_or_panic"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Blender missing required animation clips"})],"blender_scene_or_animation_validation"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Bevy glTF scene load failed"})],"bevy_asset_or_scene_runtime"),
