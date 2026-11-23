@@ -326,6 +326,39 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_repair_attempts_run
             ON agent_run_repair_attempts(project_id,run_id,attempt_number);
 
+        CREATE TABLE IF NOT EXISTS agent_repair_strategy_attempts (
+            attempt_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            failure_class TEXT NOT NULL,
+            strategy_id TEXT NOT NULL,
+            strategy_text TEXT NOT NULL,
+            outcome TEXT NOT NULL DEFAULT 'pending'
+                CHECK(outcome IN ('pending','verified_success','unresolved','awaiting_user_verification','unverified')),
+            outcome_summary TEXT NOT NULL DEFAULT '',
+            updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(attempt_id) REFERENCES agent_run_repair_attempts(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_repair_strategy_attempts_history
+            ON agent_repair_strategy_attempts(project_id,failure_class,outcome,updated_at_unix DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_repair_strategy_memory (
+            project_id TEXT NOT NULL,
+            failure_class TEXT NOT NULL,
+            strategy_id TEXT NOT NULL,
+            strategy_text TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+            verified_successes INTEGER NOT NULL DEFAULT 0 CHECK(verified_successes >= 0),
+            unresolved_count INTEGER NOT NULL DEFAULT 0 CHECK(unresolved_count >= 0),
+            last_outcome TEXT NOT NULL DEFAULT 'pending',
+            last_summary TEXT NOT NULL DEFAULT '',
+            updated_at_unix INTEGER NOT NULL,
+            PRIMARY KEY(project_id,failure_class,strategy_id),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS agent_run_checkpoints (
             id TEXT PRIMARY KEY,
             run_id TEXT NOT NULL,
