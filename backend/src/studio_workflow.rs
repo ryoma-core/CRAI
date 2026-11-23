@@ -821,9 +821,6 @@ async fn claim_ready_tasks_impl(
     let worker_id = payload.get("worker_id").and_then(Value::as_str)
         .map(str::trim).filter(|value| !value.is_empty() && value.len() <= 128)
         .unwrap_or("crai-project-engineering").to_string();
-    // A lease owner is a per-claim fencing token, not merely a reusable worker name.
-    // A restarted process using the same worker_id must not be able to renew an old lease.
-    let lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let expires = now.saturating_add(2 * 60 * 60);
     let mut tx = state.agent_db.begin().await
@@ -960,6 +957,8 @@ async fn claim_ready_tasks_impl(
         let role = task.details.get("agent_role").and_then(Value::as_str)
             .filter(|role| matches!(*role,"Architect"|"Developer"|"Reviewer"|"Tester"))
             .unwrap_or("Developer");
+        // Unique per dispatch, even when a worker reuses its stable worker_id.
+        let lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
         let updated = sqlx::query(
             "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
              WHERE id=? AND project_id=? AND status='planned'"
