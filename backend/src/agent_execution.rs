@@ -3639,9 +3639,10 @@ pub(crate) async fn recover_stale_agent_runs(pool: &sqlx::SqlitePool, project_id
             .execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {
             sqlx::query(
-                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?
+                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                 retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
                  WHERE project_id=? AND agent_run_id=? AND status IN ('claimed','running')"
-            ).bind(now).bind(now).bind(project_id).bind(&run_id).execute(&mut *tx).await?;
+            ).bind(now).bind(now).bind(now).bind(project_id).bind(&run_id).execute(&mut *tx).await?;
             sqlx::query(
                 "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                  WHERE project_id=? AND status='in_progress'
@@ -4797,9 +4798,10 @@ pub(crate) async fn resume_run_impl(
         ) {
             let now = now_unix();
             let reset = sqlx::query(
-                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?
+                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                 retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
                  WHERE id=? AND project_id=? AND lease_owner=? AND status='running'"
-            ).bind(now).bind(now).bind(dispatch_id).bind(&project_id).bind(lease_owner)
+            ).bind(now).bind(now).bind(now).bind(dispatch_id).bind(&project_id).bind(lease_owner)
              .execute(&state.agent_db).await;
             if matches!(reset,Ok(result) if result.rows_affected()==1) {
                 let _ = sqlx::query(

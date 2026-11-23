@@ -1198,8 +1198,11 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                  WHERE dispatch.status='failed'
                    AND dispatch.agent_run_id IS NOT NULL
                    AND dispatch.attempt<3
+                   AND dispatch.retry_after_unix<=?
                  ORDER BY dispatch.updated_at_unix LIMIT 16"
-            ).fetch_all(&state.agent_db).await;
+            ).bind(SystemTime::now().duration_since(UNIX_EPOCH)
+                .unwrap_or_default().as_secs() as i64)
+             .fetch_all(&state.agent_db).await;
             let resumable = match resumable {
                 Ok(rows) => rows,
                 Err(error) => {
@@ -1230,9 +1233,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     let now = SystemTime::now().duration_since(UNIX_EPOCH)
                         .unwrap_or_default().as_secs() as i64;
                     let failed = sqlx::query(
-                        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?
+                        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                         retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
                          WHERE id=? AND lease_owner=? AND status IN ('failed','running')"
-                    ).bind(now).bind(now).bind(&dispatch_id).bind(&recovery_lease_owner)
+                    ).bind(now).bind(now).bind(now).bind(&dispatch_id).bind(&recovery_lease_owner)
                      .execute(&state.agent_db).await;
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
                         let _ = sqlx::query(
