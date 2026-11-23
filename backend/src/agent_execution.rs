@@ -1649,7 +1649,11 @@ fn compact_asset_execution(value: &Value) -> Value {
                 "sample_frames":item.get("sample_frames"),
                 "animated_bone_count":item.get("animated_bone_count"),
                 "pose_changed":item.get("pose_changed"),
-                "non_finite_transform":item.get("non_finite_transform")
+                "skinned_mesh_count":item.get("skinned_mesh_count"),
+                "sampled_vertex_count":item.get("sampled_vertex_count"),
+                "mesh_deformed":item.get("mesh_deformed"),
+                "non_finite_transform":item.get("non_finite_transform"),
+                "non_finite_mesh_vertex":item.get("non_finite_mesh_vertex")
             })).collect::<Vec<_>>());
         let issues = report.get("issues").and_then(Value::as_array)
             .map(|items|items.iter().take(8).map(|item|json!({
@@ -4453,7 +4457,7 @@ mod tests {
                 "weighted_vertex_count":850,"rigged_vertex_count":1000,
                 "skin_weight_coverage":0.85,"deform_group_count":20,
                 "animation_actions":["CRAI_Idle","CRAI_Walk","CRAI_Run"],
-                "animation_playback":[{"action":"CRAI_Walk","armature":"Rig","sample_frames":[1,12,24],"animated_bone_count":18,"pose_changed":true,"non_finite_transform":false}],
+                "animation_playback":[{"action":"CRAI_Walk","armature":"Rig","sample_frames":[1,12,24],"animated_bone_count":18,"pose_changed":true,"skinned_mesh_count":1,"sampled_vertex_count":2048,"mesh_deformed":true,"non_finite_transform":false,"non_finite_mesh_vertex":false}],
                 "issues":[{"severity":"warning","code":"missing_uv","message":"UV warning"}]
             }
         }));
@@ -4466,6 +4470,8 @@ mod tests {
         assert_eq!(compact["quality_report"]["animation_actions"].as_array().unwrap().len(),3);
         assert_eq!(compact["quality_report"]["animation_playback"][0]["pose_changed"],true);
         assert_eq!(compact["quality_report"]["animation_playback"][0]["animated_bone_count"],18);
+        assert_eq!(compact["quality_report"]["animation_playback"][0]["mesh_deformed"],true);
+        assert_eq!(compact["quality_report"]["animation_playback"][0]["sampled_vertex_count"],2048);
         assert!(compact["log_tail"].as_str().unwrap().len()<=2400);
     }
 

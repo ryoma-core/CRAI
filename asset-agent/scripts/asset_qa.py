@@ -25,25 +25,54 @@ def inspect_animation_playback(armatures, actions):
             if not bone_names:
                 continue
             matched_armatures += 1
+            skinned_meshes = [
+                obj for obj in scene.objects if obj.type == "MESH"
+                and any(modifier.type == "ARMATURE" and modifier.object == armature
+                        for modifier in obj.modifiers)
+            ]
             had_animation_data = armature.animation_data is not None
             animation_data = armature.animation_data_create()
             previous_action = animation_data.action
-            samples = []
-            non_finite = False
+            pose_samples = []
+            mesh_samples = []
+            non_finite_pose = False
+            non_finite_mesh = False
+            sampled_vertex_count = 0
             try:
                 animation_data.action = action
                 for frame in sample_frames:
                     scene.frame_set(frame)
                     bpy.context.view_layer.update()
-                    evaluated_armature = armature.evaluated_get(bpy.context.evaluated_depsgraph_get())
-                    snapshot = {}
+                    depsgraph = bpy.context.evaluated_depsgraph_get()
+                    evaluated_armature = armature.evaluated_get(depsgraph)
+                    pose_snapshot = {}
                     for name in bone_names:
                         matrix = evaluated_armature.pose.bones[name].matrix
                         values = tuple(float(component) for row in matrix for component in row)
                         if not all(math.isfinite(value) for value in values):
-                            non_finite = True
-                        snapshot[name] = values
-                    samples.append(snapshot)
+                            non_finite_pose = True
+                        pose_snapshot[name] = values
+                    pose_samples.append(pose_snapshot)
+
+                    mesh_snapshot = {}
+                    for mesh_obj in skinned_meshes:
+                        evaluated_mesh_obj = mesh_obj.evaluated_get(depsgraph)
+                        evaluated_mesh = evaluated_mesh_obj.to_mesh()
+                        try:
+                            vertices = evaluated_mesh.vertices
+                            stride = max(1, math.ceil(len(vertices) / 2048))
+                            coordinates = []
+                            for vertex in vertices[::stride]:
+                                world_vertex = evaluated_mesh_obj.matrix_world @ vertex.co
+                                values = (float(world_vertex.x), float(world_vertex.y), float(world_vertex.z))
+                                if not all(math.isfinite(value) for value in values):
+                                    non_finite_mesh = True
+                                coordinates.extend(values)
+                            sampled_vertex_count = max(sampled_vertex_count, len(coordinates) // 3)
+                            mesh_snapshot[mesh_obj.name] = tuple(coordinates)
+                        finally:
+                            evaluated_mesh_obj.to_mesh_clear()
+                    mesh_samples.append(mesh_snapshot)
             finally:
                 animation_data.action = previous_action
                 if not had_animation_data:
@@ -52,13 +81,23 @@ def inspect_animation_playback(armatures, actions):
                 bpy.context.view_layer.update()
 
             pose_changed = False
-            if len(samples) > 1:
-                first = samples[0]
+            if len(pose_samples) > 1:
+                first = pose_samples[0]
                 pose_changed = any(
                     abs(first[name][index] - sample[name][index]) > 1e-5
-                    for sample in samples[1:]
+                    for sample in pose_samples[1:]
                     for name in first
                     for index in range(len(first[name]))
+                )
+            mesh_deformed = False
+            if len(mesh_samples) > 1 and mesh_samples[0]:
+                first_mesh = mesh_samples[0]
+                mesh_deformed = any(
+                    abs(first_mesh[name][index] - sample[name][index]) > 1e-5
+                    for sample in mesh_samples[1:]
+                    for name in first_mesh
+                    if name in sample and len(first_mesh[name]) == len(sample[name])
+                    for index in range(len(first_mesh[name]))
                 )
             playback.append({
                 "action": action.name,
@@ -66,19 +105,29 @@ def inspect_animation_playback(armatures, actions):
                 "sample_frames": sample_frames,
                 "animated_bone_count": len(bone_names),
                 "pose_changed": pose_changed,
-                "non_finite_transform": non_finite
+                "skinned_mesh_count": len(skinned_meshes),
+                "sampled_vertex_count": sampled_vertex_count,
+                "mesh_deformed": mesh_deformed,
+                "non_finite_transform": non_finite_pose,
+                "non_finite_mesh_vertex": non_finite_mesh
             })
-            if non_finite:
+            if non_finite_pose or non_finite_mesh:
                 issues.append({
                     "severity": "error",
                     "code": "animation_non_finite_pose",
-                    "message": f"Action {action.name} produced a non-finite evaluated bone transform."
+                    "message": f"Action {action.name} produced a non-finite evaluated pose or skinned mesh vertex."
                 })
             if clip_name in ("Walk", "Run") and not pose_changed:
                 issues.append({
                     "severity": "error",
                     "code": "animation_no_pose_motion",
                     "message": f"Action {action.name} has keyed deform-bone channels but no evaluated pose change across sampled frames."
+                })
+            if clip_name in ("Walk", "Run") and (not skinned_meshes or not mesh_deformed):
+                issues.append({
+                    "severity": "error",
+                    "code": "animation_mesh_not_deforming",
+                    "message": f"Action {action.name} changed the armature pose without producing sampled deformation on an Armature-modified mesh."
                 })
         if matched_armatures == 0:
             issues.append({
