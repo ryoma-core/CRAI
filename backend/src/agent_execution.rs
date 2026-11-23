@@ -114,6 +114,8 @@ async fn build_agent_role_state_context(
     exclude_cycle: usize,
     task_id: Option<&str>,
 ) -> String {
+    let persisted_exclude_stage = task_id.map(|id| format!("task:{id}:{exclude_stage}"))
+        .unwrap_or_else(|| exclude_stage.to_string());
     let Ok(rows) = sqlx::query(
         "SELECT role,stage,cycle,status,output_json
          FROM agent_run_role_states
@@ -122,7 +124,7 @@ async fn build_agent_role_state_context(
          ORDER BY updated_at_unix DESC,role,stage LIMIT 8"
     )
     .bind(project_id).bind(run_id).bind(exclude_role.as_str())
-    .bind(exclude_stage).bind(exclude_cycle as i64)
+    .bind(&persisted_exclude_stage).bind(exclude_cycle as i64)
     .fetch_all(pool).await else {
         return String::new();
     };
@@ -2748,6 +2750,24 @@ async fn claim_repair_attempt(
         tx.rollback().await.map_err(|error|error.to_string())?;
         return Ok(false);
     }
+    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
+        let task_id = request_payload.get("crai_task_id").and_then(Value::as_str)
+            .or_else(|| request_payload.get("crai_active_task_id").and_then(Value::as_str));
+        let Some(task_id) = task_id else {
+            let _ = run_tx.rollback().await;
+            return Err(api_error(StatusCode::BAD_REQUEST,"Task dispatch requires a task id"));
+        };
+        let linked = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='running',agent_run_id=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND task_id=? AND status='claimed' AND lease_expires_at_unix>=?"
+        ).bind(&run_id).bind(now).bind(dispatch_id).bind(project_id).bind(task_id).bind(now)
+         .execute(&mut *run_tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not bind task dispatch to Agent Run: {error}")))?;
+        if linked.rows_affected() != 1 {
+            let _ = run_tx.rollback().await;
+            return Err(api_error(StatusCode::CONFLICT,"Task dispatch lease was consumed, expired, or belongs to another task"));
+        }
+    }
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,project_id,"agent_run.repair_claimed",Some(run_id),
         json!({
@@ -3338,6 +3358,33 @@ pub async fn process_chat_response(
         &state.agent_db,project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not finalize Agent Run: {error}")))?;
     if cancelled { followup_status = "cancelled"; }
+    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
+        let dispatch_status = match status {
+            "awaiting_approval" => "awaiting_approval",
+            "completed" | "awaiting_user_verification" => "completed",
+            "failed" => "failed",
+            _ => "running"
+        };
+        let mut dispatch_tx = state.agent_db.begin().await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        sqlx::query(
+            "UPDATE agent_task_dispatches SET status=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status IN ('running','awaiting_approval')"
+        ).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(project_id).bind(&run_id)
+         .execute(&mut *dispatch_tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if matches!(dispatch_status,"completed"|"failed") {
+            let task_status = if dispatch_status == "completed" { "implemented" } else { "failed" };
+            sqlx::query(
+                "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                   AND project_id=? AND status='in_progress'"
+            ).bind(task_status).bind(dispatch_id).bind(project_id).bind(project_id)
+             .execute(&mut *dispatch_tx).await
+             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        }
+        dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    }
     response["choices"][0]["message"]["content"] = json!(final_answer);
 
     persist_action_experiences(&state.agent_db, project_id, &run_id, &actions, &results).await;

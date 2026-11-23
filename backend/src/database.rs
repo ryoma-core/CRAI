@@ -210,7 +210,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             project_id TEXT NOT NULL,
             task_id TEXT NOT NULL,
             agent_role TEXT NOT NULL CHECK(agent_role IN ('Architect','Developer','Reviewer','Tester')),
-            status TEXT NOT NULL CHECK(status IN ('claimed','running','completed','failed','cancelled','expired')),
+            status TEXT NOT NULL CHECK(status IN ('claimed','running','awaiting_approval','completed','failed','cancelled','expired')),
             attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt >= 1),
             lease_owner TEXT NOT NULL,
             lease_expires_at_unix INTEGER NOT NULL,
@@ -224,7 +224,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_project
             ON agent_task_dispatches(project_id,status,updated_at_unix DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_task_dispatches_active_task
-            ON agent_task_dispatches(task_id) WHERE status IN ('claimed','running');
+            ON agent_task_dispatches(task_id) WHERE status IN ('claimed','running','awaiting_approval');
 
         CREATE TABLE IF NOT EXISTS agent_task_role_states (
             run_id TEXT NOT NULL,
