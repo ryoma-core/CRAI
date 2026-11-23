@@ -89,6 +89,8 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   const dagReadyTasks = Array.isArray(dagData?.immediately_runnable_parallel_group)
     ? dagData.immediately_runnable_parallel_group as unknown[]
     : []
+  const dagWaves = Array.isArray(dagData?.topological_waves) ? dagData.topological_waves as unknown[][] : []
+  const dagHasWork = dagReadyTasks.length > 0 || dagWaves.some((wave) => wave.length > 0)
   const studioBusy = studioState?.projectId !== projectId
   const studioError = studioState?.projectId === projectId && studioState.status === 'error' ? studioState.error ?? '' : ''
   const activeProjectId = useRef(projectId)
@@ -695,7 +697,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
                   <strong>Agent Task DAG · parallel execution</strong>
                   <small>Ready independent tasks start separate Agent Runs. When enabled, the persistent worker automatically dispatches later DAG waves after dependencies become verified. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>
                     <small>Scheduler: {schedulerStatus?.enabled === true ? 'Enabled' : 'Disabled'} · Active: {String(schedulerStatus?.active_dispatches ?? 0)} · Planned: {String(schedulerStatus?.planned_tasks ?? dagReadyTasks.length)}</small>
-                    <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || dagReadyTasks.length === 0}>
+                    <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || !dagHasWork}>
                       {busy ? 'Agent 실행 중...' : 'Start / Continue DAG Scheduler'}
                     </button>
                     <button className="new-chat-button" onClick={() => void stopDagScheduler()} disabled={busy || schedulerStatus?.enabled !== true}>
