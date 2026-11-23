@@ -854,7 +854,7 @@ async fn dispatch_action(
         AgentAction::RequestToolchainJob { job_type, title, brief } => {
             let action_key = action_key.ok_or_else(||"Toolchain Job requests require a stable Agent Action idempotency key".to_string())?.to_string();
             let existing = sqlx::query(
-                "SELECT job_id,asset_project_id FROM agent_run_toolchain_jobs
+                "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?"
             ).bind(project_id).bind(run_id).bind(&action_key)
                 .fetch_optional(&state.agent_db).await.map_err(|error|error.to_string())?;
@@ -922,7 +922,7 @@ async fn dispatch_action(
                 .bind("{}").bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
-                "INSERT INTO agent_run_toolchain_jobs
+                "INSERT INTO agent_run_asset_jobs
                  (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
                  VALUES(?,?,?,?,?,?,?)"
             ).bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id)
@@ -3896,7 +3896,7 @@ mod tests {
         ).bind(serde_json::to_string(&job_result).unwrap()).bind(now).bind(now)
             .execute(&databases.agent).await.unwrap();
         sqlx::query(
-            "INSERT INTO agent_run_toolchain_jobs
+            "INSERT INTO agent_run_asset_jobs
              (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
              VALUES('toolchain-map','toolchain-project','toolchain-run','toolchain-run:2:0','toolchain-asset-project','toolchain-job',?)"
         ).bind(now).execute(&databases.agent).await.unwrap();
@@ -3958,7 +3958,7 @@ mod tests {
         sqlx::query("DELETE FROM asset_jobs WHERE id='toolchain-job'")
             .execute(&databases.agent).await.unwrap();
         let retained_mapping: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM agent_run_toolchain_jobs WHERE job_id='toolchain-job'"
+            "SELECT COUNT(*) FROM agent_run_asset_jobs WHERE job_id='toolchain-job'"
         ).fetch_one(&databases.agent).await.unwrap();
         assert_eq!(retained_mapping,1);
 

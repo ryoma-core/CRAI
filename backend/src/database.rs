@@ -239,6 +239,13 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_asset_jobs_run
             ON agent_run_asset_jobs(project_id,run_id);
 
+        -- Migrate legacy Toolchain Job idempotency mappings into the durable shared job ledger.
+        INSERT OR IGNORE INTO agent_run_asset_jobs
+            (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+        SELECT 'migrated-toolchain-' || id,project_id,run_id,action_key,
+               asset_project_id,job_id,created_at_unix
+        FROM agent_run_toolchain_jobs;
+
         -- Bounded repair history with one attempt per distinct failure fingerprint.
         CREATE TABLE IF NOT EXISTS agent_run_repair_attempts (
             id TEXT PRIMARY KEY,
