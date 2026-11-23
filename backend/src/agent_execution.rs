@@ -1706,8 +1706,53 @@ pub async fn process_chat_response(
     request_payload: &Value,
     response: &mut Value,
 ) -> Result<(), ApiError> {
-    let content = response.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default().to_string();
-    let parsed = parse_action_envelope(&content);
+    let mut content = response.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut parsed = parse_action_envelope(&content);
+    let mut retry_note: Option<String> = None;
+    if let Err(parse_error) = &parsed {
+        let mut retry_payload = request_payload.clone();
+        if let Some(messages) = retry_payload.get_mut("messages").and_then(Value::as_array_mut) {
+            messages.push(json!({"role":"assistant","content":content}));
+            messages.push(json!({
+                "role":"user",
+                "content":format!(
+                    "[Agent Action JSON correction, one retry only]\nYour previous action envelope was rejected: {parse_error}. Return exactly one valid <crai_actions>{{\"version\":1,\"actions\":[...]}}</crai_actions> envelope. Use only the documented action names and fields. Do not add Markdown fences, comments, trailing commas, unknown fields, or explanatory text inside the JSON. If no action is needed, return a normal assistant answer without an action envelope."
+                )
+            }));
+            retry_payload["max_tokens"] = json!(4096);
+            retry_payload["stream"] = json!(false);
+            let budget = crate::context_budget::apply(&state.client, &state.runtime_url, &mut retry_payload, 4096).await;
+            if budget.get("within_budget").and_then(Value::as_bool) == Some(true) {
+                let retry_url = format!("{}/v1/chat/completions", state.runtime_url.trim_end_matches('/'));
+                match state.client.post(retry_url).json(&retry_payload).send().await {
+                    Ok(http) if http.status().is_success() => match http.json::<Value>().await {
+                        Ok(mut retry_response) => {
+                            let retry_content = retry_response.pointer("/choices/0/message/content")
+                                .and_then(Value::as_str).unwrap_or_default().to_string();
+                            match parse_action_envelope(&retry_content) {
+                                Ok(Some(_)) | Ok(None) => {
+                                    content = retry_content;
+                                    parsed = parse_action_envelope(&content);
+                                    *response = retry_response;
+                                    retry_note = Some("malformed_action_json_retried_once".into());
+                                }
+                                Err(retry_error) => {
+                                    retry_note = Some(format!("retry_rejected: {retry_error}"));
+                                }
+                            }
+                        }
+                        Err(error) => retry_note = Some(format!("retry_response_json_invalid: {error}")),
+                    },
+                    Ok(http) => retry_note = Some(format!("retry_http_status: {}", http.status())),
+                    Err(error) => retry_note = Some(format!("retry_request_failed: {error}")),
+                }
+            } else {
+                retry_note = Some("retry_skipped_context_budget".into());
+            }
+        } else {
+            retry_note = Some("retry_skipped_missing_messages_array".into());
+        }
+    }
     let (mut actions, clean_content, parse_error) = match parsed {
         Ok(Some((envelope, clean))) => (envelope.actions, clean, None),
         Ok(None) => (Vec::new(), content, None),
@@ -1757,8 +1802,14 @@ pub async fn process_chat_response(
     let mut checkpoint_failed = false;
     let mut cancellation_requested = false;
     if let Some(error) = parse_error.as_ref() {
-        results.push(json!({ "type":"action_envelope_parse", "status": "rejected", "error": error }));
+        results.push(json!({
+            "type":"action_envelope_parse", "status":"rejected", "error":error,
+            "retry":retry_note.as_deref().unwrap_or("not_attempted")
+        }));
     } else {
+        if let Some(note) = retry_note.as_deref() {
+            results.push(json!({"type":"action_envelope_parse_retry","status":"completed","detail":note}));
+        }
         if !actions.is_empty() {
             if let Err(error) = persist_round_plan(state,project_id,&run_id,1,&actions,&actions,None).await {
                 checkpoint_failed = true;
