@@ -1480,6 +1480,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_dispatch_recovery_claim_is_compare_and_swap() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,status TEXT NOT NULL,attempt INTEGER NOT NULL,
+                lease_owner TEXT NOT NULL,retry_after_unix INTEGER NOT NULL
+             )"
+        ).execute(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches VALUES('d1','failed',1,'old-owner',0)"
+        ).execute(&db).await.unwrap();
+        let first=sqlx::query(
+            "UPDATE agent_task_dispatches SET status='claimed',attempt=attempt+1,lease_owner='worker-a'
+             WHERE id='d1' AND status='failed' AND attempt=1 AND retry_after_unix<=100"
+        ).execute(&db).await.unwrap();
+        let second=sqlx::query(
+            "UPDATE agent_task_dispatches SET status='claimed',attempt=attempt+1,lease_owner='worker-b'
+             WHERE id='d1' AND status='failed' AND attempt=1 AND retry_after_unix<=100"
+        ).execute(&db).await.unwrap();
+        assert_eq!(first.rows_affected(),1);
+        assert_eq!(second.rows_affected(),0);
+        let owner:String=sqlx::query_scalar("SELECT lease_owner FROM agent_task_dispatches WHERE id='d1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(owner,"worker-a");
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn dispatch_lease_renewal_only_extends_live_claims() {
         use sqlx::sqlite::SqlitePoolOptions;
         let db = SqlitePoolOptions::new().max_connections(1)
