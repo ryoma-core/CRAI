@@ -356,7 +356,17 @@ impl Retriever {
 
         let vector_results = query_embedding
             .zip(self.vector_index.as_ref())
-            .map(|(query_vector, index)| index.search(query_vector, candidate_k))
+            .and_then(|(query_vector, index)| {
+                if index.dimensions() != Some(query_vector.len()) {
+                    eprintln!(
+                        "Query embedding dimension mismatch; expected {:?}, got {}; using BM25 fallback for this query.",
+                        index.dimensions(),
+                        query_vector.len()
+                    );
+                    return None;
+                }
+                Some(index.search(query_vector, candidate_k))
+            })
             .unwrap_or_default();
         let vector_ids = vector_results
             .iter()

@@ -142,9 +142,9 @@ pub fn apply_knowledge_context(
     payload: &mut Value,
     chunks: &[RetrievedChunk],
 ) -> Result<Vec<CitationSource>, String> {
-    const MAX_SOURCES: usize = 3;
-    const MAX_TOTAL_CONTENT_CHARS: usize = 1800;
-    const MAX_CONTENT_PER_SOURCE: usize = 900;
+    const MAX_SOURCES: usize = 8;
+    const MAX_TOTAL_CONTENT_CHARS: usize = 12_000;
+    const MAX_CONTENT_PER_SOURCE: usize = 3_000;
 
     let messages = payload
         .get_mut("messages")
@@ -178,7 +178,7 @@ pub fn apply_knowledge_context(
     );
 
     let mut citations = Vec::new();
-    let mut seen_sources = HashSet::new();
+    let mut seen_chunks = HashSet::new();
     let mut total_chars = 0usize;
 
     for chunk in chunks {
@@ -190,7 +190,7 @@ pub fn apply_knowledge_context(
             continue;
         }
 
-        if !seen_sources.insert(chunk.source_path.clone()) {
+        if !seen_chunks.insert(chunk.chunk_id.clone()) {
             continue;
         }
 
@@ -387,6 +387,60 @@ mod citation_tests {
 
         assert!(prompt.contains("Retrieval Fusion Score: 0.0164"));
         assert!(!prompt.contains("BM25 Score:"));
+    }
+
+    #[test]
+    fn knowledge_context_keeps_multiple_relevant_chunks_from_same_file() {
+        let mut payload = json!({
+            "messages": [{
+                "role": "system",
+                "content": "System prompt"
+            }]
+        });
+        let chunks = (0..4)
+            .map(|index| RetrievedChunk {
+                chunk_id: format!("chunk-{index}"),
+                document_id: "doc-1".to_string(),
+                source_path: "Windows/Internals/kernel.md".to_string(),
+                extension: "md".to_string(),
+                source_size_bytes: 4096,
+                chunk_index: index,
+                content: format!("Relevant kernel detail number {index}."),
+                score: 1.0 / (index as f64 + 1.0),
+            })
+            .collect::<Vec<_>>();
+
+        let citations = apply_knowledge_context(&mut payload, &chunks).unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+
+        assert_eq!(citations.len(), 4);
+        for index in 0..4 {
+            assert!(prompt.contains(&format!("Relevant kernel detail number {index}.")));
+        }
+    }
+
+    #[test]
+    fn knowledge_context_deduplicates_chunk_ids_not_source_paths() {
+        let mut payload = json!({
+            "messages": [{
+                "role": "system",
+                "content": "System prompt"
+            }]
+        });
+        let chunk = RetrievedChunk {
+            chunk_id: "same-chunk".to_string(),
+            document_id: "doc-1".to_string(),
+            source_path: "Windows/Internals/kernel.md".to_string(),
+            extension: "md".to_string(),
+            source_size_bytes: 4096,
+            chunk_index: 0,
+            content: "A unique kernel detail.".to_string(),
+            score: 1.0,
+        };
+
+        let citations = apply_knowledge_context(&mut payload, &[chunk.clone(), chunk]).unwrap();
+
+        assert_eq!(citations.len(), 1);
     }
 
     #[test]
