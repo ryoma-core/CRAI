@@ -411,6 +411,17 @@ fn parse_specialist_findings(content: &str, role: &str) -> Value {
     json!({"status":"validated","role":role,"schema_version":1,"findings":normalized})
 }
 
+fn independent_review_verdict(reviewer: &Value, tester: &Value, consensus: &Value) -> &'static str {
+    if reviewer.get("status").and_then(Value::as_str) == Some("validated")
+        && tester.get("status").and_then(Value::as_str) == Some("validated")
+        && consensus.pointer("/summary/conflict_topics").and_then(Value::as_u64) == Some(0)
+    {
+        "evidence_consistent"
+    } else {
+        "not_verified"
+    }
+}
+
 fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
     let mut grouped = BTreeMap::<String,Vec<Value>>::new();
     for source in [reviewer,tester] {
@@ -2870,6 +2881,85 @@ async fn run_additional_action_cycles(
             "max_additional_steps":MAX_ADDITIONAL_FOLLOWUP_STEPS,
             "reason":"The bounded follow-up cycle limit was reached"
         }));
+    }
+
+    // Re-run both independent perspectives after Developer follow-up actions.
+    // The first consultation reviews the pre-change state; this gate reviews the
+    // resulting state and never emits additional write actions.
+    if !agent_run_cancel_requested(&state.agent_db,project_id,run_id).await? {
+        let parallel_final_review = parallel_specialist_consultation_enabled(request_payload,&state.runtime_url);
+        let (reviewer_result,tester_result) = if parallel_final_review {
+            tokio::join!(
+                run_tool_followup(
+                    state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                    AgentRole::Reviewer,false
+                ),
+                run_tool_followup(
+                    state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                    AgentRole::Tester,false
+                )
+            )
+        } else {
+            let reviewer = run_tool_followup(
+                state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                AgentRole::Reviewer,false
+            ).await;
+            let tester = run_tool_followup(
+                state,project_id,run_id,request_payload,feedback,results,all_actions.len(),
+                AgentRole::Tester,false
+            ).await;
+            (reviewer,tester)
+        };
+        let reviewer_feedback = match reviewer_result {
+            Ok((text,_,_,budget)) => {
+                if !budget.is_null() { context_budgets.push(budget); }
+                record_agent_role_step(results,AgentRole::Reviewer,"post_change_review",None,&text);
+                text
+            }
+            Err(error) => {
+                persist_agent_role_state(
+                    &state.agent_db,project_id,run_id,AgentRole::Reviewer,
+                    "post_change_review",all_actions.len(),"warning",
+                    &json!({"error":truncate_text(&error,1200)})
+                ).await?;
+                format!("Reviewer post-change review unavailable: {error}")
+            }
+        };
+        let tester_feedback = match tester_result {
+            Ok((text,_,_,budget)) => {
+                if !budget.is_null() { context_budgets.push(budget); }
+                record_agent_role_step(results,AgentRole::Tester,"post_change_verification_review",None,&text);
+                text
+            }
+            Err(error) => {
+                persist_agent_role_state(
+                    &state.agent_db,project_id,run_id,AgentRole::Tester,
+                    "post_change_verification_review",all_actions.len(),"warning",
+                    &json!({"error":truncate_text(&error,1200)})
+                ).await?;
+                format!("Tester post-change review unavailable: {error}")
+            }
+        };
+        let reviewer_findings = parse_specialist_findings(&reviewer_feedback,"Reviewer");
+        let tester_findings = parse_specialist_findings(&tester_feedback,"Tester");
+        let consensus = build_conflict_consensus(&reviewer_findings,&tester_findings);
+        let verdict = independent_review_verdict(&reviewer_findings,&tester_findings,&consensus);
+        results.push(json!({
+            "type":"independent_post_change_review",
+            "status":verdict,
+            "reviewer_findings":reviewer_findings,
+            "tester_findings":tester_findings,
+            "consensus":consensus,
+            "write_actions_allowed":false,
+            "note":"Evidence consistency is not a substitute for a successful compiler or runtime test."
+        }));
+        feedback.push_str(&format!(
+            "\n\n[Post-change independent review]\nReviewer: {}\nTester: {}\nConsensus: {}",
+            truncate_text(&reviewer_feedback,6000),
+            truncate_text(&tester_feedback,6000),
+            consensus
+        ));
+        persist_run_feedback(state,project_id,run_id,feedback).await?;
     }
     Ok(())
 }
@@ -6691,6 +6781,18 @@ mod tests {
         let rejected = validate_arbitration_evidence(parsed,"Reviewer finding R-1 evidence: src/agent.rs:43");
         assert_eq!(rejected["status"],"invalid");
         assert_eq!(rejected["finding_id"],"R-1");
+    }
+
+    #[test]
+    fn post_change_review_requires_both_independent_roles_and_no_conflicts() {
+        let reviewer = json!({"status":"validated","findings":[]});
+        let tester = json!({"status":"validated","findings":[]});
+        let consensus = json!({"summary":{"conflict_topics":0}});
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&consensus),"evidence_consistent");
+        let missing = json!({"status":"missing","findings":[]});
+        assert_eq!(independent_review_verdict(&reviewer,&missing,&consensus),"not_verified");
+        let conflict = json!({"summary":{"conflict_topics":1}});
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&conflict),"not_verified");
     }
 
     #[test]
