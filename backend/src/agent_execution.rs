@@ -161,6 +161,9 @@ fn parse_agent_arbitration(content: &str) -> Value {
     let Some(start) = content.find(OPEN) else {
         return json!({"status":"missing","reason":"Developer did not emit a structured arbitration record"});
     };
+    if content[start + OPEN.len()..].contains(OPEN) {
+        return json!({"status":"invalid","reason":"Multiple arbitration blocks are not allowed"});
+    }
     let Some(end) = content[start + OPEN.len()..].find(CLOSE) else {
         return json!({"status":"invalid","reason":"Arbitration closing marker is missing"});
     };
@@ -174,8 +177,8 @@ fn parse_agent_arbitration(content: &str) -> Value {
     let Some(verdicts) = value.get("verdicts").and_then(Value::as_array) else {
         return json!({"status":"invalid","reason":"Arbitration verdicts must be an array"});
     };
-    if verdicts.len() > 16 {
-        return json!({"status":"invalid","reason":"Arbitration verdict limit exceeded"});
+    if verdicts.is_empty() || verdicts.len() > 16 {
+        return json!({"status":"invalid","reason":"Arbitration must contain between 1 and 16 verdicts"});
     }
     let mut seen = BTreeSet::new();
     let mut accepted = 0usize;
@@ -184,7 +187,7 @@ fn parse_agent_arbitration(content: &str) -> Value {
     let mut normalized = Vec::new();
     for verdict in verdicts {
         let Some(id) = verdict.get("finding_id").and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty() && value.len() <= 64) else {
+            .filter(|value| !value.trim().is_empty() && value.trim() == *value && value.len() <= 64) else {
             return json!({"status":"invalid","reason":"Each verdict requires a bounded finding_id"});
         };
         if !seen.insert(id.to_string()) {
@@ -198,8 +201,9 @@ fn parse_agent_arbitration(content: &str) -> Value {
             .filter(|value| !value.trim().is_empty() && value.len() <= 1200) else {
             return json!({"status":"invalid","reason":"Each verdict requires a bounded rationale"});
         };
-        let evidence = verdict.get("evidence_refs").and_then(Value::as_array)
-            .cloned().unwrap_or_default();
+        let Some(evidence) = verdict.get("evidence_refs").and_then(Value::as_array).cloned() else {
+            return json!({"status":"invalid","reason":"evidence_refs must be an array"});
+        };
         if evidence.len() > 8 || evidence.iter().any(|item| {
             item.as_str().is_none_or(|value| value.trim().is_empty() || value.len() > 160)
         }) {
@@ -1945,6 +1949,36 @@ fn record_followup_context_budget(response: &mut Value, budget: &Value) {
 }
 
 async fn run_tool_followup(
+    state: &AppState,
+    project_id: &str,
+    run_id: &str,
+    request_payload: &Value,
+    previous_answer: &str,
+    action_results: &[Value],
+    current_action_count: usize,
+    role: AgentRole,
+    allow_one_more_action_round: bool,
+) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
+    let result = run_tool_followup_inner(
+        state,project_id,run_id,request_payload,previous_answer,action_results,
+        current_action_count,role,allow_one_more_action_round
+    ).await;
+    if let Err(error) = &result {
+        let stage = if allow_one_more_action_round { "tool_feedback" } else { "final_synthesis" };
+        if let Err(persist_error) = persist_agent_role_state(
+            &state.agent_db,project_id,run_id,role,stage,current_action_count,
+            "failed",&json!({
+                "error":truncate_text(error,1200),
+                "task_id":request_payload.get("crai_active_task_id")
+            })
+        ).await {
+            return Err(format!("{error}; failed to persist terminal role failure: {persist_error}"));
+        }
+    }
+    result
+}
+
+async fn run_tool_followup_inner(
     state: &AppState,
     project_id: &str,
     run_id: &str,
