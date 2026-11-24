@@ -430,9 +430,15 @@ def main():
     bpy.ops.object.select_all(action="DESELECT")
     export_objects = {target.name: target}
     for obj in bpy.context.scene.objects:
+        current = obj
+        is_child = False
+        while current.parent is not None:
+            if current.parent == target:
+                is_child = True
+                break
+            current = current.parent
         if obj.type == "MESH" and (
-            obj.parent == target
-            or any(modifier.type == "ARMATURE" and modifier.object == target for modifier in obj.modifiers)
+            is_child or any(modifier.type == "ARMATURE" and modifier.object == target for modifier in obj.modifiers)
         ):
             export_objects[obj.name] = obj
     if root_motion is not None:
