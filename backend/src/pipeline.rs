@@ -967,6 +967,10 @@ mod tests {
         assert!(activate_generation(&workspace.knowledge, "../invalid").is_err());
 
         assert!(activate_generation(&workspace.knowledge, "missing-generation").is_err());
+        let active_after_failed_activation = fs::read_to_string(
+            workspace.knowledge.join("State").join("active-generation.txt")
+        ).unwrap();
+        assert_eq!(active_after_failed_activation, generation.generation_id);
     }
 }
 

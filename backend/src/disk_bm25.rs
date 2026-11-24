@@ -576,6 +576,33 @@ mod tests {
     }
 
     #[test]
+    fn disk_bm25_serializes_concurrent_readers_without_losing_results() {
+        let root = std::env::temp_dir().join(format!("crai-bm25-concurrency-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        let mut file = File::create(&source).unwrap();
+        for (id, content) in sample_records() {
+            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+        }
+        drop(file);
+        let index = std::sync::Arc::new(DiskBm25Index::build_for_chunks(&source).unwrap());
+        let mut workers = Vec::new();
+        for _ in 0..8 {
+            let index = index.clone();
+            workers.push(std::thread::spawn(move || {
+                for _ in 0..25 {
+                    let results = index.search("커널 드라이버", 3);
+                    assert!(!results.is_empty());
+                    assert!(index.load_chunk(&results[0].document_id).is_some());
+                }
+            }));
+        }
+        for worker in workers { worker.join().unwrap(); }
+        drop(index);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn artifact_is_reused_for_unchanged_source() {
         let root = std::env::temp_dir().join(format!("crai-disk-bm25-reuse-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
