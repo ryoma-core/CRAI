@@ -313,6 +313,26 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
                 return Err(err(StatusCode::BAD_REQUEST,"bone_map keys and values must be non-empty bone names no longer than 128 bytes"));
             }
         }
+        if let Some(chains)=params.get("ik_chain_map") {
+            let Some(chains)=chains.as_array() else {
+                return Err(err(StatusCode::BAD_REQUEST,"ik_chain_map must be an array of explicit IK chain objects"));
+            };
+            let mut seen=std::collections::HashSet::new();
+            if chains.len()>32 || chains.iter().any(|entry| {
+                let Some(entry)=entry.as_object() else { return true; };
+                let chain=entry.get("chain_bone").and_then(Value::as_str).unwrap_or("");
+                let end=entry.get("end_bone").and_then(Value::as_str).unwrap_or("");
+                let side=entry.get("side").and_then(Value::as_str);
+                let count=entry.get("chain_count").and_then(Value::as_u64).unwrap_or(2);
+                let name=entry.get("name");
+                chain.trim().is_empty() || end.trim().is_empty() || chain.len()>128 || end.len()>128
+                    || !seen.insert(chain) || side.is_some_and(|value| !matches!(value,"L"|"R"))
+                    || !(1..=4).contains(&count)
+                    || name.is_some_and(|value| value.as_str().is_none_or(|value| value.trim().is_empty() || value.len()>80))
+            }) {
+                return Err(err(StatusCode::BAD_REQUEST,"ik_chain_map requires up to 32 unique valid chain_bone/end_bone mappings"));
+            }
+        }
         if let Some(clips)=params.get("clip_names") {
             let Some(clips)=clips.as_array() else {
                 return Err(err(StatusCode::BAD_REQUEST,"clip_names must be an array of source Action names"));
