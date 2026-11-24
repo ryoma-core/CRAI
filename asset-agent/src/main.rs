@@ -1120,10 +1120,14 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     fs::create_dir_all(&examples_dir).map_err(|e| format!("Create examples directory: {e}"))?;
     fs::create_dir_all(&asset_directory).map_err(|e| format!("Create Bevy asset directory: {e}"))?;
     let example_path = examples_dir.join(format!("{example_name}.rs"));
-    let runtime_module_path = examples_dir.join("crai_asset_runtime.rs");
-    let animation_module_path = examples_dir.join("crai_animation_controller.rs");
-    let asset_copy = asset_directory.join(format!("{suffix}.glb"));
-    let asset_relative = format!("crai_asset_check/{suffix}.glb");
+    let runtime_module_name = format!("crai_asset_runtime_{suffix}.rs");
+    let animation_module_name = format!("crai_animation_controller_{suffix}.rs");
+    let runtime_module_path = examples_dir.join(&runtime_module_name);
+    let animation_module_path = examples_dir.join(&animation_module_name);
+    let asset_directory = root.join("assets").join(format!("crai_asset_check_{suffix}"));
+    fs::create_dir_all(&asset_directory).map_err(|e| format!("Create unique Bevy asset directory: {e}"))?;
+    let asset_copy = asset_directory.join("asset.glb");
+    let asset_relative = format!("crai_asset_check_{suffix}/asset.glb");
     let _temporary = BevyReloadTempFiles {
         example: example_path.clone(),
         runtime_module: runtime_module_path.clone(),
@@ -1132,7 +1136,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         asset_directory: asset_directory.clone(),
     };
     fs::copy(&asset, &asset_copy).map_err(|e| format!("Copy GLB into temporary Bevy asset directory: {e}"))?;
-    fs::write(&example_path, include_str!("../scripts/bevy_asset_reload_check.rs"))
+    let example_source = include_str!("../scripts/bevy_asset_reload_check.rs")
+        .replace("mod crai_asset_runtime;", &format!("#[path = \"{runtime_module_name}\"] mod crai_asset_runtime;"))
+        .replace("mod crai_animation_controller;", &format!("#[path = \"{animation_module_name}\"] mod crai_animation_controller;"));
+    fs::write(&example_path, example_source)
         .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
     fs::write(&runtime_module_path, include_str!("../scripts/bevy_asset_runtime.rs"))
         .map_err(|e| format!("Write temporary Bevy LOD runtime module: {e}"))?;
