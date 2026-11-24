@@ -485,11 +485,13 @@ fn read_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<Vec<u64>,
 }
 
 fn read_chunk_id_at(file: &mut File, offset: u64) -> Result<String, String> {
-    file.seek(SeekFrom::Start(offset))
+    let cloned = file.try_clone()
+        .map_err(|error| format!("ANN Chunk ID file clone failed: {error}"))?;
+    let mut reader = BufReader::new(cloned);
+    reader.seek(SeekFrom::Start(offset))
         .map_err(|error| format!("ANN Chunk ID seek failed: {error}"))?;
     let mut line = Vec::new();
-    BufReader::new(file.try_clone().map_err(|error| format!("ANN Chunk ID file clone failed: {error}"))?)
-        .read_until(b'\\n', &mut line)
+    reader.read_until(b'\n', &mut line)
         .map_err(|error| format!("ANN Chunk ID read failed: {error}"))?;
     serde_json::from_slice(&line)
         .map_err(|error| format!("ANN Chunk ID mapping JSON invalid: {error}"))
