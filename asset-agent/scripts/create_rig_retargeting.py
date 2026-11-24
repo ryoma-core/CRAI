@@ -276,6 +276,8 @@ def main():
     try:
         for source_action in actions:
             clip_name = clip_name_from_action(source_action)
+            if clip_name in created:
+                raise RuntimeError("Multiple source Actions resolve to the same GLB clip name: " + clip_name)
             start = int(math.floor(source_action.frame_range[0]))
             end = int(math.ceil(source_action.frame_range[1]))
             if end <= start or end - start > 6000:
