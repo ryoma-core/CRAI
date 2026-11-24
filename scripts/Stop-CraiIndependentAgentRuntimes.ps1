@@ -50,6 +50,7 @@ if ($ClearMachineEnvironment) {
         "CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256"
     )) {
         [Environment]::SetEnvironmentVariable($name, $null, "Machine")
+        Remove-Item "Env:$name" -ErrorAction SilentlyContinue
     }
 }
 
