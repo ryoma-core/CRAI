@@ -1,7 +1,5 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string]$PrimaryModelPath = $env:CRAI_MODEL,
 
     [Parameter(Mandatory = $true)]
@@ -56,6 +54,9 @@ function Wait-AgentRuntime([string]$BaseUrl, [string]$ExpectedModel, [System.Dia
     throw "Runtime startup timed out at $BaseUrl. Last probe: $lastError"
 }
 
+if ([string]::IsNullOrWhiteSpace($PrimaryModelPath)) {
+    throw "Set CRAI_MODEL or pass -PrimaryModelPath so the launcher can verify both agent models differ from the primary model."
+}
 $PrimaryModelPath = Resolve-ModelFile $PrimaryModelPath
 $ReviewerModelPath = Resolve-ModelFile $ReviewerModelPath
 $TesterModelPath = Resolve-ModelFile $TesterModelPath
