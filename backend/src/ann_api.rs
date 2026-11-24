@@ -509,3 +509,62 @@ pub async fn run_benchmark(State(state): State<Arc<AppState>>, Json(request): Js
     atomic_new_json(&report_path,&report).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"success":true,"report_id":report_id,"report_path":report_path.to_string_lossy(),"dataset_validation":validation,"report":report,"default_retrieval_unchanged":true})))
 }
+
+/// Builds a fresh Full Rebuild artifact and compares it with the active
+/// Incremental artifact using one immutable, reviewed Query Set.
+pub async fn run_rebuild_comparison(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<BenchmarkRequest>,
+) -> ApiResult {
+    if request.dataset_id.trim().is_empty() || request.dataset_id.len()>128
+        || !request.dataset_id.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_') {
+        return Err(error(StatusCode::BAD_REQUEST,"dataset_id contains invalid characters"));
+    }
+    let provider=state.embedding_provider.clone()
+        .ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"Embedding provider is not configured"))?;
+    let (generation,chunks,embeddings)=active_generation(&state.knowledge_root)
+        .map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let ids=available_chunk_ids(&chunks).map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let (count,dimensions,_)=ann_hnsw::inspect_source(&embeddings,provider.model_id())
+        .map_err(|e|error(StatusCode::CONFLICT,e))?;
+    if count!=ids.len() {
+        return Err(error(StatusCode::CONFLICT,"Embedding and Chunk counts do not match"));
+    }
+    let expected=query_set_expectation(&generation,provider.model_id(),dimensions,&ids);
+    let query_path=evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{}.json",request.dataset_id));
+    let (dataset,validation)=AnnQuerySet::load_validated(&query_path,&expected)
+        .map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let incremental_artifact=latest_generation_artifact(&state.knowledge_root,&generation)
+        .map_err(|e|error(StatusCode::CONFLICT,e))?;
+    let manifest:Value=serde_json::from_slice(&fs::read(incremental_artifact.join("manifest.json"))
+        .map_err(|e|error(StatusCode::CONFLICT,format!("Incremental manifest unavailable: {e}")))?)
+        .map_err(|e|error(StatusCode::CONFLICT,format!("Incremental manifest invalid: {e}")))?;
+    if manifest.pointer("/parameters/incremental_parent_generation").and_then(Value::as_str).is_none() {
+        return Err(error(StatusCode::CONFLICT,"Latest active ANN artifact is not marked as an Incremental Build"));
+    }
+    let full_build=ann_hnsw::build_artifact(
+        &embeddings,&state.knowledge_root.join("ANNArtifacts"),&generation,provider.model_id()
+    ).map_err(|e|error(StatusCode::BAD_GATEWAY,format!("Full Rebuild failed: {e}")))?;
+    let full_artifact=PathBuf::from(&full_build.artifact_path);
+    let comparison=ann_hnsw::compare_incremental_with_full_rebuild(
+        &incremental_artifact,&full_artifact,&embeddings,&generation,&dataset,provider.as_ref()
+    ).await.map_err(|e|error(StatusCode::BAD_GATEWAY,e))?;
+    let report_id=uuid::Uuid::new_v4().to_string();
+    let report_path=evaluation_dir(&state.knowledge_root).join("Reports").join(format!("{report_id}.json"));
+    let report=json!({
+        "comparison":comparison,
+        "incremental_artifact":incremental_artifact.to_string_lossy(),
+        "full_rebuild_artifact":full_build.artifact_path,
+        "full_rebuild_duration_ms":full_build.build_duration_ms,
+        "dataset_validation":validation,
+        "generation_id":generation,
+        "embedding_model_id":provider.model_id()
+    });
+    atomic_new_json(&report_path,&report).map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({
+        "success":true,"report_id":report_id,"report_path":report_path.to_string_lossy(),
+        "report":report,"default_retrieval_unchanged":true,
+        "note":"A full HNSW artifact was built for comparison; no active ANN pointer was changed."
+    })))
+}
+
