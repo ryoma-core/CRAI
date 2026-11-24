@@ -1116,9 +1116,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let suffix = Uuid::new_v4().simple().to_string();
     let example_name = format!("crai_asset_reload_check_{suffix}");
     let examples_dir = root.join("examples");
-    let asset_directory = root.join("assets").join("crai_asset_check");
     fs::create_dir_all(&examples_dir).map_err(|e| format!("Create examples directory: {e}"))?;
-    fs::create_dir_all(&asset_directory).map_err(|e| format!("Create Bevy asset directory: {e}"))?;
     let example_path = examples_dir.join(format!("{example_name}.rs"));
     let runtime_module_name = format!("crai_asset_runtime_{suffix}.rs");
     let animation_module_name = format!("crai_animation_controller_{suffix}.rs");
