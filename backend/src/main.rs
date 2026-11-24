@@ -3543,7 +3543,7 @@ async fn verify_project_claim_semantics(
         if citations.is_empty() { continue; }
         let mut source_lines = Vec::new();
         for citation in citations.iter().filter_map(Value::as_str) {
-            let normalized = citation.replace('\\\\', "/");
+            let normalized = citation.replace('\\', "/");
             let (path, line_number) = normalized.rsplit_once(':')
                 .and_then(|(path, line)| line.parse::<usize>().ok().map(|n| (path, Some(n))))
                 .unwrap_or((normalized.as_str(), None));
