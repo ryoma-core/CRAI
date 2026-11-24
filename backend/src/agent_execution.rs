@@ -423,9 +423,15 @@ fn independent_review_verdict(reviewer: &Value, tester: &Value, consensus: &Valu
         .is_some_and(|findings| !findings.is_empty());
     let tester_has_findings = tester.get("findings").and_then(Value::as_array)
         .is_some_and(|findings| !findings.is_empty());
+    let corroborated_topics=consensus.pointer("/summary/corroborated_topics")
+        .and_then(Value::as_u64).unwrap_or(0);
+    let single_source_topics=consensus.pointer("/summary/single_source_topics")
+        .and_then(Value::as_u64).unwrap_or(u64::MAX);
     if reviewer.get("status").and_then(Value::as_str) == Some("validated")
         && tester.get("status").and_then(Value::as_str) == Some("validated")
         && reviewer_has_findings && tester_has_findings
+        && corroborated_topics>0
+        && single_source_topics==0
         && consensus.pointer("/summary/conflict_topics").and_then(Value::as_u64) == Some(0)
     {
         "evidence_consistent"
@@ -7613,17 +7619,32 @@ mod tests {
     }
 
     #[test]
-    fn post_change_review_requires_both_independent_roles_and_no_conflicts() {
-        let reviewer = json!({"status":"validated","findings":[{"id":"R-1"}]});
-        let tester = json!({"status":"validated","findings":[{"id":"T-1"}]});
-        let consensus = json!({"summary":{"conflict_topics":0}});
-        assert_eq!(independent_review_verdict(&reviewer,&tester,&consensus,true),"evidence_consistent");
-        assert_eq!(independent_review_verdict(&reviewer,&tester,&consensus,false),"not_verified");
-        let empty = json!({"status":"validated","findings":[]});
-        assert_eq!(independent_review_verdict(&empty,&tester,&consensus,true),"not_verified");
-        let missing = json!({"status":"missing","findings":[]});
-        assert_eq!(independent_review_verdict(&reviewer,&missing,&consensus,true),"not_verified");
-        let conflict = json!({"summary":{"conflict_topics":1}});
+    fn post_change_review_requires_independent_corroboration_without_unresolved_topics() {
+        let reviewer=json!({"status":"validated","findings":[{"id":"R-1"}]});
+        let tester=json!({"status":"validated","findings":[{"id":"T-1"}]});
+        let corroborated=json!({"summary":{
+            "corroborated_topics":1,"single_source_topics":0,"conflict_topics":0
+        }});
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&corroborated,true),"evidence_consistent");
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&corroborated,false),"not_verified");
+
+        let uncorroborated=json!({"summary":{
+            "corroborated_topics":0,"single_source_topics":2,"conflict_topics":0
+        }});
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&uncorroborated,true),"not_verified",
+            "two individually valid but unrelated opinions are not cross-validation");
+        let partially_unconfirmed=json!({"summary":{
+            "corroborated_topics":1,"single_source_topics":1,"conflict_topics":0
+        }});
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&partially_unconfirmed,true),"not_verified");
+
+        let empty=json!({"status":"validated","findings":[]});
+        assert_eq!(independent_review_verdict(&empty,&tester,&corroborated,true),"not_verified");
+        let missing=json!({"status":"missing","findings":[]});
+        assert_eq!(independent_review_verdict(&reviewer,&missing,&corroborated,true),"not_verified");
+        let conflict=json!({"summary":{
+            "corroborated_topics":0,"single_source_topics":0,"conflict_topics":1
+        }});
         assert_eq!(independent_review_verdict(&reviewer,&tester,&conflict,true),"not_verified");
     }
 
