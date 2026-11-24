@@ -719,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn disk_bm25_serializes_concurrent_readers_without_losing_results() {
+    fn disk_bm25_connection_pool_serves_concurrent_readers_without_losing_results() {
         let root = std::env::temp_dir().join(format!("crai-bm25-concurrency-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let source = root.join("chunks.jsonl");
@@ -729,6 +729,7 @@ mod tests {
         }
         drop(file);
         let index = std::sync::Arc::new(DiskBm25Index::build_for_chunks(&source).unwrap());
+        assert_eq!(index.connections.len(), QUERY_CONNECTION_COUNT);
         let mut workers = Vec::new();
         for _ in 0..8 {
             let index = index.clone();
