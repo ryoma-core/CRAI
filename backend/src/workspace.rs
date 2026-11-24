@@ -2812,6 +2812,14 @@ pub async fn create_patch_batch(
         }
     }
 
+    let changed_paths=payload.files.iter().map(|item|item.path.clone()).collect::<Vec<_>>();
+    let impact_analysis=crate::workspace_intelligence::analyze_patch_batch_impact(
+        &state.agent_db,&project_id,&changed_paths
+    ).await.unwrap_or_else(|error|json!({
+        "status":"unavailable","reason":format!("Impact analysis failed: {error}"),
+        "requires_manual_review":true
+    }));
+
     let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
     let mut tx = state.agent_db.begin().await
@@ -2911,8 +2919,8 @@ pub async fn create_patch_batch(
         }
     }
 
-    sqlx::query("UPDATE project_patch_batches SET total_bytes=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?")
-        .bind(total_bytes as i64).bind(&batch_id).bind(&project_id)
+    sqlx::query("UPDATE project_patch_batches SET total_bytes=?,impact_analysis_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?")
+        .bind(total_bytes as i64).bind(impact_analysis.to_string()).bind(&batch_id).bind(&project_id)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     agent_control::record_event_in_transaction(&mut tx, &project_id, "patch_batch.proposed", Some(&batch_id),
@@ -2923,7 +2931,7 @@ pub async fn create_patch_batch(
     Ok(Json(json!({
         "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
         "title": title, "status": "proposed", "file_count": previews.len(),
-        "total_bytes": total_bytes, "files": previews, "audit_recorded": audit_recorded,
+        "total_bytes": total_bytes, "files": previews, "impact_analysis":impact_analysis, "audit_recorded": audit_recorded,
         "approval_required": true, "applied": false, "idempotent_replay": false
     })))
 }
@@ -2934,7 +2942,7 @@ pub async fn list_patch_batches(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
-        "SELECT b.id, b.task_id, b.title, b.status, b.file_count, b.total_bytes, b.created_at, b.updated_at, r.status AS rollback_status
+        "SELECT b.id, b.task_id, b.title, b.status, b.file_count, b.total_bytes, b.created_at, b.updated_at, b.impact_analysis_json, r.status AS rollback_status
          FROM project_patch_batches b LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id
          WHERE b.project_id = ? ORDER BY b.created_at DESC, b.id DESC LIMIT 100"
     ).bind(&project_id).fetch_all(&state.agent_db).await
@@ -2948,7 +2956,8 @@ pub async fn list_patch_batches(
         "total_bytes": row.get::<i64, _>("total_bytes"),
         "created_at": row.get::<String, _>("created_at"),
         "updated_at": row.get::<String, _>("updated_at"),
-        "rollback_status": row.get::<Option<String>, _>("rollback_status")
+        "rollback_status": row.get::<Option<String>, _>("rollback_status"),
+        "impact_analysis": serde_json::from_str::<Value>(&row.get::<String,_>("impact_analysis_json")).unwrap_or(json!({}))
     })).collect();
     Ok(Json(json!({"project_id":project_id,"batches":batches,"count":batches.len()})))
 }
@@ -2958,7 +2967,7 @@ pub async fn get_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let row = sqlx::query("SELECT b.id, b.task_id, b.title, b.status, b.file_count, b.total_bytes, b.created_at, b.updated_at, r.status AS rollback_status FROM project_patch_batches b LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id WHERE b.id = ? AND b.project_id = ?")
+    let row = sqlx::query("SELECT b.id, b.task_id, b.title, b.status, b.file_count, b.total_bytes, b.created_at, b.updated_at, b.impact_analysis_json, r.status AS rollback_status FROM project_patch_batches b LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id WHERE b.id = ? AND b.project_id = ?")
         .bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
@@ -2981,7 +2990,8 @@ pub async fn get_patch_batch(
         "file_count": row.get::<i64, _>("file_count"), "total_bytes": row.get::<i64, _>("total_bytes"),
         "created_at": row.get::<String, _>("created_at"), "updated_at": row.get::<String, _>("updated_at"),
         "files": files,
-        "rollback_status": row.get::<Option<String>, _>("rollback_status")
+        "rollback_status": row.get::<Option<String>, _>("rollback_status"),
+        "impact_analysis": serde_json::from_str::<Value>(&row.get::<String,_>("impact_analysis_json")).unwrap_or(json!({}))
     })))
 }
 

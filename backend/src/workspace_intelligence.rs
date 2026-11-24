@@ -449,3 +449,80 @@ mod tests {
         assert_eq!(find_dependency_cycles(&graph, 1).len(), 1);
     }
 }
+
+/// Computes a bounded reverse-dependency blast radius for a proposed Patch Batch.
+/// Missing scans and incomplete static extraction are reported as uncertainty,
+/// never interpreted as an empty impact set.
+pub(crate) async fn analyze_patch_batch_impact(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    changed_paths: &[String],
+) -> Result<Value, String> {
+    if changed_paths.is_empty() || changed_paths.len()>20 {
+        return Err("Patch impact requires 1-20 changed paths".into());
+    }
+    let scan_id:Option<String>=sqlx::query_scalar(
+        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
+    ).bind(project_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let Some(scan_id)=scan_id else {
+        return Ok(json!({"status":"unavailable","reason":"No workspace semantic scan exists","requires_manual_review":true}));
+    };
+    let rows=sqlx::query(
+        "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    let all_paths:BTreeSet<String>=rows.iter().map(|row|row.get::<String,_>("path")).collect();
+    let seeds:BTreeSet<String>=changed_paths.iter().filter(|path|all_paths.contains(*path)).cloned().collect();
+    let missing:Vec<String>=changed_paths.iter().filter(|path|!all_paths.contains(*path)).cloned().collect();
+    let mut reverse=BTreeMap::<String,BTreeSet<String>>::new();
+    let mut malformed=0usize;
+    let mut unresolved=0usize;
+    for row in &rows {
+        let source:String=row.get("path");
+        let raw:String=row.get("analysis_json");
+        let Ok(analysis)=serde_json::from_str::<Value>(&raw) else { malformed+=1; continue; };
+        let Some(dependencies)=analysis.get("dependencies").and_then(Value::as_array) else { continue; };
+        for dependency in dependencies {
+            let kind=dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or_default();
+            if !matches!(kind,"include"|"import"|"mod"|"use"|"glob_use") { continue; }
+            let target=dependency.get("target").and_then(Value::as_str).unwrap_or_default();
+            if let Some(destination)=resolve_dependency_file(kind,target,&all_paths) {
+                reverse.entry(destination).or_default().insert(source.clone());
+            } else {
+                unresolved+=1;
+            }
+        }
+    }
+    let mut direct=BTreeSet::new();
+    let mut incoming_references=0usize;
+    for seed in &seeds {
+        if let Some(parents)=reverse.get(seed) {
+            incoming_references=incoming_references.saturating_add(parents.len());
+            direct.extend(parents.iter().filter(|path|!seeds.contains(*path)).cloned());
+        }
+    }
+    let transitive=transitive_file_dependents(&seeds,&reverse,&seeds);
+    let mut impacted=direct.clone();
+    impacted.extend(transitive.iter().cloned());
+    let risk=impact_risk_tier(incoming_references,impacted.len());
+    let partial=malformed>0 || unresolved>0 || !missing.is_empty();
+    let files:Vec<String>=impacted.iter().take(500).cloned().collect();
+    Ok(json!({
+        "status":if partial {"partial"} else {"complete"},
+        "scan_id":scan_id,
+        "changed_paths":changed_paths,
+        "indexed_changed_paths":seeds,
+        "unindexed_changed_paths":missing,
+        "direct_dependent_count":direct.len(),
+        "transitive_dependent_count":transitive.len(),
+        "impacted_file_count":impacted.len(),
+        "impacted_files":files,
+        "incoming_dependency_references":incoming_references,
+        "unresolved_dependency_count":unresolved,
+        "malformed_semantic_records":malformed,
+        "risk_tier":risk,
+        "requires_manual_review":partial || matches!(risk,"high"|"critical"),
+        "truncated":impacted.len()>500,
+        "basis":"reverse static file dependencies from the latest semantic scan; not compiler-grade proof"
+    }))
+}
+

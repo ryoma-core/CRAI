@@ -514,6 +514,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             total_bytes INTEGER NOT NULL CHECK(total_bytes BETWEEN 0 AND 5242880),
             agent_action_key TEXT,
             agent_action_hash TEXT,
+            impact_analysis_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
@@ -925,12 +926,18 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .any(|row| row.get::<String,_>("name") == "agent_action_key");
     let has_action_hash = patch_batch_columns.iter()
         .any(|row| row.get::<String,_>("name") == "agent_action_hash");
+    let has_impact_analysis = patch_batch_columns.iter()
+        .any(|row| row.get::<String,_>("name") == "impact_analysis_json");
     if !has_action_key {
         sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN agent_action_key TEXT")
             .execute(pool).await?;
     }
     if !has_action_hash {
         sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN agent_action_hash TEXT")
+            .execute(pool).await?;
+    }
+    if !has_impact_analysis {
+        sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN impact_analysis_json TEXT NOT NULL DEFAULT '{}'")
             .execute(pool).await?;
     }
     sqlx::query(
