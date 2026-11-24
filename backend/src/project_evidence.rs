@@ -718,6 +718,12 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     }
 
     let scan_complete = evidence.get("status").and_then(Value::as_str) == Some("complete");
+    let claim_alignment_warnings = claim_grounding.iter()
+        .filter(|claim| matches!(
+            claim.get("status").and_then(Value::as_str),
+            Some("weak_or_missing_lexical_alignment" | "citation_present_without_retrieved_source_text")
+        ))
+        .count();
     let grounding_status = if !invalid.is_empty() {
         "invalid_references_found"
     } else if !unverified_identifiers.is_empty() {
@@ -726,8 +732,10 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
         "partial_evidence_validation"
     } else if checked.is_empty() {
         "no_project_citations"
+    } else if claim_alignment_warnings > 0 {
+        "citation_claim_alignment_warnings"
     } else {
-        "references_validated"
+        "references_and_lexical_alignment_validated"
     };
     let claims_with_citations = claim_grounding
         .iter()
@@ -753,6 +761,7 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
         "claim_count": claim_count,
         "claims_with_citations": claims_with_citations,
         "claims_without_citations": claim_count.saturating_sub(claims_with_citations),
+        "claim_alignment_warnings": claim_alignment_warnings,
         "citation_coverage": citation_coverage,
         "claims": claim_grounding,
         "validation_scope": "citation_presence_path_line_existence_inline_identifier_presence_and_conservative_lexical_claim_source_alignment_not_natural_language_entailment"
