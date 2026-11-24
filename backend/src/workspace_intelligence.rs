@@ -467,20 +467,28 @@ pub(crate) async fn analyze_patch_batch_impact(
     let Some(scan_id)=scan_id else {
         return Ok(json!({"status":"unavailable","reason":"No workspace semantic scan exists","requires_manual_review":true}));
     };
+    let indexed_file_count:i64=sqlx::query_scalar(
+        "SELECT COUNT(*) FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL"
+    ).bind(&scan_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
     let rows=sqlx::query(
         "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
     ).bind(&scan_id).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    let scan_truncated=indexed_file_count>rows.len() as i64;
     let all_paths:BTreeSet<String>=rows.iter().map(|row|row.get::<String,_>("path")).collect();
     let seeds:BTreeSet<String>=changed_paths.iter().filter(|path|all_paths.contains(*path)).cloned().collect();
     let missing:Vec<String>=changed_paths.iter().filter(|path|!all_paths.contains(*path)).cloned().collect();
     let mut reverse=BTreeMap::<String,BTreeSet<String>>::new();
     let mut malformed=0usize;
+    let mut missing_dependency_metadata=0usize;
     let mut unresolved=0usize;
     for row in &rows {
         let source:String=row.get("path");
         let raw:String=row.get("analysis_json");
         let Ok(analysis)=serde_json::from_str::<Value>(&raw) else { malformed+=1; continue; };
-        let Some(dependencies)=analysis.get("dependencies").and_then(Value::as_array) else { continue; };
+        let Some(dependencies)=analysis.get("dependencies").and_then(Value::as_array) else {
+            missing_dependency_metadata+=1;
+            continue;
+        };
         for dependency in dependencies {
             let kind=dependency.get("dependency_kind").and_then(Value::as_str).unwrap_or_default();
             if !matches!(kind,"include"|"import"|"mod"|"use"|"glob_use") { continue; }
@@ -505,7 +513,8 @@ pub(crate) async fn analyze_patch_batch_impact(
     let mut impacted=direct.clone();
     impacted.extend(transitive.iter().cloned());
     let risk=impact_risk_tier(incoming_references,impacted.len());
-    let partial=malformed>0 || unresolved>0 || !missing.is_empty();
+    let partial=malformed>0 || missing_dependency_metadata>0 || unresolved>0
+        || !missing.is_empty() || scan_truncated;
     let files:Vec<String>=impacted.iter().take(500).cloned().collect();
     Ok(json!({
         "status":if partial {"partial"} else {"complete"},
@@ -519,7 +528,11 @@ pub(crate) async fn analyze_patch_batch_impact(
         "impacted_files":files,
         "incoming_dependency_references":incoming_references,
         "unresolved_dependency_count":unresolved,
+        "missing_dependency_metadata_count":missing_dependency_metadata,
         "malformed_semantic_records":malformed,
+        "indexed_file_count":indexed_file_count,
+        "analyzed_file_count":rows.len(),
+        "scan_truncated":scan_truncated,
         "risk_tier":risk,
         "requires_manual_review":partial || matches!(risk,"high"|"critical"),
         "truncated":impacted.len()>500,
