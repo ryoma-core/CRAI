@@ -303,8 +303,25 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             }
         }
         if let Some(mapping)=params.get("bone_map") {
-            if !mapping.is_object() || mapping.as_object().is_some_and(|value| value.len()>256) {
+            let Some(mapping)=mapping.as_object() else {
                 return Err(err(StatusCode::BAD_REQUEST,"bone_map must be an object with at most 256 entries"));
+            };
+            if mapping.len()>256 || mapping.iter().any(|(source,target)| {
+                source.trim().is_empty() || source.len()>128
+                    || target.as_str().is_none_or(|name| name.trim().is_empty() || name.len()>128)
+            }) {
+                return Err(err(StatusCode::BAD_REQUEST,"bone_map keys and values must be non-empty bone names no longer than 128 bytes"));
+            }
+        }
+        if let Some(clips)=params.get("clip_names") {
+            let Some(clips)=clips.as_array() else {
+                return Err(err(StatusCode::BAD_REQUEST,"clip_names must be an array of source Action names"));
+            };
+            let mut seen=std::collections::HashSet::new();
+            if clips.len()>128 || clips.iter().any(|value| {
+                value.as_str().is_none_or(|name| name.trim().is_empty() || name.len()>128 || !seen.insert(name))
+            }) {
+                return Err(err(StatusCode::BAD_REQUEST,"clip_names accepts at most 128 unique non-empty Action names"));
             }
         }
     }
