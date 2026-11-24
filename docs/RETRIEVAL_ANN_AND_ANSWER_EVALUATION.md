@@ -452,3 +452,37 @@ overhead, allocator fragmentation, mapped pages, SQLite cache, and other backend
 workloads must be included in the measured peak. Run this on the target Windows
 host with the actual active Generation before enabling large HNSW builds by
 default.
+
+
+## 15. Evaluation and fault-injection tooling added
+
+PowerShell tooling under `backend/evaluation/` now provides:
+
+- `run-retrieval-golden.ps1`: runs the existing Evaluation API in BM25,
+  Vector-only, Hybrid, and Planned Hybrid modes; checks dataset fingerprint,
+  active Generation ID, and top-k consistency; and compares saved reports.
+- `benchmark-large-corpus.ps1`: repeats BM25/Hybrid evaluation runs and
+  records end-to-end wall-clock p50/p95 plus Recall@K, Precision@K, MRR, and
+  nDCG@K. This is an API workload benchmark, not a SQLite microbenchmark.
+- `stress-knowledge-query.ps1`: concurrent Korean/technical query load with
+  completion/error counts and p50/p95/p99 latency.
+- `stress-generation-build.ps1`: concurrent requests from multiple backend
+  processes sharing an isolated Knowledge root, with active-pointer convergence
+  checks.
+- `inject-generation-crash.ps1` and `verify-generation-recovery.ps1`: controlled
+  backend termination after the Generation-built log marker and post-restart
+  verification of the durable pointer against the in-memory Retriever source path.
+- `measure-hnsw-windows.ps1`: Windows process memory sampling.
+
+The API build/activation path now holds a per-Knowledge-root exclusive lease at
+`State/knowledge-build.lock` for the complete build, embedding, Retriever-load,
+and activation transaction. A competing backend process receives HTTP 409.
+The lease includes an owner PID; a subsequent build request can quarantine and
+remove a lock whose owner process is no longer present. Unit tests cover
+same-process exclusion, release on Drop, and stale-owner recovery.
+
+These tools and tests are implementation, not execution evidence. The 10,000
+Chunk parity fixture is synthetic and does not replace a real multi-million-Chunk
+Corpus comparison. Crash injection, Windows mmap memory sampling, real Golden
+Dataset scoring, and multi-process contention still require execution on the
+target Windows environment using an isolated copy of the user's Knowledge data.
