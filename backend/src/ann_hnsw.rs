@@ -753,7 +753,7 @@ mod tests {
                 embedding,
             };
             serde_json::to_writer(&mut bytes, &record).unwrap();
-            bytes.push(b'\\n');
+            bytes.push(b'\n');
             records.push(record);
         }
         fs::write(&source, bytes).unwrap();
