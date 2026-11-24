@@ -1251,7 +1251,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "require_animation": require_animation,
         "required_animation_names": required_animation_names,
         "require_lod": require_lod,
-        "physics_runtime": physics_runtime_report,
+        "physics_runtime": physics_runtime_report.clone(),
         "physics_error": physics_error,
         "glb_validation": glb_validation,
         "blender_log_tail": blender_log,
