@@ -147,7 +147,7 @@ def create_facial_control_rig(mesh, expression_keys):
                 for variable in fcurve.driver.variables
                 for target in variable.targets
             ]
-            if any(target is existing_control for target in targets):
+            if any(target == existing_control for target in targets):
                 shape_keys.driver_remove(fcurve.data_path)
     if existing_control is not None:
         bpy.data.objects.remove(existing_control, do_unlink=True)
