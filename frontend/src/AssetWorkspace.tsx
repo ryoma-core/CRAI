@@ -155,8 +155,10 @@ export default function AssetWorkspace() {
             : jobType === 'static_prop'
               ? { shape, scale: 1.0 }
               : jobType === 'humanoid_character'
-                ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim(), animation_profile: animationProfile, animation_fps: Number(animationFps) }
-                : jobType === 'modular_environment'
+                ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim(), accessory_assets: accessoryAssets.split(',').map((value) => value.trim()).filter(Boolean), animation_profile: animationProfile, animation_fps: Number(animationFps) }
+                : jobType === 'animation_authoring'
+                  ? { source_blend: sourceBlend.trim(), animation_profile: animationProfile, animation_fps: Number(animationFps) }
+                  : jobType === 'modular_environment'
                   ? { environment_preset: environmentPreset, width: Number(environmentWidth), length: Number(environmentLength), height: Number(environmentHeight) }
                   : jobType === 'image_to_3d'
                   ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 }
