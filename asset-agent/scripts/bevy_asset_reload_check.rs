@@ -38,6 +38,7 @@ struct CraiLodProbeCamera;
 struct PendingLodProbe {
     camera: Entity,
     stage: usize,
+    distances: Vec<f32>,
     started: Instant,
 }
 
@@ -283,7 +284,21 @@ fn verify_scene(
             let groups = lod_names.iter()
                 .filter_map(|name| name.split_once("__").map(|(_, group)| group.to_string()))
                 .collect::<HashSet<_>>();
-            if lod_names.len() < 2 || groups.is_empty() {
+            let mut thresholds = lod_names.iter().filter_map(|name| {
+                let (level_distance, _) = name.strip_prefix("CRAI_LOD")?.split_once("__")?;
+                let (_, encoded) = level_distance.split_once("_D")?;
+                encoded.parse::<f32>().ok().map(|value| value / 100.0)
+            }).filter(|value| value.is_finite() && *value >= 0.0).collect::<Vec<_>>();
+            thresholds.sort_by(f32::total_cmp);
+            thresholds.dedup_by(|left, right| (*left - *right).abs() < 0.001);
+            let mut probe_distances = vec![0.0];
+            for threshold in thresholds.iter().copied().filter(|value| *value > 0.0) {
+                probe_distances.push((threshold - 0.5).max(0.0));
+                probe_distances.push(threshold + 0.5);
+            }
+            probe_distances.sort_by(f32::total_cmp);
+            probe_distances.dedup_by(|left, right| (*left - *right).abs() < 0.001);
+            if lod_names.len() < 2 || groups.is_empty() || thresholds.len() < 2 {
                 eprintln!("CRAI_BEVY_LOD_IMPORT_FAILED: expected at least two named LOD meshes and one group, found {:?}", lod_names);
                 std::process::exit(1);
             }
@@ -293,7 +308,7 @@ fn verify_scene(
                 GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
                 CraiLodProbeCamera,
             )).id();
-            commands.insert_resource(PendingLodProbe { camera, stage: 0, started: Instant::now() });
+            commands.insert_resource(PendingLodProbe { camera, stage: 0, distances: probe_distances, started: Instant::now() });
             println!("CRAI_BEVY_LOD_PROBE_STARTED meshes={} groups={}", lod_names.len(), groups.len());
             return;
         }
@@ -324,9 +339,8 @@ fn verify_lod_runtime(
         eprintln!("CRAI_BEVY_LOD_FAILED: probe camera disappeared");
         std::process::exit(1);
     };
-    const DISTANCES: [f32; 3] = [5.0, 20.0, 50.0];
     if probe.stage == 0 {
-        camera_transform.translation = Vec3::new(DISTANCES[0], 0.0, 0.0);
+        camera_transform.translation = Vec3::new(probe.distances[0], 0.0, 0.0);
         *camera_global = GlobalTransform::from_translation(camera_transform.translation);
         probe.stage = 1;
         probe.started = Instant::now();
@@ -372,13 +386,13 @@ fn verify_lod_runtime(
     }
     println!(
         "CRAI_BEVY_LOD_STAGE_OK distance={} groups={verified_groups}",
-        DISTANCES[probe.stage - 1]
+        probe.distances[probe.stage - 1]
     );
-    if probe.stage >= DISTANCES.len() {
-        println!("CRAI_BEVY_LOD_RUNTIME_OK groups={verified_groups} distances={:?}", DISTANCES);
+    if probe.stage >= probe.distances.len() {
+        println!("CRAI_BEVY_LOD_RUNTIME_OK groups={verified_groups} distances={:?}", probe.distances);
         std::process::exit(0);
     }
-    camera_transform.translation = Vec3::new(DISTANCES[probe.stage], 0.0, 0.0);
+    camera_transform.translation = Vec3::new(probe.distances[probe.stage], 0.0, 0.0);
     *camera_global = GlobalTransform::from_translation(camera_transform.translation);
     probe.stage += 1;
     probe.started = Instant::now();
