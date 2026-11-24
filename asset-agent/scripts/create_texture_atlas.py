@@ -291,6 +291,7 @@ def main():
         export_format="GLB",
         export_apply=False,
         export_skins=True,
+        export_morph=True,
         export_animations=True,
         export_animation_mode="NLA_TRACKS",
         export_yup=True,
