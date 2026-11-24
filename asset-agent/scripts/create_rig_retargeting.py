@@ -193,7 +193,13 @@ def main():
         raise RuntimeError("Source armature has no animation data")
     previous_source_action = source_data.action
     previous_source_slot = getattr(source_data, "action_slot", None)
-    actions = list(bpy.data.actions)
+    actions = []
+    if source_data.action is not None:
+        actions.append(source_data.action)
+    for track in source_data.nla_tracks:
+        for strip in track.strips:
+            if strip.action is not None and strip.action not in actions:
+                actions.append(strip.action)
     requested = params.get("clip_names") or []
     if not isinstance(requested, list) or any(not isinstance(name, str) for name in requested):
         raise ValueError("clip_names must be an array of action names")
@@ -201,7 +207,7 @@ def main():
         raise ValueError("At most 32 source actions can be retargeted in one job")
     if requested:
         actions = [action for action in actions if action.name in requested or action.name.removeprefix("CRAI_") in requested]
-    actions = [action for action in actions if action != getattr(source_data, "action", None) or action_has_animation(action)]
+    actions = [action for action in actions if action_has_animation(action)]
     if not actions:
         raise RuntimeError("No source animation Actions were selected for retargeting")
 
