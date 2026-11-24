@@ -311,6 +311,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/ann/bootstrap-query-set", post(ann_api::bootstrap_query_set))
         .route("/api/evaluation/ann/labels", post(ann_api::label_query))
         .route("/api/evaluation/ann/build", post(ann_api::build_artifact))
+        .route("/api/evaluation/ann/build-incremental", post(ann_api::build_incremental_artifact))
         .route("/api/evaluation/ann/run", post(ann_api::run_benchmark))
         .route("/api/evaluation/workspace/score", post(workspace_evaluation::run_workspace_evaluation))
         .route("/api/knowledge/acquisition/requests", get(list_knowledge_research_requests).post(create_knowledge_research_request))
