@@ -3309,6 +3309,10 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
         || text.contains("animation_not_bound_to_armature") || text.contains("animation_mesh_not_deforming")
         || text.contains("missing_animation_clips") {
         "blender_scene_or_animation_validation"
+    } else if text.contains("glb_validation") || text.contains("glb container")
+        || text.contains("glb header") || text.contains("glb json")
+        || text.contains("glb buffer") {
+        "glb_container_validation"
     } else if text.contains("bevy") || text.contains("gltf") || text.contains("glb")
         || text.contains("asset load") || text.contains("scene spawn") {
         "bevy_asset_or_scene_runtime"
@@ -3335,6 +3339,7 @@ fn repair_failure_is_actionable(failure_class: &str) -> bool {
             | "compile_or_type_error"
             | "test_assertion_or_panic"
             | "blender_scene_or_animation_validation"
+            | "glb_container_validation"
             | "bevy_asset_or_scene_runtime"
             | "dependency_resolution"
     )
@@ -3353,6 +3358,10 @@ fn repair_strategy_for_failure(failure_class: &str) -> (&'static str,&'static st
         "blender_scene_or_animation_validation" => (
             "evaluated_blender_animation_repair",
             "Inspect ActionSlot/Channelbag binding, deform-bone channels, armature modifiers and evaluated mesh deformation at sampled frames."
+        ),
+        "glb_container_validation" => (
+            "glb_container_repair",
+            "Inspect the GLB v2 header, declared byte length, aligned chunk boundaries, JSON/BIN chunk ordering, embedded buffers and referenced indices; preserve the original artifact and validate the rebuilt file before Bevy loading."
         ),
         "bevy_asset_or_scene_runtime" => (
             "bevy_scene_import_repair",
@@ -6684,6 +6693,7 @@ mod tests {
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed: expected 4"})],"test_assertion_or_panic"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Blender missing required animation clips"})],"blender_scene_or_animation_validation"),
             (vec![json!({"type":"request_asset_job","status":"failed","error":"Bevy glTF scene load failed"})],"bevy_asset_or_scene_runtime"),
+            (vec![json!({"type":"request_asset_job","status":"failed","result":{"asset_execution":{"glb_validation":{"valid":false,"error":"GLB container chunk length is invalid"}}}})],"glb_container_validation"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"permission denied"})],"permission_or_policy"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"job timed out"})],"timeout"),
             (vec![json!({"type":"request_toolchain_job","status":"failed","error":"failed to select a version for dependency"})],"dependency_resolution"),
@@ -6695,6 +6705,7 @@ mod tests {
         assert_eq!(classify_repair_failure(&[],false),"unknown");
         assert!(repair_failure_is_actionable("compile_or_type_error"));
         assert!(repair_failure_is_actionable("patch_rejected"));
+        assert!(repair_failure_is_actionable("glb_container_validation"));
         assert!(!repair_failure_is_actionable("permission_or_policy"));
         assert!(!repair_failure_is_actionable("cancelled"));
         assert!(!repair_failure_is_actionable("timeout"));
