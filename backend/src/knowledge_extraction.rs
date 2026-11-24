@@ -20,7 +20,7 @@ pub struct ExtractedDocument {
 
 pub fn decode_text_source(bytes: &[u8]) -> Result<String, String> {
     if let Some(payload) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return std::str::from_utf8(payload).map(str::to_owned).map_err(|error|
+        return std::str::from_utf8(payload).map(|value|value.to_owned()).map_err(|error|
             format!("invalid UTF-8 after BOM at byte offset {} (error_len={:?})", error.valid_up_to()+3, error.error_len())
         );
     }
