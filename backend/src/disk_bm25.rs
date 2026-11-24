@@ -56,6 +56,7 @@ struct ChunkSourceRecord {
 pub struct DiskBm25Index {
     connection: Mutex<Connection>,
     document_count: usize,
+    chunk_count: usize,
     average_document_length: f64,
     artifact_path: PathBuf,
     source_path: PathBuf,
@@ -157,6 +158,7 @@ impl DiskBm25Index {
         let mut line = String::new();
         let mut line_number = 0usize;
         let mut total_documents = 0usize;
+        let mut total_chunks = 0usize;
         let mut total_length = 0usize;
         let mut insert_chunk = transaction.prepare(
             "INSERT INTO chunks(chunk_id,source_offset,source_length) VALUES(?1,?2,?3)"
@@ -188,6 +190,7 @@ impl DiskBm25Index {
             let content = record.content.as_str();
             insert_chunk.execute(params![id, source_offset as i64, bytes_read as i64])
                 .map_err(|e| format!("BM25 Chunk metadata insert failed at line {line_number}: {e}"))?;
+            total_chunks += 1;
             let tokens = tokenize(content);
             // Match Bm25Index::add_document_internal: documents with no tokens
             // are not indexed and must not affect N, average length, or RRF IDs.
@@ -219,6 +222,8 @@ impl DiskBm25Index {
             .map_err(|e| format!("BM25 metadata fingerprint write failed: {e}"))?;
         transaction.execute("INSERT INTO metadata(key,value) VALUES('document_count',?1)", [total_documents.to_string()])
             .map_err(|e| format!("BM25 metadata count write failed: {e}"))?;
+        transaction.execute("INSERT INTO metadata(key,value) VALUES('chunk_count',?1)", [total_chunks.to_string()])
+            .map_err(|e| format!("BM25 metadata Chunk count write failed: {e}"))?;
         transaction.execute("INSERT INTO metadata(key,value) VALUES('total_document_length',?1)", [total_length.to_string()])
             .map_err(|e| format!("BM25 metadata length write failed: {e}"))?;
         transaction.commit().map_err(|e| format!("BM25 transaction commit failed: {e}"))?;
@@ -253,12 +258,15 @@ impl DiskBm25Index {
             .map_err(|e| format!("BM25 document count invalid: {e}"))?;
         let total_length = read_meta("total_document_length")?.parse::<usize>()
             .map_err(|e| format!("BM25 total document length invalid: {e}"))?;
+        let chunk_count = read_meta("chunk_count")?.parse::<usize>()
+            .map_err(|e| format!("BM25 Chunk count invalid: {e}"))?;
         let average_document_length = if document_count == 0 { 0.0 } else { total_length as f64 / document_count as f64 };
-        Ok(Self { connection: Mutex::new(connection), document_count, average_document_length, artifact_path: path.to_path_buf(), source_path: source_path.to_path_buf() })
+        Ok(Self { connection: Mutex::new(connection), document_count, chunk_count, average_document_length, artifact_path: path.to_path_buf(), source_path: source_path.to_path_buf() })
     }
 
     pub fn artifact_path(&self) -> &Path { &self.artifact_path }
     pub fn document_count(&self) -> usize { self.document_count }
+    pub fn chunk_count(&self) -> usize { self.chunk_count }
 
     pub fn contains_chunk_id(&self, chunk_id: &str) -> bool {
         let Ok(connection) = self.connection.lock() else { return false; };
@@ -537,6 +545,7 @@ mod tests {
         }).collect());
 
         assert_eq!(disk.document_count(), memory.document_count());
+        assert_eq!(disk.chunk_count(), records.len());
         let loaded = disk.load_chunk("ko").expect("lazy Chunk lookup");
         assert_eq!(loaded.content, records[0].1);
         assert_eq!(loaded.chunk_id, "ko");

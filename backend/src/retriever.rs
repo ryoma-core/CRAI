@@ -234,7 +234,7 @@ impl Retriever {
         // The SQLite index stores Posting lists and source byte ranges. Chunk
         // metadata and bodies are not duplicated in process memory.
         let index = DiskBm25Index::build_for_chunks(path)?;
-        let loaded_count = index.document_count();
+        let loaded_count = index.chunk_count();
         self.document_count = loaded_count;
         self.index = Some(index);
         self.source_path = Some(path.to_path_buf());
