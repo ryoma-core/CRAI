@@ -244,6 +244,8 @@ def main():
     atlas_material = make_atlas_material("CRAI_PBR_Texture_Atlas", images)
     target.data.materials.clear()
     target.data.materials.append(atlas_material)
+    for polygon in target.data.polygons:
+        polygon.material_index = 0
     target["crai_texture_atlas"] = True
     target["crai_atlas_resolution"] = resolution
     target["crai_atlas_uv"] = "CRAI_AtlasUV"
