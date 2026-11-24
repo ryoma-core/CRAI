@@ -280,6 +280,19 @@ This checks the active manifest and Chunk aggregate and confirms the search API'
 `chunks_file` belongs to the durable active Generation. It does not replace
 repeated kill-at-each-phase tests or Windows filesystem power-loss testing.
 
+### HNSW library version
+
+The production dependency is pinned to `hnsw_rs = 0.3.5`. Its upstream
+change log records a reverse-edge management fix that affected point retrieval
+through `Hnsw::search`. The ANN manifest pins the library version so artifacts
+built with a different implementation are rejected and rebuilt instead of being
+silently reused. Existing 0.3.4 artifacts are therefore not accepted by the
+0.3.5 runtime.
+
+The repository lockfile must be regenerated with the pinned dependency before a
+`--locked` build can be considered reproducible. A lockfile refresh and a
+successful Windows build are still required validation gates.
+
 ## HNSW rebuild and embedding reuse
 
 Embedding generation can reuse previous-generation vectors by stable Chunk ID and

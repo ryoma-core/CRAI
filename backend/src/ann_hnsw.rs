@@ -95,7 +95,7 @@ pub fn build_artifact(
         let mut parameters = BTreeMap::new();
         parameters.insert("chunk_ids_sha256".into(), chunk_ids_sha256);
         parameters.insert("chunk_id_offsets_sha256".into(), chunk_id_offsets_sha256);
-        parameters.insert("hnsw_rs".into(), "0.3.4".into());
+        parameters.insert("hnsw_rs".into(), "0.3.5".into());
         parameters.insert("distance".into(), "cosine".into());
         parameters.insert("m".into(), HNSW_M.to_string());
         parameters.insert("ef_construction".into(), HNSW_EF_CONSTRUCTION.to_string());
@@ -268,7 +268,7 @@ pub fn validate_artifact(artifact_path: &Path, generation_id: &str, model_id: &s
         return Err("ANN artifact Generation/model/schema identity mismatch".into());
     }
     let expected_parameters = [
-        ("hnsw_rs", "0.3.4".to_string()),
+        ("hnsw_rs", "0.3.5".to_string()),
         ("distance", "cosine".to_string()),
         ("m", HNSW_M.to_string()),
         ("ef_construction", HNSW_EF_CONSTRUCTION.to_string()),
