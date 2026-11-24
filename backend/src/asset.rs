@@ -337,6 +337,41 @@ pub async fn get_artifact(
     }
     Ok(response)
 }
+fn effective_job_result_success(job_type: &str, result: &JobResult) -> bool {
+    if !result.success {
+        return false;
+    }
+    let reworkable = matches!(job_type,
+        "static_prop" | "humanoid_character" | "image_to_3d" | "asset_pipeline_e2e"
+    );
+    if reworkable && result.quality_report.as_ref()
+        .and_then(|report| report.get("passed"))
+        .and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    if job_type == "asset_pipeline_e2e" {
+        let verified = result.verification_report.as_ref().is_some_and(|report|
+            report.get("success").and_then(Value::as_bool)==Some(true)
+                || report.get("passed").and_then(Value::as_bool)==Some(true)
+        );
+        if !verified {
+            return false;
+        }
+    }
+    if result.quality_report.as_ref().is_some_and(|report|
+        report.get("passed").and_then(Value::as_bool)==Some(false)
+    ) {
+        return false;
+    }
+    if result.verification_report.as_ref().is_some_and(|report|
+        report.get("passed").and_then(Value::as_bool)==Some(false)
+            || report.get("success").and_then(Value::as_bool)==Some(false)
+    ) {
+        return false;
+    }
+    true
+}
+
 pub async fn report_job_result(
     State(state):State<Arc<AppState>>,
     Path(job_id):Path<String>,
@@ -355,7 +390,7 @@ pub async fn report_job_result(
         report.get("passed").and_then(Value::as_bool)==Some(false)
             || report.get("success").and_then(Value::as_bool)==Some(false)
     );
-    let effective_success = p.success && !quality_failed && !verification_failed;
+    let mut effective_success = p.success && !quality_failed && !verification_failed;
     let failure_feedback = if !effective_success && p.cancelled != Some(true) {
         let mut parts = Vec::new();
         if let Some(error) = p.error.as_deref().filter(|v|!v.trim().is_empty()) {
@@ -404,6 +439,8 @@ pub async fn report_job_result(
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Running job not found for this agent"))?;
     let project_id:String=row.get("asset_project_id");
     let job_type:String=row.get("job_type");
+    effective_success = effective_job_result_success(&job_type, &p)
+        && !quality_failed && !verification_failed;
     let title:String=row.get("title");
     let brief:String=row.get("brief");
     let parameters_raw:String=row.get("parameters_json");
@@ -533,6 +570,34 @@ mod job_result_tests {
         assert_eq!(result.asset_path.as_deref(),Some("assets/character.glb"));
         assert_eq!(result.timed_out,Some(false));
         assert_eq!(result.cancelled,Some(false));
+    }
+
+    #[test]
+    fn asset_success_requires_positive_qa_evidence() {
+        let valid: JobResult = serde_json::from_value(json!({
+            "success":true,"output_files":["asset.glb"],
+            "quality_report":{"passed":true},
+            "verification_report":{"success":true}
+        })).unwrap();
+        assert!(effective_job_result_success("static_prop",&valid));
+        assert!(effective_job_result_success("asset_pipeline_e2e",&valid));
+
+        let missing_quality: JobResult = serde_json::from_value(json!({
+            "success":true,"output_files":["asset.glb"]
+        })).unwrap();
+        assert!(!effective_job_result_success("static_prop",&missing_quality));
+
+        let failed_quality: JobResult = serde_json::from_value(json!({
+            "success":true,"output_files":["asset.glb"],
+            "quality_report":{"passed":false}
+        })).unwrap();
+        assert!(!effective_job_result_success("humanoid_character",&failed_quality));
+
+        let missing_bevy: JobResult = serde_json::from_value(json!({
+            "success":true,"output_files":["asset.glb"],
+            "quality_report":{"passed":true}
+        })).unwrap();
+        assert!(!effective_job_result_success("asset_pipeline_e2e",&missing_bevy));
     }
 
     #[test]

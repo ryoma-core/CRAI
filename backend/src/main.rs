@@ -3695,9 +3695,14 @@ async fn verify_project_claim_semantics(
         .and_then(Value::as_str)
         .or_else(||request_payload.get("model").and_then(Value::as_str))
         .unwrap_or_default();
-    audit["independent_from_primary"] = json!(
-        reviewer_url.as_str() != primary_runtime || reviewer_model.as_str() != primary_model
-    );
+    let independent_url = reviewer_url.as_str() != primary_runtime;
+    let independent_model = reviewer_model.as_str() != primary_model;
+    audit["independent_from_primary"] = json!(independent_url && independent_model);
+    audit["runtime_separation"] = json!({
+        "different_runtime_url": independent_url,
+        "different_model_id": independent_model,
+        "independence_requires_both": true
+    });
     audit["runtime_identity"] = reviewer_identity.clone();
 
     let verdicts = audit.get("verdicts").and_then(Value::as_array).cloned().unwrap_or_default();
