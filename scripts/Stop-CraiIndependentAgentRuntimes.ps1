@@ -6,6 +6,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($ClearMachineEnvironment) {
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw "ClearMachineEnvironment requires an elevated PowerShell session."
+    }
+}
 if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
     Write-Host "No CRAI independent runtime manifest found at $ManifestPath"
     return

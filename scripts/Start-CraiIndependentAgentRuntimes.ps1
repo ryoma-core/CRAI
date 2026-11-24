@@ -26,6 +26,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($PersistMachineEnvironment) {
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw "PersistMachineEnvironment requires an elevated PowerShell session. No runtimes were started."
+    }
+}
 
 function Resolve-ModelFile([string]$Path) {
     return (Resolve-Path -LiteralPath $Path).Path
