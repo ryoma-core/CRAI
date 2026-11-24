@@ -72,7 +72,7 @@ def attach_mpfb_asset(asset_fragment, asset_subdir, asset_type, basemesh):
         import_weights=True,
     )
 
-def create_basic_animation_clips(armature):
+def create_basic_animation_clips(armature, params):
     """Create separate, game-oriented baseline clips on the MPFB deform rig.
 
     These are procedural blocking animations, not a substitute for hand-authored
@@ -94,6 +94,36 @@ def create_basic_animation_clips(armature):
         "Hit":    {"frames": 25, "kind": "hit",    "leg": 0.10,  "arm": 0.52,  "bob": 0.0},
         "Death":  {"frames": 49, "kind": "death",  "leg": 0.24,  "arm": 0.58,  "bob": 0.0},
     }
+
+    clip_profiles.update({
+        "Attack_1": {"frames": 31, "kind": "attack", "leg": 0.12, "arm": 0.30, "bob": 0.0, "variant": 1},
+        "Attack_2": {"frames": 37, "kind": "attack", "leg": 0.18, "arm": 0.42, "bob": 0.0, "variant": 2},
+        "Attack_3": {"frames": 43, "kind": "attack", "leg": 0.24, "arm": 0.54, "bob": 0.0, "variant": 3},
+        "Hit_Front": {"frames": 25, "kind": "hit", "leg": 0.10, "arm": 0.52, "bob": 0.0, "direction": "front"},
+        "Hit_Back": {"frames": 25, "kind": "hit", "leg": 0.10, "arm": 0.52, "bob": 0.0, "direction": "back"},
+        "Hit_Left": {"frames": 25, "kind": "hit", "leg": 0.10, "arm": 0.52, "bob": 0.0, "direction": "left"},
+        "Hit_Right": {"frames": 25, "kind": "hit", "leg": 0.10, "arm": 0.52, "bob": 0.0, "direction": "right"},
+    })
+    requested_clips = params.get("animation_clips")
+    if requested_clips is None:
+        requested_clips = ["Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"]
+        if params.get("animation_profile", "baseline") == "combat":
+            requested_clips += ["Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right"]
+    if not isinstance(requested_clips, list) or not requested_clips:
+        raise ValueError("animation_clips must be a non-empty array")
+    if len(requested_clips) > len(clip_profiles) or len(set(requested_clips)) != len(requested_clips):
+        raise ValueError("animation_clips contains too many or duplicate entries")
+    unsupported = [name for name in requested_clips if not isinstance(name, str) or name not in clip_profiles]
+    if unsupported:
+        raise ValueError("Unsupported animation clip names: " + ", ".join(map(str, unsupported)))
+    clip_profiles = {name: clip_profiles[name] for name in requested_clips}
+    animation_profile = params.get("animation_profile", "baseline")
+    if animation_profile not in ("baseline", "combat"):
+        raise ValueError("animation_profile must be baseline or combat")
+    fps = int(params.get("animation_fps", 24))
+    if fps < 12 or fps > 60:
+        raise ValueError("animation_fps must be between 12 and 60")
+    scene.render.fps = fps
 
     def bone_role(name):
         value = name.lower().replace(" ", "_")
@@ -315,7 +345,7 @@ def main():
     if hair_asset:
         attach_mpfb_asset(hair_asset, "hair", "hair", basemesh)
         attached_assets.append({"type": "hair", "asset": hair_asset})
-    animation_clips = create_basic_animation_clips(armatures[0])
+    animation_clips = create_basic_animation_clips(armatures[0], params)
 
     from asset_qa import write_report
     qa_report = write_report(manifest["output_qa"], require_rig=True, require_animation=True)
