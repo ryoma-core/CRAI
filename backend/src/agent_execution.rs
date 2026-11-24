@@ -3451,6 +3451,41 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
     "unverified"
 }
 
+fn repair_verification_evidence(results: &[Value]) -> Vec<Value> {
+    let last_failure_index = results.iter().rposition(|item| {
+        matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
+            || matches!(item.pointer("/result/status").and_then(Value::as_str),Some("failed"|"timed_out"|"output_limited"))
+            || matches!(item.pointer("/result/toolchain_execution/status").and_then(Value::as_str),Some("failed"|"timed_out"))
+            || matches!(item.pointer("/result/asset_execution/status").and_then(Value::as_str),Some("failed"|"timed_out"))
+    });
+    results.iter().enumerate().filter_map(|(index,item)| {
+        if last_failure_index.is_some_and(|failure| index <= failure) { return None; }
+        let kind = if item.get("type").and_then(Value::as_str)==Some("controlled_verification")
+            && item.get("passed").and_then(Value::as_bool)==Some(true)
+            && item.get("status").and_then(Value::as_str)!=Some("failed") {
+            "controlled_verification"
+        } else if item.pointer("/result/toolchain_execution/status").and_then(Value::as_str)==Some("succeeded")
+            && item.pointer("/result/toolchain_execution/exit_code").and_then(Value::as_i64)==Some(0)
+            && item.pointer("/result/toolchain_execution/timed_out").and_then(Value::as_bool)!=Some(true) {
+            "toolchain_execution"
+        } else if item.pointer("/result/asset_execution/status").and_then(Value::as_str)==Some("succeeded")
+            && item.pointer("/result/asset_execution/quality_report/passed").and_then(Value::as_bool)==Some(true)
+            && item.pointer("/result/asset_execution/glb_validation/valid").and_then(Value::as_bool)==Some(true)
+            && item.pointer("/result/asset_execution/verification_report/success").and_then(Value::as_bool)==Some(true) {
+            "asset_execution"
+        } else {
+            return None;
+        };
+        let serialized = item.to_string();
+        Some(json!({
+            "result_index":index,
+            "kind":kind,
+            "evidence_sha256":crate::patch_engine::sha256_hex(serialized.as_bytes()),
+            "evidence_excerpt":truncate_text(&serialized,1200)
+        }))
+    }).collect()
+}
+
 async fn record_repair_strategy_outcomes(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -3469,6 +3504,16 @@ async fn record_repair_strategy_outcomes(
         &results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),
         1200
     );
+    let verification_evidence = if outcome=="verified_success" {
+        repair_verification_evidence(results)
+    } else {
+        Vec::new()
+    };
+    if outcome=="verified_success" && verification_evidence.is_empty() {
+        return Err("Verified repair outcome has no structured post-failure evidence".into());
+    }
+    let verification_evidence_json = Value::Array(verification_evidence).to_string();
+    let verification_evidence_sha256 = crate::patch_engine::sha256_hex(verification_evidence_json.as_bytes());
     let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
     let rows = sqlx::query(
         "SELECT attempt_id,failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
@@ -3480,28 +3525,36 @@ async fn record_repair_strategy_outcomes(
         let strategy_id: String = row.get("strategy_id");
         let strategy_text: String = row.get("strategy_text");
         let updated = sqlx::query(
-            "UPDATE agent_repair_strategy_attempts SET outcome=?,outcome_summary=?,updated_at_unix=?
+            "UPDATE agent_repair_strategy_attempts
+             SET outcome=?,outcome_summary=?,verification_evidence_json=?,verification_evidence_sha256=?,updated_at_unix=?
              WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
-        ).bind(outcome).bind(&summary).bind(now_unix()).bind(&attempt_id).bind(project_id).bind(run_id)
+        ).bind(outcome).bind(&summary).bind(&verification_evidence_json).bind(&verification_evidence_sha256)
+         .bind(now_unix()).bind(&attempt_id).bind(project_id).bind(run_id)
          .execute(&mut *tx).await
          .map_err(|error|error.to_string())?;
         if updated.rows_affected()!=1 { continue; }
         sqlx::query(
             "INSERT INTO agent_repair_strategy_memory
              (project_id,failure_class,strategy_id,strategy_text,attempts,verified_successes,
-              unresolved_count,last_outcome,last_summary,updated_at_unix)
-             VALUES(?,?,?,?,1,?,?,?, ?,?)
+              unresolved_count,last_outcome,last_summary,last_verified_run_id,
+              last_verification_evidence_sha256,updated_at_unix)
+             VALUES(?,?,?,?,1,?,?,?,?,?,?,?)
              ON CONFLICT(project_id,failure_class,strategy_id) DO UPDATE SET
                 strategy_text=excluded.strategy_text,
                 attempts=agent_repair_strategy_memory.attempts+1,
                 verified_successes=agent_repair_strategy_memory.verified_successes+excluded.verified_successes,
                 unresolved_count=agent_repair_strategy_memory.unresolved_count+excluded.unresolved_count,
                 last_outcome=excluded.last_outcome,last_summary=excluded.last_summary,
+                last_verified_run_id=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verified_run_id ELSE agent_repair_strategy_memory.last_verified_run_id END,
+                last_verification_evidence_sha256=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verification_evidence_sha256 ELSE agent_repair_strategy_memory.last_verification_evidence_sha256 END,
                 updated_at_unix=excluded.updated_at_unix"
         ).bind(project_id).bind(&failure_class).bind(&strategy_id).bind(&strategy_text)
          .bind(if outcome=="verified_success" {1i64} else {0i64})
          .bind(if outcome=="unresolved" {1i64} else {0i64})
-         .bind(outcome).bind(&summary).bind(now_unix())
+         .bind(outcome).bind(&summary)
+         .bind(if outcome=="verified_success" {Some(run_id)} else {None})
+         .bind(if outcome=="verified_success" {verification_evidence_sha256.as_str()} else {""})
+         .bind(now_unix())
          .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     }
     tx.commit().await.map_err(|error|error.to_string())
@@ -6903,6 +6956,23 @@ mod tests {
             }}})
         ];
         assert_eq!(repair_outcome(&complete_asset_evidence,"completed"),"verified_success");
+    }
+
+
+
+    #[test]
+    fn repair_evidence_records_only_post_failure_success_artifacts_with_hashes() {
+        let results = vec![
+            json!({"type":"controlled_verification","status":"succeeded","passed":true,"report":"stale"}),
+            json!({"type":"request_toolchain_job","status":"failed","error":"compile failed"}),
+            json!({"result":{"toolchain_execution":{"status":"succeeded","exit_code":0,"timed_out":false,"job_id":"job-verified"}}}),
+        ];
+        let evidence = repair_verification_evidence(&results);
+        assert_eq!(evidence.len(),1);
+        assert_eq!(evidence[0]["result_index"],2);
+        assert_eq!(evidence[0]["kind"],"toolchain_execution");
+        assert_eq!(evidence[0]["evidence_sha256"].as_str().unwrap().len(),64);
+        assert_eq!(repair_outcome(&results,"completed"),"verified_success");
     }
 
     #[test]

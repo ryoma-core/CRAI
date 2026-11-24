@@ -347,6 +347,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             outcome TEXT NOT NULL DEFAULT 'pending'
                 CHECK(outcome IN ('pending','verified_success','unresolved','awaiting_user_verification','unverified')),
             outcome_summary TEXT NOT NULL DEFAULT '',
+            verification_evidence_json TEXT NOT NULL DEFAULT '[]',
+            verification_evidence_sha256 TEXT NOT NULL DEFAULT '',
             updated_at_unix INTEGER NOT NULL,
             FOREIGN KEY(attempt_id) REFERENCES agent_run_repair_attempts(id) ON DELETE CASCADE,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
@@ -365,6 +367,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             unresolved_count INTEGER NOT NULL DEFAULT 0 CHECK(unresolved_count >= 0),
             last_outcome TEXT NOT NULL DEFAULT 'pending',
             last_summary TEXT NOT NULL DEFAULT '',
+            last_verified_run_id TEXT,
+            last_verification_evidence_sha256 TEXT NOT NULL DEFAULT '',
             updated_at_unix INTEGER NOT NULL,
             PRIMARY KEY(project_id,failure_class,strategy_id),
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -885,6 +889,26 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    for (table, columns) in [
+        ("agent_repair_strategy_attempts", &[
+            ("verification_evidence_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("verification_evidence_sha256", "TEXT NOT NULL DEFAULT ''"),
+        ][..]),
+        ("agent_repair_strategy_memory", &[
+            ("last_verified_run_id", "TEXT"),
+            ("last_verification_evidence_sha256", "TEXT NOT NULL DEFAULT ''"),
+        ][..]),
+    ] {
+        let existing = sqlx::query(&format!("PRAGMA table_info({table})"))
+            .fetch_all(pool).await?;
+        for (column, definition) in columns {
+            if !existing.iter().any(|row| row.get::<String,_>("name") == *column) {
+                let statement = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
+                sqlx::query(&statement).execute(pool).await?;
+            }
+        }
+    }
 
     let dispatch_columns = sqlx::query("PRAGMA table_info(agent_task_dispatches)")
         .fetch_all(pool).await?;
