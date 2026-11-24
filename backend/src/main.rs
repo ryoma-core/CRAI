@@ -3259,6 +3259,11 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let distinct_model=matches!((reviewer_model_id,tester_model_id),(Some(left),Some(right)) if left!=right);
     let identities_verified=reviewer.get("identity_verified").and_then(Value::as_bool)==Some(true)
         && tester.get("identity_verified").and_then(Value::as_bool)==Some(true);
+    let primary_hash=std::env::var("CRAI_MODEL_SHA256").unwrap_or_default();
+    let reviewer_hash=std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default();
+    let tester_hash=std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default();
+    let fingerprints_verified=!primary_hash.is_empty() && !reviewer_hash.is_empty() && !tester_hash.is_empty()
+        && primary_hash!=reviewer_hash && primary_hash!=tester_hash && reviewer_hash!=tester_hash;
     Json(json!({
         "roles":{
             "architect":architect,
@@ -3271,8 +3276,9 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
             "distinct_runtime":distinct_runtime,
             "distinct_model":distinct_model,
             "identities_verified":identities_verified,
-            "independent_review_ready":distinct_runtime && distinct_model && identities_verified,
-            "policy":"A role name alone does not establish independence. Reviewer and Tester must resolve to different runtime URLs and different model IDs, with both model identities reported by /v1/models."
+            "model_fingerprints_verified":fingerprints_verified,
+            "independent_review_ready":distinct_runtime && distinct_model && identities_verified && fingerprints_verified,
+            "policy":"A role name alone does not establish independence. Reviewer and Tester must resolve to different runtime URLs, different model IDs, and different SHA-256 model-file fingerprints; both model identities must be reported by /v1/models."
         }
     }))
 }
@@ -4327,6 +4333,13 @@ async fn chat(
             "developer":configured_agent_runtime_model("CRAI_AGENT_DEVELOPER_MODEL",fallback_model),
             "reviewer":configured_agent_runtime_model("CRAI_AGENT_REVIEWER_MODEL",fallback_model),
             "tester":configured_agent_runtime_model("CRAI_AGENT_TESTER_MODEL",fallback_model)
+        });
+        payload["crai_agent_runtime_model_sha256"] = json!({
+            "primary":std::env::var("CRAI_MODEL_SHA256").unwrap_or_default(),
+            "reviewer":std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default(),
+            "tester":std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default(),
+            "citation_reviewer":std::env::var("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256")
+                .or_else(|_|std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256")).unwrap_or_default()
         });
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         agent_execution::process_chat_response(&state, &project_id, conversation_id, &question, &payload, &mut body).await?;

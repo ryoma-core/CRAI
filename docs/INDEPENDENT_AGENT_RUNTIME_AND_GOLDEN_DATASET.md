@@ -19,7 +19,7 @@ Inspect current configuration and the model IDs actually advertised by each runt
 GET /api/runtime/agent-matrix
 ```
 
-The response includes `reviewer_tester.independent_review_ready`. It is true only when both endpoints are reachable, both requested model IDs are reported, and both runtime URLs and model IDs differ. The endpoint is diagnostic; it does not start or provision model servers.
+The response includes `reviewer_tester.independent_review_ready`. It is true only when both endpoints are reachable, both requested model IDs are reported, both runtime URLs and model IDs differ, and the SHA-256 fingerprints for the primary, Reviewer, and Tester weight files are all present and distinct. The endpoint is diagnostic; it does not start or provision model servers.
 
 ## Citation Semantic Verification
 

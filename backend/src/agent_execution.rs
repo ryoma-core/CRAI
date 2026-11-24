@@ -2832,10 +2832,22 @@ async fn append_round_two_actions(
 
 fn parallel_specialist_consultation_enabled(request_payload: &Value, fallback_runtime_url: &str) -> bool {
     let fallback_model = request_payload.get("model").and_then(Value::as_str).unwrap_or_default();
-    AgentRole::Reviewer.runtime_url_for_request(request_payload,fallback_runtime_url)
-        != AgentRole::Tester.runtime_url_for_request(request_payload,fallback_runtime_url)
-        && AgentRole::Reviewer.model_for_request(request_payload,fallback_model)
-            != AgentRole::Tester.model_for_request(request_payload,fallback_model)
+    let reviewer_url = AgentRole::Reviewer.runtime_url_for_request(request_payload,fallback_runtime_url);
+    let tester_url = AgentRole::Tester.runtime_url_for_request(request_payload,fallback_runtime_url);
+    let reviewer_model = AgentRole::Reviewer.model_for_request(request_payload,fallback_model);
+    let tester_model = AgentRole::Tester.model_for_request(request_payload,fallback_model);
+    let fingerprints = request_payload.get("crai_agent_runtime_model_sha256");
+    let primary_hash = fingerprints.and_then(|value|value.get("primary")).and_then(Value::as_str).unwrap_or_default();
+    let reviewer_hash = fingerprints.and_then(|value|value.get("reviewer")).and_then(Value::as_str).unwrap_or_default();
+    let tester_hash = fingerprints.and_then(|value|value.get("tester")).and_then(Value::as_str).unwrap_or_default();
+    reviewer_url != tester_url
+        && reviewer_model != tester_model
+        && !primary_hash.is_empty()
+        && !reviewer_hash.is_empty()
+        && !tester_hash.is_empty()
+        && reviewer_hash != tester_hash
+        && reviewer_hash != primary_hash
+        && tester_hash != primary_hash
 }
 
 async fn run_additional_action_cycles(
@@ -6553,7 +6565,10 @@ mod tests {
             "crai_agent_runtime_urls":{
                 "reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"
             },
-            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"}
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
+            "crai_agent_runtime_model_sha256":{
+                "primary":"primary-hash","reviewer":"reviewer-hash","tester":"tester-hash"
+            }
         });
         assert_eq!(
             AgentRole::Tester.runtime_url_for_request(&routes,"http://127.0.0.1:8081"),
@@ -6726,7 +6741,10 @@ mod tests {
         let independent = json!({
             "model":"shared-default",
             "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"},
-            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"}
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
+            "crai_agent_runtime_model_sha256":{
+                "primary":"primary-hash","reviewer":"reviewer-hash","tester":"tester-hash"
+            }
         });
         assert!(parallel_specialist_consultation_enabled(&independent,"http://127.0.0.1:8081"));
 
