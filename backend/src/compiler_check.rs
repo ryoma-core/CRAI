@@ -534,22 +534,32 @@ struct ExecutionOutput {
     error_code: Option<String>,
 }
 
-fn sanitized_environment() -> Vec<(OsString, OsString)> {
-    const ALLOWED: [&str; 11] = [
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "HOMEDRIVE",
-        "HOMEPATH",
-        "CARGO_HOME",
-        "RUSTUP_HOME",
-        "SYSTEMROOT",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-    ];
+const ALLOWED_ENVIRONMENT_KEYS: [&str; 17] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+];
 
-    ALLOWED
+fn is_allowed_environment_key(key: &str) -> bool {
+    ALLOWED_ENVIRONMENT_KEYS.contains(&key)
+}
+
+fn sanitized_environment() -> Vec<(OsString, OsString)> {
+    ALLOWED_ENVIRONMENT_KEYS
         .iter()
         .filter_map(|key| env::var_os(key).map(|value| (OsString::from(key), value)))
         .collect()
@@ -1140,6 +1150,15 @@ pub async fn get_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitized_environment_allows_windows_program_files_paths() {
+        assert!(is_allowed_environment_key("ProgramFiles"));
+        assert!(is_allowed_environment_key("ProgramFiles(x86)"));
+        assert!(is_allowed_environment_key("ProgramW6432"));
+        assert!(is_allowed_environment_key("PATH"));
+        assert!(!is_allowed_environment_key("SECRET_TOKEN"));
+    }
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::io::Write;
 

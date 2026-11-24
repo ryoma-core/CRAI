@@ -103,16 +103,19 @@ pub fn apply_to_payload(payload: &mut Value, plan: &ResponsePlan) -> Result<(), 
 
 
     response_prompt.push_str(
-        "\n\n[READABLE OUTPUT CONTRACT]\n\\
-         - Start with a short direct conclusion in one compact paragraph.\n\\
-         - Prefer short paragraphs of two to four sentences.\n\\
-         - Use headings only when they materially improve navigation.\n\\
-         - Avoid decorative Markdown, repeated headings, excessive bold text, and long bullet lists.\n\\
-         - Do not prefix ordinary paragraphs with '#', '*', or '-'.\n\\
-         - Use a list only for genuinely enumerable steps, alternatives, or properties.\n\\
-         - Preserve code blocks, commands, exact technical identifiers, and requested structure.\n\\
-         - Apply the same readability rules in Korean and English.\n\\
-         - Never shorten an answer by omitting a requested requirement.\n",
+        r#"
+
+[READABLE OUTPUT CONTRACT]
+- Start with a short direct conclusion in one compact paragraph.
+- Prefer short paragraphs of two to four sentences.
+- Use headings only when they materially improve navigation.
+- Avoid decorative Markdown, repeated headings, excessive bold text, and long bullet lists.
+- Do not prefix ordinary paragraphs with '#', '*', or '-'.
+- Use a list only for genuinely enumerable steps, alternatives, or properties.
+- Preserve code blocks, commands, exact technical identifiers, and requested structure.
+- Apply the same readability rules in Korean and English.
+- Never shorten an answer by omitting a requested requirement.
+"#,
     );
     system_message["content"] = json!(format!(
         "{existing_prompt}\n\n[CRAI RESPONSE PLANNER]\n{response_prompt}"
@@ -224,6 +227,8 @@ mod tests {
             apply_to_payload(&mut payload, &ResponsePlan { mode: ResponseMode::Technical, max_tokens: 4096, require_structure: true, require_completeness_check: false }).unwrap();
             let prompt = payload["messages"][0]["content"].as_str().unwrap();
             assert!(prompt.contains("READABLE OUTPUT CONTRACT"));
+            assert!(!prompt.contains("\\\n"));
+            assert!(prompt.contains("\n- Start with a short direct conclusion"));
             assert!(prompt.contains("short direct conclusion"));
             assert!(prompt.contains("two to four sentences"));
             assert_eq!(payload["messages"][1]["content"], question);
