@@ -76,6 +76,8 @@ def main():
         raise ValueError("lod_generation requires source_blend")
     source = resolve_source(manifest["asset_project_root"], relative.strip())
     bpy.ops.wm.open_mainfile(filepath=source)
+    if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
 
     requested = params.get("mesh_names") or []
     if not isinstance(requested, list) or len(requested) > 128 or any(not isinstance(name, str) for name in requested):
