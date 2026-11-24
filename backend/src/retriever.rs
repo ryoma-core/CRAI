@@ -156,24 +156,39 @@ impl Retriever {
                 generation_dir.parent().unwrap_or(generation_dir).to_path_buf()
             )
         };
-        let artifact_root = knowledge_root.join("ANNArtifacts");
+        let artifact_root = if generation_dir.parent().and_then(Path::file_name).and_then(|v| v.to_str()) == Some("Generations") {
+            knowledge_root.join("ANNArtifacts")
+        } else {
+            generation_dir.join("ANNArtifacts")
+        };
 
         // Reuse only a fully validated immutable artifact. If none exists,
         // build a new artifact in a private staging directory from streamed JSONL.
-        let artifact_path = match crate::ann_hnsw::find_generation_artifact(
+        let existing_artifact = crate::ann_hnsw::find_generation_artifact(
             &artifact_root, &generation_id, provider.model_id()
-        )? {
-            Some(path) => path,
+        )?;
+        let (artifact_path, vector_count) = match existing_artifact {
+            Some(path) => match crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id()) {
+                Ok(count) => (path, count),
+                Err(error) => {
+                    eprintln!("Existing ANN artifact is invalid; preserving it and rebuilding: {error}");
+                    let report = crate::ann_hnsw::build_artifact(
+                        embeddings_path, &artifact_root, &generation_id, provider.model_id()
+                    )?;
+                    let path = PathBuf::from(report.artifact_path);
+                    let count = crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id())?;
+                    (path, count)
+                }
+            },
             None => {
                 let report = crate::ann_hnsw::build_artifact(
                     embeddings_path, &artifact_root, &generation_id, provider.model_id()
                 )?;
-                PathBuf::from(report.artifact_path)
+                let path = PathBuf::from(report.artifact_path);
+                let count = crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id())?;
+                (path, count)
             }
         };
-        let vector_count = crate::ann_hnsw::validate_artifact(
-            &artifact_path, &generation_id, provider.model_id()
-        )?;
         if vector_count != retriever.document_count() {
             return Err(format!(
                 "ANN vector count does not match Chunk count: {} vectors vs {} chunks",

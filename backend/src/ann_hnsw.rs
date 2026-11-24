@@ -166,7 +166,7 @@ where F: FnMut(&Vec<f32>, usize) -> Result<(), String> {
         }
         let offset = ids.stream_position().map_err(|e| format!("ANN ID map position failed: {e}"))?;
         offsets.write_all(&offset.to_le_bytes()).map_err(|e| format!("ANN offset write failed: {e}"))?;
-        serde_json::to_writer(&mut ids, &record.chunk_id).map_err(|e| format!("ANN ID serialization failed: {e}"))?;
+        serde_json::to_writer(&mut ids, &record.chunk_id.trim()).map_err(|e| format!("ANN ID serialization failed: {e}"))?;
         ids.write_all(b"\n").map_err(|e| format!("ANN ID newline write failed: {e}"))?;
         insert(&record.embedding, point_id)?;
         point_id += 1;
@@ -198,13 +198,7 @@ pub fn find_generation_artifact(root: &Path, generation_id: &str, model_id: &str
         }
     }
     matches.sort_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok());
-    for path in matches.into_iter().rev() {
-        match validate_artifact(&path, generation_id, model_id) {
-            Ok(_) => return Ok(Some(path)),
-            Err(error) => eprintln!("Ignoring invalid immutable ANN artifact {}: {error}", path.display()),
-        }
-    }
-    Ok(None)
+    Ok(matches.pop())
 }
 
 /// Performs the expensive integrity checks once when a Generation is loaded,
@@ -569,30 +563,6 @@ fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceV
 }
 
 
-/// Writes a compact point-ID mapping beside the immutable HNSW graph. Vector
-/// IDs are sorted in exactly the same order used for HNSW insertion.
-fn write_chunk_id_mapping(vectors: &[SourceVector], directory: &Path) -> Result<(String, String), String> {
-    let ids_path = directory.join("chunk_ids.jsonl");
-    let offsets_path = directory.join("chunk_id_offsets.bin");
-    let mut ids = OpenOptions::new().write(true).create_new(true).open(&ids_path)
-        .map_err(|error| format!("ANN Chunk ID mapping create failed: {error}"))?;
-    let mut offsets = OpenOptions::new().write(true).create_new(true).open(&offsets_path)
-        .map_err(|error| format!("ANN Chunk ID offsets create failed: {error}"))?;
-    for vector in vectors {
-        let offset = ids.stream_position()
-            .map_err(|error| format!("ANN Chunk ID mapping position failed: {error}"))?;
-        offsets.write_all(&offset.to_le_bytes())
-            .map_err(|error| format!("ANN Chunk ID offset write failed: {error}"))?;
-        serde_json::to_writer(&mut ids, &vector.chunk_id)
-            .map_err(|error| format!("ANN Chunk ID serialization failed: {error}"))?;
-        ids.write_all(b"\n")
-            .map_err(|error| format!("ANN Chunk ID newline write failed: {error}"))?;
-    }
-    ids.sync_all().map_err(|error| format!("ANN Chunk ID mapping sync failed: {error}"))?;
-    offsets.sync_all().map_err(|error| format!("ANN Chunk ID offsets sync failed: {error}"))?;
-    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?))
-}
-
 fn validate_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<(), String> {
     let metadata = fs::metadata(path)
         .map_err(|error| format!("ANN Chunk ID offsets metadata failed: {error}"))?;
@@ -613,25 +583,6 @@ fn read_chunk_id_for_point(offsets: &mut File, ids: &mut File, point_id: usize) 
     read_chunk_id_at(ids, u64::from_le_bytes(bytes))
 }
 
-fn read_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<Vec<u64>, String> {
-    let metadata = fs::metadata(path)
-        .map_err(|error| format!("ANN Chunk ID offsets metadata failed: {error}"))?;
-    let expected_bytes = (expected_count as u64).checked_mul(8)
-        .ok_or("ANN Chunk ID offsets size overflow")?;
-    if metadata.len() != expected_bytes {
-        return Err(format!("ANN Chunk ID offsets size mismatch: expected {expected_bytes}, got {}", metadata.len()));
-    }
-    let mut file = File::open(path)
-        .map_err(|error| format!("ANN Chunk ID offsets open failed: {error}"))?;
-    let mut offsets = Vec::with_capacity(expected_count);
-    let mut bytes = [0u8; 8];
-    for _ in 0..expected_count {
-        file.read_exact(&mut bytes)
-            .map_err(|error| format!("ANN Chunk ID offset read failed: {error}"))?;
-        offsets.push(u64::from_le_bytes(bytes));
-    }
-    Ok(offsets)
-}
 
 fn read_chunk_id_at(file: &mut File, offset: u64) -> Result<String, String> {
     let cloned = file.try_clone()

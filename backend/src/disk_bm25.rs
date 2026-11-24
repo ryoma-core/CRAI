@@ -126,7 +126,6 @@ impl DiskBm25Index {
             let content = value.get("content").and_then(|v| v.as_str())
                 .ok_or_else(|| format!("BM25 Chunk content missing at line {line_number}"))?;
             let tokens = tokenize(content);
-            if tokens.is_empty() { continue; }
             let mut frequencies = HashMap::<String, usize>::new();
             for token in tokens.iter() { *frequencies.entry(token.clone()).or_default() += 1; }
             let length = tokens.len();
