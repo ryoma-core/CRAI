@@ -220,19 +220,34 @@ def create_basic_animation_clips(armature, params):
                     elif role == "spine":
                         bone.rotation_euler.x -= impact * 0.16
                 elif kind == "attack":
+                    variant = int(profile.get("variant", 1))
                     if role == "arm":
                         dominant = 1.0 if side > 0 else 0.28
-                        bone.rotation_euler.y -= impact * profile["arm"] * 2.8 * dominant
+                        if variant == 1:
+                            bone.rotation_euler.y -= impact * profile["arm"] * 2.8 * dominant
+                        elif variant == 2:
+                            bone.rotation_euler.z += impact * profile["arm"] * 2.4 * side
+                            bone.rotation_euler.y -= impact * 0.35 * dominant
+                        else:
+                            bone.rotation_euler.z += impact * profile["arm"] * 2.8 * side
                         bone.rotation_euler.x -= impact * 0.18 * side
                     elif role == "spine":
-                        bone.rotation_euler.z += impact * 0.22
+                        bone.rotation_euler.z += impact * (0.22 if variant != 3 else 0.38)
                     elif role == "leg":
                         bone.rotation_euler.x -= impact * profile["leg"] * side
                 elif kind == "hit":
+                    direction = profile.get("direction", "front")
                     if role == "spine":
-                        bone.rotation_euler.x -= impact * 0.42
+                        if direction == "front":
+                            bone.rotation_euler.x -= impact * 0.42
+                        elif direction == "back":
+                            bone.rotation_euler.x += impact * 0.42
+                        elif direction == "left":
+                            bone.rotation_euler.y -= impact * 0.38
+                        else:
+                            bone.rotation_euler.y += impact * 0.38
                     elif role == "head":
-                        bone.rotation_euler.x += impact * 0.22
+                        bone.rotation_euler.x += impact * (0.22 if direction == "front" else -0.18)
                     elif role == "arm":
                         bone.rotation_euler.z += impact * 0.42 * side
                     elif role == "leg":
@@ -356,6 +371,9 @@ def main():
     from asset_qa import write_report
     qa_report = write_report(manifest["output_qa"], require_rig=True, require_animation=True)
     qa_report["attached_assets"] = attached_assets
+    qa_report["animation_clips"] = animation_clips
+    qa_report["animation_profile"] = params.get("animation_profile", "baseline")
+    qa_report["animation_fps"] = scene.render.fps
     with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
         json.dump(qa_report, handle, ensure_ascii=False, indent=2)
 
