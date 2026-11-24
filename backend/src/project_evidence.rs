@@ -577,6 +577,60 @@ fn validate_inline_identifiers(content: &str, evidence_text: &str, valid_paths: 
     output
 }
 
+fn grounding_terms(text: &str) -> HashSet<String> {
+    const STOP_WORDS: &[&str] = &[
+        "the", "a", "an", "and", "or", "but", "is", "are", "was", "were",
+        "be", "been", "being", "to", "of", "in", "on", "for", "from",
+        "with", "by", "as", "at", "it", "this", "that", "these", "those",
+        "여기", "저기", "그리고", "또는", "하지만", "입니다", "있습니다",
+        "합니다", "하는", "에서", "으로", "에게", "대한", "통해", "및",
+    ];
+    text.split(|character: char| !character.is_alphanumeric() && character != '_')
+        .filter(|term| term.chars().count() >= 2)
+        .map(|term| term.to_lowercase())
+        .filter(|term| !STOP_WORDS.contains(&term.as_str()))
+        .collect()
+}
+
+/// Deterministic claim-to-source alignment. This is a conservative lexical
+/// signal, not an assertion of natural-language entailment.
+fn claim_evidence_overlap(
+    claim: &str,
+    citations: &[String],
+    matches: &[Value],
+) -> (f64, Vec<String>) {
+    let claim_terms = grounding_terms(claim);
+    if claim_terms.is_empty() || citations.is_empty() {
+        return (0.0, Vec::new());
+    }
+    let mut source_terms = HashSet::new();
+    let mut matched_lines = Vec::new();
+    for citation in citations {
+        let normalized = citation.replace('\\', "/");
+        let (path, line_number) = normalized.rsplit_once(':')
+            .and_then(|(path, line)| line.parse::<usize>().ok().map(|number| (path, Some(number))))
+            .unwrap_or((normalized.as_str(), None));
+        for item in matches {
+            let Some(item_path) = item.get("path").and_then(Value::as_str) else { continue; };
+            if item_path != path { continue; }
+            if let Some(number) = line_number {
+                if item.get("line").and_then(Value::as_u64) != Some(number as u64) { continue; }
+            }
+            if let Some(content) = item.get("content").and_then(Value::as_str) {
+                source_terms.extend(grounding_terms(content));
+                if let Some(number) = item.get("line").and_then(Value::as_u64) {
+                    matched_lines.push(format!("{item_path}:{number}"));
+                }
+            }
+        }
+    }
+    let overlap = claim_terms.iter().filter(|term| source_terms.contains(*term)).count();
+    let score = overlap as f64 / claim_terms.len() as f64;
+    matched_lines.sort();
+    matched_lines.dedup();
+    (score, matched_lines)
+}
+
 pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     let matches = evidence
         .get("matches")
@@ -636,19 +690,27 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
             // Code fences and inline code are excluded from claim coverage.
             for sentence in extract_claim_segments(&content) {
                 let citations = extract_project_citations(&sentence);
+                let (overlap_score, evidence_lines) =
+                    claim_evidence_overlap(&sentence, &citations, &matches);
                 let status = if citations.is_empty() {
                     "no_citation"
                 } else if citations.iter().any(|citation| invalid.contains(citation)) {
                     "invalid_citation"
-                } else if citations.iter().all(|citation| checked.contains(citation)) {
-                    "citation_present_unverified_semantics"
-                } else {
+                } else if !citations.iter().all(|citation| checked.contains(citation)) {
                     "citation_not_checked"
+                } else if evidence_lines.is_empty() {
+                    "citation_present_without_retrieved_source_text"
+                } else if overlap_score >= 0.35 {
+                    "lexically_aligned_source"
+                } else {
+                    "weak_or_missing_lexical_alignment"
                 };
                 claim_grounding.push(json!({
                     "claim": sentence.chars().take(280).collect::<String>(),
                     "citations": citations,
-                    "status": status
+                    "status": status,
+                    "lexical_overlap": overlap_score,
+                    "matched_evidence_lines": evidence_lines
                 }));
             }
             choice["message"]["content"] = json!(output);
@@ -693,7 +755,7 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
         "claims_without_citations": claim_count.saturating_sub(claims_with_citations),
         "citation_coverage": citation_coverage,
         "claims": claim_grounding,
-        "validation_scope": "citation_presence_path_line_existence_and_inline_identifier_presence_not_semantic_entailment"
+        "validation_scope": "citation_presence_path_line_existence_inline_identifier_presence_and_conservative_lexical_claim_source_alignment_not_natural_language_entailment"
     });
 }
 
@@ -1132,6 +1194,55 @@ mod tests {
             grounding["validation_scope"],
             "citation_presence_path_line_existence_and_inline_identifier_presence_not_semantic_entailment"
         );
+    }
+
+    #[test]
+    fn audits_claim_alignment_against_the_cited_source_line() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "The worker retries failed leases with exponential backoff [src/worker.rs:42]."
+                }
+            }]
+        });
+        let evidence = json!({
+            "status": "complete",
+            "matches": [{
+                "path": "src/worker.rs",
+                "line": 42,
+                "content": "The worker retries failed leases with exponential backoff."
+            }],
+            "tree_entries": ["src/worker.rs"]
+        });
+        validate_response_citations(&mut response, &evidence);
+        let claim = &response["crai_project_grounding"]["claims"][0];
+        assert_eq!(claim["status"], "lexically_aligned_source");
+        assert!(claim["lexical_overlap"].as_f64().unwrap() >= 0.35);
+        assert_eq!(claim["matched_evidence_lines"][0], "src/worker.rs:42");
+    }
+
+    #[test]
+    fn flags_valid_citation_when_source_text_does_not_align_with_claim() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "The database uses a distributed consensus protocol [src/db.rs:8]."
+                }
+            }]
+        });
+        let evidence = json!({
+            "status": "complete",
+            "matches": [{
+                "path": "src/db.rs",
+                "line": 8,
+                "content": "fn open_database(path: &Path) -> Result<Connection> {"
+            }],
+            "tree_entries": ["src/db.rs"]
+        });
+        validate_response_citations(&mut response, &evidence);
+        let claim = &response["crai_project_grounding"]["claims"][0];
+        assert_eq!(claim["status"], "weak_or_missing_lexical_alignment");
+        assert!(claim["lexical_overlap"].as_f64().unwrap() < 0.35);
     }
 
     #[test]

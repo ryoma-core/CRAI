@@ -843,6 +843,18 @@ struct ActionEnvelope {
     actions: Vec<AgentAction>,
 }
 
+fn normalize_action_json_payload(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let fence = "\x60\x60\x60";
+    if let Some(rest) = trimmed.strip_prefix(&format!("{fence}json")) {
+        return rest.trim().strip_suffix(fence).unwrap_or(rest.trim()).trim();
+    }
+    if let Some(rest) = trimmed.strip_prefix(&format!("{fence}JSON")) {
+        return rest.trim().strip_suffix(fence).unwrap_or(rest.trim()).trim();
+    }
+    trimmed
+}
+
 fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String)>, String> {
     let Some(start) = content.find(ACTION_OPEN) else { return Ok(None); };
     let body_start = start + ACTION_OPEN.len();
@@ -855,7 +867,8 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
     if remainder.contains(ACTION_OPEN) {
         return Err("Only one Agent Action Protocol envelope is allowed per model response".to_string());
     }
-    let envelope: ActionEnvelope = serde_json::from_str(raw)
+    let normalized_raw = normalize_action_json_payload(raw);
+    let envelope: ActionEnvelope = serde_json::from_str(normalized_raw)
         .map_err(|error| format!("Invalid Agent Action Protocol JSON: {error}"))?;
     if envelope.version != 1 {
         return Err("Unsupported Agent Action Protocol version".to_string());
@@ -6016,6 +6029,18 @@ mod tests {
         assert_eq!(envelope.version, 1);
         assert_eq!(envelope.actions.len(), 1);
         assert_eq!(clean, "Inspecting now.");
+    }
+
+    #[test]
+    fn accepts_json_fenced_action_envelope_without_changing_protocol_validation() {
+        let fence = "\x60\x60\x60";
+        let input = format!(
+            "Reviewing now.\n<crai_actions>\n{fence}json\n{{\"version\":1,\"actions\":[{{\"type\":\"request_verification\",\"reason\":\"Run focused tests\"}}]}}\n{fence}\n</crai_actions>"
+        );
+        let (envelope, clean) = parse_action_envelope(&input).unwrap().unwrap();
+        assert_eq!(envelope.version, 1);
+        assert_eq!(envelope.actions.len(), 1);
+        assert_eq!(clean, "Reviewing now.");
     }
 
     #[test]
