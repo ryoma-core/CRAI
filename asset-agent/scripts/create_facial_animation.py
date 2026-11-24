@@ -212,7 +212,7 @@ def main():
         strip.action
         for track in key_data.animation_data.nla_tracks
         for strip in track.strips
-        if strip.action is not None
+        if strip.action is not None and strip.action.name.startswith("CRAI_Face_")
     ]
     facial_keyframes = sum(
         len(curve.keyframe_points)
