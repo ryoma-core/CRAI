@@ -468,7 +468,7 @@ async fn generate_image_to_3d(
     }
     let returned_model = response.headers().get("X-CRAI-Model")
         .and_then(|value| value.to_str().ok()).unwrap_or("");
-    if returned_model != expected_model {
+    if returned_model != expected_model.as_str() {
         return Err("3D provider output model identity is missing or does not match the configured provider".into());
     }
     let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
