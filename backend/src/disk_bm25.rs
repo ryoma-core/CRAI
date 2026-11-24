@@ -167,6 +167,17 @@ impl DiskBm25Index {
     fn open_validated(path: &Path, source_hash: &str) -> Result<Self, String> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("BM25 artifact open failed: {e}"))?;
+        connection.pragma_update(None, "query_only", "ON")
+            .map_err(|e| format!("BM25 query-only mode failed: {e}"))?;
+        connection.pragma_update(None, "temp_store", "FILE")
+            .map_err(|e| format!("BM25 query temp-store configuration failed: {e}"))?;
+        connection.pragma_update(None, "cache_size", -8192i64)
+            .map_err(|e| format!("BM25 query cache limit failed: {e}"))?;
+        connection.pragma_update(None, "mmap_size", 0i64)
+            .map_err(|e| format!("BM25 mmap limit failed: {e}"))?;
+        let integrity: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .map_err(|e| format!("BM25 integrity check failed: {e}"))?;
+        if integrity != "ok" { return Err(format!("BM25 artifact integrity check failed: {integrity}")); }
         let read_meta = |key: &str| -> Result<String, String> {
             connection.query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| row.get(0))
                 .map_err(|e| format!("BM25 metadata '{key}' unavailable: {e}"))

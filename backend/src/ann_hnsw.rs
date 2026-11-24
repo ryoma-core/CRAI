@@ -72,13 +72,13 @@ pub fn build_artifact(
         let hnsw = Hnsw::new(HNSW_M, vector_count, HNSW_MAX_LAYER, HNSW_EF_CONSTRUCTION, DistCosine {});
         // Pass two inserts one embedding at a time. The 45GB JSONL is never
         // materialized as Vec<SourceVector>; only HNSW's build graph is resident.
-        let (chunk_ids_sha256, chunk_id_offsets_sha256, streamed_count) =
+        let (chunk_ids_sha256, chunk_id_offsets_sha256, streamed_count, streamed_hash) =
             stream_vectors_into_hnsw(embeddings_path, embedding_model_id, dimensions, &staging, |embedding, point_id| {
                 hnsw.insert((embedding, point_id));
                 Ok(())
             })?;
-        if streamed_count != vector_count {
-            return Err(format!("Embedding source changed during HNSW build: inspected {vector_count}, streamed {streamed_count}"));
+        if streamed_count != vector_count || streamed_hash != source_hash {
+            return Err(format!("Embedding source changed during HNSW build: inspected {vector_count} records, streamed {streamed_count}"));
         }
         hnsw.file_dump(&staging, "index")
             .map_err(|error| format!("HNSW graph/data dump failed: {error}"))?;
@@ -140,7 +140,7 @@ fn stream_vectors_into_hnsw<F>(
     dimensions: usize,
     staging: &Path,
     mut insert: F,
-) -> Result<(String, String, usize), String>
+) -> Result<(String, String, usize, String), String>
 where F: FnMut(&Vec<f32>, usize) -> Result<(), String> {
     let file = File::open(embeddings_path)
         .map_err(|error| format!("ANN embedding source open failed: {error}"))?;
@@ -153,9 +153,11 @@ where F: FnMut(&Vec<f32>, usize) -> Result<(), String> {
         .map_err(|error| format!("ANN Chunk ID offsets create failed: {error}"))?;
     let mut line = String::new();
     let mut point_id = 0usize;
+    let mut hasher = Sha256::new();
     loop {
         line.clear();
         if reader.read_line(&mut line).map_err(|e| format!("ANN embedding source read failed: {e}"))? == 0 { break; }
+        hasher.update(line.as_bytes());
         if line.trim().is_empty() { continue; }
         let record: EmbeddingRecord = serde_json::from_str(&line)
             .map_err(|e| format!("ANN embedding record {} invalid: {e}", point_id + 1))?;
@@ -174,7 +176,7 @@ where F: FnMut(&Vec<f32>, usize) -> Result<(), String> {
     if point_id == 0 { return Err("ANN embedding source is empty".into()); }
     ids.sync_all().map_err(|e| format!("ANN ID mapping sync failed: {e}"))?;
     offsets.sync_all().map_err(|e| format!("ANN ID offsets sync failed: {e}"))?;
-    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?, point_id))
+    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?, point_id, hex::encode(hasher.finalize())))
 }
 
 
@@ -642,6 +644,11 @@ mod tests {
         let results = search_batch_after_reload(
             &artifact, &source, "generation-test", "test-model", &[vec![1.0, 0.0, 0.0]], 2
         ).unwrap();
+        assert_eq!(validate_artifact(&artifact, "generation-test", "test-model").unwrap(), 3);
+        let validated_results = search_batch_from_validated_artifact(
+            &artifact, "generation-test", "test-model", &[vec![1.0, 0.0, 0.0]], 2
+        ).unwrap();
+        assert_eq!(validated_results[0][0].chunk_id, "chunk-a");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0][0].chunk_id, "chunk-a");
 
