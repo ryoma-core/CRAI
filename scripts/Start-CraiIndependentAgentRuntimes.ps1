@@ -82,7 +82,7 @@ try {
         $stdout = Join-Path $runtimeRoot "$($spec.Role.ToLowerInvariant()).stdout.log"
         $stderr = Join-Path $runtimeRoot "$($spec.Role.ToLowerInvariant()).stderr.log"
         $arguments = @(
-            "--model", $spec.Model,
+            "--model", ('"' + $spec.Model + '"'),
             "--host", "127.0.0.1",
             "--port", [string]$spec.Port,
             "--alias", $spec.Alias,
