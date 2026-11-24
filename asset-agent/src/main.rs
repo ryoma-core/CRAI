@@ -1292,13 +1292,11 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .map_err(|e| format!("Write Bevy reload report: {e}"))?;
     if !cancelled {
         upload_artifact(client, config, &job.id, &report_path, "bevy-reload-report.json", "application/json").await?;
-        if require_lod {
-            upload_artifact(client, config, &job.id, &runtime_artifact_path, "bevy_asset_runtime.rs", "text/x-rust").await?;
-        }
+        upload_artifact(client, config, &job.id, &runtime_artifact_path, "bevy_asset_runtime.rs", "text/x-rust").await?;
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     let mut output_files = vec![relative.to_string()];
-    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","bevy_asset_runtime.rs","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
+    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","bevy_asset_runtime.rs","bevy_animation_controller.rs","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
         let path = blender_work.join(filename);
         if path.is_file() {
             if let Ok(relative_path) = path.strip_prefix(&root) {
