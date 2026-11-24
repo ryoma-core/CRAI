@@ -76,6 +76,13 @@ impl DiskBm25Index {
             let _ = fs::remove_file(&staging);
             return Err(error);
         }
+        // Detect source mutation between the initial fingerprint and the streamed
+        // build. Never publish an index whose recorded provenance is stale.
+        let final_source_hash = sha256_file(chunks_path)?;
+        if final_source_hash != source_hash {
+            let _ = fs::remove_file(&staging);
+            return Err("BM25 Chunk source changed while the disk index was being built".into());
+        }
         // Hard-link publication is no-clobber and atomic on the same volume.
         match fs::hard_link(&staging, &artifact_path) {
             Ok(()) => { let _ = fs::remove_file(&staging); }
@@ -154,6 +161,9 @@ impl DiskBm25Index {
             let id = record.chunk_id.trim().to_string();
             let content = record.content.as_str();
             let tokens = tokenize(content);
+            // Match Bm25Index::add_document_internal: documents with no tokens
+            // are not indexed and must not affect N, average length, or RRF IDs.
+            if tokens.is_empty() { continue; }
             let mut frequencies = HashMap::<String, usize>::new();
             for token in tokens.iter() { *frequencies.entry(token.clone()).or_default() += 1; }
             let length = tokens.len();
@@ -379,6 +389,7 @@ mod tests {
             ("rust".into(), "Rust ownership borrowing lifetime memory safety".into()),
             ("identifier".into(), "CamelCaseToken and snake_case_value".into()),
             ("mixed".into(), "Windows 커널 드라이버와 NtQuerySystemInformation".into()),
+            ("empty".into(), "  \n\t ".into()),
         ]
     }
 
@@ -400,7 +411,21 @@ mod tests {
             id: id.clone(), content: content.clone()
         }).collect());
 
-        for query in ["윈도우 커널", "NtQuerySystemInformation", "CamelCaseToken", "snake_case_value", "커널 드라이버"] {
+        assert_eq!(disk.document_count(), memory.document_count());
+        let loaded = disk.load_chunk("ko").expect("lazy Chunk lookup");
+        assert_eq!(loaded.content, records[0].1);
+        assert_eq!(loaded.chunk_id, "ko");
+        assert!(disk.load_chunk("empty").is_none());
+
+        for query in [
+            "윈도우 커널",
+            "NtQuerySystemInformation",
+            "CamelCaseToken",
+            "snake_case_value",
+            "커널 드라이버",
+            "Rust Rust ownership",
+            "Windows 커널 드라이버와 NtQuerySystemInformation",
+        ] {
             let expected = memory.search(query, 5);
             let actual = disk.search(query, 5);
             assert_eq!(actual.iter().map(|r| &r.document_id).collect::<Vec<_>>(),
