@@ -1030,10 +1030,15 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .find(|line| line.starts_with("CRAI_BEVY_SCENE_SPAWN_OK"))
         .map(str::to_string);
     let animation_playback_summary = log.lines()
-        .find(|line| line.starts_with("CRAI_BEVY_ANIMATION_PLAYBACK_OK"))
+        .find(|line| line.starts_with("CRAI_BEVY_ANIMATION_STATE_MACHINE_OK"))
+        .map(str::to_string);
+    let lod_runtime_summary = log.lines()
+        .find(|line| line.starts_with("CRAI_BEVY_LOD_RUNTIME_OK"))
         .map(str::to_string);
     let runtime_check_summary = if require_animation {
         animation_playback_summary.as_ref()
+    } else if require_lod {
+        lod_runtime_summary.as_ref()
     } else {
         scene_spawn_summary.as_ref()
     };
@@ -1043,7 +1048,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     } else if timed_out {
         Some("Bevy scene runtime check exceeded the 15-minute timeout".to_string())
     } else if !success && require_animation {
-        Some("Cargo run failed or the imported Bevy AnimationPlayer did not advance the requested clip".to_string())
+        Some("Cargo run failed or Bevy AnimationTransitions did not complete the required animation state sequence".to_string())
+    } else if !success && require_lod {
+        Some("Cargo run failed or the imported Bevy LOD groups did not switch visibility at the configured distances".to_string())
     } else if !success {
         Some("Cargo run failed or Bevy could not load and spawn the GLB scene with its recursive dependencies".to_string())
     } else {
@@ -1064,6 +1071,8 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "blender_version": blender_version,
         "quality_report": quality_report,
         "require_animation": require_animation,
+        "required_animation_names": required_animation_names,
+        "require_lod": require_lod,
         "glb_validation": glb_validation,
         "blender_log_tail": blender_log,
         "bevy_version": bevy_version,
