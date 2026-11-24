@@ -136,15 +136,30 @@ impl Retriever {
             return Ok(retriever);
         };
 
+        if !embeddings_path.is_file() {
+            return Ok(retriever);
+        }
         let generation_dir = chunks_path.parent().ok_or("Chunk generation directory is missing")?;
-        let generation_id = generation_dir.file_name().and_then(|name| name.to_str())
-            .ok_or("Generation ID is invalid")?.to_string();
-        let knowledge_root = generation_dir.parent().and_then(Path::parent)
-            .ok_or("Knowledge root could not be resolved from Generation path")?;
+        let (generation_id, knowledge_root) = if generation_dir.file_name().and_then(|v| v.to_str()) == Some("Generations") {
+            return Err("Generation directory path is missing its ID component".into());
+        } else if generation_dir.parent().and_then(Path::file_name).and_then(|v| v.to_str()) == Some("Generations") {
+            (
+                generation_dir.file_name().and_then(|name| name.to_str())
+                    .ok_or("Generation ID is invalid")?.to_string(),
+                generation_dir.parent().and_then(Path::parent)
+                    .ok_or("Knowledge root could not be resolved from Generation path")?.to_path_buf()
+            )
+        } else {
+            (
+                chunks_path.file_stem().and_then(|name| name.to_str())
+                    .ok_or("Legacy Chunk filename is invalid")?.to_string(),
+                generation_dir.parent().unwrap_or(generation_dir).to_path_buf()
+            )
+        };
         let artifact_root = knowledge_root.join("ANNArtifacts");
 
-        // Existing immutable artifacts are reused. Missing artifacts are built
-        // by streaming the Embeddings JSONL, never by constructing VectorIndex.
+        // Reuse only a fully validated immutable artifact. If none exists,
+        // build a new artifact in a private staging directory from streamed JSONL.
         let artifact_path = match crate::ann_hnsw::find_generation_artifact(
             &artifact_root, &generation_id, provider.model_id()
         )? {

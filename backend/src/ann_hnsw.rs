@@ -198,7 +198,13 @@ pub fn find_generation_artifact(root: &Path, generation_id: &str, model_id: &str
         }
     }
     matches.sort_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok());
-    Ok(matches.pop())
+    for path in matches.into_iter().rev() {
+        match validate_artifact(&path, generation_id, model_id) {
+            Ok(_) => return Ok(Some(path)),
+            Err(error) => eprintln!("Ignoring invalid immutable ANN artifact {}: {error}", path.display()),
+        }
+    }
+    Ok(None)
 }
 
 /// Performs the expensive integrity checks once when a Generation is loaded,
@@ -219,7 +225,7 @@ pub fn validate_artifact(artifact_path: &Path, generation_id: &str, model_id: &s
     if sha256_file(&ids_path)? != *ids_hash || sha256_file(&offsets_path)? != *offsets_hash {
         return Err("ANN Chunk ID mapping checksum mismatch".into());
     }
-    let _ = read_chunk_id_offsets(&offsets_path, manifest.vector_count)?;
+    validate_chunk_id_offsets(&offsets_path, manifest.vector_count)?;
     Ok(manifest.vector_count)
 }
 
@@ -243,7 +249,8 @@ pub fn search_batch_from_validated_artifact(
     if query_vectors.iter().any(|q| q.len() != manifest.dimensions || !q.iter().all(|v| v.is_finite())) {
         return Err("Query embedding contains invalid values or wrong dimensions".into());
     }
-    let offsets = read_chunk_id_offsets(&artifact_path.join("chunk_id_offsets.bin"), manifest.vector_count)?;
+    let mut offsets_file = File::open(artifact_path.join("chunk_id_offsets.bin"))
+        .map_err(|e| format!("ANN Chunk ID offsets open failed: {e}"))?;
     let ids_path = artifact_path.join("chunk_ids.jsonl");
     let mut ids_file = File::open(&ids_path).map_err(|e| format!("ANN Chunk ID mapping open failed: {e}"))?;
     let mut io_owner = HnswIo::new(artifact_path, "index");
@@ -257,9 +264,9 @@ pub fn search_batch_from_validated_artifact(
         let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)));
         let mut hits = Vec::with_capacity(neighbours.len());
         for neighbour in neighbours {
-            if let Some(offset) = offsets.get(neighbour.d_id) {
+            if neighbour.d_id < manifest.vector_count {
                 hits.push(AnnSearchHit {
-                    chunk_id: read_chunk_id_at(&mut ids_file, *offset)?,
+                    chunk_id: read_chunk_id_for_point(&mut offsets_file, &mut ids_file, neighbour.d_id)?,
                     distance: neighbour.distance,
                 });
             }
@@ -315,7 +322,9 @@ pub fn search_batch_after_reload(
         || sha256_file(&offsets_path)? != *expected_offsets_hash {
         return Err("ANN Chunk ID mapping checksum mismatch".into());
     }
-    let offsets = read_chunk_id_offsets(&offsets_path, vector_count)?;
+    validate_chunk_id_offsets(&offsets_path, vector_count)?;
+    let mut offsets_file = File::open(&offsets_path)
+        .map_err(|e| format!("ANN Chunk ID offsets open failed: {e}"))?;
     if query_vectors.iter().any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite())) {
         return Err("Query embedding contains invalid values or wrong dimensions".into());
     }
@@ -336,12 +345,9 @@ pub fn search_batch_after_reload(
         let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)));
         let mut hits = Vec::with_capacity(neighbours.len());
         for neighbour in neighbours {
-            if let Some(offset) = offsets.get(neighbour.d_id) {
-                let chunk_id = read_chunk_id_at(&mut ids_file, *offset)?;
-                hits.push(AnnSearchHit {
-                    chunk_id,
-                    distance: neighbour.distance,
-                });
+            if neighbour.d_id < vector_count {
+                let chunk_id = read_chunk_id_for_point(&mut offsets_file, &mut ids_file, neighbour.d_id)?;
+                hits.push(AnnSearchHit { chunk_id, distance: neighbour.distance });
             }
         }
         all.push(hits);
@@ -585,6 +591,26 @@ fn write_chunk_id_mapping(vectors: &[SourceVector], directory: &Path) -> Result<
     ids.sync_all().map_err(|error| format!("ANN Chunk ID mapping sync failed: {error}"))?;
     offsets.sync_all().map_err(|error| format!("ANN Chunk ID offsets sync failed: {error}"))?;
     Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?))
+}
+
+fn validate_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<(), String> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("ANN Chunk ID offsets metadata failed: {error}"))?;
+    let expected_bytes = (expected_count as u64).checked_mul(8)
+        .ok_or("ANN Chunk ID offsets size overflow")?;
+    if metadata.len() != expected_bytes {
+        return Err(format!("ANN Chunk ID offsets size mismatch: expected {expected_bytes}, got {}", metadata.len()));
+    }
+    Ok(())
+}
+
+fn read_chunk_id_for_point(offsets: &mut File, ids: &mut File, point_id: usize) -> Result<String, String> {
+    let byte_offset = (point_id as u64).checked_mul(8).ok_or("ANN point offset overflow")?;
+    offsets.seek(SeekFrom::Start(byte_offset))
+        .map_err(|e| format!("ANN point offset seek failed: {e}"))?;
+    let mut bytes = [0u8; 8];
+    offsets.read_exact(&mut bytes).map_err(|e| format!("ANN point offset read failed: {e}"))?;
+    read_chunk_id_at(ids, u64::from_le_bytes(bytes))
 }
 
 fn read_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<Vec<u64>, String> {

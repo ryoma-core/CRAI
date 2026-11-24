@@ -122,7 +122,7 @@ impl DiskBm25Index {
                 .map_err(|e| format!("BM25 invalid Chunk JSON at line {line_number}: {e}"))?;
             let id = value.get("chunk_id").and_then(|v| v.as_str())
                 .ok_or_else(|| format!("BM25 Chunk ID missing at line {line_number}"))?
-                .split_whitespace().collect::<Vec<_>>().join(" ");
+                .trim().to_string();
             let content = value.get("content").and_then(|v| v.as_str())
                 .ok_or_else(|| format!("BM25 Chunk content missing at line {line_number}"))?;
             let tokens = tokenize(content);
