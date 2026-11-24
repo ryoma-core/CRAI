@@ -348,7 +348,15 @@ pub async fn report_job_result(
         return Err(err(StatusCode::BAD_REQUEST,"Result payload exceeds limits"));
     }
 
-    let failure_feedback = if !p.success && p.cancelled != Some(true) {
+    let quality_failed = p.quality_report.as_ref()
+        .and_then(|report|report.get("passed"))
+        .and_then(Value::as_bool)==Some(false);
+    let verification_failed = p.verification_report.as_ref().is_some_and(|report|
+        report.get("passed").and_then(Value::as_bool)==Some(false)
+            || report.get("success").and_then(Value::as_bool)==Some(false)
+    );
+    let effective_success = p.success && !quality_failed && !verification_failed;
+    let failure_feedback = if !effective_success && p.cancelled != Some(true) {
         let mut parts = Vec::new();
         if let Some(error) = p.error.as_deref().filter(|v|!v.trim().is_empty()) {
             parts.push(format!("Worker error: {}", error.chars().take(3000).collect::<String>()));
@@ -362,11 +370,16 @@ pub async fn report_job_result(
         if let Some(log) = p.log_tail.as_deref().filter(|v|!v.trim().is_empty()) {
             parts.push(format!("Worker log tail: {}", log.chars().take(4000).collect::<String>()));
         }
+        if parts.is_empty() {
+            parts.push("Worker reported failure without structured QA diagnostics; inspect the generated output and rerun the approved QA workflow.".to_string());
+        }
         Some(parts.join("\n"))
     } else { None };
 
     let result=json!({
         "output_files":p.output_files,
+        "success":effective_success,
+        "worker_reported_success":p.success,
         "blender_version":p.blender_version,
         "bevy_version":p.bevy_version,
         "asset_path":p.asset_path,
@@ -400,7 +413,7 @@ pub async fn report_job_result(
     let changed=sqlx::query(
         "UPDATE asset_jobs SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE ? END,
          result_json=?,updated_at_unix=? WHERE id=? AND agent_id=? AND status IN ('running','cancelled')"
-    ).bind(if p.success{"succeeded"}else{"failed"})
+    ).bind(if effective_success{"succeeded"}else{"failed"})
      .bind(result.to_string()).bind(now()).bind(&job_id).bind(&device_id)
      .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if changed.rows_affected()==0 {
@@ -410,7 +423,7 @@ pub async fn report_job_result(
     let mut followup_job:Option<Value>=None;
     let attempt=parameters.get("_crai_rework_attempt").and_then(Value::as_u64).unwrap_or(0);
     let reworkable=matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"asset_pipeline_e2e");
-    if !p.success && !cancelled && reworkable && attempt<2 {
+    if !effective_success && !cancelled && reworkable && attempt<2 {
         if let Some(feedback)=failure_feedback.as_deref().filter(|value|!value.trim().is_empty()) {
             let mut next_parameters=parameters.clone();
             next_parameters["_crai_rework_attempt"]=json!(attempt+1);
@@ -445,7 +458,7 @@ pub async fn report_job_result(
     tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({
         "accepted":true,
-        "status":if cancelled {"cancelled"} else if p.success {"succeeded"} else {"failed"},
+        "status":if cancelled {"cancelled"} else if effective_success {"succeeded"} else {"failed"},
         "followup_job":followup_job,
         "automatic_rework_policy":{
             "max_attempts":2,

@@ -3547,7 +3547,8 @@ async fn verify_project_claim_semantics(
             let (path, line_number) = normalized.rsplit_once(':')
                 .and_then(|(path, line)| line.parse::<usize>().ok().map(|n| (path, Some(n))))
                 .unwrap_or((normalized.as_str(), None));
-            for item in evidence.get("matches").and_then(Value::as_array).into_iter().flatten() {
+            for item in evidence.get("matches").and_then(Value::as_array).into_iter().flatten().take(200) {
+                if source_lines.len() >= 4 { break; }
                 if item.get("path").and_then(Value::as_str) != Some(path) { continue; }
                 if let Some(number) = line_number {
                     if item.get("line").and_then(Value::as_u64) != Some(number as u64) { continue; }
@@ -3556,7 +3557,7 @@ async fn verify_project_claim_semantics(
                     source_lines.push(json!({
                         "path": path,
                         "line": item.get("line"),
-                        "content": content
+                        "content": content.chars().take(700).collect::<String>()
                     }));
                 }
             }
@@ -3695,7 +3696,7 @@ async fn verify_project_claim_semantics(
         .or_else(||request_payload.get("model").and_then(Value::as_str))
         .unwrap_or_default();
     audit["independent_from_primary"] = json!(
-        reviewer_url != primary_runtime || reviewer_model != primary_model
+        reviewer_url.as_str() != primary_runtime || reviewer_model.as_str() != primary_model
     );
     audit["runtime_identity"] = reviewer_identity.clone();
 
