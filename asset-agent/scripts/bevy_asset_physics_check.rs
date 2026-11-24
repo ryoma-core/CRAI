@@ -8,6 +8,7 @@ struct ColliderSpecs(Vec<ColliderSpec>);
 
 #[derive(Clone)]
 struct ColliderSpec {
+    name: String,
     center: Vec3,
     half_extents: Vec3,
     rotation: Quat,
@@ -24,7 +25,8 @@ fn parse_specs(args: &[String]) -> Vec<ColliderSpec> {
     let mut index = 0usize;
     while index < args.len() {
         if args[index] == "--collider" {
-            let raw = args.get(index + 1).expect("--collider requires six comma-separated numbers");
+            let name = args.get(index + 1).expect("--collider requires an entity name and ten comma-separated numbers").clone();
+            let raw = args.get(index + 2).expect("--collider requires center, extents, and quaternion values");
             let values = raw.split(',').map(|part| part.parse::<f32>()).collect::<Result<Vec<_>, _>>()
                 .expect("invalid collider numeric argument");
             assert_eq!(values.len(), 10, "collider requires center xyz, half-extents xyz, and Blender quaternion wxyz");
@@ -35,11 +37,12 @@ fn parse_specs(args: &[String]) -> Vec<ColliderSpec> {
             let blender_rotation = Quat::from_xyzw(values[7], values[8], values[9], values[6]);
             let gltf_rotation = basis * blender_rotation * basis.inverse();
             specs.push(ColliderSpec {
+                name,
                 center: Vec3::new(values[0], values[2], -values[1]),
                 half_extents: Vec3::new(values[3], values[5], values[4]),
                 rotation: gltf_rotation,
             });
-            index += 2;
+            index += 3;
         } else {
             index += 1;
         }

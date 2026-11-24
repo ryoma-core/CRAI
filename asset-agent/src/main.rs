@@ -985,7 +985,8 @@ async fn run_bevy_physics_check(
             }
             values.push(number.to_string());
         }
-        command.arg("--collider").arg(values.join(","));
+        let entity_name = entry.get("entity").and_then(Value::as_str).unwrap_or("CRAI_Collider");
+        command.arg("--collider").arg(entity_name).arg(values.join(","));
     }
     command.current_dir(root)
         .env("CARGO_TERM_COLOR", "never")
