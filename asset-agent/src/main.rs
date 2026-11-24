@@ -833,8 +833,15 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     if !lockfile.contains("name = \"bevy_gltf\"") {
         return Err("Cargo.lock does not contain bevy_gltf; enable the project's glTF asset feature first".into());
     }
-    if cargo_toml.contains("default-features = false") && !cargo_toml.contains("bevy_gltf") {
-        return Err("Bevy default features are disabled and bevy_gltf is not explicitly enabled".into());
+    let quality_report = job.parameters.get("asset_pipeline_quality_report").cloned().unwrap_or(Value::Null);
+    let require_animation = quality_report.pointer("/required_animation_clips")
+        .and_then(Value::as_array).is_some_and(|clips| !clips.is_empty());
+    if require_animation && !lockfile.contains("name = \"bevy_animation\"") {
+        return Err("The Blender QA report requires animation clips, but Cargo.lock has no bevy_animation package; enable Bevy animation support first".into());
+    }
+    if cargo_toml.contains("default-features = false")
+        && (!cargo_toml.contains("bevy_gltf") || (require_animation && !cargo_toml.contains("bevy_animation"))) {
+        return Err("Bevy default features are disabled; explicitly enable bevy_gltf and, when required, bevy_animation".into());
     }
 
     let work = safe_job_dir(&root, &job.id)?;
@@ -862,8 +869,11 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
     let mut command = AsyncCommand::new("cargo");
     command.arg("run").arg("--locked").arg("--quiet").arg("--example")
-        .arg(example_name.as_str()).arg("--").arg(asset_relative.as_str())
-        .current_dir(&root)
+        .arg(example_name.as_str()).arg("--").arg(asset_relative.as_str());
+    if require_animation {
+        command.arg("--require-animation");
+    }
+    command.current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
@@ -917,7 +927,6 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     };
     let report_path = work.join("bevy-reload-report.json");
     let blender_version = job.parameters.get("asset_pipeline_blender_version").cloned().unwrap_or(Value::Null);
-    let quality_report = job.parameters.get("asset_pipeline_quality_report").cloned().unwrap_or(Value::Null);
     let blender_work = safe_job_dir(&root,&job.id)?;
     let blender_log = format!(
         "{}{}",
@@ -930,10 +939,11 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "asset_path": relative,
         "blender_version": blender_version,
         "quality_report": quality_report,
+        "require_animation": require_animation,
         "glb_validation": glb_validation,
         "blender_log_tail": blender_log,
         "bevy_version": bevy_version,
-        "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}"),
+        "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}{}", if require_animation { " --require-animation" } else { "" }),
         "scene_spawn_summary": scene_spawn_summary,
         "success": success,
         "exit_code": status.code(),

@@ -3,7 +3,10 @@ use bevy::scene::{InstanceId, SceneSpawner};
 use std::time::{Duration, Instant};
 
 #[derive(Resource)]
-struct TargetAsset(String);
+struct TargetAsset {
+    path: String,
+    require_animation: bool,
+}
 
 #[derive(Resource)]
 struct PendingGltf {
@@ -16,6 +19,8 @@ struct PendingScene {
     instance: InstanceId,
     started: Instant,
     gltf_mesh_count: usize,
+    gltf_animation_count: usize,
+    require_animation: bool,
 }
 
 fn begin_load(
@@ -23,7 +28,7 @@ fn begin_load(
     asset_server: Res<AssetServer>,
     target: Res<TargetAsset>,
 ) {
-    let handle = asset_server.load::<Gltf>(target.0.clone());
+    let handle = asset_server.load::<Gltf>(target.path.clone());
     commands.insert_resource(PendingGltf {
         handle,
         started: Instant::now(),
@@ -36,6 +41,7 @@ fn verify_load(
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
     pending: Res<PendingGltf>,
+    target: Res<TargetAsset>,
     pending_scene: Option<Res<PendingScene>>,
 ) {
     if pending_scene.is_some() {
@@ -52,8 +58,13 @@ fn verify_load(
             std::process::exit(1);
         };
         let gltf_mesh_count = gltf.meshes.len();
+        let gltf_animation_count = gltf.animations.len();
         if gltf_mesh_count == 0 {
             eprintln!("CRAI_BEVY_RELOAD_FAILED: GLB contains no mesh assets");
+            std::process::exit(1);
+        }
+        if target.require_animation && gltf_animation_count == 0 {
+            eprintln!("CRAI_BEVY_ANIMATION_IMPORT_FAILED: GLB has no importable animation clips");
             std::process::exit(1);
         }
         let scene_handle = gltf.default_scene.clone()
@@ -67,6 +78,8 @@ fn verify_load(
             instance,
             started: Instant::now(),
             gltf_mesh_count,
+            gltf_animation_count,
+            require_animation: target.require_animation,
         });
         return;
     }
@@ -99,22 +112,26 @@ fn verify_scene(
             })
             .count();
         if entities.is_empty() || transformed_entities == 0
-            || invalid_transform_entities > 0 || pending.gltf_mesh_count == 0 {
+            || invalid_transform_entities > 0 || pending.gltf_mesh_count == 0
+            || (pending.require_animation && pending.gltf_animation_count == 0) {
             eprintln!(
-                "CRAI_BEVY_SCENE_SPAWN_FAILED: entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={}",
+                "CRAI_BEVY_SCENE_SPAWN_FAILED: entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={} gltf_animations={} require_animation={}",
                 entities.len(),
                 transformed_entities,
                 invalid_transform_entities,
-                pending.gltf_mesh_count
+                pending.gltf_mesh_count,
+                pending.gltf_animation_count,
+                pending.require_animation
             );
             std::process::exit(1);
         }
         println!(
-            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={}",
+            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={} gltf_animations={}",
             entities.len(),
             transformed_entities,
             invalid_transform_entities,
-            pending.gltf_mesh_count
+            pending.gltf_mesh_count,
+            pending.gltf_animation_count
         );
         std::process::exit(0);
     }
@@ -126,12 +143,13 @@ fn verify_scene(
 }
 
 fn main() {
-    let asset_path = std::env::args()
-        .nth(1)
-        .expect("Usage: crai_asset_reload_check <asset-relative-path>");
+    let mut args = std::env::args().skip(1);
+    let asset_path = args.next()
+        .expect("Usage: crai_asset_reload_check <asset-relative-path> [--require-animation]");
+    let require_animation = args.any(|argument| argument == "--require-animation");
 
     App::new()
-        .insert_resource(TargetAsset(asset_path))
+        .insert_resource(TargetAsset { path: asset_path, require_animation })
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
