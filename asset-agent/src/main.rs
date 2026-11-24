@@ -1079,9 +1079,32 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         bevy_job.job_type = "bevy_reload_check".into();
         bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
         bevy_job.parameters["asset_pipeline_blender_version"] = json!(blender_version());
-        bevy_job.parameters["asset_pipeline_quality_report"] = quality_report;
-        bevy_job.parameters["asset_pipeline_glb_validation"] = glb_validation;
-        return run_bevy_reload_check(client,config,bevy_job).await;
+        bevy_job.parameters["asset_pipeline_quality_report"] = quality_report.clone();
+        bevy_job.parameters["asset_pipeline_glb_validation"] = glb_validation.clone();
+        if let Err(verification_error) = run_bevy_reload_check(client,config,bevy_job).await {
+            let report_path = blender_work.join("bevy-reload-report.json");
+            let verification_report = fs::read(&report_path).ok()
+                .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+            let mut log_tail = read_tail(&blender_work.join("bevy.stdout.log"),6000);
+            log_tail.push_str(&read_tail(&blender_work.join("bevy.stderr.log"),6000));
+            post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
+                "success":false,
+                "output_files":[format!(".crai/jobs/{}/asset.glb",job.id)],
+                "blender_version":blender_version(),
+                "bevy_version":locked_bevy_version(&fs::read_to_string(project_root.join("Cargo.lock")).unwrap_or_default()),
+                "asset_path":format!(".crai/jobs/{}/asset.glb",job.id),
+                "quality_report":quality_report,
+                "glb_validation":glb_validation,
+                "verification_report":verification_report,
+                "timed_out":verification_error.contains("timeout"),
+                "cancelled":verification_error.contains("cancelled"),
+                "exit_code":Value::Null,
+                "log_tail":log_tail.chars().take(12000).collect::<String>(),
+                "error":verification_error
+            })).await?;
+            return Ok(());
+        }
+        return Ok(());
     }
     if job.job_type=="bevy_reload_check" {
         return run_bevy_reload_check(client,config,job).await;
