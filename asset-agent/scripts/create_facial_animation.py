@@ -247,9 +247,34 @@ def main():
 
     render_preview(manifest["output_preview"])
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
+    bpy.ops.object.select_all(action="DESELECT")
+    armatures = {
+        modifier.object.name: modifier.object
+        for modifier in mesh.modifiers
+        if modifier.type == "ARMATURE" and modifier.object is not None
+    }
+    if mesh.parent is not None and mesh.parent.type == "ARMATURE":
+        armatures[mesh.parent.name] = mesh.parent
+    export_objects = {mesh.name: mesh}
+    for obj in bpy.context.scene.objects:
+        if obj.type != "MESH":
+            continue
+        if any(modifier.type == "ARMATURE" and modifier.object is not None and modifier.object.name in armatures for modifier in obj.modifiers):
+            export_objects[obj.name] = obj
+        current = obj
+        while current.parent is not None:
+            if current.parent.name in armatures:
+                export_objects[obj.name] = obj
+                break
+            current = current.parent
+    export_objects.update(armatures)
+    for obj in export_objects.values():
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = mesh
     bpy.ops.export_scene.gltf(
         filepath=os.path.abspath(manifest["output_glb"]),
         export_format="GLB",
+        use_selection=True,
         export_skins=True,
         export_morph=True,
         export_animations=True,
