@@ -341,7 +341,7 @@ fn verify_lod_runtime(
         std::process::exit(1);
     };
     if probe.stage == 0 {
-        let Some((_, _, origin, _)) = members.iter().next() else {
+        let Some((_, origin, _)) = members.iter().next() else {
             if probe.started.elapsed() > Duration::from_secs(30) {
                 eprintln!("CRAI_BEVY_LOD_FAILED: no LOD members were registered from GLB node names");
                 std::process::exit(2);
