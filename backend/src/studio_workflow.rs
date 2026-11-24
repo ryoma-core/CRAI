@@ -974,8 +974,8 @@ async fn claim_ready_tasks_impl(
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if updated.rows_affected() != 1 { continue; }
         let prior_attempt: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE task_id=?"
-        ).bind(task_id).fetch_one(&mut *tx).await
+            "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE project_id=? AND task_id=?"
+        ).bind(&project_id).bind(task_id).fetch_one(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let dispatch_id = Uuid::new_v4().to_string();
         sqlx::query(
@@ -1656,6 +1656,31 @@ mod tests {
         let owner:String=sqlx::query_scalar("SELECT lease_owner FROM agent_task_dispatches WHERE id='d1'")
             .fetch_one(&db).await.unwrap();
         assert_eq!(owner,"worker-a");
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn dispatch_attempt_history_is_scoped_to_its_project() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                project_id TEXT NOT NULL, task_id TEXT NOT NULL, attempt INTEGER NOT NULL
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('project-a','shared-task-id',2),
+                ('project-a','shared-task-id',3),
+                ('project-b','shared-task-id',9);"
+        ).execute(&db).await.unwrap();
+
+        let prior_attempt: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches
+             WHERE project_id=? AND task_id=?"
+        ).bind("project-a").bind("shared-task-id")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(prior_attempt,3,
+            "another project's dispatch history must not inflate this task's retry attempt");
         db.close().await;
     }
 
