@@ -514,8 +514,9 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
 fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
     #[cfg(windows)]
     {
+        let filter = format!("PID eq {pid}");
         let output = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
             .output()
             .map_err(|error| format!("Unable to inspect Knowledge build owner PID {pid}: {error}"))?;
         if !output.status.success() {
