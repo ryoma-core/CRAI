@@ -1453,6 +1453,62 @@ mod tests {
         assert_eq!(dag["immediately_runnable_parallel_group"][0]["task_id"], "independent");
     }
 
+    #[tokio::test]
+    async fn scheduler_recovery_claim_enforces_capacity_inside_the_atomic_update() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_project_dag_schedulers(project_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL);
+             CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                attempt INTEGER NOT NULL,agent_run_id TEXT,lease_owner TEXT,
+                lease_expires_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL,
+                retry_after_unix INTEGER NOT NULL
+             );
+             INSERT INTO agent_project_dag_schedulers VALUES('p',1);
+             INSERT INTO agent_task_dispatches VALUES
+                ('active','p','running',1,'live','owner-a',200,100,0),
+                ('recover-a','p','failed',1,'run-a','owner-old',0,90,0),
+                ('recover-b','p','failed',1,'run-b','owner-old',0,90,0);"
+        ).execute(&db).await.unwrap();
+
+        let claim_sql = "UPDATE agent_task_dispatches
+            SET status='claimed',attempt=attempt+1,lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
+            WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
+              AND retry_after_unix<=?
+              AND EXISTS (SELECT 1 FROM agent_project_dag_schedulers WHERE project_id=? AND enabled=1)
+              AND (
+                SELECT COUNT(*) FROM agent_task_dispatches AS active
+                WHERE active.project_id=agent_task_dispatches.project_id
+                  AND active.status IN ('claimed','running')
+                  AND active.lease_expires_at_unix>=?
+                  AND active.lease_expires_at_unix<9223372036854775807
+              ) < ?";
+        let blocked=sqlx::query(claim_sql)
+            .bind("owner-b").bind(500i64).bind(300i64)
+            .bind("recover-a").bind(1i64).bind(300i64).bind("p")
+            .bind(300i64).bind(1i64)
+            .execute(&db).await.unwrap();
+        assert_eq!(blocked.rows_affected(),0,"an existing active lease consumes the only slot");
+
+        sqlx::query("UPDATE agent_task_dispatches SET status='completed' WHERE id='active'")
+            .execute(&db).await.unwrap();
+        let first=sqlx::query(claim_sql)
+            .bind("owner-a").bind(500i64).bind(300i64)
+            .bind("recover-a").bind(1i64).bind(300i64).bind("p")
+            .bind(300i64).bind(1i64)
+            .execute(&db).await.unwrap();
+        assert_eq!(first.rows_affected(),1);
+        let second=sqlx::query(claim_sql)
+            .bind("owner-b").bind(500i64).bind(300i64)
+            .bind("recover-b").bind(1i64).bind(300i64).bind("p")
+            .bind(300i64).bind(1i64)
+            .execute(&db).await.unwrap();
+        assert_eq!(second.rows_affected(),0,"the first recovery claim atomically consumes the slot");
+        db.close().await;
+    }
+
     #[test]
     fn scheduler_retry_backoff_grows_and_is_bounded() {
         assert_eq!(scheduler_retry_backoff_seconds(1),30);
