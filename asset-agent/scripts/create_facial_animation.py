@@ -209,7 +209,13 @@ def main():
         raise ValueError("animation_fps must be between 12 and 60")
     from asset_qa import action_fcurves, write_report
     report = write_report(manifest["output_qa"], require_rig=False, require_animation=False)
-    facial_actions = [action for action in bpy.data.actions if action.name.startswith("CRAI_Face_")]
+    facial_actions = [
+        strip.action
+        for track in key_data.animation_data.nla_tracks
+        if track.get("crai_generated")
+        for strip in track.strips
+        if strip.action is not None
+    ]
     facial_keyframes = sum(
         len(curve.keyframe_points)
         for action in facial_actions
