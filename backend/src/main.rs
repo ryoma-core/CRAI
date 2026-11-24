@@ -3609,7 +3609,7 @@ async fn verify_project_claim_semantics(
         .or_else(||request_payload.get("model").and_then(Value::as_str))
         .unwrap_or_default();
     let independent_url = reviewer_url.as_str() != primary_runtime;
-    let independent_model = reviewer_model.as_str() != primary_model;
+    let independent_model = !primary_model.is_empty() && reviewer_model.as_str() != primary_model;
     let reviewer_independent = independent_url && independent_model;
     let prompt = json!({
         "task":"independent_claim_evidence_entailment_review",
