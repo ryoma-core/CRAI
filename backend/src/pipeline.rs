@@ -1010,10 +1010,34 @@ mod tests {
         }
 
         assert_eq!(generation_ids.len(), 4);
+
+        // Race atomic pointer replacement after every target is fully published.
+        let mut activators = Vec::new();
+        for generation_id in generation_ids.iter().cloned() {
+            let knowledge = workspace.knowledge.clone();
+            activators.push(std::thread::spawn(move || {
+                activate_generation(&knowledge, &generation_id).unwrap();
+                generation_id
+            }));
+        }
+        let activated = activators.into_iter()
+            .map(|worker| worker.join().expect("activation worker panicked"))
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(activated, generation_ids);
+        let active_pointer = fs::read_to_string(
+            workspace.knowledge.join("State").join("active-generation.txt")
+        ).unwrap();
+        assert!(generation_ids.contains(&active_pointer));
+
         let generations = workspace.knowledge.join("Generations");
         let unfinished = fs::read_dir(&generations).unwrap().filter_map(Result::ok)
             .any(|entry| entry.file_name().to_string_lossy().starts_with(".staging-generation-"));
         assert!(!unfinished, "successful concurrent builds must publish and leave no staging directories");
+        let stale_pointer_temp = fs::read_dir(workspace.knowledge.join("State")).unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("active-generation-")
+                && entry.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!stale_pointer_temp, "successful concurrent activation must not leave pointer temps");
     }
 
     #[test]
