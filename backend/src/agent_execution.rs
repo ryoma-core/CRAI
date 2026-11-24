@@ -2926,9 +2926,20 @@ async fn run_additional_action_cycles(
             };
             let reviewer_findings = parse_specialist_findings(&reviewer_feedback,"Reviewer");
             let tester_findings = parse_specialist_findings(&tester_feedback,"Tester");
-            let consensus = build_conflict_consensus(&reviewer_findings,&tester_findings);
+            let mut consensus = build_conflict_consensus(&reviewer_findings,&tester_findings);
+            consensus["independent_runtime_consultation"] = json!(parallel_consultation);
+            let reviewer_label = if parallel_consultation {
+                "Independent Reviewer"
+            } else {
+                "Reviewer (shared runtime, sequential pass)"
+            };
+            let tester_label = if parallel_consultation {
+                "Independent Tester"
+            } else {
+                "Tester (shared runtime, sequential pass)"
+            };
             let specialist_feedback=format!(
-                "[Independent Reviewer findings]\n{reviewer_feedback}\n\n[Independent Tester findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
+                "[{reviewer_label} findings]\n{reviewer_feedback}\n\n[{tester_label} findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
                 consensus
             );
             run_tool_followup(
@@ -3047,19 +3058,26 @@ async fn run_additional_action_cycles(
         };
         let reviewer_findings = parse_specialist_findings(&reviewer_feedback,"Reviewer");
         let tester_findings = parse_specialist_findings(&tester_feedback,"Tester");
-        let consensus = build_conflict_consensus(&reviewer_findings,&tester_findings);
-        let verdict = independent_review_verdict(&reviewer_findings,&tester_findings,&consensus);
+        let mut consensus = build_conflict_consensus(&reviewer_findings,&tester_findings);
+        consensus["independent_runtime_consultation"] = json!(parallel_final_review);
+        let verdict = if parallel_final_review {
+            independent_review_verdict(&reviewer_findings,&tester_findings,&consensus)
+        } else {
+            "not_verified"
+        };
         results.push(json!({
             "type":"independent_post_change_review",
             "status":verdict,
+            "independent_runtime_consultation":parallel_final_review,
             "reviewer_findings":reviewer_findings,
             "tester_findings":tester_findings,
             "consensus":consensus.clone(),
             "write_actions_allowed":false,
-            "note":"Evidence consistency is not a substitute for a successful compiler or runtime test."
+            "note":"Evidence consistency is not a substitute for a successful compiler or runtime test. Shared-runtime sequential passes are not accepted as independent post-change review."
         }));
         feedback.push_str(&format!(
-            "\n\n[Post-change independent review]\nReviewer: {}\nTester: {}\nConsensus: {}",
+            "\n\n[Post-change review; independent runtimes: {}]\nReviewer: {}\nTester: {}\nConsensus: {}",
+            parallel_final_review,
             truncate_text(&reviewer_feedback,6000),
             truncate_text(&tester_feedback,6000),
             consensus
