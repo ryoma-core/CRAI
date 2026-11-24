@@ -170,3 +170,6 @@ For environment jobs with collision metadata, the composite Blender → Bevy E2E
 
 
 The generated bevy_animation_controller.rs artifact contains CraiAnimationControllerPlugin. It builds an AnimationGraph from the imported named clips and drives Idle/Walk/Run/Jump, three-step Attack combos, directional Hit clips, and terminal Death from CraiAnimationInput. The game supplies movement speed, grounded state, attack presses, hit direction, and death state; the controller owns blend timing and the attack/hit action window. Insert the returned AnimationGraphHandle, AnimationTransitions, CraiAnimationClips, CraiAnimationInput, and CraiAnimationController on the same AnimationPlayer entity, then add CraiAnimationControllerPlugin to the game App.
+
+
+Rig Retargeting accepts optional bone_map JSON (source bone name → target bone name), clip_names, and ik_chain_map. An explicit IK entry has chain_bone, end_bone, optional side (L/R), optional name, and chain_count (1–4). For example: [{"chain_bone":"shin.L","end_bone":"foot.L","side":"L","chain_count":2}]. If no IK map is supplied, the generator attempts MPFB/Mixamo-style limb-name detection. The generated IK constraints remain muted during export because Blender constraints are not represented in glTF; use the saved .blend as the editable IK authoring rig.
