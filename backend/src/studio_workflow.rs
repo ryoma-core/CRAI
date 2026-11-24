@@ -869,6 +869,8 @@ async fn claim_ready_tasks_impl(
     for dispatch in &expired_dispatches {
         let dispatch_id: String = dispatch.get("id");
         let attempt: i64 = dispatch.get("attempt");
+        let lease_owner: String = dispatch.get("lease_owner");
+        let lease_epoch: i64 = dispatch.get("lease_epoch");
         let agent_run_id: Option<String> = dispatch.get("agent_run_id");
         let next_status = if agent_run_id.is_some() { "failed" } else { "expired" };
         let retry_after = now.saturating_add(scheduler_retry_backoff_seconds(attempt));
