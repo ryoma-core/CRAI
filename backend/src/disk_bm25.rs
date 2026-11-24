@@ -356,6 +356,14 @@ impl DiskBm25Index {
         let mut line = String::with_capacity((length as usize).min(1024 * 1024));
         file.take(length as u64).read_to_string(&mut line).ok()?;
         let record: ChunkSourceRecord = serde_json::from_str(&line).ok()?;
+        // The source generation is immutable by contract, but verify the
+        // requested identity again at the lazy-read boundary. If an operator
+        // replaced or truncated chunks.jsonl while this Retriever was alive,
+        // never return a different record that happens to occupy the old byte
+        // range.
+        if record.chunk_id.trim() != chunk_id {
+            return None;
+        }
         Some(DiskChunkRecord {
             chunk_id: record.chunk_id.trim().to_string(),
             document_id: record.document_id,
@@ -675,4 +683,58 @@ mod tests {
         drop(second);
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn lazy_chunk_offsets_are_byte_exact_for_utf8_crlf_and_unterminated_tail() {
+        let root = std::env::temp_dir().join(format!("crai-bm25-byte-offset-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+
+        let first = serde_json::json!({
+            "chunk_id": "korean",
+            "document_id": "doc-ko",
+            "source_path": "한국어/문서.md",
+            "extension": "md",
+            "source_size_bytes": 128,
+            "chunk_index": 0,
+            "content": "한국어 문장과 UTF-8 멀티바이트 오프셋 검증"
+        }).to_string();
+        let second = serde_json::json!({
+            "chunk_id": "identifier",
+            "document_id": "doc-code",
+            "source_path": "src/kernel.rs",
+            "extension": "rs",
+            "source_size_bytes": 64,
+            "chunk_index": 0,
+            "content": "NtQuerySystemInformation and snake_case_value"
+        }).to_string();
+
+        // Deliberately mix CRLF and a final line without a newline. Offsets
+        // must be measured in bytes, not Unicode scalar values or characters.
+        let mut bytes = first.as_bytes().to_vec();
+        bytes.extend_from_slice(b"\r\n");
+        let second_offset = bytes.len();
+        bytes.extend_from_slice(second.as_bytes());
+        fs::write(&source, &bytes).unwrap();
+
+        let index = DiskBm25Index::build_for_chunks(&source).unwrap();
+        assert_eq!(index.load_chunk("korean").unwrap().content, "한국어 문장과 UTF-8 멀티바이트 오프셋 검증");
+        assert_eq!(index.load_chunk("identifier").unwrap().content, "NtQuerySystemInformation and snake_case_value");
+
+        // Mutating a line in place must not make an old offset silently return
+        // a different Chunk under the requested ID.
+        let replacement = serde_json::json!({
+            "chunk_id": "different-id",
+            "content": "replacement"
+        }).to_string();
+        let mut changed = bytes;
+        changed.truncate(second_offset);
+        changed.extend_from_slice(replacement.as_bytes());
+        fs::write(&source, changed).unwrap();
+        assert!(index.load_chunk("identifier").is_none());
+
+        drop(index);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
