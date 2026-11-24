@@ -417,6 +417,48 @@ mod context_tests {
     }
 
     #[test]
+    fn verified_success_requires_complete_distinct_run_artifact_provenance() {
+        let hash = "a".repeat(64);
+        let valid = super::experience_outcome_class_with_provenance(
+            "Build passed",
+            Some("source-run"),
+            Some("verification-run"),
+            Some("artifacts/test-report.json"),
+            &hash,
+            "reviewer+tester",
+            Some(1_800_000_000),
+            "verified",
+        );
+        assert_eq!(valid, "verified_success");
+
+        let missing_hash = super::experience_outcome_class_with_provenance(
+            "Build passed", Some("source-run"), Some("verification-run"),
+            Some("artifacts/test-report.json"), "", "reviewer+tester",
+            Some(1_800_000_000), "verified"
+        );
+        assert_eq!(missing_hash, "reported_success_unverified");
+
+        let same_run = super::experience_outcome_class_with_provenance(
+            "Build passed", Some("same-run"), Some("same-run"),
+            Some("artifacts/test-report.json"), &hash, "reviewer+tester",
+            Some(1_800_000_000), "verified"
+        );
+        assert_eq!(same_run, "reported_success_unverified");
+
+        let legacy = super::experience_outcome_class_with_provenance(
+            "Build passed", None, None, None, "", "", None, "unverified"
+        );
+        assert_eq!(legacy, "reported_success_unverified");
+
+        let failed = super::experience_outcome_class_with_provenance(
+            "Build failed", Some("source-run"), Some("verification-run"),
+            Some("artifacts/test-report.json"), &hash, "reviewer+tester",
+            Some(1_800_000_000), "verified"
+        );
+        assert_eq!(failed, "failure_or_unresolved");
+    }
+
+    #[test]
     fn query_terms_keep_unicode_words() {
         let terms: Vec<String> = "Kerberos 인증 정책".split_whitespace()
             .map(|term| term.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
