@@ -255,6 +255,21 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
                 }
             }
         }
+        if let Some(raw)=params.get("accessory_assets") {
+            let Some(accessories)=raw.as_array() else {
+                return Err(err(StatusCode::BAD_REQUEST,"accessory_assets must be an array of MPFB .mhclo fragments"));
+            };
+            if accessories.len()>8 || accessories.iter().any(|raw| {
+                raw.as_str().is_none_or(|value| {
+                    let fragment=value.trim();
+                    fragment.is_empty() || fragment.len()>160 || fragment.contains("..")
+                        || fragment.contains('\\') || fragment.starts_with('/') || fragment.contains(':')
+                        || !fragment.to_ascii_lowercase().ends_with(".mhclo")
+                })
+            }) {
+                return Err(err(StatusCode::BAD_REQUEST,"accessory_assets accepts at most eight safe relative MPFB .mhclo fragments"));
+            }
+        }
     }
     let id_job=Uuid::new_v4().to_string(); let timestamp=now();
     sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?)")
