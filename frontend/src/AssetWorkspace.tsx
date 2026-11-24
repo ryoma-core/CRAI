@@ -187,7 +187,7 @@ export default function AssetWorkspace() {
                         : jobType === 'lod_generation'
                           ? { source_blend: sourceBlend.trim(), mesh_names: meshNames.split(',').map((value) => value.trim()).filter(Boolean), lod_ratios: lodRatios.split(',').map((value) => Number(value.trim())), lod_distances: lodDistances.split(',').map((value) => Number(value.trim())), drop_shape_keys_for_lod: dropShapeKeysForLod }
                   : jobType === 'modular_environment'
-                  ? { environment_preset: environmentPreset, width: Number(environmentWidth), length: Number(environmentLength), height: Number(environmentHeight) }
+                  ? { environment_preset: environmentPreset, width: Number(environmentWidth), length: Number(environmentLength), height: Number(environmentHeight), ...(physicsBackend !== 'auto' ? { physics_backend: physicsBackend } : {}) }
                   : jobType === 'image_to_3d'
                   ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 }
                   : jobType === 'cargo_run'
