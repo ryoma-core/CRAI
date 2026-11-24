@@ -843,16 +843,92 @@ struct ActionEnvelope {
     actions: Vec<AgentAction>,
 }
 
-fn normalize_action_json_payload(raw: &str) -> &str {
+fn normalize_action_json_payload(raw: &str) -> String {
     let trimmed = raw.trim();
     let fence = "\x60\x60\x60";
-    if let Some(rest) = trimmed.strip_prefix(&format!("{fence}json")) {
-        return rest.trim().strip_suffix(fence).unwrap_or(rest.trim()).trim();
+    let unfenced = if let Some(rest) = trimmed.strip_prefix(&format!("{fence}json")) {
+        rest.trim().strip_suffix(fence).unwrap_or(rest.trim()).trim()
+    } else if let Some(rest) = trimmed.strip_prefix(&format!("{fence}JSON")) {
+        rest.trim().strip_suffix(fence).unwrap_or(rest.trim()).trim()
+    } else if let Some(rest) = trimmed.strip_prefix(fence) {
+        rest.trim().strip_suffix(fence).unwrap_or(rest.trim()).trim()
+    } else {
+        trimmed
+    };
+
+    // Models sometimes add a short preamble before the object. Extract exactly
+    // one balanced top-level JSON object while respecting quoted braces.
+    let bytes = unfenced.as_bytes();
+    let mut start = None;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut end = None;
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        if start.is_none() {
+            if byte == b'{' {
+                start = Some(index);
+                depth = 1;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped { escaped = false; }
+            else if byte == b'\\' { escaped = true; }
+            else if byte == b'"' { in_string = false; }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 { end = Some(index + 1); break; }
+            }
+            _ => {}
+        }
     }
-    if let Some(rest) = trimmed.strip_prefix(&format!("{fence}JSON")) {
-        return rest.trim().strip_suffix(fence).unwrap_or(rest.trim()).trim();
+    let candidate = match (start, end) {
+        (Some(begin), Some(finish)) => &unfenced[begin..finish],
+        _ => unfenced,
+    };
+
+    // Remove trailing commas only when they occur outside JSON strings.
+    let chars: Vec<char> = candidate.chars().collect();
+    let mut normalized = String::with_capacity(candidate.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if in_string {
+            normalized.push(ch);
+            if escaped { escaped = false; }
+            else if ch == '\\\\' { escaped = true; }
+            else if ch == '"' { in_string = false; }
+            index += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            normalized.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut lookahead = index + 1;
+            while lookahead < chars.len() && chars[lookahead].is_whitespace() {
+                lookahead += 1;
+            }
+            if lookahead < chars.len() && (chars[lookahead] == '}' || chars[lookahead] == ']') {
+                index += 1;
+                continue;
+            }
+        }
+        normalized.push(ch);
+        index += 1;
     }
-    trimmed
+    normalized
 }
 
 fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String)>, String> {
@@ -6029,6 +6105,17 @@ mod tests {
         assert_eq!(envelope.version, 1);
         assert_eq!(envelope.actions.len(), 1);
         assert_eq!(clean, "Inspecting now.");
+    }
+
+    #[test]
+    fn recovers_action_json_from_preamble_fence_and_trailing_commas() {
+        let fence = "\x60\x60\x60";
+        let input = format!(
+            "Here is the action payload:\\n<crai_actions>{fence}json\\n{{\\"version\\":1,\\"actions\\":[{{\\"type\\":\\"request_verification\\",\\"reason\\":\\"Check braces } and commas,\\",}},],}}\\n{fence}</crai_actions>"
+        );
+        let (envelope, _) = parse_action_envelope(&input).unwrap().unwrap();
+        assert_eq!(envelope.version, 1);
+        assert_eq!(envelope.actions.len(), 1);
     }
 
     #[test]
