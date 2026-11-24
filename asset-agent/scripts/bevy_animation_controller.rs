@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{gltf::Gltf, prelude::*};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,7 +106,7 @@ impl Default for CraiAnimationController {
     fn default() -> Self {
         Self {
             state: CraiAnimationState::Idle,
-            combo_index: 0,
+            combo_index: 2,
             action_remaining: 0.0,
         }
     }
@@ -211,7 +211,7 @@ fn transition_to(
     action_duration: f32,
 ) {
     let Some(node) = node else { return; };
-    if controller.state == next {
+    if controller.state == next && !matches!(next, CraiAnimationState::Attack | CraiAnimationState::Hit) {
         return;
     }
     let active = transitions.play(
