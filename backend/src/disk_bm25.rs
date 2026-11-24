@@ -6,7 +6,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex, MutexGuard,
+    },
 };
 use uuid::Uuid;
 
@@ -17,6 +20,7 @@ const COVERAGE_WEIGHT: f64 = 2.0;
 const EXACT_PHRASE_WEIGHT: f64 = 2.5;
 const IDENTIFIER_WEIGHT: f64 = 2.0;
 const RARE_TERM_WEIGHT: f64 = 0.35;
+const QUERY_CONNECTION_COUNT: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct ChunkMappingValidation {
@@ -55,7 +59,8 @@ struct ChunkSourceRecord {
 }
 
 pub struct DiskBm25Index {
-    connection: Mutex<Connection>,
+    connections: Vec<Mutex<Connection>>,
+    next_connection: AtomicUsize,
     document_count: usize,
     chunk_count: usize,
     average_document_length: f64,
@@ -236,15 +241,31 @@ impl DiskBm25Index {
         Ok(())
     }
 
-    fn open_validated(path: &Path, source_hash: &str, source_path: &Path) -> Result<Self, String> {
+    fn open_query_connection(path: &Path) -> Result<Connection, String> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| format!("BM25 artifact open failed: {e}"))?;
+            .map_err(|e| format!("BM25 query connection open failed: {e}"))?;
         connection.pragma_update(None, "temp_store", "FILE")
             .map_err(|e| format!("BM25 query temp-store configuration failed: {e}"))?;
         connection.pragma_update(None, "cache_size", -8192i64)
             .map_err(|e| format!("BM25 query cache limit failed: {e}"))?;
         connection.pragma_update(None, "mmap_size", 0i64)
             .map_err(|e| format!("BM25 mmap limit failed: {e}"))?;
+        Ok(connection)
+    }
+
+    fn acquire_connection(&self) -> Result<MutexGuard<'_, Connection>, String> {
+        if self.connections.is_empty() {
+            return Err("BM25 query connection pool is empty".into());
+        }
+        let start = self.next_connection.fetch_add(1, Ordering::Relaxed);
+        let index = start % self.connections.len();
+        self.connections[index]
+            .lock()
+            .map_err(|_| "BM25 query connection lock poisoned".to_string())
+    }
+
+    fn open_validated(path: &Path, source_hash: &str, source_path: &Path) -> Result<Self, String> {
+        let connection = Self::open_query_connection(path)?;
         let integrity: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))
             .map_err(|e| format!("BM25 integrity check failed: {e}"))?;
         if integrity != "ok" { return Err(format!("BM25 artifact integrity check failed: {integrity}")); }
@@ -262,7 +283,21 @@ impl DiskBm25Index {
         let chunk_count = read_meta("chunk_count")?.parse::<usize>()
             .map_err(|e| format!("BM25 Chunk count invalid: {e}"))?;
         let average_document_length = if document_count == 0 { 0.0 } else { total_length as f64 / document_count as f64 };
-        Ok(Self { connection: Mutex::new(connection), document_count, chunk_count, average_document_length, artifact_path: path.to_path_buf(), source_path: source_path.to_path_buf() })
+        let mut connections = Vec::with_capacity(QUERY_CONNECTION_COUNT);
+        connections.push(Mutex::new(connection));
+        for _ in 1..QUERY_CONNECTION_COUNT {
+            connections.push(Mutex::new(Self::open_query_connection(path)?));
+        }
+        eprintln!("Disk BM25 query pool ready: {} read-only SQLite connections", connections.len());
+        Ok(Self {
+            connections,
+            next_connection: AtomicUsize::new(0),
+            document_count,
+            chunk_count,
+            average_document_length,
+            artifact_path: path.to_path_buf(),
+            source_path: source_path.to_path_buf(),
+        })
     }
 
     pub fn artifact_path(&self) -> &Path { &self.artifact_path }
@@ -270,7 +305,7 @@ impl DiskBm25Index {
     pub fn chunk_count(&self) -> usize { self.chunk_count }
 
     pub fn contains_chunk_id(&self, chunk_id: &str) -> bool {
-        let Ok(connection) = self.connection.lock() else { return false; };
+        let Ok(connection) = self.acquire_connection() else { return false; };
         connection.query_row(
             "SELECT 1 FROM chunks WHERE chunk_id=?1 LIMIT 1",
             [chunk_id], |_| Ok(())
@@ -281,8 +316,8 @@ impl DiskBm25Index {
     /// The temporary mapping table is file-backed, so validation does not retain
     /// millions of IDs in a process-sized HashSet.
     pub fn validate_chunk_mapping(&self, mapping_path: &Path) -> Result<ChunkMappingValidation, String> {
-        let mut connection = self.connection.lock()
-            .map_err(|_| "BM25 connection lock poisoned".to_string())?;
+        let mut connection = self.connections[0].lock()
+            .map_err(|_| "BM25 validation connection lock poisoned".to_string())?;
         connection.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS ann_mapping_validation(chunk_id TEXT NOT NULL);
              DELETE FROM temp.ann_mapping_validation;"
@@ -350,7 +385,7 @@ impl DiskBm25Index {
     /// Resolves only one selected Chunk body from its original JSONL byte range.
     pub fn load_chunk(&self, chunk_id: &str) -> Option<DiskChunkRecord> {
         let (offset, length): (i64, i64) = {
-            let connection = self.connection.lock().ok()?;
+            let connection = self.acquire_connection().ok()?;
             connection.query_row(
                 "SELECT source_offset,source_length FROM chunks WHERE chunk_id=?1",
                 [chunk_id], |row| Ok((row.get(0)?, row.get(1)?))
@@ -394,7 +429,7 @@ impl DiskBm25Index {
         let explicit_identifier_count = query_terms.keys()
             .filter(|term| is_explicit_identifier(term)).count();
         let rare_threshold = (self.document_count / 100).max(2) as i64;
-        let connection = match self.connection.lock() { Ok(c) => c, Err(_) => return Vec::new() };
+        let connection = match self.acquire_connection() { Ok(c) => c, Err(error) => { eprintln!("{error}"); return Vec::new(); } };
 
         // Build a compact VALUES relation for the query terms. SQLite joins
         // each term against its on-disk Posting list and performs scoring,
