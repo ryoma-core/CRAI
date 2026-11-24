@@ -1476,6 +1476,10 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     };
     let script=work.join(script_name);
     fs::write(&script, script_source).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
+    if job.job_type=="animation_authoring" {
+        fs::write(work.join("create_humanoid_character.py"), include_str!("../scripts/create_humanoid_character.py"))
+            .map_err(|e|format!("Write embedded humanoid animation helper: {e}"))?;
+    }
     if job.job_type=="lod_generation" {
         fs::write(work.join("bevy_asset_runtime.rs"), include_str!("../scripts/bevy_asset_runtime.rs"))
             .map_err(|e|format!("Write embedded Bevy LOD runtime module: {e}"))?;
