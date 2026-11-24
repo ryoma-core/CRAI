@@ -293,8 +293,10 @@ def inspect_scene(require_rig=False, require_animation=False):
     ]
     actions = [action.name for action in valid_actions]
     available_clip_names = {name.removeprefix("CRAI_") for name in actions}
-    expected_clips = ("Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death")
-    missing_clips = [name for name in expected_clips if name not in available_clip_names] if require_animation else []
+    baseline_clips = ("Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death")
+    optional_combat_clips = ("Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right")
+    expected_clips = baseline_clips + tuple(name for name in optional_combat_clips if name in available_clip_names)
+    missing_clips = [name for name in baseline_clips if name not in available_clip_names] if require_animation else []
     animation_playback, animation_issues = (
         inspect_animation_playback(armatures, valid_actions) if require_animation else ([], [])
     )
