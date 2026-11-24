@@ -92,12 +92,31 @@ def main():
     output_glb = os.path.abspath(manifest["output_glb"])
     humanoid.render_preview(manifest["output_preview"], (0, 0, 0.85))
     bpy.ops.wm.save_as_mainfile(filepath=output_blend)
+    bpy.ops.object.select_all(action="DESELECT")
+    export_objects = {armature.name: armature}
+    for obj in bpy.context.scene.objects:
+        current = obj
+        is_child = False
+        while current.parent is not None:
+            if current.parent == armature:
+                is_child = True
+                break
+            current = current.parent
+        if obj.type == "MESH" and (
+            is_child or any(modifier.type == "ARMATURE" and modifier.object == armature for modifier in obj.modifiers)
+        ):
+            export_objects[obj.name] = obj
+    for obj in export_objects.values():
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = armature
     if not hasattr(bpy.ops.export_scene, "gltf"):
         raise RuntimeError("Blender glTF exporter is unavailable")
     bpy.ops.export_scene.gltf(
         filepath=output_glb,
         export_format="GLB",
+        use_selection=True,
         export_skins=True,
+        export_morph=True,
         export_animations=True,
         export_animation_mode="NLA_TRACKS",
         export_anim_slide_to_zero=True,

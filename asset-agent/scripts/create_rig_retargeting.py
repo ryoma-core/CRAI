@@ -427,9 +427,23 @@ def main():
     # Restore the authoring controls as disabled constraints in the saved blend.
     render_preview(manifest["output_preview"], (0, 0, 0.9))
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
+    bpy.ops.object.select_all(action="DESELECT")
+    export_objects = {target.name: target}
+    for obj in bpy.context.scene.objects:
+        if obj.type == "MESH" and (
+            obj.parent == target
+            or any(modifier.type == "ARMATURE" and modifier.object == target for modifier in obj.modifiers)
+        ):
+            export_objects[obj.name] = obj
+    if root_motion is not None:
+        export_objects[root_motion.name] = root_motion
+    for obj in export_objects.values():
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = target
     bpy.ops.export_scene.gltf(
         filepath=os.path.abspath(manifest["output_glb"]),
         export_format="GLB",
+        use_selection=True,
         export_skins=True,
         export_animations=True,
         export_animation_mode="NLA_TRACKS",
