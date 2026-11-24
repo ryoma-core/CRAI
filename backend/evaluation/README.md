@@ -160,3 +160,128 @@ before treating the Patch API as production-ready.
 ## Independent CRAI_Tester integration
 
 The external CRAI_Tester repository provides independent backend/frontend build checks, read-only API smoke tests, workspace-evaluation fixtures, Domain/Cognitive checks, SQLite integrity checks, and optional Retrieval benchmarks. Its suite boundaries and the mutation-test isolation requirements are documented in [CRAI_TESTER_INTEGRATION.md](./CRAI_TESTER_INTEGRATION.md).
+
+
+## Automated Golden Dataset runner
+
+The repository includes PowerShell runners that use the existing Evaluation API.
+They do not invent labels: the dataset must contain reviewed `expected_sources`
+that exist in the active Knowledge corpus.
+
+Run all retrieval modes and compare each against the first mode (BM25 by
+default):
+
+```powershell
+.\backend\evaluation\run-retrieval-golden.ps1 `
+  -DatasetFile .\retrieval-golden-v1.json `
+  -TopK 10
+```
+
+The runner verifies that every mode used the same dataset fingerprint,
+Generation ID, and top_k before accepting comparisons. It writes per-mode
+reports and a summary JSON. Vector-only evaluation requires a ready ANN index.
+
+## Large-corpus repeated benchmark
+
+Use at least 20 reviewed cases for a useful corpus benchmark. The script repeats
+each mode to capture end-to-end Evaluation API wall time, p50/p95 across runs,
+and average Recall@K, Precision@K, MRR, and nDCG@K:
+
+```powershell
+.\backend\evaluation\benchmark-large-corpus.ps1 `
+  -DatasetFile .\retrieval-golden-v1.json `
+  -TopK 10 `
+  -Repeats 5 `
+  -Modes bm25,hybrid `
+  -OutputPath .\large-corpus-benchmark.json
+```
+
+This measures the API evaluation workload, not a pure SQLite query microbenchmark.
+Run once after backend startup (cold) and again after warm-up, and record
+Generation ID, source file count, Chunk count, Embedding count, and artifact
+sizes alongside the report. BM25 parity against the legacy in-memory scorer is
+covered by deterministic Rust tests; a multi-million-Chunk parity run still
+requires an actual representative corpus and sufficient memory for the
+reference implementation.
+
+## Concurrent Query stress
+
+Create a UTF-8 text file with one representative Korean or technical query per
+line, then run:
+
+```powershell
+.\backend\evaluation\stress-knowledge-query.ps1 `
+  -BaseUrls http://127.0.0.1:8080 `
+  -QueriesFile .\knowledge-queries.txt `
+  -Workers 8 `
+  -RequestsPerWorker 250 `
+  -TopK 5 `
+  -OutputPath .\query-stress.json
+```
+
+For multi-process query load, pass multiple backend URLs. Each worker records
+completed/failed requests and latency; p50/p95/p99 are calculated from successful
+responses. Empty result counts are reported separately and are not automatically
+classified as errors.
+
+## Multi-process Generation build contention
+
+This test mutates the Knowledge Generation and must only be run against an
+isolated test Knowledge root shared by at least two backend processes. Do not
+run it against the production Knowledge root or while users are querying:
+
+```powershell
+.\backend\evaluation\stress-generation-build.ps1 `
+  -BaseUrls http://127.0.0.1:8080,http://127.0.0.1:8081 `
+  -Operation sync `
+  -ConfirmSharedKnowledgeRoot
+```
+
+It issues concurrent build requests to independent backend processes and records
+Generation IDs and post-build pointer validity. Different candidate Generation
+IDs are normal. Every process must report a valid active Generation after
+completion. This is a contention detector, not a claim that a cross-process
+build lock exists; if the test exposes pointer divergence or invalid artifacts,
+do not run multiple writers against one Knowledge root until coordination is
+implemented.
+
+## Generation crash injection and restart verification
+
+The crash injector is intentionally destructive: it force-terminates the
+selected backend process after the log reports that a candidate Generation was
+built, before embedding preparation / Retriever load / activation should finish.
+Use an isolated Knowledge root and a disposable backend process only:
+
+```powershell
+.\backend\evaluation\inject-generation-crash.ps1 `
+  -BackendProcessId <PID> `
+  -BackendLogPath .\logs\backend.log `
+  -KnowledgeRoot D:\CRAI-Test\Knowledge `
+  -Operation sync
+```
+
+The script records the active pointer before and after termination. A preserved
+pointer is evidence that this particular kill occurred before activation; a
+changed pointer means the process reached activation before termination and the
+run must be classified accordingly.
+
+Restart the backend normally, then verify that the on-disk pointer, pipeline
+status, and in-memory Retriever all refer to the same Generation:
+
+```powershell
+.\backend\evaluation\verify-generation-recovery.ps1 `
+  -KnowledgeRoot D:\CRAI-Test\Knowledge `
+  -Query "Windows kernel system call"
+```
+
+This checks the active manifest and Chunk aggregate and confirms the search API's
+`chunks_file` belongs to the durable active Generation. It does not replace
+repeated kill-at-each-phase tests or Windows filesystem power-loss testing.
+
+## Windows HNSW memory capture
+
+Use `measure-hnsw-windows.ps1` during cold artifact load and sustained query
+workloads. Capture at least 10 minutes and compare Working Set, Private Bytes,
+and Virtual Bytes. The profiler samples the backend process only; correlate it
+with system commit, memory-mapped file counters, HNSW artifact size, dimensions,
+and vector count from Windows Performance Monitor for a production conclusion.
