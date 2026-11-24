@@ -915,11 +915,21 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let scene_spawn_summary = log.lines()
         .find(|line| line.starts_with("CRAI_BEVY_SCENE_SPAWN_OK"))
         .map(str::to_string);
-    let success = status.success() && scene_spawn_summary.is_some() && !cancelled && !timed_out;
+    let animation_playback_summary = log.lines()
+        .find(|line| line.starts_with("CRAI_BEVY_ANIMATION_PLAYBACK_OK"))
+        .map(str::to_string);
+    let runtime_check_summary = if require_animation {
+        animation_playback_summary.as_ref()
+    } else {
+        scene_spawn_summary.as_ref()
+    };
+    let success = status.success() && runtime_check_summary.is_some() && !cancelled && !timed_out;
     let error = if cancelled {
         Some("Bevy scene runtime check cancelled by user".to_string())
     } else if timed_out {
         Some("Bevy scene runtime check exceeded the 15-minute timeout".to_string())
+    } else if !success && require_animation {
+        Some("Cargo run failed or the imported Bevy AnimationPlayer did not advance the requested clip".to_string())
     } else if !success {
         Some("Cargo run failed or Bevy could not load and spawn the GLB scene with its recursive dependencies".to_string())
     } else {
@@ -945,6 +955,8 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "bevy_version": bevy_version,
         "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}{}", if require_animation { " --require-animation" } else { "" }),
         "scene_spawn_summary": scene_spawn_summary,
+        "animation_playback_summary": animation_playback_summary,
+        "runtime_check_summary": runtime_check_summary,
         "success": success,
         "exit_code": status.code(),
         "timed_out": timed_out,
