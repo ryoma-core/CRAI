@@ -865,7 +865,7 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
     let report_path = work.join(&report_filename);
     let report = json!({
         "schema_version": 1,
-        "job_id": job.id,
+        "job_id": job.id.clone(),
         "job_type": job.job_type,
         "command": command_description,
         "game_e2e_harnesses": if game_e2e_harnesses.is_empty() { Value::Null } else { json!(game_e2e_harnesses) },
@@ -874,8 +874,8 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         "exit_code": status.code(),
         "timed_out": timed_out,
         "cancelled": cancelled,
-        "log_tail": log,
-        "error": error
+        "log_tail": log.clone(),
+        "error": error.clone()
     });
     fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Write toolchain execution report: {e}"))?;
@@ -1199,11 +1199,11 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .find(|line| line.starts_with("CRAI_BEVY_LOD_RUNTIME_OK"))
         .map(str::to_string);
     let runtime_check_summary = if require_animation {
-        animation_playback_summary.as_ref()
+        animation_playback_summary.clone()
     } else if require_lod {
-        lod_runtime_summary.as_ref()
+        lod_runtime_summary.clone()
     } else {
-        scene_spawn_summary.as_ref()
+        scene_spawn_summary.clone()
     };
     let collision_manifest = quality_report.pointer("/collision_manifest")
         .and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1265,7 +1265,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let report = json!({
         "schema_version": 3,
         "job_id": job.id,
-        "asset_path": relative,
+        "asset_path": relative.clone(),
         "blender_version": blender_version.clone(),
         "quality_report": quality_report.clone(),
         "require_animation": require_animation,
