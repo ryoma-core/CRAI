@@ -663,6 +663,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_embeddings_disable_ann_but_keep_bm25_generation_loadable() {
+        let root = std::env::temp_dir().join(format!("crai-malformed-ann-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+        std::fs::write(&chunks_path,
+            r#"{"chunk_id":"chunk-current","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"current lexical evidence"}"#.to_string() + "\n"
+        ).unwrap();
+        std::fs::write(&embeddings_path, "{invalid embedding json}\n").unwrap();
+
+        let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
+        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        assert!(!retriever.has_vector_index());
+        assert_eq!(retriever.vector_index_state(), "ann_unavailable");
+        assert!(retriever.vector_index_error().is_some());
+        let results = retriever.search("current lexical", 1);
+        assert_eq!(results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-current"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn stale_embedding_chunk_ids_disable_only_ann_not_bm25() {
         let root = std::env::temp_dir().join(format!("crai-stale-ann-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
