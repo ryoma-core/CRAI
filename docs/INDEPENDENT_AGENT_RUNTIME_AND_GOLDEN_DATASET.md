@@ -144,3 +144,14 @@ Submit only after every case is reviewed:
 ```
 
 The API checks the expected Generation ID, validates all Chunk IDs against the active corpus, and stores a new immutable dataset. If Knowledge Sync or Rebuild changed the active Generation after export, submission fails with HTTP 409 and the chunks must be exported again.
+
+
+## Optional HNSW build after Knowledge activation
+
+The default remains opt-in and does not change the active retrieval backend. To ask the Knowledge Sync/Rebuild pipeline to create an ANN artifact immediately after the new Generation and Retriever are activated, set:
+
+```powershell
+[Environment]::SetEnvironmentVariable("CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE", "true", "User")
+```
+
+Restart the CRAI backend afterward. The pipeline calls the same append-only incremental builder used by the explicit ANN endpoint. If the current Embedding JSONL is not an exact base prefix plus appended suffix, it safely publishes a full immutable rebuild instead. ANN build failure is reported in the pipeline response as ann_artifact_build and does not roll back an already activated Knowledge Generation. The flag defaults to disabled.
