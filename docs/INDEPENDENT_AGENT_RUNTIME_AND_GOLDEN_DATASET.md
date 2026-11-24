@@ -113,3 +113,12 @@ The default is CPU-only offload (-GpuLayers 0) to avoid assuming available VRAM.
 By default, environment variables are set only in the current PowerShell process. Start/restart the CRAI backend from that session. Use -PersistUserEnvironment only if user-level environment persistence is desired; restart already-running backend processes afterward. Logs and the PID/model manifest are written under %LOCALAPPDATA%\CRAI\agent-runtimes.
 
 The script does not download models or claim runtime readiness until both health and model identity probes succeed.
+
+
+Stop only the processes recorded by the launcher:
+
+```powershell
+.\scripts\Stop-CraiIndependentAgentRuntimes.ps1
+```
+
+Add -ClearPersistedEnvironment to remove the user-level CRAI runtime variables written by the launcher's -PersistUserEnvironment option. The stop script verifies the recorded PID, executable path, model alias, and port before terminating a process.
