@@ -1264,7 +1264,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     }
     let report = json!({
         "schema_version": 3,
-        "job_id": job.id,
+        "job_id": job.id.clone(),
         "asset_path": relative.clone(),
         "blender_version": blender_version.clone(),
         "quality_report": quality_report.clone(),
@@ -1286,8 +1286,8 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "exit_code": status.code(),
         "timed_out": timed_out,
         "cancelled": cancelled,
-        "log_tail": log,
-        "error": error
+        "log_tail": log.clone(),
+        "error": error.clone()
     });
     fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Write Bevy reload report: {e}"))?;
