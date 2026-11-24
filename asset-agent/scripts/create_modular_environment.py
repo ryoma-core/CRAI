@@ -139,6 +139,7 @@ def main():
             objects.append(box("CRAI_Machine_Base", (x, 0.5, 0.65), (1.5, 1.8, 1.3), metal, 0.08))
             objects.append(box("CRAI_Machine_Warning_Panel", (x, -0.43, 1.15), (0.9, 0.06, 0.32), accent, 0.025))
 
+    bpy.context.view_layer.update()
     collision_manifest = []
     for obj in objects:
         obj["crai_module"] = obj.name
