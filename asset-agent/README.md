@@ -173,3 +173,6 @@ The generated bevy_animation_controller.rs artifact contains CraiAnimationContro
 
 
 Rig Retargeting accepts optional bone_map JSON (source bone name → target bone name), clip_names, and ik_chain_map. An explicit IK entry has chain_bone, end_bone, optional side (L/R), optional name, and chain_count (1–4). For example: [{"chain_bone":"shin.L","end_bone":"foot.L","side":"L","chain_count":2}]. If no IK map is supplied, the generator attempts MPFB/Mixamo-style limb-name detection. The generated IK constraints remain muted during export because Blender constraints are not represented in glTF; use the saved .blend as the editable IK authoring rig.
+
+
+Facial Animation also adds a Blender object named CRAI_FacialControls with one custom property per generated blend shape (for example face_blink_l, face_smile, and face_jaw_open). Shape-key drivers are created but muted by default so the exported GLB's authored shape-key Actions remain authoritative. In the editable .blend, an artist can unmute the relevant driver to use the custom property as a manual control.
