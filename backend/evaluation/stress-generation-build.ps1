@@ -27,6 +27,8 @@ $successful=@($results|Where-Object{$_.success})
 $unique=@($successful|Select-Object -ExpandProperty generation_id -Unique)
 $statuses=@()
 foreach($url in $BaseUrls){try{$status=Invoke-RestMethod -Method Get -Uri "$url/api/knowledge/pipeline/status" -TimeoutSec 30;$statuses+=@{base_url=$url;valid=$status.valid;active_generation=$status.active_generation}}catch{$statuses+=@{base_url=$url;valid=$false;error=$_.Exception.Message}}}
+$activeIds=@($statuses|Where-Object{$_.active_generation}|Select-Object -ExpandProperty active_generation -Unique)
+$pointerDivergence=$activeIds.Count -gt 1
 $report=[ordered]@{
  created_at=(Get-Date).ToUniversalTime().ToString("o")
  operation=$Operation
@@ -34,12 +36,14 @@ $report=[ordered]@{
  successful_builds=$successful.Count
  failed_builds=$results.Count-$successful.Count
  unique_generation_ids=$unique
+ unique_active_generation_ids=$activeIds
+ active_pointer_divergence=$pointerDivergence
  results=$results
  post_build_status=$statuses
- interpretation="Different candidate generation IDs are expected. Verify all backends converge on one durable active pointer and valid manifest/chunks."
+ interpretation="Candidate Generation IDs may differ; after serialized activation, all processes sharing one Knowledge root must observe the same active pointer."
 }
 $parent=Split-Path -Parent ([System.IO.Path]::GetFullPath($OutputPath))
 if(-not(Test-Path -LiteralPath $parent)){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
 $report|ConvertTo-Json -Depth 30|Set-Content -LiteralPath $OutputPath -Encoding utf8
 $report|ConvertTo-Json -Depth 10
-if($successful.Count -ne $BaseUrls.Count -or @($statuses|Where-Object{-not $_.valid}).Count -gt 0){exit 2}
+if($successful.Count -ne $BaseUrls.Count -or @($statuses|Where-Object{-not $_.valid}).Count -gt 0 -or $pointerDivergence){exit 2}

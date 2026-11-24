@@ -240,10 +240,12 @@ run it against the production Knowledge root or while users are querying:
 It issues concurrent build requests to independent backend processes and records
 Generation IDs and post-build pointer validity. Different candidate Generation
 IDs are normal. Every process must report a valid active Generation after
-completion. This is a contention detector, not a claim that a cross-process
-build lock exists; if the test exposes pointer divergence or invalid artifacts,
-do not run multiple writers against one Knowledge root until coordination is
-implemented.
+completion. The backend now acquires an exclusive `State/knowledge-build.lock`
+lease before writing a Generation. A competing backend receives HTTP 409 rather
+than entering the build/activation transaction. The lease records its owner PID;
+on a later request, a lock whose owner process no longer exists is quarantined
+and recovered. The stress runner verifies that all backend processes converge
+on one active pointer.
 
 ## Generation crash injection and restart verification
 
