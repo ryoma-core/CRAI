@@ -184,6 +184,15 @@ def main():
         raise ValueError("One or more mesh_names do not exist in the source .blend")
     if not meshes:
         raise RuntimeError("Texture atlas requires at least one mesh object")
+    armature_targets = {
+        modifier.object.name
+        for obj in meshes for modifier in obj.modifiers
+        if modifier.type == "ARMATURE" and modifier.object is not None
+    }
+    if len(armature_targets) > 1:
+        raise RuntimeError("Texture atlas cannot join meshes driven by different armatures; split the request by rig")
+    if len(meshes) > 1 and any(obj.data.shape_keys for obj in meshes):
+        raise RuntimeError("Multi-mesh texture atlas does not merge independent shape-key datablocks yet; bake a single facial/character mesh per job")
     resolution = int(params.get("resolution", 2048))
     if resolution not in (512, 1024, 2048, 4096):
         raise ValueError("resolution must be 512, 1024, 2048, or 4096")
@@ -280,7 +289,11 @@ def main():
     bpy.ops.export_scene.gltf(
         filepath=os.path.abspath(manifest["output_glb"]),
         export_format="GLB",
-        export_apply=True,
+        export_apply=False,
+        export_skins=True,
+        export_animations=True,
+        export_animation_mode="NLA_TRACKS",
+        export_yup=True,
         export_cameras=False,
         export_lights=False,
     )
