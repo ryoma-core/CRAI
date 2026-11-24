@@ -243,17 +243,6 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             return Err(err(StatusCode::BAD_REQUEST,"This Asset Job requires a safe relative source_blend .blend path inside the Asset Project"));
         }
     }
-    let animation_job = job_type=="animation_authoring" || job_type=="rig_retargeting" ||
-        (job_type=="asset_pipeline_e2e" && matches!(params.get("blender_job_type").and_then(Value::as_str),Some("animation_authoring"|"rig_retargeting")));
-        (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("animation_authoring"));
-    if animation_job {
-        let source=params.get("source_blend").and_then(Value::as_str).unwrap_or("");
-        if source.trim().is_empty() || source.len()>260 || source.contains("..") || source.contains(char::from(92))
-            || source.starts_with("/") || source.contains(":")
-            || !source.to_ascii_lowercase().ends_with(".blend") {
-            return Err(err(StatusCode::BAD_REQUEST,"animation_authoring requires a safe relative source_blend .blend path inside the Asset Project"));
-        }
-    }
     if let Some(backend)=params.get("physics_backend").and_then(Value::as_str) {
         if !matches!(backend,"rapier"|"avian") {
             return Err(err(StatusCode::BAD_REQUEST,"physics_backend must be rapier or avian"));
