@@ -3686,7 +3686,7 @@ async fn verify_project_claim_semantics(
             "reviewer_model":reviewer_model.clone(),
             "error":error.to_string()
         })
-    }}};
+    }};
 
     let verdicts = audit.get("verdicts").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut reviewed = 0usize;
