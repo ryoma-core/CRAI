@@ -3643,7 +3643,7 @@ async fn verify_project_claim_semantics(
             "status":"reviewer_model_identity_unverified",
             "reviewer_runtime":reviewer_url.clone(),
             "reviewer_model":reviewer_model.clone(),
-            "runtime_identity":reviewer_identity
+            "runtime_identity":reviewer_identity.clone()
         })
     } else { match review_response.expect("verified reviewer request must be dispatched") {
         Ok(http) if http.status().is_success() => {
