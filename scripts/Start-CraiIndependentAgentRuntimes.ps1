@@ -127,7 +127,8 @@ try {
     $env:CRAI_AGENT_TESTER_MODEL = $testerAlias
     $env:CRAI_AGENT_CITATION_REVIEWER_URL = "http://127.0.0.1:$ReviewerPort"
     $env:CRAI_AGENT_CITATION_REVIEWER_MODEL = $reviewerAlias
-    $env:CRAI_MODEL_SHA256 = $primaryHash\n    $env:CRAI_AGENT_ARCHITECT_MODEL_SHA256 = $primaryHash
+    $env:CRAI_MODEL_SHA256 = $primaryHash
+    $env:CRAI_AGENT_ARCHITECT_MODEL_SHA256 = $primaryHash
     $env:CRAI_AGENT_REVIEWER_MODEL_SHA256 = $reviewerHash
     $env:CRAI_AGENT_TESTER_MODEL_SHA256 = $testerHash
     $env:CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256 = $reviewerHash
@@ -139,7 +140,8 @@ try {
         [Environment]::SetEnvironmentVariable("CRAI_AGENT_TESTER_MODEL", $env:CRAI_AGENT_TESTER_MODEL, "User")
         [Environment]::SetEnvironmentVariable("CRAI_AGENT_CITATION_REVIEWER_URL", $env:CRAI_AGENT_CITATION_REVIEWER_URL, "User")
         [Environment]::SetEnvironmentVariable("CRAI_AGENT_CITATION_REVIEWER_MODEL", $env:CRAI_AGENT_CITATION_REVIEWER_MODEL, "User")
-        [Environment]::SetEnvironmentVariable("CRAI_MODEL_SHA256", $env:CRAI_MODEL_SHA256, "User")\n        [Environment]::SetEnvironmentVariable("CRAI_AGENT_ARCHITECT_MODEL_SHA256", $env:CRAI_AGENT_ARCHITECT_MODEL_SHA256, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_MODEL_SHA256", $env:CRAI_MODEL_SHA256, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_AGENT_ARCHITECT_MODEL_SHA256", $env:CRAI_AGENT_ARCHITECT_MODEL_SHA256, "User")
         [Environment]::SetEnvironmentVariable("CRAI_AGENT_REVIEWER_MODEL_SHA256", $env:CRAI_AGENT_REVIEWER_MODEL_SHA256, "User")
         [Environment]::SetEnvironmentVariable("CRAI_AGENT_TESTER_MODEL_SHA256", $env:CRAI_AGENT_TESTER_MODEL_SHA256, "User")
         [Environment]::SetEnvironmentVariable("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256", $env:CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256, "User")
