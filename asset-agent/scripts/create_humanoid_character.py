@@ -161,6 +161,8 @@ def create_basic_animation_clips(armature, params):
         bone.rotation_mode = "XYZ"
 
     animation_data = armature.animation_data_create()
+    previous_action = animation_data.action
+    previous_slot = getattr(animation_data, "action_slot", None)
     created = []
     for clip_name, profile in clip_profiles.items():
         frame_count = profile["frames"]
@@ -273,6 +275,7 @@ def create_basic_animation_clips(armature, params):
 
         track = animation_data.nla_tracks.new()
         track.name = clip_name
+        track["crai_generated"] = True
         strip = track.strips.new(clip_name, 1, action)
         strip.name = clip_name
         strip.frame_end = frame_samples[-1]
@@ -281,6 +284,10 @@ def create_basic_animation_clips(armature, params):
         animation_data.action = None
         created.append(clip_name)
 
+    if previous_action is not None:
+        animation_data.action = previous_action
+        if previous_slot is not None and hasattr(animation_data, "action_slot"):
+            animation_data.action_slot = previous_slot
     # Keep XYZ as the rig rotation mode: the generated Actions contain Euler
     # curves, and switching back to quaternion mode would make those curves inert.
     scene.frame_set(1)

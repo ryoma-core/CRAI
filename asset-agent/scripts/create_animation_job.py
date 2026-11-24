@@ -26,8 +26,17 @@ def resolve_source(root, relative):
 
 
 def remove_previous_crai_animation(armature):
-    if armature.animation_data is not None:
-        armature.animation_data_clear()
+    data = armature.animation_data
+    if data is not None:
+        if data.action is not None and data.action.name.startswith("CRAI_"):
+            data.action = None
+        for track in list(data.nla_tracks):
+            generated_track = track.get("crai_generated") or any(
+                strip.action is not None and strip.action.name.startswith("CRAI_")
+                for strip in track.strips
+            )
+            if generated_track:
+                data.nla_tracks.remove(track)
     for action in list(bpy.data.actions):
         if action.name.startswith("CRAI_") and action.users == 0:
             bpy.data.actions.remove(action)
