@@ -413,7 +413,10 @@ fn parse_specialist_findings(content: &str, role: &str) -> Value {
     json!({"status":"validated","role":role,"schema_version":1,"findings":normalized})
 }
 
-fn independent_review_verdict(reviewer: &Value, tester: &Value, consensus: &Value) -> &'static str {
+fn independent_review_verdict(reviewer: &Value, tester: &Value, consensus: &Value, independent_runtimes: bool) -> &'static str {
+    if !independent_runtimes {
+        return "not_verified";
+    }
     let reviewer_has_findings = reviewer.get("findings").and_then(Value::as_array)
         .is_some_and(|findings| !findings.is_empty());
     let tester_has_findings = tester.get("findings").and_then(Value::as_array)
@@ -3061,7 +3064,7 @@ async fn run_additional_action_cycles(
         let mut consensus = build_conflict_consensus(&reviewer_findings,&tester_findings);
         consensus["independent_runtime_consultation"] = json!(parallel_final_review);
         let verdict = if parallel_final_review {
-            independent_review_verdict(&reviewer_findings,&tester_findings,&consensus)
+            independent_review_verdict(&reviewer_findings,&tester_findings,&consensus,parallel_final_review)
         } else {
             "not_verified"
         };
@@ -7201,13 +7204,14 @@ mod tests {
         let reviewer = json!({"status":"validated","findings":[{"id":"R-1"}]});
         let tester = json!({"status":"validated","findings":[{"id":"T-1"}]});
         let consensus = json!({"summary":{"conflict_topics":0}});
-        assert_eq!(independent_review_verdict(&reviewer,&tester,&consensus),"evidence_consistent");
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&consensus,true),"evidence_consistent");
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&consensus,false),"not_verified");
         let empty = json!({"status":"validated","findings":[]});
-        assert_eq!(independent_review_verdict(&empty,&tester,&consensus),"not_verified");
+        assert_eq!(independent_review_verdict(&empty,&tester,&consensus,true),"not_verified");
         let missing = json!({"status":"missing","findings":[]});
-        assert_eq!(independent_review_verdict(&reviewer,&missing,&consensus),"not_verified");
+        assert_eq!(independent_review_verdict(&reviewer,&missing,&consensus,true),"not_verified");
         let conflict = json!({"summary":{"conflict_topics":1}});
-        assert_eq!(independent_review_verdict(&reviewer,&tester,&conflict),"not_verified");
+        assert_eq!(independent_review_verdict(&reviewer,&tester,&conflict,true),"not_verified");
     }
 
     #[test]
