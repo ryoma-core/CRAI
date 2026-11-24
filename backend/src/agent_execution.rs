@@ -2603,7 +2603,7 @@ async fn run_tool_followup_inner(
         "running",&json!({
             "dispatch":"model_request",
             "task_id":request_payload.get("crai_active_task_id"),
-            "runtime_identity":runtime_identity
+            "runtime_identity":runtime_identity.clone()
         })
     ).await?;
     if matches!(role,AgentRole::Reviewer|AgentRole::Tester)
@@ -2611,7 +2611,7 @@ async fn run_tool_followup_inner(
         let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
         persist_agent_role_state(
             &state.agent_db,project_id,run_id,role,stage,current_action_count,
-            "warning",&json!({"error":error,"runtime_identity":runtime_identity})
+            "warning",&json!({"error":error.clone(),"runtime_identity":runtime_identity.clone()})
         ).await?;
         return Err(error);
     }
