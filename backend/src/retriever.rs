@@ -1,5 +1,6 @@
 use crate::{
-    bm25::{Bm25Document, Bm25Index, SearchResult},
+    bm25::SearchResult,
+    disk_bm25::DiskBm25Index,
     embedding::{EmbeddingProvider, EmbeddingStore},
     vector_search::{reciprocal_rank_fusion, VectorDocument, VectorIndex},
 };
@@ -36,7 +37,7 @@ pub struct RetrievedChunk {
 }
 
 pub struct Retriever {
-    index: Bm25Index,
+    index: Option<DiskBm25Index>,
     vector_index: Option<VectorIndex>,
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     chunks: Vec<RetrievedChunk>,
@@ -55,7 +56,7 @@ pub struct Retriever {
 impl Retriever {
     pub fn new() -> Self {
         Self {
-            index: Bm25Index::new(),
+            index: None,
             vector_index: None,
             embedding_provider: None,
             chunks: Vec::new(),
@@ -259,10 +260,8 @@ impl Retriever {
             }
 
             let index = chunks.len();
-            self.index.add_document_compact(Bm25Document {
-                id: chunk_id.clone(),
-                content: record.content,
-            });
+            // Lexical indexing is built into a generation-scoped SQLite artifact
+            // after the source scan; no Posting vectors are retained in RAM.
             lookup.insert(chunk_id.clone(), index);
             chunks.push(RetrievedChunk {
                 chunk_id,
@@ -282,6 +281,7 @@ impl Retriever {
         self.chunk_offsets = offsets;
         self.chunk_lookup = lookup;
         self.source_path = Some(path.to_path_buf());
+        self.index = Some(DiskBm25Index::build_for_chunks(path)?);
         Ok(loaded_count)
     }
 
@@ -458,7 +458,9 @@ impl Retriever {
         // SystemSoftware evidence for cross-domain questions.
         let candidate_k = top_k.saturating_mul(4).max(top_k);
 
-        let bm25_results: Vec<SearchResult> = self.index.search(query, candidate_k);
+        let bm25_results: Vec<SearchResult> = self.index.as_ref()
+            .map(|index| index.search(query, candidate_k))
+            .unwrap_or_default();
         let bm25_ids = bm25_results
             .iter()
             .map(|result| result.document_id.clone())

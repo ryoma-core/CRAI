@@ -472,7 +472,7 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-fn is_explicit_identifier(term: &str) -> bool {
+pub fn is_explicit_identifier(term: &str) -> bool {
     if term.len() < 3 {
         return false;
     }
@@ -486,7 +486,7 @@ fn is_explicit_identifier(term: &str) -> bool {
     has_digit || has_separator || all_upper
 }
 
-fn is_query_stopword(term: &str) -> bool {
+pub fn is_query_stopword(term: &str) -> bool {
     const STOPWORDS: &[&str] = &[
         "a",
         "an",
@@ -586,7 +586,7 @@ fn is_query_stopword(term: &str) -> bool {
     STOPWORDS.contains(&term)
 }
 
-fn normalize_phrase(text: &str) -> String {
+pub fn normalize_phrase(text: &str) -> String {
     let mut output = String::new();
     let mut previous_space = true;
 

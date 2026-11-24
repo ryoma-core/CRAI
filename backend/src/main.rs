@@ -5,6 +5,7 @@ mod ann_dataset;
 mod ann_hnsw;
 mod ann_api;
 mod bm25;
+mod disk_bm25;
 mod agent_control;
 mod agent_execution;
 mod asset;
