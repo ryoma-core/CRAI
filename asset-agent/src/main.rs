@@ -574,26 +574,132 @@ fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String,String)>,String
     Ok(harnesses)
 }
 
+fn mask_rust_comments_and_literals(source: &str) -> String {
+    let bytes=source.as_bytes();
+    let mut masked=bytes.to_vec();
+    let mut index=0usize;
+    while index<bytes.len() {
+        if index+1<bytes.len() && bytes[index]==b'/' && bytes[index+1]==b'/' {
+            let start=index;
+            while index<bytes.len() && bytes[index]!=b'\n' { index+=1; }
+            for byte in &mut masked[start..index] { *byte=b' '; }
+            continue;
+        }
+        if index+1<bytes.len() && bytes[index]==b'/' && bytes[index+1]==b'*' {
+            let start=index;
+            index+=2;
+            let mut depth=1usize;
+            while index<bytes.len() && depth>0 {
+                if index+1<bytes.len() && bytes[index]==b'/' && bytes[index+1]==b'*' {
+                    depth+=1; index+=2;
+                } else if index+1<bytes.len() && bytes[index]==b'*' && bytes[index+1]==b'/' {
+                    depth-=1; index+=2;
+                } else { index+=1; }
+            }
+            for byte in &mut masked[start..index] { if *byte!=b'\n' { *byte=b' '; } }
+            continue;
+        }
+        let raw_prefix=if bytes[index]==b'r' { Some(index) }
+            else if index+1<bytes.len() && bytes[index]==b'b' && bytes[index+1]==b'r' { Some(index+1) }
+            else { None };
+        if let Some(prefix)=raw_prefix {
+            let mut quote=prefix+1;
+            while quote<bytes.len() && bytes[quote]==b'#' { quote+=1; }
+            if quote<bytes.len() && bytes[quote]==b'"' {
+                let hashes=quote-prefix-1;
+                let start=index; index=quote+1;
+                while index<bytes.len() {
+                    if bytes[index]==b'"' && index+hashes<bytes.len()
+                        && bytes[index+1..=index+hashes].iter().all(|byte|*byte==b'#') {
+                        index+=hashes+1; break;
+                    }
+                    index+=1;
+                }
+                for byte in &mut masked[start..index] { if *byte!=b'\n' { *byte=b' '; } }
+                continue;
+            }
+        }
+        let quote_index=if bytes[index]==b'"' { Some(index) }
+            else if index+1<bytes.len() && bytes[index]==b'b' && bytes[index+1]==b'"' { Some(index+1) }
+            else { None };
+        if let Some(quote)=quote_index {
+            let start=index; index=quote+1;
+            while index<bytes.len() {
+                if bytes[index]==b'\\' { index=(index+2).min(bytes.len()); continue; }
+                if bytes[index]==b'"' { index+=1; break; }
+                index+=1;
+            }
+            for byte in &mut masked[start..index] { if *byte!=b'\n' { *byte=b' '; } }
+            continue;
+        }
+        if bytes[index]==b'\'' {
+            let start=index; let mut cursor=index+1; let mut escaped=false;
+            while cursor<bytes.len() && cursor-start<=12 && bytes[cursor]!=b'\n' {
+                if !escaped && bytes[cursor]==b'\\' { escaped=true; cursor+=1; continue; }
+                if !escaped && bytes[cursor]==b'\'' { cursor+=1; break; }
+                escaped=false; cursor+=1;
+            }
+            if cursor>start+1 && bytes.get(cursor-1)==Some(&b'\'') {
+                for byte in &mut masked[start..cursor] { if *byte!=b'\n' { *byte=b' '; } }
+                index=cursor; continue;
+            }
+        }
+        index+=1;
+    }
+    String::from_utf8(masked).expect("masking preserves valid UTF-8")
+}
+
+fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
+    let sanitized=mask_rust_comments_and_literals(source);
+    let mut pending_attributes=Vec::<String>::new();
+    let mut found=BTreeSet::new();
+    for line in sanitized.lines() {
+        let mut cursor=0usize;
+        while let Some(relative)=line[cursor..].find("#[") {
+            let start=cursor+relative;
+            let Some(end_relative)=line[start..].find(']') else { break; };
+            let end=start+end_relative+1;
+            pending_attributes.push(line[start..end].trim().to_string());
+            cursor=end;
+        }
+        let mut cursor=0usize;
+        while let Some(relative)=line[cursor..].find("fn ") {
+            let start=cursor+relative;
+            let before=start.checked_sub(1).and_then(|position|line.as_bytes().get(position)).copied();
+            if before.is_some_and(|byte|byte.is_ascii_alphanumeric()||byte==b'_') {
+                cursor=start+3; continue;
+            }
+            let name_start=start+3;
+            let name_end=line[name_start..].find(|character:char|!(character.is_ascii_alphanumeric()||character=='_'))
+                .map(|offset|name_start+offset).unwrap_or(line.len());
+            if name_end>name_start {
+                let name=&line[name_start..name_end];
+                if REQUIRED_GAME_E2E_TESTS.contains(&name) {
+                    let has_test=pending_attributes.iter().any(|attribute|
+                        attribute=="#[test]" || attribute=="#[tokio::test]"
+                    );
+                    let ignored=pending_attributes.iter().any(|attribute|attribute.starts_with("#[ignore"));
+                    if has_test && !ignored { found.insert(name.to_string()); }
+                }
+                pending_attributes.clear();
+            }
+            cursor=name_end.max(start+3);
+        }
+    }
+    found
+}
+
 fn validate_game_e2e_harness(root: &Path) -> Result<(Vec<String>,Vec<&'static str>),String> {
     let harnesses = collect_game_e2e_harnesses(root)?;
     if harnesses.is_empty() {
         return Err("game_e2e requires a project-owned tests/crai_e2e.rs integration target in a workspace package".into());
     }
-    let combined = harnesses.iter().map(|(_,source)|source.as_str()).collect::<Vec<_>>().join("\n");
-    let mut missing = Vec::new();
-    for required in REQUIRED_GAME_E2E_TESTS {
-        let declaration = format!("fn {required}");
-        let Some(position) = combined.find(&declaration) else {
-            missing.push(*required);
-            continue;
-        };
-        let prefix_start = position.saturating_sub(256);
-        let attributes = &combined[prefix_start..position];
-        if (!attributes.contains("#[test]") && !attributes.contains("#[tokio::test"))
-            || attributes.contains("#[ignore") {
-            missing.push(*required);
-        }
+    let mut found=BTreeSet::new();
+    for (_,source) in &harnesses {
+        found.extend(required_game_e2e_test_functions(source));
     }
+    let missing: Vec<&str>=REQUIRED_GAME_E2E_TESTS.iter()
+        .copied().filter(|required|!found.contains(*required)).collect();
     if !missing.is_empty() {
         return Err(format!(
             "Game E2E harness is missing required test functions or test attributes: {}",
@@ -1332,6 +1438,23 @@ mod toolchain_policy_tests {
         assert_eq!(paths,vec!["crates/game/tests/crai_e2e.rs"]);
         assert_eq!(coverage.len(),4);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn game_e2e_harness_ignores_comments_strings_and_ignored_tests() {
+        let fake=r##"
+            // #[test] fn crai_e2e_startup_boots_game_plugin() {}
+            /*
+            #[tokio::test]
+            async fn crai_e2e_scene_spawn_loads_initial_scene() {}
+            */
+            const EXAMPLE: &str = "#[test] fn crai_e2e_player_input_changes_state() {}";
+            #[test]
+            #[ignore]
+            fn crai_e2e_gameplay_interaction_updates_world() {}
+        "##;
+        let found=super::required_game_e2e_test_functions(fake);
+        assert!(found.is_empty(),"comments, string literals and ignored tests are not executable coverage");
     }
 
     #[test]
