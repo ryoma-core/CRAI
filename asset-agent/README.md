@@ -52,7 +52,7 @@ Supported initial jobs:
 
 - `static_prop`: `crate`, `pillar`, `sphere` pipeline smoke-test props.
 - `modular_environment`: generates a modular PBR laboratory, corridor, or industrial-room kit. Width/length/height are bounded to 3-30 meters. The QA report includes module counts and box-collider metadata for Bevy-side entity/collider construction; collision proxies are metadata at this stage, not physics bodies automatically spawned by Bevy.
-- `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It generates seven separate baseline animation clips: `Idle`, `Walk`, `Run`, `Jump`, `Attack`, `Hit`, and `Death`. These are procedural blocking clips for controller integration and pipeline validation, not polished hand-authored animation. Hair and clothing can be selected from the installed MPFB asset library through `hair_asset` and `clothing_asset`. Facial rig, blend shapes, final art direction, and polished authored motion remain future work.
+- `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It generates seven separate baseline animation clips: `Idle`, `Walk`, `Run`, `Jump`, `Attack`, `Hit`, and `Death`. These are procedural blocking clips for controller integration and pipeline validation, not polished hand-authored animation. Hair and clothing can be selected from the installed MPFB asset library through `hair_asset` and `clothing_asset`. Humanoid base skin supports `skin_base_color` (linear RGB triplet), `skin_roughness`, and `skin_metallic` PBR parameters. Facial rig, blend shapes, final art direction, and polished authored motion remain future work.
 - `image_to_3d`: supports either the TRELLIS.2-4B provider (24 GiB-class VRAM) or Stable Fast 3D (upstream default approximately 6 GiB VRAM). Set `CRAI_3D_PROVIDER_MODEL` to the matching approved model ID; see [provider setup](./providers/README.md).
 
 ## Safety notes
@@ -113,3 +113,19 @@ Example parameters:
 ```
 
 The animation request extends the required locomotion/death set rather than removing it, preserving the existing Bevy controller contract.
+
+
+## Modular environment generation
+
+The `modular_environment` job produces a laboratory, corridor, or industrial-room kit from reusable floor, wall, column, rib, beam, lighting, service-pipe, and room-prop modules. Dimensions are specified in meters and constrained to 3-30 meters. The quality report includes a per-module box collision manifest (center and half-extents) that a Bevy project can use when constructing physics entities. The generator exports visual geometry to GLB; it does not silently add a physics-engine dependency or create runtime physics bodies.
+
+Example parameters:
+
+```json
+{
+  "environment_preset": "laboratory",
+  "width": 8.0,
+  "length": 12.0,
+  "height": 3.5
+}
+```
