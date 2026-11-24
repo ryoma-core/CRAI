@@ -637,7 +637,7 @@ fn execution_plan_document() -> Value {
             ],
             "runtime_routes_persisted_with_agent_run":true,
             "runtime_models_persisted_with_agent_run":true,
-            "parallel_reviewer_tester_consultation":"enabled_when_runtime_urls_or_model_ids_differ",
+            "parallel_reviewer_tester_consultation":"enabled_only_when_runtime_urls_and_model_ids_differ",
             "parallel_reviewer_tester_default":false,
             "sequence":[
                 {"role":"Architect","stage":"initial_analysis"},
@@ -2822,7 +2822,7 @@ fn parallel_specialist_consultation_enabled(request_payload: &Value, fallback_ru
     let fallback_model = request_payload.get("model").and_then(Value::as_str).unwrap_or_default();
     AgentRole::Reviewer.runtime_url_for_request(request_payload,fallback_runtime_url)
         != AgentRole::Tester.runtime_url_for_request(request_payload,fallback_runtime_url)
-        || AgentRole::Reviewer.model_for_request(request_payload,fallback_model)
+        && AgentRole::Reviewer.model_for_request(request_payload,fallback_model)
             != AgentRole::Tester.model_for_request(request_payload,fallback_model)
 }
 
@@ -6519,9 +6519,12 @@ mod tests {
         assert_eq!(AgentRole::Architect.runtime_env_key(),Some("CRAI_AGENT_ARCHITECT_URL"));
         assert_eq!(AgentRole::Reviewer.runtime_env_key(),Some("CRAI_AGENT_REVIEWER_URL"));
         assert_eq!(AgentRole::AssetAgent.runtime_env_key(),None);
-        let routes=json!({"crai_agent_runtime_urls":{
-            "reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"
-        }});
+        let routes=json!({
+            "crai_agent_runtime_urls":{
+                "reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"
+            },
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"}
+        });
         assert_eq!(
             AgentRole::Tester.runtime_url_for_request(&routes,"http://127.0.0.1:8081"),
             "http://127.0.0.1:8083"
@@ -6687,7 +6690,15 @@ mod tests {
         });
         assert_eq!(AgentRole::Reviewer.model_for_request(&payload,"shared-default"),"reviewer-model");
         assert_eq!(AgentRole::Tester.model_for_request(&payload,"shared-default"),"tester-model");
-        assert!(parallel_specialist_consultation_enabled(&payload,"http://127.0.0.1:8081"));
+        assert!(!parallel_specialist_consultation_enabled(&payload,"http://127.0.0.1:8081"),
+            "different model IDs on the same endpoint are not independent runtimes");
+
+        let independent = json!({
+            "model":"shared-default",
+            "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"},
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"}
+        });
+        assert!(parallel_specialist_consultation_enabled(&independent,"http://127.0.0.1:8081"));
 
         let shared = json!({
             "model":"shared-default",
