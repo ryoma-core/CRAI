@@ -215,10 +215,24 @@ fn verify_scene(
                 eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: spawned scene has no AnimationPlayer");
                 std::process::exit(1);
             };
+            let mut sequence_names = vec![
+                "Idle".to_string(), "Walk".to_string(), "Run".to_string(),
+                "Jump".to_string(), "Walk".to_string(), "Idle".to_string(),
+            ];
+            for name in &pending.animation_clip_names {
+                if !matches!(name.as_str(), "Idle" | "Walk" | "Run" | "Jump") {
+                    sequence_names.push(name.clone());
+                }
+            }
+            let sequence_nodes = sequence_names.iter().map(|name| {
+                let index = pending.animation_clip_names.iter().position(|candidate| candidate == name)
+                    .expect("sequence clip was checked during graph creation");
+                nodes[index]
+            }).collect::<Vec<_>>();
             commands.insert_resource(PendingPlayback {
                 player,
-                animation_nodes: nodes,
-                animation_clip_names: pending.animation_clip_names.clone(),
+                animation_nodes: sequence_nodes,
+                animation_clip_names: sequence_names,
                 current_index: 0,
                 previous_node: None,
                 transition_checked: true,
