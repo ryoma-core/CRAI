@@ -167,3 +167,6 @@ For environment jobs with collision metadata, the composite Blender → Bevy E2E
 - Texture baking requires Blender's Cycles bake support and can be expensive at 4K.
 - LOD is mesh simplification plus runtime visibility selection. It does not yet perform silhouette-aware retopology or automatic per-level collision simplification.
 - The physics E2E check verifies that the selected physics backend accepts the generated collider entities. It does not yet simulate gameplay contacts, friction tuning, or collision-event behavior.
+
+
+The generated bevy_animation_controller.rs artifact contains CraiAnimationControllerPlugin. It builds an AnimationGraph from the imported named clips and drives Idle/Walk/Run/Jump, three-step Attack combos, directional Hit clips, and terminal Death from CraiAnimationInput. The game supplies movement speed, grounded state, attack presses, hit direction, and death state; the controller owns blend timing and the attack/hit action window. Insert the returned AnimationGraphHandle, AnimationTransitions, CraiAnimationClips, CraiAnimationInput, and CraiAnimationController on the same AnimationPlayer entity, then add CraiAnimationControllerPlugin to the game App.
