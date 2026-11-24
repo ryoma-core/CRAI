@@ -117,7 +117,6 @@ def create_basic_animation_clips(armature):
             return 1.0
         return 1.0
 
-    original_modes = {bone.name: bone.rotation_mode for bone in pose_bones}
     rest_pose = {
         bone.name: (bone.rotation_euler.copy(), bone.location.copy())
         for bone in pose_bones
@@ -135,7 +134,7 @@ def create_basic_animation_clips(armature):
         if kind in ("cycle", "idle", "death"):
             frame_samples = [1, 9, 17, 25, 33, 41, 49]
         elif kind in ("attack", "hit"):
-            frame_samples = [1, 7, 13, 19, 25]
+            frame_samples = [1, 8, 15, 22, 31] if kind == "attack" else [1, 7, 13, 19, 25]
         else:
             frame_samples = [1, 10, 19, 28, 37]
         frame_samples = [frame for frame in frame_samples if frame <= frame_count]
@@ -227,8 +226,8 @@ def create_basic_animation_clips(armature):
         animation_data.action = None
         created.append(clip_name)
 
-    for bone in pose_bones:
-        bone.rotation_mode = original_modes[bone.name]
+    # Keep XYZ as the rig rotation mode: the generated Actions contain Euler
+    # curves, and switching back to quaternion mode would make those curves inert.
     scene.frame_set(1)
     bpy.context.view_layer.update()
     return created

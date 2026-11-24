@@ -69,6 +69,8 @@ fn verify_load(
         };
         let gltf_mesh_count = gltf.meshes.len();
         let gltf_animation_count = gltf.animations.len();
+        let mut animation_names = gltf.named_animations.keys().cloned().collect::<Vec<_>>();
+        animation_names.sort();
         if gltf_mesh_count == 0 {
             eprintln!("CRAI_BEVY_RELOAD_FAILED: GLB contains no mesh assets");
             std::process::exit(1);
@@ -80,12 +82,26 @@ fn verify_load(
         let scene_handle = gltf.default_scene.clone()
             .or_else(|| gltf.scenes.first().cloned());
         let Some(scene_handle) = scene_handle else {
-            eprintln!("CRAI_BEvy_RELOAD_FAILED: GLB contains no spawnable scene");
+            eprintln!("CRAI_BEVY_RELOAD_FAILED: GLB contains no spawnable scene");
             std::process::exit(1);
         };
         let (animation_graph, animation_node) = if target.require_animation {
-            let Some(clip) = gltf.animations.first().cloned() else {
-                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: no animation clip handle was imported");
+            const REQUIRED_CLIPS: [&str; 7] = [
+                "Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death",
+            ];
+            let missing = REQUIRED_CLIPS.iter()
+                .filter(|name| !gltf.named_animations.contains_key(**name))
+                .copied()
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                eprintln!(
+                    "CRAI_BEVY_ANIMATION_IMPORT_FAILED: missing named clips {:?}; imported={:?}",
+                    missing, animation_names
+                );
+                std::process::exit(1);
+            }
+            let Some(clip) = gltf.named_animations.get("Walk").cloned() else {
+                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: Walk clip handle was not imported");
                 std::process::exit(1);
             };
             let mut graph = AnimationGraph::new();
@@ -104,6 +120,9 @@ fn verify_load(
             animation_graph,
             animation_node,
         });
+        if target.require_animation {
+            println!("CRAI_BEVY_ANIMATION_CLIPS_IMPORTED names={:?}", animation_names);
+        }
         return;
     }
 
