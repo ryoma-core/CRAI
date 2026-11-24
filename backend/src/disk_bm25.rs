@@ -78,6 +78,7 @@ impl DiskBm25Index {
 
         let parent = artifact_path.parent().ok_or("BM25 artifact has no parent")?;
         fs::create_dir_all(parent).map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
+        recover_stale_bm25_staging(parent, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
         let staging = parent.join(format!(".bm25-{}.sqlite.tmp", Uuid::new_v4()));
         let result = Self::build_staging(chunks_path, &staging, &source_hash);
         if let Err(error) = result {
@@ -434,6 +435,31 @@ impl DiskBm25Index {
     }
 }
 
+/// Removes only abandoned private SQLite staging files older than the
+/// recovery horizon. Published BM25 databases are never touched.
+pub fn recover_stale_bm25_staging(
+    artifact_root: &Path,
+    max_age: std::time::Duration,
+) -> Result<usize, String> {
+    if !artifact_root.is_dir() { return Ok(0); }
+    let mut recovered = 0usize;
+    for entry in fs::read_dir(artifact_root)
+        .map_err(|error| format!("BM25 recovery scan failed: {error}"))? {
+        let entry = entry.map_err(|error| format!("BM25 recovery entry failed: {error}"))?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_file() { continue; }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if !name.starts_with(".bm25-") || !name.ends_with(".sqlite.tmp") { continue; }
+        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+            .map_err(|error| format!("BM25 staging timestamp unavailable: {error}"))?;
+        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        fs::remove_file(entry.path())
+            .map_err(|error| format!("Stale BM25 staging cleanup failed: {error}"))?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
 fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("BM25 source open failed: {e}"))?;
     let mut hash = Sha256::new();
@@ -507,6 +533,21 @@ mod tests {
             }
         }
         drop(disk);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_removes_only_abandoned_sqlite_staging_files() {
+        let root = std::env::temp_dir().join(format!("crai-bm25-recovery-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let staging = root.join(".bm25-abandoned.sqlite.tmp");
+        let published = root.join("bm25-v2-published.sqlite");
+        fs::write(&staging, "partial").unwrap();
+        fs::write(&published, "published").unwrap();
+
+        assert_eq!(recover_stale_bm25_staging(&root, std::time::Duration::ZERO).unwrap(), 1);
+        assert!(!staging.exists());
+        assert!(published.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
