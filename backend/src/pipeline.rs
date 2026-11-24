@@ -617,6 +617,31 @@ pub fn recover_stale_generation_staging(
     Ok(recovered)
 }
 
+/// Removes abandoned active-pointer temporary files. The authoritative
+/// active-generation.txt pointer is never inspected for deletion.
+pub fn recover_stale_generation_pointer_temps(
+    state_root: &Path,
+    max_age: std::time::Duration,
+) -> Result<usize, String> {
+    if !state_root.is_dir() { return Ok(0); }
+    let mut recovered = 0usize;
+    for entry in fs::read_dir(state_root)
+        .map_err(|error| format!("Generation pointer recovery scan failed: {error}"))? {
+        let entry = entry.map_err(|error| format!("Generation pointer recovery entry failed: {error}"))?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_file() { continue; }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if !name.starts_with("active-generation-") || !name.ends_with(".tmp") { continue; }
+        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+            .map_err(|error| format!("Generation pointer temp timestamp unavailable: {error}"))?;
+        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        fs::remove_file(entry.path())
+            .map_err(|error| format!("Stale Generation pointer temp cleanup failed: {error}"))?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
 pub fn activate_generation(knowledge_root: &Path, generation_id: &str) -> Result<(), String> {
     if generation_id.is_empty()
         || generation_id.contains('/')
@@ -697,11 +722,16 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
-    fs::rename(source, target).map_err(|e| format!("Generation activation failed: {e}"))?;
+    if let Err(error) = fs::rename(source, target) {
+        let _ = fs::remove_file(source);
+        return Err(format!("Generation activation failed: {error}"));
+    }
     if let Some(parent) = target.parent() {
-        File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("Generation state directory flush failed: {error}"))?;
+        if let Err(error) = File::open(parent).and_then(|directory| directory.sync_all()) {
+            // The pointer rename already committed. Do not report activation as
+            // rolled back, otherwise memory and disk pointers would diverge.
+            eprintln!("Generation pointer committed but directory flush failed: {error}");
+        }
     }
     Ok(())
 }
@@ -923,6 +953,19 @@ mod tests {
             .documents
             .values()
             .any(|document| document.source_path == "c.md"));
+    }
+
+    #[test]
+    fn recovery_removes_stale_pointer_temps_but_keeps_active_pointer() {
+        let workspace = TestWorkspace::new();
+        let state = workspace.knowledge.join("State");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join("active-generation.txt"), "generation-current").unwrap();
+        fs::write(state.join("active-generation-abandoned.tmp"), "partial").unwrap();
+
+        assert_eq!(recover_stale_generation_pointer_temps(&state, std::time::Duration::ZERO).unwrap(), 1);
+        assert_eq!(fs::read_to_string(state.join("active-generation.txt")).unwrap(), "generation-current");
+        assert!(!state.join("active-generation-abandoned.tmp").exists());
     }
 
     #[test]
