@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$ManifestPath = (Join-Path $env:LOCALAPPDATA "CRAI\agent-runtimes\runtimes.json"),
-    [switch]$ClearPersistedEnvironment
+    [switch]$ClearPersistedEnvironment,
+    [switch]$ClearMachineEnvironment
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +40,19 @@ foreach ($runtime in $manifest.Runtimes) {
     $stopped += $processId
 }
 
+if ($ClearMachineEnvironment) {
+    foreach ($name in @(
+        "CRAI_AGENT_REVIEWER_URL","CRAI_AGENT_REVIEWER_MODEL",
+        "CRAI_AGENT_TESTER_URL","CRAI_AGENT_TESTER_MODEL",
+        "CRAI_AGENT_CITATION_REVIEWER_URL","CRAI_AGENT_CITATION_REVIEWER_MODEL",
+        "CRAI_MODEL_SHA256","CRAI_AGENT_ARCHITECT_MODEL_SHA256",
+        "CRAI_AGENT_REVIEWER_MODEL_SHA256","CRAI_AGENT_TESTER_MODEL_SHA256",
+        "CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256"
+    )) {
+        [Environment]::SetEnvironmentVariable($name, $null, "Machine")
+    }
+}
+
 if ($ClearPersistedEnvironment) {
     foreach ($name in @(
         "CRAI_AGENT_REVIEWER_URL","CRAI_AGENT_REVIEWER_MODEL",
@@ -61,6 +75,6 @@ else {
 }
 
 Write-Host "Stopped or already exited PIDs: $($stopped -join ', ')"
-if ($ClearPersistedEnvironment) {
-    Write-Host "Persisted CRAI agent runtime environment variables were cleared."
+if ($ClearPersistedEnvironment -or $ClearMachineEnvironment) {
+    Write-Host "Persisted CRAI agent runtime environment variables were cleared for the selected scope."
 }

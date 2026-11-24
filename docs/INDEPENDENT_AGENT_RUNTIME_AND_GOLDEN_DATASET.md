@@ -111,7 +111,7 @@ $env:CRAI_MODEL = "D:\Models\qwen3-8b-q4_k_m.gguf"
 
 The default is CPU-only offload (-GpuLayers 0) to avoid assuming available VRAM. Choose a higher value only after checking available GPU memory. Two concurrently loaded models consume RAM/VRAM independently.
 
-By default, environment variables are set only in the current PowerShell process. Start/restart the CRAI backend from that session. Use -PersistUserEnvironment only if user-level environment persistence is desired; restart already-running backend processes afterward. Logs and the PID/model manifest are written under %LOCALAPPDATA%\CRAI\agent-runtimes.
+By default, environment variables are set only in the current PowerShell process. Start/restart the CRAI backend from that session. Use -PersistUserEnvironment for a backend running as the same Windows user. If CRAI-Backend runs as an NSSM service account, run an elevated PowerShell and use -PersistMachineEnvironment so the service inherits the values after restart. These options persist configuration outside the current shell; use them deliberately. Logs and the PID/model manifest are written under %LOCALAPPDATA%\CRAI\agent-runtimes.
 
 The script does not download models or claim runtime readiness until both health and model identity probes succeed.
 
@@ -122,7 +122,7 @@ Stop only the processes recorded by the launcher:
 .\scripts\Stop-CraiIndependentAgentRuntimes.ps1
 ```
 
-Add -ClearPersistedEnvironment to remove the user-level CRAI runtime variables written by the launcher's -PersistUserEnvironment option. The stop script verifies the recorded PID, executable path, model alias, and port before terminating a process.
+Add -ClearPersistedEnvironment to remove user-level variables or -ClearMachineEnvironment to remove machine-level variables. The stop script verifies the recorded PID, executable path, model alias, and port before terminating a process.
 
 
 ## Corpus Golden Dataset export and submission

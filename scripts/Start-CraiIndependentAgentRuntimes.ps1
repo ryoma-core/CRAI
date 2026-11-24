@@ -21,7 +21,8 @@ param(
     [int]$GpuLayers = 0,
     [ValidateRange(30, 600)]
     [int]$StartupTimeoutSeconds = 180,
-    [switch]$PersistUserEnvironment
+    [switch]$PersistUserEnvironment,
+    [switch]$PersistMachineEnvironment
 )
 
 $ErrorActionPreference = "Stop"
@@ -147,6 +148,19 @@ try {
         [Environment]::SetEnvironmentVariable("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256", $env:CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256, "User")
     }
 
+    if ($PersistMachineEnvironment) {
+        foreach ($name in @(
+            "CRAI_AGENT_REVIEWER_URL","CRAI_AGENT_REVIEWER_MODEL",
+            "CRAI_AGENT_TESTER_URL","CRAI_AGENT_TESTER_MODEL",
+            "CRAI_AGENT_CITATION_REVIEWER_URL","CRAI_AGENT_CITATION_REVIEWER_MODEL",
+            "CRAI_MODEL_SHA256","CRAI_AGENT_ARCHITECT_MODEL_SHA256",
+            "CRAI_AGENT_REVIEWER_MODEL_SHA256","CRAI_AGENT_TESTER_MODEL_SHA256",
+            "CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256"
+        )) {
+            [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name,"Process"), "Machine")
+        }
+    }
+
     $manifest = [pscustomobject]@{
         StartedAt = [DateTime]::UtcNow.ToString("o")
         LlamaServer = $LlamaServer
@@ -170,8 +184,11 @@ try {
     $manifest.Runtimes | Format-Table Role, Url, Model, ProcessId -AutoSize
     Write-Host "Runtime manifest: $manifestPath"
     Write-Host "Restart the CRAI backend so it inherits the configured environment variables."
-    if (-not $PersistUserEnvironment) {
+    if (-not $PersistUserEnvironment -and -not $PersistMachineEnvironment) {
         Write-Host "Environment variables are set only in this PowerShell process. Start CRAI backend from this session."
+    }
+    if ($PersistMachineEnvironment) {
+        Write-Host "Machine environment variables were persisted. Restart the CRAI-Backend service so it inherits them."
     }
 }
 catch {
