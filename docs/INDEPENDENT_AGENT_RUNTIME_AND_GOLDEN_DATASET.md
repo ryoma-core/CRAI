@@ -96,3 +96,20 @@ A failed approved generation job may create a follow-up job containing the prior
 The Knowledge Pipeline records the source encoding hint, byte offset, invalid sequence metadata, zero-byte count, and does not log raw source bytes. UTF-8, UTF-8 BOM, UTF-16LE BOM, and UTF-16BE BOM are distinguished. Legacy code pages are not guessed automatically.
 
 The original problematic file and original runtime logs are still required to determine whether a specific failure is caused by a legacy encoding, a malformed sequence, a wrong file decoding path, or a downstream terminal/log encoding issue.
+
+
+## Windows llama.cpp runtime launcher
+
+Use the PowerShell script at scripts/Start-CraiIndependentAgentRuntimes.ps1 after obtaining two different GGUF weight files. It hashes both files and refuses identical weights, starts separate llama-server processes on loopback ports 8082 and 8083, checks /health and the exact /v1/models aliases, and sets role-specific environment variables.
+
+Example (paths are illustrative):
+
+```powershell
+.\scripts\Start-CraiIndependentAgentRuntimes.ps1 -ReviewerModelPath "D:\Models\reviewer-model.gguf" -TesterModelPath "D:\Models\tester-model.gguf" -ContextSize 4096 -GpuLayers 0
+```
+
+The default is CPU-only offload (-GpuLayers 0) to avoid assuming available VRAM. Choose a higher value only after checking available GPU memory. Two concurrently loaded models consume RAM/VRAM independently.
+
+By default, environment variables are set only in the current PowerShell process. Start/restart the CRAI backend from that session. Use -PersistUserEnvironment only if user-level environment persistence is desired; restart already-running backend processes afterward. Logs and the PID/model manifest are written under %LOCALAPPDATA%\CRAI\agent-runtimes.
+
+The script does not download models or claim runtime readiness until both health and model identity probes succeed.

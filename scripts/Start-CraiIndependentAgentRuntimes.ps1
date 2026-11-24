@@ -1,0 +1,165 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string]$ReviewerModelPath,
+
+    [Parameter(Mandatory = $true)]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string]$TesterModelPath,
+
+    [string]$LlamaServerPath = "llama-server.exe",
+    [ValidateRange(1024, 65535)]
+    [int]$ReviewerPort = 8082,
+    [ValidateRange(1024, 65535)]
+    [int]$TesterPort = 8083,
+    [ValidateRange(512, 131072)]
+    [int]$ContextSize = 4096,
+    [ValidateRange(0, 999)]
+    [int]$GpuLayers = 0,
+    [ValidateRange(30, 600)]
+    [int]$StartupTimeoutSeconds = 180,
+    [switch]$PersistUserEnvironment
+)
+
+$ErrorActionPreference = "Stop"
+
+function Resolve-ModelFile([string]$Path) {
+    return (Resolve-Path -LiteralPath $Path).Path
+}
+
+function Wait-AgentRuntime([string]$BaseUrl, [string]$ExpectedModel, [System.Diagnostics.Process]$Process) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
+    $lastError = $null
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            throw "llama-server exited before becoming ready (PID $($Process.Id), exit code $($Process.ExitCode))."
+        }
+        try {
+            $health = Invoke-RestMethod -Uri "$BaseUrl/health" -TimeoutSec 3
+            if ($health.status -eq "ok") {
+                $models = Invoke-RestMethod -Uri "$BaseUrl/v1/models" -TimeoutSec 5
+                $ids = @($models.data | ForEach-Object { [string]$_.id })
+                if ($ids -contains $ExpectedModel) { return $ids }
+                throw "Runtime is healthy but /v1/models did not report expected alias '$ExpectedModel'. Reported: $($ids -join ', ')"
+            }
+        } catch {
+            $lastError = $_.Exception.Message
+        }
+        Start-Sleep -Seconds 2
+    }
+    throw "Runtime startup timed out at $BaseUrl. Last probe: $lastError"
+}
+
+$ReviewerModelPath = Resolve-ModelFile $ReviewerModelPath
+$TesterModelPath = Resolve-ModelFile $TesterModelPath
+$LlamaServer = (Get-Command $LlamaServerPath -ErrorAction Stop).Source
+
+if ($ReviewerPort -eq $TesterPort) { throw "ReviewerPort and TesterPort must be different." }
+if ((Get-FileHash -LiteralPath $ReviewerModelPath -Algorithm SHA256).Hash -eq
+    (Get-FileHash -LiteralPath $TesterModelPath -Algorithm SHA256).Hash) {
+    throw "Reviewer and Tester model files have identical SHA-256 hashes. Different aliases over identical weights are not independent models."
+}
+
+$reviewerAlias = "crai-reviewer-independent"
+$testerAlias = "crai-tester-independent"
+$runtimeRoot = Join-Path $env:LOCALAPPDATA "CRAI\agent-runtimes"
+New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
+
+$specs = @(
+    [pscustomobject]@{ Role = "Reviewer"; Model = $ReviewerModelPath; Alias = $reviewerAlias; Port = $ReviewerPort },
+    [pscustomobject]@{ Role = "Tester"; Model = $TesterModelPath; Alias = $testerAlias; Port = $TesterPort }
+)
+foreach ($spec in $specs) {
+    $listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $spec.Port -State Listen -ErrorAction SilentlyContinue
+    if ($listener) { throw "Port $($spec.Port) is already listening. Stop the existing process or choose another port." }
+}
+
+$started = [System.Collections.Generic.List[object]]::new()
+try {
+    foreach ($spec in $specs) {
+        $stdout = Join-Path $runtimeRoot "$($spec.Role.ToLowerInvariant()).stdout.log"
+        $stderr = Join-Path $runtimeRoot "$($spec.Role.ToLowerInvariant()).stderr.log"
+        $arguments = @(
+            "--model", $spec.Model,
+            "--host", "127.0.0.1",
+            "--port", [string]$spec.Port,
+            "--alias", $spec.Alias,
+            "--ctx-size", [string]$ContextSize,
+            "--n-gpu-layers", [string]$GpuLayers,
+            "--parallel", "1"
+        )
+        $startParams = @{
+            FilePath = $LlamaServer
+            ArgumentList = $arguments
+            PassThru = $true
+            WindowStyle = "Hidden"
+            RedirectStandardOutput = $stdout
+            RedirectStandardError = $stderr
+        }
+        $process = Start-Process @startParams
+        $started.Add([pscustomobject]@{
+            Role = $spec.Role; Port = $spec.Port; Alias = $spec.Alias
+            Model = $spec.Model; ProcessId = $process.Id; Process = $process
+        })
+    }
+
+    $reviewer = $started | Where-Object Role -eq "Reviewer"
+    $tester = $started | Where-Object Role -eq "Tester"
+    $null = Wait-AgentRuntime "http://127.0.0.1:$ReviewerPort" $reviewerAlias $reviewer.Process
+    $null = Wait-AgentRuntime "http://127.0.0.1:$TesterPort" $testerAlias $tester.Process
+
+    $env:CRAI_AGENT_REVIEWER_URL = "http://127.0.0.1:$ReviewerPort"
+    $env:CRAI_AGENT_REVIEWER_MODEL = $reviewerAlias
+    $env:CRAI_AGENT_TESTER_URL = "http://127.0.0.1:$TesterPort"
+    $env:CRAI_AGENT_TESTER_MODEL = $testerAlias
+    $env:CRAI_AGENT_CITATION_REVIEWER_URL = "http://127.0.0.1:$ReviewerPort"
+    $env:CRAI_AGENT_CITATION_REVIEWER_MODEL = $reviewerAlias
+
+    if ($PersistUserEnvironment) {
+        [Environment]::SetEnvironmentVariable("CRAI_AGENT_REVIEWER_URL", $env:CRAI_AGENT_REVIEWER_URL, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_AGENT_REVIEWER_MODEL", $env:CRAI_AGENT_REVIEWER_MODEL, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_AGENT_TESTER_URL", $env:CRAI_AGENT_TESTER_URL, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_AGENT_TESTER_MODEL", $env:CRAI_AGENT_TESTER_MODEL, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_AGENT_CITATION_REVIEWER_URL", $env:CRAI_AGENT_CITATION_REVIEWER_URL, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_AGENT_CITATION_REVIEWER_MODEL", $env:CRAI_AGENT_CITATION_REVIEWER_MODEL, "User")
+    }
+
+    $manifest = [pscustomobject]@{
+        StartedAt = [DateTime]::UtcNow.ToString("o")
+        LlamaServer = $LlamaServer
+        ContextSize = $ContextSize
+        GpuLayers = $GpuLayers
+        Runtimes = @($started | ForEach-Object {
+            [pscustomobject]@{
+                Role = $_.Role
+                Url = "http://127.0.0.1:$($_.Port)"
+                Model = $_.Alias
+                ModelPath = $_.Model
+                ProcessId = $_.ProcessId
+            }
+        })
+    }
+    $manifestPath = Join-Path $runtimeRoot "runtimes.json"
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+
+    Write-Host "Independent CRAI agent runtimes are ready." -ForegroundColor Green
+    $manifest.Runtimes | Format-Table Role, Url, Model, ProcessId -AutoSize
+    Write-Host "Runtime manifest: $manifestPath"
+    Write-Host "Restart the CRAI backend so it inherits the configured environment variables."
+    if (-not $PersistUserEnvironment) {
+        Write-Host "Environment variables are set only in this PowerShell process. Start CRAI backend from this session."
+    }
+}
+catch {
+    foreach ($entry in $started) {
+        try {
+            $entry.Process.Refresh()
+            if (-not $entry.Process.HasExited) {
+                Stop-Process -Id $entry.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
+    throw
+}
