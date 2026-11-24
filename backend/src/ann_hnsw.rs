@@ -239,6 +239,19 @@ pub fn validate_artifact(artifact_path: &Path, generation_id: &str, model_id: &s
         || manifest.generation_id != generation_id || manifest.embedding_model_id != model_id {
         return Err("ANN artifact Generation/model/schema identity mismatch".into());
     }
+    let expected_parameters = [
+        ("hnsw_rs", "0.3.4".to_string()),
+        ("distance", "cosine".to_string()),
+        ("m", HNSW_M.to_string()),
+        ("ef_construction", HNSW_EF_CONSTRUCTION.to_string()),
+        ("max_layer", HNSW_MAX_LAYER.to_string()),
+        ("point_id_mapping", "embedding_source_order_v1".to_string()),
+    ];
+    for (key, expected) in expected_parameters {
+        if manifest.parameters.get(key) != Some(&expected) {
+            return Err(format!("ANN artifact parameter mismatch for '{key}'"));
+        }
+    }
     manifest.verify_payloads(&artifact_path.join("index.hnsw.graph"), &artifact_path.join("index.hnsw.data"))?;
     let ids_path = artifact_path.join("chunk_ids.jsonl");
     let offsets_path = artifact_path.join("chunk_id_offsets.bin");
