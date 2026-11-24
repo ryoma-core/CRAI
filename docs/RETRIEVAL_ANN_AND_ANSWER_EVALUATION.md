@@ -380,7 +380,9 @@ The following implementation has been committed to `master`:
 - **Concurrency:** pipeline builds are serialized by the backend pipeline mutex;
   active Retriever replacement uses an RwLock, and old Generation files are retained
   so in-flight readers can finish. SQLite access is currently serialized through one
-  connection mutex per Retriever.
+  connection mutex per Retriever. HNSW build preflight logs the raw f32 vector payload
+  lower bound and supports `CRAI_MAX_HNSW_BUILD_VECTOR_BYTES` as an optional rejection
+  threshold; graph overhead is additional.
 
 **Not yet proven:** Rust compilation, the added unit tests, full real-corpus BM25 parity,
 HNSW Recall@K, cold/warm query latency, peak RAM during HNSW construction, and concurrent
