@@ -177,7 +177,7 @@ def inspect_animation_playback(armatures, actions):
                     "code": "animation_no_pose_motion",
                     "message": f"Action {action.name} has keyed deform-bone channels but no evaluated pose change across sampled frames."
                 })
-            if clip_name in ("Walk", "Run") and (not skinned_meshes or not mesh_deformed):
+            if clip_name in ("Walk", "Run", "Jump", "Attack", "Hit", "Death") and (not skinned_meshes or not mesh_deformed):
                 issues.append({
                     "severity": "error",
                     "code": "animation_mesh_not_deforming",

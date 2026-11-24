@@ -89,7 +89,7 @@ The MPFB humanoid generator authors independent NLA strips for `Idle`, `Walk`,
 `Run`, `Jump`, `Attack`, `Hit`, and `Death`. Blender QA samples multiple points
 inside each clip and checks evaluated armature motion. It also checks actual
 skinned mesh deformation for locomotion clips. The Bevy reload harness requires
-GLB animation import and starts an imported clip through an `AnimationPlayer`.
+GLB animation import and plays all seven imported clips sequentially through an `AnimationPlayer`.
 
 These clips are a functional baseline for animation state-machine integration,
 not final character animation. Retargeted/mocap or artist-authored motion, root-
