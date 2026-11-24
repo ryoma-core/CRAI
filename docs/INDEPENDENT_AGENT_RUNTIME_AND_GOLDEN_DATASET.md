@@ -122,3 +122,24 @@ Stop only the processes recorded by the launcher:
 ```
 
 Add -ClearPersistedEnvironment to remove the user-level CRAI runtime variables written by the launcher's -PersistUserEnvironment option. The stop script verifies the recorded PID, executable path, model alias, and port before terminating a process.
+
+
+## Corpus Golden Dataset export and submission
+
+Export a bounded sample from the active local Knowledge Generation:
+
+```powershell
+.\scripts\Export-CraiCorpusGoldenTemplate.ps1 -BaseUrl http://127.0.0.1:8080 -MaxChunks 200 -OutputPath .\CRAI-Corpus-Golden-Template.json
+```
+
+An optional -Filter narrows the export by source path or chunk text. The script verifies that the Generation ID stays constant while paging and writes the real Chunk IDs, source paths, and excerpts. Query, domain, and rationale fields are intentionally blank; this is a curation worksheet, not a labeled dataset.
+
+Edit the cases in the JSON file. Write a natural retrieval question, classify its domain, keep only the Chunk IDs that genuinely answer it, and provide a short relevance rationale. Remove chunks that are merely adjacent or topically similar but do not answer the query.
+
+Submit only after every case is reviewed:
+
+```powershell
+.\scripts\Submit-CraiCorpusGoldenDataset.ps1 -TemplatePath .\CRAI-Corpus-Golden-Template.json -BaseUrl http://127.0.0.1:8080
+```
+
+The API checks the expected Generation ID, validates all Chunk IDs against the active corpus, and stores a new immutable dataset. If Knowledge Sync or Rebuild changed the active Generation after export, submission fails with HTTP 409 and the chunks must be exported again.
