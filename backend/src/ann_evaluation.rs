@@ -37,6 +37,10 @@ pub struct AnnBenchmarkReport {
     pub neighbor_recall_at_k: f64,
     pub exact_retrieval_recall_at_k: Option<f64>,
     pub ann_retrieval_recall_at_k: Option<f64>,
+    pub exact_mrr_at_k: Option<f64>,
+    pub ann_mrr_at_k: Option<f64>,
+    pub exact_ndcg_at_k: Option<f64>,
+    pub ann_ndcg_at_k: Option<f64>,
     pub exact_latency_p50_us: u64,
     pub exact_latency_p95_us: u64,
     pub ann_latency_p50_us: u64,
@@ -136,6 +140,10 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
     let mut exact_recall_sum = 0.0;
     let mut ann_recall_sum = 0.0;
     let mut labeled_query_count = 0usize;
+    let mut exact_mrr_sum = 0.0;
+    let mut ann_mrr_sum = 0.0;
+    let mut exact_ndcg_sum = 0.0;
+    let mut ann_ndcg_sum = 0.0;
     let mut exact_latencies = Vec::with_capacity(input.queries.len());
     let mut ann_latencies = Vec::with_capacity(input.queries.len());
 
@@ -161,6 +169,13 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
             let ann_hits = ann_set.intersection(&relevant).count();
             exact_recall_sum += exact_hits as f64 / relevant.len() as f64;
             ann_recall_sum += ann_hits as f64 / relevant.len() as f64;
+            exact_mrr_sum += reciprocal_rank(&exact, &relevant);
+            ann_mrr_sum += reciprocal_rank(&ann, &relevant);
+            let ideal_dcg = ideal_binary_dcg(relevant.len(), input.k);
+            if ideal_dcg > 0.0 {
+                exact_ndcg_sum += binary_dcg(&exact, &relevant) / ideal_dcg;
+                ann_ndcg_sum += binary_dcg(&ann, &relevant) / ideal_dcg;
+            }
             labeled_query_count += 1;
         }
 
@@ -182,6 +197,10 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
             .then(|| exact_recall_sum / labeled_query_count as f64),
         ann_retrieval_recall_at_k: (labeled_query_count > 0)
             .then(|| ann_recall_sum / labeled_query_count as f64),
+        exact_mrr_at_k: (labeled_query_count > 0).then(|| exact_mrr_sum / labeled_query_count as f64),
+        ann_mrr_at_k: (labeled_query_count > 0).then(|| ann_mrr_sum / labeled_query_count as f64),
+        exact_ndcg_at_k: (labeled_query_count > 0).then(|| exact_ndcg_sum / labeled_query_count as f64),
+        ann_ndcg_at_k: (labeled_query_count > 0).then(|| ann_ndcg_sum / labeled_query_count as f64),
         exact_latency_p50_us,
         exact_latency_p95_us,
         ann_latency_p50_us,
@@ -191,6 +210,19 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
         artifact_size_bytes: input.artifact_size_bytes,
         measurement_status: "computed_from_supplied_measurements_not_live_index_execution".to_string(),
     })
+}
+
+fn reciprocal_rank(ranked: &[&str], relevant: &HashSet<&str>) -> f64 {
+    ranked.iter().position(|id| relevant.contains(id)).map(|index| 1.0 / (index + 1) as f64).unwrap_or(0.0)
+}
+
+fn binary_dcg(ranked: &[&str], relevant: &HashSet<&str>) -> f64 {
+    ranked.iter().enumerate().filter(|(_, id)| relevant.contains(**id))
+        .map(|(index, _)| 1.0 / ((index + 2) as f64).log2()).sum()
+}
+
+fn ideal_binary_dcg(relevant_count: usize, k: usize) -> f64 {
+    (0..relevant_count.min(k)).map(|index| 1.0 / ((index + 2) as f64).log2()).sum()
 }
 
 fn unique_prefix<'a>(ids: &'a [String], k: usize) -> Vec<&'a str> {
