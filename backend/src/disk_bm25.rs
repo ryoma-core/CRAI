@@ -260,6 +260,14 @@ impl DiskBm25Index {
     pub fn artifact_path(&self) -> &Path { &self.artifact_path }
     pub fn document_count(&self) -> usize { self.document_count }
 
+    pub fn contains_chunk_id(&self, chunk_id: &str) -> bool {
+        let Ok(connection) = self.connection.lock() else { return false; };
+        connection.query_row(
+            "SELECT 1 FROM chunks WHERE chunk_id=?1 LIMIT 1",
+            [chunk_id], |_| Ok(())
+        ).is_ok()
+    }
+
     /// Verifies every ANN Chunk ID against the disk-backed BM25 document table.
     /// The temporary mapping table is file-backed, so validation does not retain
     /// millions of IDs in a process-sized HashSet.

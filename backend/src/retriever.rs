@@ -183,22 +183,31 @@ impl Retriever {
         retriever.unmatched_embedding_records = mapping.unmatched;
         retriever.sample_unmatched_embedding_ids = mapping.sample_unmatched.clone();
 
-        if mapping.total != vector_count || mapping.unmatched > 0 || mapping.matched == 0 {
-            // A stale or partially mismatched embedding file must not make the
-            // whole Knowledge generation unavailable. Keep lexical retrieval
-            // ready and disable only the vector path.
+        if mapping.total != vector_count || mapping.matched == 0 {
+            // A structurally incomplete mapping or a mapping with no valid Chunk
+            // IDs disables ANN without taking lexical retrieval offline.
             retriever.vector_index_state = "ann_chunk_mapping_mismatch";
             retriever.vector_index_error = Some(format!(
-                "ANN mapping validation failed: {} mapping rows for {} vectors, {} unknown Chunk IDs; sample={:?}",
-                mapping.total, vector_count, mapping.unmatched, mapping.sample_unmatched
+                "ANN mapping validation failed: {} mapping rows for {} vectors, {} valid Chunk IDs",
+                mapping.total, vector_count, mapping.matched
             ));
             eprintln!("ANN disabled for Generation {generation_id}: {}", retriever.vector_index_error.as_deref().unwrap_or("Chunk mapping mismatch"));
             return Ok(retriever);
         }
 
+        if mapping.unmatched > 0 {
+            // Keep valid vector candidates; unknown IDs are filtered before RRF.
+            // This tolerates small stale tails in legacy embedding artifacts.
+            retriever.vector_index_state = "ready_with_unmatched_chunks";
+            retriever.vector_index_error = Some(format!(
+                "{} of {} ANN IDs do not exist in this Generation; sample={:?}",
+                mapping.unmatched, mapping.total, mapping.sample_unmatched
+            ));
+            eprintln!("ANN loaded with stale Chunk IDs filtered: {}", retriever.vector_index_error.as_deref().unwrap_or_default());
+        }
         if mapping.total != retriever.document_count() {
             eprintln!(
-                "ANN uses a partial Chunk mapping: {} vectors map to {} indexed Chunks",
+                "ANN mapping contains {} vector records for {} lexical documents",
                 mapping.total, retriever.document_count()
             );
         }
@@ -206,7 +215,9 @@ impl Retriever {
         retriever.ann_artifact_path = Some(artifact_path);
         retriever.ann_generation_id = Some(generation_id);
         retriever.ann_model_id = Some(provider.model_id().to_string());
-        retriever.vector_index_state = "ready";
+        if mapping.unmatched == 0 {
+            retriever.vector_index_state = "ready";
+        }
         retriever.embedding_provider = Some(provider);
         eprintln!(
             "Disk-backed HNSW retrieval ready: {} vectors; mmap artifact validated",
@@ -330,7 +341,7 @@ impl Retriever {
             Err(error) => { eprintln!("Vector-only query embedding failed: {error}"); return Vec::new(); }
         };
         let hits = match crate::ann_hnsw::search_batch_from_validated_artifact(
-            artifact, generation, model, &vectors, top_k
+            artifact, generation, model, &vectors, top_k.saturating_mul(4).max(top_k)
         ) {
             Ok(mut batches) => batches.pop().unwrap_or_default(),
             Err(error) => { eprintln!("Disk-backed HNSW search failed: {error}"); return Vec::new(); }
@@ -340,7 +351,7 @@ impl Retriever {
             let mut chunk = self.load_chunk(&hit.chunk_id)?;
             chunk.score = 1.0 / (1.0 + hit.distance.max(0.0) as f64);
             Some(chunk)
-        }).collect()
+        }).take(top_k).collect()
     }
 
     /// Uses the configured embedding provider for a single query. Any provider
@@ -406,6 +417,7 @@ impl Retriever {
                     batches.pop().unwrap_or_default().into_iter()
                         .map(|hit| hit.chunk_id)
                         .filter(|chunk_id| seen.insert(chunk_id.clone()))
+                        .filter(|chunk_id| self.index.as_ref().is_some_and(|index| index.contains_chunk_id(chunk_id)))
                         .collect::<Vec<_>>()
                 },
                 Err(error) => { eprintln!("Disk-backed HNSW search failed; using BM25: {error}"); Vec::new() }
