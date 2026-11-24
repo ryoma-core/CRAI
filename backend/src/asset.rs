@@ -391,7 +391,7 @@ pub async fn report_job_result(
             || report.get("success").and_then(Value::as_bool)==Some(false)
     );
     let mut effective_success = p.success && !quality_failed && !verification_failed;
-    let failure_feedback = if !effective_success && p.cancelled != Some(true) {
+    let mut failure_feedback = if !effective_success && p.cancelled != Some(true) {
         let mut parts = Vec::new();
         if let Some(error) = p.error.as_deref().filter(|v|!v.trim().is_empty()) {
             parts.push(format!("Worker error: {}", error.chars().take(3000).collect::<String>()));
@@ -411,7 +411,7 @@ pub async fn report_job_result(
         Some(parts.join("\n"))
     } else { None };
 
-    let result=json!({
+    let mut result=json!({
         "output_files":p.output_files,
         "success":effective_success,
         "worker_reported_success":p.success,
@@ -441,6 +441,12 @@ pub async fn report_job_result(
     let job_type:String=row.get("job_type");
     effective_success = effective_job_result_success(&job_type, &p)
         && !quality_failed && !verification_failed;
+    result["success"] = json!(effective_success);
+    if !effective_success && !cancelled && failure_feedback.is_none() {
+        failure_feedback = Some(
+            "Asset generation was reported successful but did not provide the required positive QA evidence. Review the missing quality/verification report and regenerate the asset.".to_string()
+        );
+    }
     let title:String=row.get("title");
     let brief:String=row.get("brief");
     let parameters_raw:String=row.get("parameters_json");
