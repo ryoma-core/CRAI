@@ -104,22 +104,25 @@ def create_basic_animation_clips(armature, params):
         "Hit_Left": {"frames": 25, "kind": "hit", "leg": 0.10, "arm": 0.52, "bob": 0.0, "direction": "left"},
         "Hit_Right": {"frames": 25, "kind": "hit", "leg": 0.10, "arm": 0.52, "bob": 0.0, "direction": "right"},
     })
-    requested_clips = params.get("animation_clips")
-    if requested_clips is None:
-        requested_clips = ["Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"]
-        if params.get("animation_profile", "baseline") == "combat":
-            requested_clips += ["Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right"]
-    if not isinstance(requested_clips, list) or not requested_clips:
-        raise ValueError("animation_clips must be a non-empty array")
-    if len(requested_clips) > len(clip_profiles) or len(set(requested_clips)) != len(requested_clips):
-        raise ValueError("animation_clips contains too many or duplicate entries")
-    unsupported = [name for name in requested_clips if not isinstance(name, str) or name not in clip_profiles]
-    if unsupported:
-        raise ValueError("Unsupported animation clip names: " + ", ".join(map(str, unsupported)))
-    clip_profiles = {name: clip_profiles[name] for name in requested_clips}
     animation_profile = params.get("animation_profile", "baseline")
     if animation_profile not in ("baseline", "combat"):
         raise ValueError("animation_profile must be baseline or combat")
+    requested_clips = params.get("animation_clips", [])
+    if not isinstance(requested_clips, list):
+        raise ValueError("animation_clips must be an array")
+    if any(not isinstance(name, str) for name in requested_clips):
+        raise ValueError("animation_clips entries must be strings")
+    if len(requested_clips) != len(set(requested_clips)):
+        raise ValueError("animation_clips cannot contain duplicates")
+    unsupported = [name for name in requested_clips if name not in clip_profiles]
+    if unsupported:
+        raise ValueError("Unsupported animation clip names: " + ", ".join(unsupported))
+    # Preserve the controller contract; user clips extend the baseline.
+    required_clips = ["Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"]
+    if animation_profile == "combat":
+        required_clips += ["Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right"]
+    requested_clips = list(dict.fromkeys(required_clips + requested_clips))
+    clip_profiles = {name: clip_profiles[name] for name in requested_clips}
     fps = int(params.get("animation_fps", 24))
     if fps < 12 or fps > 60:
         raise ValueError("animation_fps must be between 12 and 60")
