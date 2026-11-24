@@ -181,7 +181,7 @@ export default function AssetWorkspace() {
                 : jobType === 'animation_authoring'
                   ? { source_blend: sourceBlend.trim(), animation_profile: animationProfile, animation_fps: Number(animationFps) }
                   : jobType === 'rig_retargeting'
-                    ? { source_blend: sourceBlend.trim(), source_armature: sourceArmature.trim(), target_armature: targetArmature.trim(), root_motion: rootMotionPolicy, animation_fps: Number(animationFps) }
+                    ? { source_blend: sourceBlend.trim(), source_armature: sourceArmature.trim(), target_armature: targetArmature.trim(), root_motion: rootMotionPolicy, animation_fps: Number(animationFps), ...(boneMapJson.trim() && boneMapJson.trim() !== '{}' ? { bone_map: JSON.parse(boneMapJson) } : {}), ...(retargetClipNames.trim() ? { clip_names: retargetClipNames.split(',').map((value) => value.trim()).filter(Boolean) } : {}) }
                     : jobType === 'facial_animation'
                       ? { source_blend: sourceBlend.trim(), face_mesh: faceMesh.trim(), expressions: facialExpressions.split(',').map((value) => value.trim()).filter(Boolean), animation_fps: Number(animationFps) }
                       : jobType === 'texture_atlas'
