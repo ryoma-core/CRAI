@@ -6284,6 +6284,10 @@ mod tests {
             ).await.unwrap();
             sqlx::query("INSERT INTO projects(id,name) VALUES('restart-project','Restart')")
                 .execute(&databases.agent).await.unwrap();
+            sqlx::query(
+                "INSERT INTO project_tasks(id,project_id,title,status)
+                 VALUES('restart-task','restart-project','Restart recovery task','in_progress')"
+            ).execute(&databases.agent).await.unwrap();
             let stale_time=now_unix().saturating_sub(MAX_AGENT_RUN_DURATION_SECONDS+301);
             sqlx::query(
                 "INSERT INTO agent_runs(id,project_id,status,request_text,actions_json,result_json,started_at_unix,updated_at_unix)
@@ -6928,10 +6932,18 @@ mod tests {
              VALUES('repair-race-run','repair-race-project','running','concurrent repair',?,?)"
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
 
+        databases.agent.close().await;
+        let options=sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&agent_path)
+            .create_if_missing(false)
+            .busy_timeout(std::time::Duration::from_secs(10));
+        let pool=sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(options).await.unwrap();
         let barrier=std::sync::Arc::new(tokio::sync::Barrier::new(8));
         let mut workers=Vec::new();
         for index in 0..8 {
-            let pool=databases.agent.clone();
+            let pool=pool.clone();
             let barrier=barrier.clone();
             workers.push(tokio::spawn(async move {
                 barrier.wait().await;
@@ -6947,14 +6959,14 @@ mod tests {
             if worker.await.unwrap().unwrap() { claimed+=1; }
         }
         assert_eq!(claimed,3,"concurrent claims must never exceed the per-run repair budget");
-        assert_eq!(repair_attempt_count(&databases.agent,"repair-race-project","repair-race-run").await.unwrap(),3);
+        assert_eq!(repair_attempt_count(&pool,"repair-race-project","repair-race-run").await.unwrap(),3);
         let strategy_rows:i64=sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_repair_strategy_attempts WHERE run_id='repair-race-run'"
-        ).fetch_one(&databases.agent).await.unwrap();
+        ).fetch_one(&pool).await.unwrap();
         assert_eq!(strategy_rows,3);
+        pool.close().await;
 
         databases.user.close().await;
-        databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
