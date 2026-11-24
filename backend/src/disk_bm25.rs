@@ -379,7 +379,7 @@ impl DiskBm25Index {
             values.push(rusqlite::types::Value::Real(idf));
             values.push(rusqlite::types::Value::Integer(if is_explicit_identifier(term) { 1 } else { 0 }));
             values.push(rusqlite::types::Value::Integer(df as i64));
-            let base = values.len() - 4;
+            let base = values.len() - 5;
             value_rows.push(format!("(?{},?{},?{},?{},?{})", base + 1, base + 2, base + 3, base + 4, base + 5));
         }
 
