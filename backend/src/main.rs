@@ -3253,7 +3253,11 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         probe_agent_runtime(&state.client,"tester",tester_url,tester_model),
         probe_agent_runtime(&state.client,"citation_reviewer",citation_url,citation_model)
     );
-    let distinct_runtime=reviewer.get("runtime_url")!=tester.get("runtime_url");
+    let primary_runtime=state.runtime_url.trim_end_matches('/');
+    let reviewer_runtime=reviewer.get("runtime_url").and_then(Value::as_str).unwrap_or_default().trim_end_matches('/');
+    let tester_runtime=tester.get("runtime_url").and_then(Value::as_str).unwrap_or_default().trim_end_matches('/');
+    let distinct_runtime=reviewer_runtime!=tester_runtime;
+    let distinct_from_primary_runtime=reviewer_runtime!=primary_runtime && tester_runtime!=primary_runtime;
     let reviewer_model_id=reviewer.get("selected_model").and_then(Value::as_str);
     let tester_model_id=tester.get("selected_model").and_then(Value::as_str);
     let distinct_model=matches!((reviewer_model_id,tester_model_id),(Some(left),Some(right)) if left!=right);
@@ -3277,11 +3281,12 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         },
         "reviewer_tester":{
             "distinct_runtime":distinct_runtime,
+            "distinct_from_primary_runtime":distinct_from_primary_runtime,
             "distinct_model":distinct_model,
             "identities_verified":identities_verified,
             "model_fingerprints_verified":fingerprints_verified,
-            "independent_review_ready":distinct_runtime && distinct_model && identities_verified && fingerprints_verified,
-            "policy":"A role name alone does not establish independence. Reviewer and Tester must resolve to different runtime URLs, different model IDs, and different SHA-256 model-file fingerprints; both model identities must be reported by /v1/models."
+            "independent_review_ready":distinct_runtime && distinct_from_primary_runtime && distinct_model && identities_verified && fingerprints_verified,
+            "policy":"A role name alone does not establish independence. Reviewer and Tester must each use a runtime URL distinct from the primary runtime and from each other, different model IDs, and different SHA-256 model-file fingerprints; both model identities must be reported by /v1/models."
         }
     }))
 }
