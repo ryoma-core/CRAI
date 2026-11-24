@@ -2606,6 +2606,15 @@ async fn run_tool_followup_inner(
             "runtime_identity":runtime_identity
         })
     ).await?;
+    if matches!(role,AgentRole::Reviewer|AgentRole::Tester)
+        && runtime_identity.get("identity_verified").and_then(Value::as_bool)!=Some(true) {
+        let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
+        persist_agent_role_state(
+            &state.agent_db,project_id,run_id,role,stage,current_action_count,
+            "warning",&json!({"error":error,"runtime_identity":runtime_identity})
+        ).await?;
+        return Err(error);
+    }
     eprintln!("Agent follow-up context budget: {budget}");
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         return Err(format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}"));
