@@ -1088,8 +1088,8 @@ async fn claim_ready_tasks_impl(
                 let updated = sqlx::query(
                     "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
                      WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
-                       AND status IN ('claimed','running')"
-                ).bind(now).bind(&dispatch_id).bind(&project_for_task).bind(&lease_owner).bind(lease_epoch)
+                       AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
+                ).bind(now).bind(&dispatch_id).bind(&project_for_task).bind(&lease_owner).bind(lease_epoch).bind(now)
                  .execute(&mut *failure_tx).await;
                 if updated.as_ref().is_ok_and(|result| result.rows_affected()==1) {
                     let _ = sqlx::query(
@@ -1283,9 +1283,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     let _ = sqlx::query(
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                          retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
-                         WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed'"
+                         WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
                     ).bind(reset_now).bind(reset_now).bind(reset_now).bind(&dispatch_id)
-                     .bind(&recovery_lease_owner).bind(recovery_epoch).execute(&state.agent_db).await;
+                     .bind(&recovery_lease_owner).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
                     continue;
                 };
                 if let Err((status,Json(error))) = crate::agent_execution::resume_run_impl(
@@ -1296,9 +1296,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     let failed = sqlx::query(
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                          retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
-                         WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running')"
+                         WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
                     ).bind(now).bind(now).bind(now).bind(&dispatch_id).bind(&recovery_lease_owner)
-                     .bind(recovery_epoch).execute(&state.agent_db).await;
+                     .bind(recovery_epoch).bind(now).execute(&state.agent_db).await;
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
                         let _ = sqlx::query(
                             "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
