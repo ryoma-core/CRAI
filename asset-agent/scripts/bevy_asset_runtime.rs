@@ -41,20 +41,21 @@ fn update_crai_lod_visibility(
 ) {
     let Some(camera) = cameras.iter().next() else { return; };
     let camera_position = camera.translation();
-    let mut group_origins: HashMap<String, Vec3> = HashMap::new();
+    let mut group_levels: HashMap<String, Vec<(u8, f32, Vec3)>> = HashMap::new();
     for (member, transform, _) in &mut members {
-        group_origins.entry(member.group.clone()).or_insert_with(|| transform.translation());
+        group_levels.entry(member.group.clone()).or_default()
+            .push((member.level, member.min_distance, transform.translation()));
     }
     let mut selected_levels: HashMap<String, u8> = HashMap::new();
-    for (group, origin) in group_origins {
+    for (group, levels) in group_levels {
+        let origin = levels.first().map(|entry| entry.2).unwrap_or(Vec3::ZERO);
         let distance = camera_position.distance(origin);
-        let level = match distance {
-            d if d >= 60.0 => 3,
-            d if d >= 35.0 => 2,
-            d if d >= 15.0 => 1,
-            _ => 0,
-        };
-        selected_levels.insert(group, level);
+        let selected = levels.iter()
+            .filter(|(_, min_distance, _)| distance >= *min_distance)
+            .max_by_key(|(level, _, _)| *level)
+            .map(|(level, _, _)| *level)
+            .unwrap_or(0);
+        selected_levels.insert(group, selected);
     }
     for (member, _, mut visibility) in &mut members {
         let selected = selected_levels.get(&member.group).copied().unwrap_or(0);
