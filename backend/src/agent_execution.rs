@@ -303,8 +303,9 @@ fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str)
     }
     for finding in findings.get("findings").and_then(Value::as_array).into_iter().flatten() {
         let refs = finding.get("evidence_refs").and_then(Value::as_array).cloned().unwrap_or_default();
-        let grounded = refs.iter().filter_map(Value::as_str)
-            .any(|reference| evidence_context.contains(reference));
+        let grounded = !refs.is_empty() && refs.iter().all(|item| {
+            item.as_str().is_some_and(|reference| evidence_context.contains(reference))
+        });
         if !grounded {
             return json!({
                 "status":"invalid",
@@ -336,8 +337,9 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             continue;
         }
         let refs = verdict.get("evidence_refs").and_then(Value::as_array).cloned().unwrap_or_default();
-        let grounded = refs.iter().filter_map(Value::as_str)
-            .any(|reference| evidence_context.contains(reference));
+        let grounded = !refs.is_empty() && refs.iter().all(|item| {
+            item.as_str().is_some_and(|reference| evidence_context.contains(reference))
+        });
         if !grounded {
             return json!({
                 "status":"invalid",
@@ -7312,6 +7314,16 @@ mod tests {
         let unsupported = validate_specialist_finding_evidence(parsed,"No matching file or tool evidence exists");
         assert_eq!(unsupported["status"],"invalid");
         assert_eq!(unsupported["findings"].as_array().unwrap().len(),0);
+
+        let mixed_refs = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-2","topic":"race","severity":"high","claim":"A race exists.","evidence_refs":["src/scheduler.rs:10","invented-evidence"]}]}</crai_findings>"#,
+            "Reviewer"
+        );
+        assert_eq!(
+            validate_specialist_finding_evidence(mixed_refs,"Observed src/scheduler.rs:10")["status"],
+            "invalid",
+            "one real citation must not legitimize additional fabricated references"
+        );
     }
 
     #[test]
@@ -7326,6 +7338,15 @@ mod tests {
         let rejected = validate_arbitration_evidence(parsed,"Reviewer finding R-1 evidence: src/agent.rs:43");
         assert_eq!(rejected["status"],"invalid");
         assert_eq!(rejected["finding_id"],"R-1");
+
+        let mixed = parse_agent_arbitration(
+            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"One source is valid.","evidence_refs":["src/agent.rs:42","fabricated:999"]}]}</crai_arbitration>"#
+        );
+        assert_eq!(
+            validate_arbitration_evidence(mixed,"Reviewer finding R-1 evidence: src/agent.rs:42")["status"],
+            "invalid",
+            "all arbitration citations must resolve to supplied specialist/tool evidence"
+        );
     }
 
     #[tokio::test]
