@@ -22,13 +22,16 @@ struct PendingScene {
     gltf_animation_count: usize,
     require_animation: bool,
     animation_graph: Option<Handle<AnimationGraph>>,
-    animation_node: Option<AnimationNodeIndex>,
+    animation_nodes: Option<Vec<AnimationNodeIndex>>,
+    animation_clip_names: Vec<String>,
 }
 
 #[derive(Resource)]
 struct PendingPlayback {
     player: Entity,
-    animation_node: AnimationNodeIndex,
+    animation_nodes: Vec<AnimationNodeIndex>,
+    animation_clip_names: Vec<String>,
+    current_index: usize,
     started: Instant,
 }
 
@@ -100,13 +103,16 @@ fn verify_load(
                 );
                 std::process::exit(1);
             }
-            let Some(clip) = gltf.named_animations.get("Walk").cloned() else {
-                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: Walk clip handle was not imported");
-                std::process::exit(1);
-            };
             let mut graph = AnimationGraph::new();
-            let node = graph.add_clip(clip, 1.0, graph.root);
-            (Some(animation_graphs.add(graph)), Some(node))
+            let mut nodes = Vec::with_capacity(REQUIRED_CLIPS.len());
+            for name in REQUIRED_CLIPS {
+                let Some(clip) = gltf.named_animations.get(name).cloned() else {
+                    eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: clip {name} has no imported handle");
+                    std::process::exit(1);
+                };
+                nodes.push(graph.add_clip(clip, 1.0, graph.root));
+            }
+            (Some(animation_graphs.add(graph)), Some(nodes))
         } else {
             (None, None)
         };
@@ -118,7 +124,13 @@ fn verify_load(
             gltf_animation_count,
             require_animation: target.require_animation,
             animation_graph,
-            animation_node,
+            animation_nodes,
+            animation_clip_names: if target.require_animation {
+                vec!["Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"]
+                    .into_iter().map(str::to_string).collect()
+            } else {
+                Vec::new()
+            },
         });
         if target.require_animation {
             println!("CRAI_BEVY_ANIMATION_CLIPS_IMPORTED names={:?}", animation_names);
@@ -178,14 +190,18 @@ fn verify_scene(
                 eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: animation graph was not created");
                 std::process::exit(1);
             };
-            let Some(node) = pending.animation_node else {
-                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: animation graph node is missing");
+            let Some(nodes) = pending.animation_nodes.clone() else {
+                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: animation graph nodes are missing");
+                std::process::exit(1);
+            };
+            let Some(first_node) = nodes.first().copied() else {
+                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: animation graph is empty");
                 std::process::exit(1);
             };
             let mut started_player = None;
             for (entity, mut player) in players.iter_mut() {
                 commands.entity(entity).insert(AnimationGraphHandle(graph.clone()));
-                player.play(node).repeat();
+                player.play(first_node).repeat();
                 started_player = Some(entity);
                 break;
             }
@@ -195,7 +211,9 @@ fn verify_scene(
             };
             commands.insert_resource(PendingPlayback {
                 player,
-                animation_node: node,
+                animation_nodes: nodes,
+                animation_clip_names: pending.animation_clip_names.clone(),
+                current_index: 0,
                 started: Instant::now(),
             });
             println!(
@@ -222,25 +240,39 @@ fn verify_scene(
 }
 
 fn verify_animation_playback(
-    players: Query<&AnimationPlayer>,
-    pending: Option<Res<PendingPlayback>>,
+    mut players: Query<&mut AnimationPlayer>,
+    mut pending: Option<ResMut<PendingPlayback>>,
 ) {
-    let Some(pending) = pending else { return; };
-    if let Ok(player) = players.get(pending.player) {
-        if let Some(animation) = player.animation(pending.animation_node) {
-            let elapsed = animation.elapsed();
-            let seek_time = animation.seek_time();
-            if elapsed >= 0.5 && seek_time >= 0.1 {
-                println!(
-                    "CRAI_BEVY_ANIMATION_PLAYBACK_OK elapsed_seconds={elapsed:.3} seek_seconds={seek_time:.3} player={:?}",
-                    pending.player
-                );
-                std::process::exit(0);
-            }
+    let Some(mut pending) = pending else { return; };
+    let Ok(mut player) = players.get_mut(pending.player) else {
+        eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: AnimationPlayer entity disappeared");
+        std::process::exit(1);
+    };
+    let node = pending.animation_nodes[pending.current_index];
+    let advanced = player.animation(node).is_some_and(|animation| {
+        animation.elapsed() >= 0.5 && animation.seek_time() >= 0.1
+    });
+    if advanced {
+        let clip_name = &pending.animation_clip_names[pending.current_index];
+        println!("CRAI_BEVY_ANIMATION_CLIP_PLAYED name={clip_name}");
+        let next_index = pending.current_index + 1;
+        if next_index >= pending.animation_nodes.len() {
+            println!(
+                "CRAI_BEVY_ANIMATION_PLAYBACK_OK clips_verified={} names={:?} player={:?}",
+                pending.animation_nodes.len(),
+                pending.animation_clip_names,
+                pending.player
+            );
+            std::process::exit(0);
         }
+        player.stop_all();
+        player.play(pending.animation_nodes[next_index]).repeat();
+        pending.current_index = next_index;
+        pending.started = Instant::now();
     }
     if pending.started.elapsed() > Duration::from_secs(30) {
-        eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_TIMEOUT: AnimationPlayer did not advance the clip within 30 seconds");
+        let clip_name = &pending.animation_clip_names[pending.current_index];
+        eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_TIMEOUT: clip {clip_name} did not advance within 30 seconds");
         std::process::exit(2);
     }
 }
