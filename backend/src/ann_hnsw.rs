@@ -456,7 +456,7 @@ fn write_chunk_id_mapping(vectors: &[SourceVector], directory: &Path) -> Result<
             .map_err(|error| format!("ANN Chunk ID offset write failed: {error}"))?;
         serde_json::to_writer(&mut ids, &vector.chunk_id)
             .map_err(|error| format!("ANN Chunk ID serialization failed: {error}"))?;
-        ids.write_all(b"\\n")
+        ids.write_all(b"\n")
             .map_err(|error| format!("ANN Chunk ID newline write failed: {error}"))?;
     }
     ids.sync_all().map_err(|error| format!("ANN Chunk ID mapping sync failed: {error}"))?;
