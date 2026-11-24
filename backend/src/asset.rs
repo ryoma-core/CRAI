@@ -270,6 +270,7 @@ pub struct JobResult {
     #[serde(default)] bevy_version:Option<String>,
     #[serde(default)] asset_path:Option<String>,
     #[serde(default)] quality_report:Option<Value>,
+    #[serde(default)] glb_validation:Option<Value>,
     #[serde(default)] verification_report:Option<Value>,
     #[serde(default)] timed_out:Option<bool>,
     #[serde(default)] cancelled:Option<bool>,
@@ -349,6 +350,11 @@ fn effective_job_result_success(job_type: &str, result: &JobResult) -> bool {
         .and_then(Value::as_bool) != Some(true) {
         return false;
     }
+    if reworkable && result.glb_validation.as_ref()
+        .and_then(|report| report.get("valid"))
+        .and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
     if job_type == "asset_pipeline_e2e" {
         let verified = result.verification_report.as_ref().is_some_and(|report|
             report.get("success").and_then(Value::as_bool)==Some(true)
@@ -399,6 +405,9 @@ pub async fn report_job_result(
         if let Some(report) = p.quality_report.as_ref() {
             parts.push(format!("Quality report: {}", report.to_string().chars().take(3000).collect::<String>()));
         }
+        if let Some(report) = p.glb_validation.as_ref() {
+            parts.push(format!("GLB validation: {}", report.to_string().chars().take(2000).collect::<String>()));
+        }
         if let Some(report) = p.verification_report.as_ref() {
             parts.push(format!("Verification report: {}", report.to_string().chars().take(3000).collect::<String>()));
         }
@@ -419,6 +428,7 @@ pub async fn report_job_result(
         "bevy_version":p.bevy_version.clone(),
         "asset_path":p.asset_path.clone(),
         "quality_report":p.quality_report.clone(),
+        "glb_validation":p.glb_validation.clone(),
         "verification_report":p.verification_report.clone(),
         "timed_out":p.timed_out,
         "cancelled":p.cancelled,
@@ -583,6 +593,7 @@ mod job_result_tests {
         let valid: JobResult = serde_json::from_value(json!({
             "success":true,"output_files":["asset.glb"],
             "quality_report":{"passed":true},
+            "glb_validation":{"valid":true},
             "verification_report":{"success":true}
         })).unwrap();
         assert!(effective_job_result_success("static_prop",&valid));
@@ -595,13 +606,15 @@ mod job_result_tests {
 
         let failed_quality: JobResult = serde_json::from_value(json!({
             "success":true,"output_files":["asset.glb"],
-            "quality_report":{"passed":false}
+            "quality_report":{"passed":false},
+            "glb_validation":{"valid":true}
         })).unwrap();
         assert!(!effective_job_result_success("humanoid_character",&failed_quality));
 
         let missing_bevy: JobResult = serde_json::from_value(json!({
             "success":true,"output_files":["asset.glb"],
-            "quality_report":{"passed":true}
+            "quality_report":{"passed":true},
+            "glb_validation":{"valid":true}
         })).unwrap();
         assert!(!effective_job_result_success("asset_pipeline_e2e",&missing_bevy));
     }
