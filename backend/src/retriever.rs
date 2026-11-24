@@ -608,22 +608,33 @@ mod tests {
             r#"{"chunk_id":"chunk-b","document_id":"doc-b","source_path":"b.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"beta lexical evidence"}"#, "\n"
         )).unwrap();
         let mut store = EmbeddingStore::new("test-model").unwrap();
-        store.upsert([EmbeddingRecord {
-            chunk_id: "chunk-a".into(),
-            model_id: "test-model".into(),
-            dimensions: 2,
-            embedding: vec![1.0, 0.0],
-        }]).unwrap();
+        store.upsert([
+            EmbeddingRecord {
+                chunk_id: "chunk-a".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.0, 1.0],
+            },
+            EmbeddingRecord {
+                chunk_id: "stale-chunk-from-previous-generation".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![1.0, 0.0],
+            },
+        ]).unwrap();
         store.save(&embeddings_path).unwrap();
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
         assert!(retriever.has_vector_index());
         assert_eq!(retriever.document_count(), 2);
-        assert_eq!(retriever.vector_document_count(), 1);
+        assert_eq!(retriever.vector_document_count(), 2);
         assert_eq!(retriever.matched_embedding_record_count(), 1);
-        assert_eq!(retriever.unmatched_embedding_record_count(), 0);
+        assert_eq!(retriever.unmatched_embedding_record_count(), 1);
+        assert_eq!(retriever.vector_index_state(), "ready_with_unmatched_chunks");
 
+        let vector_results = retriever.search_vector_only("unrelated", 1).await;
+        assert_eq!(vector_results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
         let results = retriever.search("alpha", 2);
         assert!(!results.is_empty());
         std::fs::remove_dir_all(root).unwrap();
