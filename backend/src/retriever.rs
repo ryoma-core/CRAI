@@ -205,13 +205,13 @@ impl Retriever {
         retriever.unmatched_embedding_records = mapping.unmatched;
         retriever.sample_unmatched_embedding_ids = mapping.sample_unmatched.clone();
 
-        if mapping.total != vector_count || mapping.matched == 0 {
+        if mapping.total != vector_count || mapping.matched == 0 || mapping.duplicate > 0 {
             // A structurally incomplete mapping or a mapping with no valid Chunk
             // IDs disables ANN without taking lexical retrieval offline.
             retriever.vector_index_state = "ann_chunk_mapping_mismatch";
             retriever.vector_index_error = Some(format!(
-                "ANN mapping validation failed: {} mapping rows for {} vectors, {} valid Chunk IDs",
-                mapping.total, vector_count, mapping.matched
+                "ANN mapping validation failed: {} mapping rows for {} vectors, {} valid Chunk IDs, {} duplicate IDs",
+                mapping.total, vector_count, mapping.matched, mapping.duplicate
             ));
             eprintln!("ANN disabled for Generation {generation_id}: {}", retriever.vector_index_error.as_deref().unwrap_or("Chunk mapping mismatch"));
             return Ok(retriever);

@@ -23,6 +23,7 @@ pub struct ChunkMappingValidation {
     pub total: usize,
     pub matched: usize,
     pub unmatched: usize,
+    pub duplicate: usize,
     pub sample_unmatched: Vec<String>,
 }
 
@@ -320,6 +321,10 @@ impl DiskBm25Index {
              INNER JOIN main.chunks c ON c.chunk_id = a.chunk_id",
             [], |row| row.get::<_, i64>(0)
         ).map_err(|e| format!("ANN mapping membership query failed: {e}"))?.max(0) as usize;
+        let duplicate: usize = connection.query_row(
+            "SELECT COUNT(*) - COUNT(DISTINCT chunk_id) FROM temp.ann_mapping_validation",
+            [], |row| row.get::<_, i64>(0)
+        ).map_err(|e| format!("ANN mapping duplicate check failed: {e}"))?.max(0) as usize;
         let mut sample_unmatched = Vec::new();
         {
             let mut statement = connection.prepare(
@@ -337,6 +342,7 @@ impl DiskBm25Index {
             total,
             matched,
             unmatched: total.saturating_sub(matched),
+            duplicate,
             sample_unmatched,
         })
     }
@@ -614,6 +620,7 @@ mod tests {
         assert_eq!(report.total, 3);
         assert_eq!(report.matched, 2);
         assert_eq!(report.unmatched, 1);
+        assert_eq!(report.duplicate, 1);
         assert_eq!(report.sample_unmatched, vec!["missing-chunk"]);
 
         drop(index);
