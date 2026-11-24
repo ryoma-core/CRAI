@@ -958,16 +958,20 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     fs::create_dir_all(&examples_dir).map_err(|e| format!("Create examples directory: {e}"))?;
     fs::create_dir_all(&asset_directory).map_err(|e| format!("Create Bevy asset directory: {e}"))?;
     let example_path = examples_dir.join(format!("{example_name}.rs"));
+    let runtime_module_path = examples_dir.join("crai_asset_runtime.rs");
     let asset_copy = asset_directory.join(format!("{suffix}.glb"));
     let asset_relative = format!("crai_asset_check/{suffix}.glb");
     let _temporary = BevyReloadTempFiles {
         example: example_path.clone(),
+        runtime_module: runtime_module_path.clone(),
         asset_copy: asset_copy.clone(),
         asset_directory: asset_directory.clone(),
     };
     fs::copy(&asset, &asset_copy).map_err(|e| format!("Copy GLB into temporary Bevy asset directory: {e}"))?;
     fs::write(&example_path, include_str!("../scripts/bevy_asset_reload_check.rs"))
         .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
+    fs::write(&runtime_module_path, include_str!("../scripts/bevy_asset_runtime.rs"))
+        .map_err(|e| format!("Write temporary Bevy LOD runtime module: {e}"))?;
 
     let stdout_path = work.join("bevy-reload.stdout.log");
     let stderr_path = work.join("bevy-reload.stderr.log");
@@ -978,6 +982,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .arg(example_name.as_str()).arg("--").arg(asset_relative.as_str());
     if require_animation {
         command.arg("--require-animation");
+        command.arg("--required-clips").arg(required_animation_names.join(","));
+    }
+    if require_lod {
+        command.arg("--require-lod");
     }
     command.current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
