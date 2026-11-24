@@ -195,7 +195,9 @@ fn experience_outcome_class(outcome: &str) -> &'static str {
         "성공","해결","통과","검증","완료","오류 없음","에러 없음","오류가 없습니다","에러가 없습니다"
     ];
     if success_markers.iter().any(|marker|value.contains(marker)) {
-        return "verified_success";
+        // Free-form user/agent text is a claim, not verification provenance.
+        // Only evidence-backed internal workflows may promote an experience.
+        return "reported_success_unverified";
     }
     "unknown"
 }
@@ -203,6 +205,7 @@ fn experience_outcome_class(outcome: &str) -> &'static str {
 fn experience_reuse_policy(outcome_class: &str) -> &'static str {
     match outcome_class {
         "verified_success" => "reuse_only_when_the_current_context_and_preconditions_match",
+        "reported_success_unverified" => "contextual_example_only; success is reported but has no verification provenance",
         "failure_or_unresolved" => "treat_as_an_anti-pattern_and_do_not_repeat_without_new_evidence",
         _ => "contextual_example_only; independently_verify_before_reuse",
     }
@@ -300,7 +303,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
             ranked.sort_by(|a,b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
             let examples: Vec<String> = ranked.into_iter().take(3).map(|(_,_,v)|v).collect();
             if !examples.is_empty() {
-                sections.push(format!("Relevant recorded experiences (examples, not rules; successful outcomes are reusable only when preconditions match, failed outcomes are anti-patterns): {}", examples.join("\n")));
+                sections.push(format!("Relevant recorded experiences (examples, not rules; reported successes without verification provenance are contextual only, failed outcomes are anti-patterns): {}", examples.join("\n")));
             }
         }
     }
@@ -346,19 +349,19 @@ mod context_tests {
         let unknown=super::experience_relevance_score(
             &terms,"engineering","Rust build","cargo test","fix linker","investigation ongoing","rust",0.8,1.0
         );
-        assert!(success>failure);
+        assert!(failure>success, "free-text success claims must not receive verified-success ranking weight");
         assert!(failure>unknown);
-        assert!(failure>0.0);
+        assert!(success>0.0);
     }
 
     #[test]
     fn experience_outcomes_separate_reusable_success_from_anti_patterns() {
-        assert_eq!(super::experience_outcome_class("Build verified and tests passed"),"verified_success");
+        assert_eq!(super::experience_outcome_class("Build verified and tests passed"),"reported_success_unverified");
         assert_eq!(super::experience_outcome_class("Build failed with unresolved linker error"),"failure_or_unresolved");
         assert_eq!(super::experience_outcome_class("Investigated a possible approach"),"unknown");
-        assert_eq!(super::experience_outcome_class("Build passed with no errors"),"verified_success");
+        assert_eq!(super::experience_outcome_class("Build passed with no errors"),"reported_success_unverified");
         assert_eq!(super::experience_outcome_class("Build failed with linker error"),"failure_or_unresolved");
-        assert_eq!(super::experience_outcome_class("빌드 오류 없음"),"verified_success");
+        assert_eq!(super::experience_outcome_class("빌드 오류 없음"),"reported_success_unverified");
         assert!(super::experience_reuse_policy("failure_or_unresolved").contains("anti-pattern"));
         assert!(super::experience_reuse_policy("verified_success").contains("preconditions"));
     }
