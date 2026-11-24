@@ -254,6 +254,11 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             return Err(err(StatusCode::BAD_REQUEST,"animation_authoring requires a safe relative source_blend .blend path inside the Asset Project"));
         }
     }
+    if let Some(backend)=params.get("physics_backend").and_then(Value::as_str) {
+        if !matches!(backend,"rapier"|"avian") {
+            return Err(err(StatusCode::BAD_REQUEST,"physics_backend must be rapier or avian"));
+        }
+    }
     if job_type=="facial_animation" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("facial_animation")) {
         if let Some(expressions)=params.get("expressions") {
             let allowed=["Blink","Smile","Angry","Fear","Jaw_Open"];
