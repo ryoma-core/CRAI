@@ -1192,11 +1192,39 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     } else {
         scene_spawn_summary.as_ref()
     };
-    let success = status.success() && runtime_check_summary.is_some() && !cancelled && !timed_out;
+    let collision_manifest = quality_report.pointer("/collision_manifest")
+        .and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut physics_runtime_report = None;
+    let mut physics_error = None;
+    if !collision_manifest.is_empty() {
+        let explicit_backend = job.parameters.get("physics_backend").and_then(Value::as_str);
+        let physics_backend = match explicit_backend {
+            Some("rapier") if cargo_toml.contains("bevy_rapier3d") && lockfile.contains("name = \"bevy_rapier3d\"") => Some("rapier"),
+            Some("avian") if cargo_toml.contains("avian3d") && lockfile.contains("name = \"avian3d\"") => Some("avian"),
+            Some("rapier" | "avian") => None,
+            Some(other) => {
+                physics_error = Some(format!("Unsupported physics_backend selection: {other}"));
+                None
+            }
+            None => detect_physics_backend(&cargo_toml, &lockfile),
+        };
+        if let Some(backend) = physics_backend {
+            match run_bevy_physics_check(client, config, &job, &root, &work, backend, &collision_manifest).await {
+                Ok(report) => physics_runtime_report = Some(report),
+                Err(error) => physics_error = Some(error),
+            }
+        } else if physics_error.is_none() {
+            physics_error = Some("Collision metadata exists, but the Bevy project must declare exactly one supported 3D physics backend (bevy_rapier3d or avian3d), or select physics_backend explicitly when both are installed".into());
+        }
+    }
+    let physics_success = physics_error.is_none();
+    let success = status.success() && runtime_check_summary.is_some() && physics_success && !cancelled && !timed_out;
     let error = if cancelled {
         Some("Bevy scene runtime check cancelled by user".to_string())
     } else if timed_out {
         Some("Bevy scene runtime check exceeded the 15-minute timeout".to_string())
+    } else if let Some(physics_error) = physics_error.clone() {
+        Some(physics_error)
     } else if !success && require_animation {
         Some("Cargo run failed or Bevy AnimationTransitions did not complete the required animation state sequence".to_string())
     } else if !success && require_lod {
@@ -1223,12 +1251,16 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "require_animation": require_animation,
         "required_animation_names": required_animation_names,
         "require_lod": require_lod,
+        "physics_runtime": physics_runtime_report,
+        "physics_error": physics_error,
         "glb_validation": glb_validation,
         "blender_log_tail": blender_log,
         "bevy_version": bevy_version,
         "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}{}", if require_animation { " --require-animation" } else { "" }),
         "scene_spawn_summary": scene_spawn_summary,
         "animation_playback_summary": animation_playback_summary,
+        "lod_runtime_summary": lod_runtime_summary,
+        "physics_runtime_summary": physics_runtime_report.as_ref().and_then(|value| value.get("spawned_physics_entity_summary")).cloned(),
         "runtime_check_summary": runtime_check_summary,
         "success": success,
         "exit_code": status.code(),
@@ -1244,7 +1276,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     let mut output_files = vec![relative.to_string()];
-    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json"] {
+    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
         let path = blender_work.join(filename);
         if path.is_file() {
             if let Ok(relative_path) = path.strip_prefix(&root) {
