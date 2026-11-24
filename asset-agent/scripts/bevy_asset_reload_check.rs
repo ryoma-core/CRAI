@@ -21,6 +21,15 @@ struct PendingScene {
     gltf_mesh_count: usize,
     gltf_animation_count: usize,
     require_animation: bool,
+    animation_graph: Option<Handle<AnimationGraph>>,
+    animation_node: Option<AnimationNodeIndex>,
+}
+
+#[derive(Resource)]
+struct PendingPlayback {
+    player: Entity,
+    animation_node: AnimationNodeIndex,
+    started: Instant,
 }
 
 fn begin_load(
@@ -40,6 +49,7 @@ fn verify_load(
     asset_server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
+    mut animation_graphs: ResMut<Assets<AnimationGraph>>,
     pending: Res<PendingGltf>,
     target: Res<TargetAsset>,
     pending_scene: Option<Res<PendingScene>>,
@@ -73,6 +83,17 @@ fn verify_load(
             eprintln!("CRAI_BEvy_RELOAD_FAILED: GLB contains no spawnable scene");
             std::process::exit(1);
         };
+        let (animation_graph, animation_node) = if target.require_animation {
+            let Some(clip) = gltf.animations.first().cloned() else {
+                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: no animation clip handle was imported");
+                std::process::exit(1);
+            };
+            let mut graph = AnimationGraph::new();
+            let node = graph.add_clip(clip, 1.0, graph.root);
+            (Some(animation_graphs.add(graph)), Some(node))
+        } else {
+            (None, None)
+        };
         let instance = scene_spawner.spawn(scene_handle);
         commands.insert_resource(PendingScene {
             instance,
@@ -80,6 +101,8 @@ fn verify_load(
             gltf_mesh_count,
             gltf_animation_count,
             require_animation: target.require_animation,
+            animation_graph,
+            animation_node,
         });
         return;
     }
@@ -91,9 +114,11 @@ fn verify_load(
 }
 
 fn verify_scene(
+    mut commands: Commands,
     scene_spawner: Res<SceneSpawner>,
     pending: Option<Res<PendingScene>>,
     transforms: Query<&Transform>,
+    mut players: Query<(Entity, &mut AnimationPlayer)>,
 ) {
     let Some(pending) = pending else {
         return;
@@ -125,8 +150,39 @@ fn verify_scene(
             );
             std::process::exit(1);
         }
+        if pending.require_animation {
+            let Some(graph) = pending.animation_graph.clone() else {
+                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: animation graph was not created");
+                std::process::exit(1);
+            };
+            let Some(node) = pending.animation_node else {
+                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: animation graph node is missing");
+                std::process::exit(1);
+            };
+            let mut started_player = None;
+            for (entity, mut player) in players.iter_mut() {
+                commands.entity(entity).insert(AnimationGraphHandle(graph.clone()));
+                player.play(node).repeat();
+                started_player = Some(entity);
+                break;
+            }
+            let Some(player) = started_player else {
+                eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: spawned scene has no AnimationPlayer");
+                std::process::exit(1);
+            };
+            commands.insert_resource(PendingPlayback {
+                player,
+                animation_node: node,
+                started: Instant::now(),
+            });
+            println!(
+                "CRAI_BEVY_ANIMATION_PLAYBACK_STARTED player={player:?} clips={}",
+                pending.gltf_animation_count
+            );
+            return;
+        }
         println!(
-            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={} gltf_animations={}",
+            "CRAI_BEVY_SCENE_SPAWN_OK entities={} transformed_entities={} invalid_transform_entities={} gltf_meshes={} gltf_animations={} playback=not_requested",
             entities.len(),
             transformed_entities,
             invalid_transform_entities,
@@ -138,6 +194,30 @@ fn verify_scene(
 
     if pending.started.elapsed() > Duration::from_secs(120) {
         eprintln!("CRAI_BEvy_SCENE_SPAWN_TIMEOUT: scene instance did not become ready");
+        std::process::exit(2);
+    }
+}
+
+fn verify_animation_playback(
+    players: Query<&AnimationPlayer>,
+    pending: Option<Res<PendingPlayback>>,
+) {
+    let Some(pending) = pending else { return; };
+    if let Ok(player) = players.get(pending.player) {
+        if let Some(animation) = player.animation(pending.animation_node) {
+            let elapsed = animation.elapsed();
+            let seek_time = animation.seek_time();
+            if elapsed >= 0.5 && seek_time >= 0.1 {
+                println!(
+                    "CRAI_BEVY_ANIMATION_PLAYBACK_OK elapsed_seconds={elapsed:.3} seek_seconds={seek_time:.3} player={:?}",
+                    pending.player
+                );
+                std::process::exit(0);
+            }
+        }
+    }
+    if pending.started.elapsed() > Duration::from_secs(30) {
+        eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_TIMEOUT: AnimationPlayer did not advance the clip within 30 seconds");
         std::process::exit(2);
     }
 }
@@ -159,6 +239,6 @@ fn main() {
                 .set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
         )
         .add_systems(Startup, begin_load)
-        .add_systems(Update, (verify_load, verify_scene).chain())
+        .add_systems(Update, (verify_load, verify_scene, verify_animation_playback).chain())
         .run();
 }

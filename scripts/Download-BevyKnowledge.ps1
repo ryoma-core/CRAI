@@ -1,6 +1,8 @@
 param(
     [string]$Version = "v0.20.1",
-    [string]$Destination
+    [string]$Destination,
+    [switch]$Sync,
+    [string]$BaseUrl = "http://127.0.0.1:8080"
 )
 
 $ErrorActionPreference = "Stop"
@@ -103,3 +105,13 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $Destination "CRAI_SOURCE_MANIFEST.json")
 Write-Host "Collected $($bevyFiles.Count) Bevy source files and $($websiteFiles.Count) official docs/examples into $Destination"
+
+if ($Sync) {
+    $syncUri = "$($BaseUrl.TrimEnd('/'))/api/knowledge/sync"
+    Write-Host "Requesting incremental CRAI Knowledge sync: $syncUri"
+    $syncResult = Invoke-RestMethod -Method Post -Uri $syncUri -TimeoutSec 3600
+    if (-not $syncResult.success) {
+        throw "Bevy files were collected, but CRAI Knowledge sync did not report success."
+    }
+    Write-Host "CRAI Knowledge sync completed. Generation: $($syncResult.stats.generation_id)"
+}

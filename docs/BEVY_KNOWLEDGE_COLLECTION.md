@@ -24,7 +24,11 @@ By default, the script writes to CRAI_HOME\Knowledge\Sources\Bevy\0.20.1 (or USE
 - The version-matched 0.19-to-0.20 migration guide
 - Official learning-code examples for animation, glTF, assets, 3D, and scenes
 
-Bevy engine sources are stored under the version directory. Website material is stored under website/<website-commit>/ so refreshed website snapshots cannot silently overwrite older documentation. CRAI_SOURCE_MANIFEST.json records both commit SHAs, collection timestamp, file counts, and downloaded paths. The knowledge pipeline must be run separately after review. The script never triggers a full knowledge rebuild.
+Bevy engine sources are stored under the version directory. Website material is stored under website/<website-commit>/ so refreshed website snapshots cannot silently overwrite older documentation. CRAI_SOURCE_MANIFEST.json records both commit SHAs, collection timestamp, file counts, and downloaded paths. The knowledge pipeline can be run separately after review, or requested explicitly with the collector's `-Sync` switch. That switch calls CRAI's incremental `POST /api/knowledge/sync` endpoint after the manifest is written; it does not trigger a full knowledge rebuild. Example:
+
+    .\scripts\Download-BevyKnowledge.ps1 -Version v0.20.1 -Sync -BaseUrl http://127.0.0.1:8080
+
+The CRAI backend must already be running and its configured Knowledge Sources root must resolve to the same `CRAI_HOME\Knowledge\Sources` location. Review the manifest and source version before syncing.
 
 ## Version discipline
 
