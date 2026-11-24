@@ -62,6 +62,7 @@ pub fn build_artifact(
 
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
+    recover_stale_ann_staging(artifact_root, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
     let artifact_name = format!("{}-{}", safe_component(generation_id), uuid::Uuid::new_v4());
     let staging = artifact_root.join(format!(".staging-{artifact_name}"));
     let destination = artifact_root.join(artifact_name);
@@ -179,6 +180,31 @@ where F: FnMut(&Vec<f32>, usize) -> Result<(), String> {
     Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?, point_id, hex::encode(hasher.finalize())))
 }
 
+
+/// Removes abandoned ANN staging directories left by a process crash.
+/// Only private staging paths older than the recovery horizon are eligible.
+pub fn recover_stale_ann_staging(
+    artifact_root: &Path,
+    max_age: std::time::Duration,
+) -> Result<usize, String> {
+    if !artifact_root.is_dir() { return Ok(0); }
+    let mut recovered = 0usize;
+    for entry in fs::read_dir(artifact_root)
+        .map_err(|error| format!("ANN recovery scan failed: {error}"))? {
+        let entry = entry.map_err(|error| format!("ANN recovery entry failed: {error}"))?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() { continue; }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if !name.starts_with(".staging-") { continue; }
+        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+            .map_err(|error| format!("ANN staging timestamp unavailable: {error}"))?;
+        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        fs::remove_dir_all(entry.path())
+            .map_err(|error| format!("Stale ANN staging cleanup failed: {error}"))?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
 
 /// Finds an immutable HNSW artifact for a Generation/model pair.
 pub fn find_generation_artifact(root: &Path, generation_id: &str, model_id: &str) -> Result<Option<PathBuf>, String> {
@@ -618,6 +644,22 @@ fn safe_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_removes_only_staging_artifacts() {
+        let root = std::env::temp_dir().join(format!("crai-ann-recovery-{}", uuid::Uuid::new_v4()));
+        let staging = root.join(".staging-generation-old");
+        let published = root.join("generation-current");
+        fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(&published).unwrap();
+        fs::write(staging.join("partial"), "partial").unwrap();
+        fs::write(published.join("manifest.json"), "{}").unwrap();
+
+        assert_eq!(recover_stale_ann_staging(&root, std::time::Duration::ZERO).unwrap(), 1);
+        assert!(!staging.exists());
+        assert!(published.join("manifest.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn build_and_reload_keeps_source_embedding_jsonl_read_only() {
