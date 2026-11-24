@@ -501,6 +501,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let knowledge_status_slot = state.knowledge_status.clone();
     tokio::spawn(async move {
         let load_result = tokio::task::spawn_blocking(move || {
+            let generations_root = knowledge_root_for_load.join("Generations");
+            let recovered = pipeline::recover_stale_generation_staging(
+                &generations_root, std::time::Duration::from_secs(7 * 24 * 60 * 60)
+            )?;
+            if recovered > 0 {
+                eprintln!("Recovered {recovered} abandoned Knowledge Generation staging directories");
+            }
             let pointer = knowledge_root_for_load.join("State").join("active-generation.txt");
             let pointer_exists = pointer.try_exists()
                 .map_err(|error| format!("Active generation pointer check failed: {error}"))?;

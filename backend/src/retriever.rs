@@ -147,6 +147,9 @@ impl Retriever {
 
         // Reuse only a fully validated immutable artifact. If none exists,
         // build a new artifact in a private staging directory from streamed JSONL.
+        crate::ann_hnsw::recover_stale_ann_staging(
+            &artifact_root, std::time::Duration::from_secs(7 * 24 * 60 * 60)
+        )?;
         let existing_artifact = crate::ann_hnsw::find_generation_artifact(
             &artifact_root, &generation_id, provider.model_id()
         )?;
