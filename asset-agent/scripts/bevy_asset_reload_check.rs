@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 struct TargetAsset {
     path: String,
     require_animation: bool,
+    required_animation_names: Vec<String>,
 }
 
 #[derive(Resource)]
@@ -91,15 +92,20 @@ fn verify_load(
             std::process::exit(1);
         };
         let (animation_graph, animation_nodes, animation_clip_names) = if target.require_animation {
-            const REQUIRED_CLIPS: [&str; 7] = [
+            const DEFAULT_REQUIRED_CLIPS: [&str; 7] = [
                 "Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death",
             ];
             const OPTIONAL_COMBAT_CLIPS: [&str; 7] = [
                 "Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right",
             ];
-            let missing = REQUIRED_CLIPS.iter()
-                .filter(|name| !gltf.named_animations.contains_key(**name))
-                .copied()
+            let required_names = if target.required_animation_names.is_empty() {
+                DEFAULT_REQUIRED_CLIPS.iter().map(|name| (*name).to_string()).collect::<Vec<_>>()
+            } else {
+                target.required_animation_names.clone()
+            };
+            let missing = required_names.iter()
+                .filter(|name| !gltf.named_animations.contains_key(name.as_str()))
+                .cloned()
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
                 eprintln!(
@@ -108,11 +114,12 @@ fn verify_load(
                 );
                 std::process::exit(1);
             }
-            let clip_names = REQUIRED_CLIPS.iter()
-                .chain(OPTIONAL_COMBAT_CLIPS.iter())
-                .filter(|name| gltf.named_animations.contains_key(**name))
-                .map(|name| (*name).to_string())
-                .collect::<Vec<_>>();
+            let mut clip_names = required_names;
+            for name in OPTIONAL_COMBAT_CLIPS {
+                if gltf.named_animations.contains_key(name) && !clip_names.iter().any(|value| value == name) {
+                    clip_names.push(name.to_string());
+                }
+            }
             let mut graph = AnimationGraph::new();
             let mut nodes = Vec::with_capacity(clip_names.len());
             for name in &clip_names {
@@ -215,13 +222,21 @@ fn verify_scene(
                 eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: spawned scene has no AnimationPlayer");
                 std::process::exit(1);
             };
-            let mut sequence_names = vec![
-                "Idle".to_string(), "Walk".to_string(), "Run".to_string(),
-                "Jump".to_string(), "Walk".to_string(), "Idle".to_string(),
-            ];
-            for name in &pending.animation_clip_names {
-                if !matches!(name.as_str(), "Idle" | "Walk" | "Run" | "Jump") {
-                    sequence_names.push(name.clone());
+            let has_locomotion = ["Idle", "Walk", "Run", "Jump"].iter()
+                .all(|name| pending.animation_clip_names.iter().any(|candidate| candidate == name));
+            let mut sequence_names = if has_locomotion {
+                vec![
+                    "Idle".to_string(), "Walk".to_string(), "Run".to_string(),
+                    "Jump".to_string(), "Walk".to_string(), "Idle".to_string(),
+                ]
+            } else {
+                pending.animation_clip_names.clone()
+            };
+            if has_locomotion {
+                for name in &pending.animation_clip_names {
+                    if !matches!(name.as_str(), "Idle" | "Walk" | "Run" | "Jump") {
+                        sequence_names.push(name.clone());
+                    }
                 }
             }
             let sequence_nodes = sequence_names.iter().map(|name| {
@@ -320,11 +335,23 @@ fn verify_animation_playback(
 fn main() {
     let mut args = std::env::args().skip(1);
     let asset_path = args.next()
-        .expect("Usage: crai_asset_reload_check <asset-relative-path> [--require-animation]");
-    let require_animation = args.any(|argument| argument == "--require-animation");
+        .expect("Usage: crai_asset_reload_check <asset-relative-path> [--require-animation] [--required-clips a,b,c]");
+    let mut require_animation = false;
+    let mut required_animation_names = Vec::new();
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--require-animation" => require_animation = true,
+            "--required-clips" => {
+                let raw = args.next().expect("--required-clips requires a comma-separated list");
+                required_animation_names = raw.split(',').filter(|name| !name.is_empty()).map(str::to_string).collect();
+                require_animation = true;
+            }
+            _ => {}
+        }
+    }
 
     App::new()
-        .insert_resource(TargetAsset { path: asset_path, require_animation })
+        .insert_resource(TargetAsset { path: asset_path, require_animation, required_animation_names })
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
