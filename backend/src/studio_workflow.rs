@@ -861,7 +861,7 @@ async fn claim_ready_tasks_impl(
     // Expired leases are not silently replayed. Their task is returned to planned
     // only when it is still in_progress and the lease is the sole active owner.
     let expired_dispatches = sqlx::query(
-        "SELECT id,attempt,agent_run_id FROM agent_task_dispatches
+        "SELECT id,attempt,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
          WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?
          ORDER BY created_at_unix,id"
     ).bind(&project_id).bind(now).fetch_all(&mut *tx).await
@@ -879,9 +879,9 @@ async fn claim_ready_tasks_impl(
              retry_after_unix=CASE WHEN agent_run_id IS NULL THEN ? ELSE retry_after_unix END,
              updated_at_unix=?
              WHERE id=? AND project_id=? AND status IN ('claimed','running')
-               AND lease_expires_at_unix < ?"
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?"
         ).bind(next_status).bind(retry_after).bind(now).bind(&dispatch_id)
-         .bind(&project_id).bind(now).execute(&mut *tx).await
+         .bind(&project_id).bind(&lease_owner).bind(lease_epoch).bind(now).execute(&mut *tx).await
          .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
     if !expired_dispatches.is_empty() {
