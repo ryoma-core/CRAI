@@ -1085,9 +1085,9 @@ async fn claim_ready_tasks_impl(
                 };
                 let updated = sqlx::query(
                     "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
-                     WHERE id=? AND project_id=? AND lease_owner=?
+                     WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
                        AND status IN ('claimed','running')"
-                ).bind(now).bind(&dispatch_id).bind(&project_for_task).bind(&lease_owner)
+                ).bind(now).bind(&dispatch_id).bind(&project_for_task).bind(&lease_owner).bind(lease_epoch)
                  .execute(&mut *failure_tx).await;
                 if updated.as_ref().is_ok_and(|result| result.rows_affected()==1) {
                     let _ = sqlx::query(
