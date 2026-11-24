@@ -588,6 +588,62 @@ mod tests {
     }
 
     #[test]
+    fn disk_bm25_matches_in_memory_order_and_scores_across_ten_thousand_chunks() {
+        let root = std::env::temp_dir().join(format!("crai-bm25-scale-parity-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        let mut file = File::create(&source).unwrap();
+        let mut documents = Vec::with_capacity(10_000);
+        for index in 0..10_000usize {
+            let content = match index % 5 {
+                0 => format!("Windows kernel NtQuerySystemInformation system call group-{index}"),
+                1 => format!("Rust ownership borrowing lifetime snake_case_value group-{index}"),
+                2 => format!("Active Directory Kerberos replication Global Catalog group-{index}"),
+                3 => format!("리눅스 커널 메모리 페이지 캐시 시스템 콜 group-{index}"),
+                _ => format!("C++ std::vector allocator memory_order_acquire group-{index}"),
+            };
+            let id = format!("scale-{index:05}");
+            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+            documents.push(Bm25Document { id, content });
+        }
+        drop(file);
+
+        let disk = DiskBm25Index::build_for_chunks(&source).unwrap();
+        let mut memory = Bm25Index::new();
+        memory.add_documents(documents);
+        assert_eq!(disk.document_count(), memory.document_count());
+        assert_eq!(disk.chunk_count(), 10_000);
+
+        for query in [
+            "NtQuerySystemInformation Windows kernel",
+            "Rust ownership snake_case_value",
+            "Active Directory Kerberos Global Catalog",
+            "리눅스 커널 메모리 페이지 캐시",
+            "C++ std::vector memory_order_acquire",
+            "kernel kernel memory",
+        ] {
+            let expected = memory.search(query, 25);
+            let actual = disk.search(query, 25);
+            assert_eq!(
+                actual.iter().map(|result| &result.document_id).collect::<Vec<_>>(),
+                expected.iter().map(|result| &result.document_id).collect::<Vec<_>>(),
+                "10k Chunk parity order mismatch for query={query}"
+            );
+            assert_eq!(actual.len(), expected.len());
+            for (left, right) in actual.iter().zip(expected.iter()) {
+                assert!(
+                    (left.score - right.score).abs() < 1e-9,
+                    "10k Chunk parity score mismatch for query={query}, id={}",
+                    left.document_id
+                );
+            }
+        }
+
+        drop(disk);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn recovery_removes_only_abandoned_sqlite_staging_files() {
         let root = std::env::temp_dir().join(format!("crai-bm25-recovery-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();

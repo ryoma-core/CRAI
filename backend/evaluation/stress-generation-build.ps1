@@ -1,7 +1,7 @@
 param(
  [Parameter(Mandatory=$true)][string[]]$BaseUrls,
  [ValidateSet("sync","rebuild")][string]$Operation="sync",
- [ValidateRange(1,16)][int]$TimeoutSeconds=3600,
+ [ValidateRange(60,7200)][int]$TimeoutSeconds=3600,
  [switch]$ConfirmSharedKnowledgeRoot,
  [string]$OutputPath=".\generation-build-stress.json"
 )

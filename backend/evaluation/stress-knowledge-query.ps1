@@ -14,7 +14,7 @@ $BaseUrls=@($BaseUrls|ForEach-Object{$_.TrimEnd("/")})
 $jobs=@()
 for($worker=0;$worker -lt $Workers;$worker++){
  $url=$BaseUrls[$worker%$BaseUrls.Count]
- $jobs+=Start-Job -ArgumentList $worker,$url,$queries,$RequestsPerWorker,$TopK -ScriptBlock {
+ $jobs+=Start-Job -ArgumentList $worker,$url,(,$queries),$RequestsPerWorker,$TopK -ScriptBlock {
   param($WorkerId,$BaseUrl,$QueryList,$Count,$K)
   $latencies=[System.Collections.Generic.List[double]]::new()
   $errors=[System.Collections.Generic.List[string]]::new()

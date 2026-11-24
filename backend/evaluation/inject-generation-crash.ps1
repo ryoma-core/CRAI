@@ -37,7 +37,8 @@ Start-Sleep -Milliseconds 500
 $after=if(Test-Path -LiteralPath $pointer){(Get-Content -LiteralPath $pointer -Raw).Trim()}else{$null}
 $null=Wait-Job -Job $requestJob -Timeout 10
 if($requestJob.State -eq 'Running'){Stop-Job $requestJob -ErrorAction SilentlyContinue}
-$requestResult=Receive-Job -Job $requestJob -AutoRemoveJob -ErrorAction SilentlyContinue
+$requestResult=Receive-Job -Job $requestJob -ErrorAction SilentlyContinue
+Remove-Job -Job $requestJob -Force -ErrorAction SilentlyContinue
 $evidence=[ordered]@{
  created_at=(Get-Date).ToUniversalTime().ToString("o")
  operation=$Operation
