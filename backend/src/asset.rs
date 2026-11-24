@@ -654,6 +654,7 @@ mod job_result_tests {
         })).unwrap();
         assert!(effective_job_result_success("static_prop",&valid));
         assert!(effective_job_result_success("asset_pipeline_e2e",&valid));
+        assert!(effective_job_result_success("modular_environment",&valid));
 
         let missing_quality: JobResult = serde_json::from_value(json!({
             "success":true,"output_files":["asset.glb"]
