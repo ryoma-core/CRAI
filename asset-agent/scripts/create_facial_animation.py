@@ -135,6 +135,59 @@ def make_expression_key(mesh, key_name, group_names, expression):
     return key, source
 
 
+def create_facial_control_rig(mesh, expression_keys):
+    shape_keys = mesh.data.shape_keys
+    if shape_keys is None:
+        raise RuntimeError("Facial control rig requires shape keys")
+    existing_control = bpy.data.objects.get("CRAI_FacialControls")
+    if shape_keys.animation_data is not None:
+        for fcurve in list(shape_keys.animation_data.drivers):
+            targets = [
+                target.id
+                for variable in fcurve.driver.variables
+                for target in variable.targets
+            ]
+            if any(target is existing_control for target in targets):
+                shape_keys.driver_remove(fcurve.data_path)
+    if existing_control is not None:
+        bpy.data.objects.remove(existing_control, do_unlink=True)
+
+    bounds = [Vector(corner) for corner in mesh.bound_box]
+    center = sum(bounds, Vector()) / max(len(bounds), 1)
+    control = bpy.data.objects.new("CRAI_FacialControls", None)
+    control.empty_display_type = "SPHERE"
+    control.empty_display_size = 0.18
+    control.location = mesh.matrix_world @ center
+    control["crai_facial_control_rig"] = True
+    bpy.context.scene.collection.objects.link(control)
+
+    properties = {}
+    for expression, key in expression_keys.items():
+        property_name = "face_" + expression.lower()
+        control[property_name] = 0.0
+        fcurve = key.driver_add("value")
+        driver = fcurve.driver
+        driver.type = "SCRIPTED"
+        variable = driver.variables.new()
+        variable.name = "weight"
+        variable.type = "SINGLE_PROP"
+        variable.targets[0].id = control
+        variable.targets[0].data_path = '["' + property_name + '"]'
+        driver.expression = "min(max(weight, 0.0), 1.0)"
+        fcurve.mute = True
+        properties[expression] = {
+            "property": property_name,
+            "shape_key": key.name,
+            "driver_muted": True,
+        }
+    return {
+        "object": control.name,
+        "properties": properties,
+        "driver_count": len(properties),
+        "drivers_muted_by_default": True,
+    }
+
+
 def main():
     with open(arguments().manifest, "r", encoding="utf-8") as handle:
         manifest = json.load(handle)
@@ -223,6 +276,7 @@ def main():
     scene.render.fps = int(params.get("animation_fps", scene.render.fps))
     if scene.render.fps < 12 or scene.render.fps > 60:
         raise ValueError("animation_fps must be between 12 and 60")
+    facial_control_rig = create_facial_control_rig(mesh, expression_keys)
     from asset_qa import action_fcurves, write_report
     report = write_report(manifest["output_qa"], require_rig=False, require_animation=False)
     facial_actions = [
@@ -237,6 +291,7 @@ def main():
         for curve in action_fcurves(action)
     )
     report["required_animation_clips"] = ["Face_" + name for name in selected]
+    report["facial_control_rig"] = facial_control_rig
     report["facial_animation"] = {
         "mesh": mesh.name,
         "expressions": selected,
