@@ -155,3 +155,14 @@ The default remains opt-in and does not change the active retrieval backend. To 
 ```
 
 Run the command from an elevated PowerShell when CRAI-Backend is an NSSM service, then restart that service. For a backend started from the current user session, use the User scope instead of Machine. The pipeline calls the same append-only incremental builder used by the explicit ANN endpoint. If the current Embedding JSONL is not an exact base prefix plus appended suffix, it safely publishes a full immutable rebuild instead. ANN build failure is reported in the pipeline response as ann_artifact_build and does not roll back an already activated Knowledge Generation. The flag defaults to disabled.
+
+
+## Encoding root-cause evidence collection
+
+When the Knowledge Pipeline logs an encoding failure, preserve the original file unchanged and collect a metadata-only report:
+
+```powershell
+.\scripts\Get-CraiEncodingDiagnostics.ps1 -Path "D:\Knowledge\problem-file.txt" -OutputPath ".\encoding-diagnostic.json"
+```
+
+The report contains the file SHA-256, BOM, strict decoder result, first invalid byte offset, zero-byte distribution, and a clearly labeled no-BOM UTF-16 heuristic. It never includes raw source content and never guesses a legacy code page. Provide the report together with the corresponding CRAI Knowledge Pipeline log excerpt and, when permitted, the original file. The actual root cause must be confirmed by comparing those artifacts; the heuristic alone is not proof.
