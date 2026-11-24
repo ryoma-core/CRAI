@@ -113,7 +113,7 @@ def main():
             duplicate = source_obj.copy()
             duplicate.data = source_obj.data.copy()
             bpy.context.scene.collection.objects.link(duplicate)
-            duplicate.name = "CRAI_LOD" + str(level) + "__" + group
+            duplicate.name = "CRAI_LOD" + str(level) + "_D" + str(int(distances[level])) + "__" + group
             duplicate.data.name = duplicate.name + "_Mesh"
             if duplicate.data.shape_keys and drop_shape_keys:
                 duplicate.shape_key_clear()

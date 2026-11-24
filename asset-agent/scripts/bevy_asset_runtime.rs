@@ -22,15 +22,11 @@ fn register_crai_lod_members(
 ) {
     for (entity, name) in &query {
         let Some(rest) = name.as_str().strip_prefix("CRAI_LOD") else { continue; };
-        let Some((level_text, group)) = rest.split_once("__") else { continue; };
+        let Some((level_distance, group)) = rest.split_once("__") else { continue; };
+        let Some((level_text, distance_text)) = level_distance.split_once("_D") else { continue; };
         let Ok(level) = level_text.parse::<u8>() else { continue; };
-        let min_distance = match level {
-            0 => 0.0,
-            1 => 15.0,
-            2 => 35.0,
-            3 => 60.0,
-            _ => continue,
-        };
+        let Ok(min_distance) = distance_text.parse::<f32>() else { continue; };
+        if !min_distance.is_finite() || min_distance < 0.0 { continue; }
         commands.entity(entity).insert(CraiLodMember {
             group: group.to_string(),
             level,
