@@ -122,10 +122,22 @@ def main():
                 modifier.decimate_type = "COLLAPSE"
                 modifier.ratio = ratio
                 modifier.use_collapse_triangulate = True
+                armature_modifiers = [
+                    (item, item.show_viewport, item.show_render)
+                    for item in duplicate.modifiers if item.type == "ARMATURE"
+                ]
+                for item, _, _ in armature_modifiers:
+                    item.show_viewport = False
+                    item.show_render = False
                 bpy.context.view_layer.objects.active = duplicate
                 bpy.ops.object.select_all(action="DESELECT")
                 duplicate.select_set(True)
-                bpy.ops.object.modifier_apply(modifier=modifier.name)
+                try:
+                    bpy.ops.object.modifier_apply(modifier=modifier.name)
+                finally:
+                    for item, show_viewport, show_render in armature_modifiers:
+                        item.show_viewport = show_viewport
+                        item.show_render = show_render
             triangle_count = triangles(duplicate)
             if triangle_count <= 0:
                 raise RuntimeError("LOD " + str(level) + " for " + source_obj.name + " has no triangles")
