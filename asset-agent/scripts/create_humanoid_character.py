@@ -381,6 +381,14 @@ def main():
     if hair_asset:
         attach_mpfb_asset(hair_asset, "hair", "hair", basemesh)
         attached_assets.append({"type": "hair", "asset": hair_asset})
+    accessory_assets = params.get("accessory_assets", [])
+    if not isinstance(accessory_assets, list) or len(accessory_assets) > 8:
+        raise ValueError("accessory_assets must be an array with at most eight MPFB asset fragments")
+    for accessory in accessory_assets:
+        if not isinstance(accessory, str) or not accessory.strip() or not accessory.lower().endswith(".mhclo"):
+            raise ValueError("Every accessory_assets entry must be a non-empty MPFB .mhclo fragment")
+        attach_mpfb_asset(accessory.strip(), "clothes", "clothes", basemesh)
+        attached_assets.append({"type": "accessory", "asset": accessory.strip()})
     animation_clips = create_basic_animation_clips(armatures[0], params)
 
     from asset_qa import write_report
