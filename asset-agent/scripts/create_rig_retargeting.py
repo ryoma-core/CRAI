@@ -178,6 +178,25 @@ def render_preview(output_path, target):
     bpy.data.objects.remove(light, do_unlink=True)
 
 
+def clear_previous_retarget(target):
+    target_data = target.animation_data_create()
+    for track in list(target_data.nla_tracks):
+        if any(strip.action is not None and strip.action.name.startswith("CRAI_Retarget_") for strip in track.strips):
+            target_data.nla_tracks.remove(track)
+    if target_data.action is not None and target_data.action.name.startswith("CRAI_Retarget_"):
+        target_data.action = None
+    for obj in list(bpy.data.objects):
+        if obj.name.startswith("CRAI_RootMotion"):
+            if obj.animation_data is not None:
+                for track in list(obj.animation_data.nla_tracks):
+                    obj.animation_data.nla_tracks.remove(track)
+                obj.animation_data_clear()
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for action in list(bpy.data.actions):
+        if action.name.startswith("CRAI_Retarget_") and action.users == 0:
+            bpy.data.actions.remove(action)
+
+
 def create_root_motion_object():
     obj = bpy.data.objects.new("CRAI_RootMotion", None)
     obj.empty_display_type = "ARROWS"
@@ -245,6 +264,7 @@ def main():
     if root_motion_policy not in ("in_place", "preserve", "extract"):
         raise ValueError("root_motion must be in_place, preserve, or extract")
 
+    clear_previous_retarget(target)
     target_data = target.animation_data_create()
     previous_target_action = target_data.action
     previous_target_slot = getattr(target_data, "action_slot", None)
@@ -268,9 +288,9 @@ def main():
                 elif len(source_action.slots) == 1:
                     source_data.action_slot = source_action.slots[0]
 
-            target_action = bpy.data.actions.new("CRAI_" + clip_name)
+            target_action = bpy.data.actions.new("CRAI_Retarget_" + clip_name)
             target_data.action = target_action
-            root_action = bpy.data.actions.new("CRAI_" + clip_name + "_RootMotion") if root_motion else None
+            root_action = bpy.data.actions.new("CRAI_Retarget_" + clip_name + "_RootMotion") if root_motion else None
             if root_motion:
                 root_motion.animation_data_create().action = root_action
             root_reference = None
@@ -307,6 +327,7 @@ def main():
                     root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta]})
             track = target_data.nla_tracks.new()
             track.name = clip_name
+            track["crai_generated"] = True
             strip = track.strips.new(clip_name, start, target_action)
             strip.blend_type = "REPLACE"
             strip.extrapolation = "NOTHING"
@@ -314,6 +335,7 @@ def main():
             if root_motion and root_action:
                 root_track = root_motion.animation_data.nla_tracks.new()
                 root_track.name = clip_name
+                root_track["crai_generated"] = True
                 root_strip = root_track.strips.new(clip_name, start, root_action)
                 root_strip.blend_type = "REPLACE"
                 root_strip.extrapolation = "NOTHING"
