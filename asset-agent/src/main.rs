@@ -1026,7 +1026,39 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         let blender_job_type = validated_pipeline_blender_job_type(&job.parameters)?;
         let mut blender_job = job.clone();
         blender_job.job_type = blender_job_type.to_string();
-        Box::pin(run_job_internal(client,config,blender_job,false)).await?;
+        if let Err(stage_error) = Box::pin(run_job_internal(client,config,blender_job,false)).await {
+            let project_root = PathBuf::from(config.directories.get(&config.asset_project_id)
+                .ok_or("No local directory registered for this Asset Project")?)
+                .canonicalize().map_err(|error|format!("Resolve Asset Project root: {error}"))?;
+            let blender_work = safe_job_dir(&project_root,&job.id)?;
+            let quality_report = fs::read(blender_work.join("quality-report.json")).ok()
+                .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+            let glb_validation = fs::read(blender_work.join("glb-validation.json")).ok()
+                .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+            let mut log_tail = read_tail(&blender_work.join("blender.stdout.log"),8000);
+            log_tail.push_str(&read_tail(&blender_work.join("blender.stderr.log"),8000));
+            let output_files = ["asset.glb","preview.png","quality-report.json","glb-validation.json"]
+                .into_iter()
+                .filter(|name|blender_work.join(name).is_file())
+                .map(|name|format!(".crai/jobs/{}/{}",job.id,name))
+                .collect::<Vec<_>>();
+            post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
+                "success":false,
+                "output_files":output_files,
+                "blender_version":blender_version(),
+                "bevy_version":Value::Null,
+                "asset_path":format!(".crai/jobs/{}/asset.glb",job.id),
+                "quality_report":quality_report,
+                "glb_validation":glb_validation,
+                "verification_report":Value::Null,
+                "timed_out":stage_error.contains("timeout"),
+                "cancelled":stage_error.contains("cancelled"),
+                "exit_code":Value::Null,
+                "log_tail":log_tail.chars().take(12000).collect::<String>(),
+                "error":stage_error
+            })).await?;
+            return Ok(());
+        }
         let project_root = PathBuf::from(config.directories.get(&config.asset_project_id)
             .ok_or("No local directory registered for this Asset Project")?)
             .canonicalize().map_err(|error|format!("Resolve Asset Project root: {error}"))?;
