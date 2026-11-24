@@ -583,6 +583,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn partial_embedding_coverage_keeps_ann_available() {
+        let root = std::env::temp_dir().join(format!("crai-partial-ann-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+        std::fs::write(&chunks_path, concat!(
+            r#"{"chunk_id":"chunk-a","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"alpha lexical evidence"}"#, "\n",
+            r#"{"chunk_id":"chunk-b","document_id":"doc-b","source_path":"b.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"beta lexical evidence"}"#, "\n"
+        )).unwrap();
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store.upsert([EmbeddingRecord {
+            chunk_id: "chunk-a".into(),
+            model_id: "test-model".into(),
+            dimensions: 2,
+            embedding: vec![1.0, 0.0],
+        }]).unwrap();
+        store.save(&embeddings_path).unwrap();
+
+        let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
+        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        assert!(retriever.has_vector_index());
+        assert_eq!(retriever.document_count(), 2);
+        assert_eq!(retriever.vector_document_count(), 1);
+        assert_eq!(retriever.matched_embedding_record_count(), 1);
+        assert_eq!(retriever.unmatched_embedding_record_count(), 0);
+
+        let results = retriever.search("alpha", 2);
+        assert!(!results.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_embedding_chunk_ids_disable_only_ann_not_bm25() {
+        let root = std::env::temp_dir().join(format!("crai-stale-ann-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+        std::fs::write(&chunks_path,
+            r#"{"chunk_id":"chunk-current","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"current lexical evidence"}"#.to_string() + "\n"
+        ).unwrap();
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store.upsert([EmbeddingRecord {
+            chunk_id: "chunk-from-old-generation".into(),
+            model_id: "test-model".into(),
+            dimensions: 2,
+            embedding: vec![1.0, 0.0],
+        }]).unwrap();
+        store.save(&embeddings_path).unwrap();
+
+        let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
+        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        assert!(!retriever.has_vector_index());
+        assert_eq!(retriever.vector_index_state(), "ann_chunk_mapping_mismatch");
+        assert_eq!(retriever.unmatched_embedding_record_count(), 1);
+        let results = retriever.search("current lexical", 1);
+        assert_eq!(results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-current"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn hybrid_retrieval_finds_semantic_match_without_bm25_match() {
         let root = std::env::temp_dir().join(format!("crai-hybrid-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();

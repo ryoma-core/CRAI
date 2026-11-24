@@ -511,6 +511,30 @@ mod tests {
     }
 
     #[test]
+    fn ann_mapping_validation_is_streamed_and_reports_missing_ids() {
+        let root = std::env::temp_dir().join(format!("crai-ann-map-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        let mut file = File::create(&source).unwrap();
+        for (id, content) in sample_records() {
+            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+        }
+        drop(file);
+        let mapping = root.join("chunk_ids.jsonl");
+        fs::write(&mapping, "\"ko\"\n\"missing-chunk\"\n\"ko\"\n").unwrap();
+
+        let index = DiskBm25Index::build_for_chunks(&source).unwrap();
+        let report = index.validate_chunk_mapping(&mapping).unwrap();
+        assert_eq!(report.total, 3);
+        assert_eq!(report.matched, 2);
+        assert_eq!(report.unmatched, 1);
+        assert_eq!(report.sample_unmatched, vec!["missing-chunk"]);
+
+        drop(index);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn artifact_is_reused_for_unchanged_source() {
         let root = std::env::temp_dir().join(format!("crai-disk-bm25-reuse-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
