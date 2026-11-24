@@ -124,6 +124,35 @@ def add_ik_authoring_controls(armature):
     return controls
 
 
+def render_preview(output_path, target):
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_EEVEE_NEXT"
+    scene.render.resolution_x = 640
+    scene.render.resolution_y = 640
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = os.path.abspath(output_path)
+    camera_data = bpy.data.cameras.new("CRAI_Retarget_Preview_Camera")
+    camera = bpy.data.objects.new("CRAI_Retarget_Preview_Camera", camera_data)
+    scene.collection.objects.link(camera)
+    camera.location = (4.2, -6.0, target[2] + 2.2)
+    camera.rotation_euler = (Vector(target) - Vector(camera.location)).to_track_quat("-Z", "Y").to_euler()
+    camera.data.lens = 52
+    scene.camera = camera
+    light_data = bpy.data.lights.new("CRAI_Retarget_Preview_Key", type="AREA")
+    light = bpy.data.objects.new("CRAI_Retarget_Preview_Key", light_data)
+    scene.collection.objects.link(light)
+    light.location = (1.5, -3.0, target[2] + 4.0)
+    light.data.energy = 850
+    light.data.shape = "DISK"
+    light.data.size = 5
+    bpy.context.view_layer.update()
+    bpy.ops.render.render(write_still=True)
+    scene.camera = None
+    bpy.data.objects.remove(camera, do_unlink=True)
+    bpy.data.objects.remove(light, do_unlink=True)
+
+
 def create_root_motion_object():
     obj = bpy.data.objects.new("CRAI_RootMotion", None)
     obj.empty_display_type = "ARROWS"
@@ -279,6 +308,7 @@ def main():
 
     from asset_qa import write_report
     report = write_report(manifest["output_qa"], require_rig=True, require_animation=False)
+    report["required_animation_clips"] = created
     report["retargeting"] = {
         "source_armature": source.name,
         "target_armature": target.name,
@@ -301,7 +331,6 @@ def main():
         json.dump(report, handle, ensure_ascii=False, indent=2)
 
     # Restore the authoring controls as disabled constraints in the saved blend.
-    render_preview = getattr(__import__("create_humanoid_character"), "render_preview")
     render_preview(manifest["output_preview"], (0, 0, 0.9))
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
     bpy.ops.export_scene.gltf(
