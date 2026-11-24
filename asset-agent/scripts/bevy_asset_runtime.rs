@@ -25,7 +25,8 @@ fn register_crai_lod_members(
         let Some((level_distance, group)) = rest.split_once("__") else { continue; };
         let Some((level_text, distance_text)) = level_distance.split_once("_D") else { continue; };
         let Ok(level) = level_text.parse::<u8>() else { continue; };
-        let Ok(min_distance) = distance_text.parse::<f32>() else { continue; };
+        let Ok(encoded_distance) = distance_text.parse::<f32>() else { continue; };
+        let min_distance = encoded_distance / 100.0;
         if !min_distance.is_finite() || min_distance < 0.0 { continue; }
         commands.entity(entity).insert(CraiLodMember {
             group: group.to_string(),

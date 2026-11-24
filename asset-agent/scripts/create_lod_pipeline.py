@@ -104,16 +104,16 @@ def main():
     drop_shape_keys = params.get("drop_shape_keys_for_lod", False) is True
     manifest_entries = []
     generated = []
-    for source_obj in source_meshes:
+    for source_index, source_obj in enumerate(source_meshes):
         if source_obj.data.shape_keys and not drop_shape_keys:
             raise RuntimeError("Mesh " + source_obj.name + " has shape keys; set drop_shape_keys_for_lod=true to create static LOD copies without morph targets")
-        group = re.sub(r"[^A-Za-z0-9_]+", "_", source_obj.name).strip("_")[:48] or "Mesh"
+        group = str(source_index) + "_" + (re.sub(r"[^A-Za-z0-9_]+", "_", source_obj.name).strip("_")[:44] or "Mesh")
         previous_triangles = None
         for level, ratio in enumerate(ratios):
             duplicate = source_obj.copy()
             duplicate.data = source_obj.data.copy()
             bpy.context.scene.collection.objects.link(duplicate)
-            duplicate.name = "CRAI_LOD" + str(level) + "_D" + str(int(distances[level])) + "__" + group
+            duplicate.name = "CRAI_LOD" + str(level) + "_D" + str(round(distances[level] * 100.0)) + "__" + group
             duplicate.data.name = duplicate.name + "_Mesh"
             if duplicate.data.shape_keys and drop_shape_keys:
                 duplicate.shape_key_clear()
