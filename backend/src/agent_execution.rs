@@ -2830,6 +2830,10 @@ async fn append_round_two_actions(
     Ok((combined_round,combined_all))
 }
 
+pub(crate) fn is_sha256_fingerprint(value: &str) -> bool {
+    value.len()==64 && value.bytes().all(|byte|byte.is_ascii_hexdigit())
+}
+
 fn parallel_specialist_consultation_enabled(request_payload: &Value, fallback_runtime_url: &str) -> bool {
     let fallback_model = request_payload.get("model").and_then(Value::as_str).unwrap_or_default();
     let reviewer_url = AgentRole::Reviewer.runtime_url_for_request(request_payload,fallback_runtime_url);
@@ -2842,9 +2846,9 @@ fn parallel_specialist_consultation_enabled(request_payload: &Value, fallback_ru
     let tester_hash = fingerprints.and_then(|value|value.get("tester")).and_then(Value::as_str).unwrap_or_default();
     reviewer_url != tester_url
         && reviewer_model != tester_model
-        && !primary_hash.is_empty()
-        && !reviewer_hash.is_empty()
-        && !tester_hash.is_empty()
+        && is_sha256_fingerprint(primary_hash)
+        && is_sha256_fingerprint(reviewer_hash)
+        && is_sha256_fingerprint(tester_hash)
         && reviewer_hash != tester_hash
         && reviewer_hash != primary_hash
         && tester_hash != primary_hash
@@ -6567,7 +6571,7 @@ mod tests {
             },
             "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
             "crai_agent_runtime_model_sha256":{
-                "primary":"primary-hash","reviewer":"reviewer-hash","tester":"tester-hash"
+                "primary":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewer":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tester":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
             }
         });
         assert_eq!(
@@ -6727,6 +6731,14 @@ mod tests {
     }
 
     #[test]
+    fn model_fingerprint_must_be_a_sha256_hex_digest() {
+        assert!(is_sha256_fingerprint(&"a".repeat(64)));
+        assert!(is_sha256_fingerprint(&"A".repeat(64)));
+        assert!(!is_sha256_fingerprint("primary-hash"));
+        assert!(!is_sha256_fingerprint(&"g".repeat(64)));
+    }
+
+    #[test]
     fn role_model_overrides_are_independent_and_enable_model_level_parallelism() {
         let payload = json!({
             "model":"shared-default",
@@ -6753,7 +6765,7 @@ mod tests {
             "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"},
             "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
             "crai_agent_runtime_model_sha256":{
-                "primary":"primary-hash","reviewer":"same-weights","tester":"same-weights"
+                "primary":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewer":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tester":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             }
         });
         assert!(!parallel_specialist_consultation_enabled(&duplicate_weights,"http://127.0.0.1:8081"));

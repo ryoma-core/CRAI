@@ -3262,7 +3262,9 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let primary_hash=std::env::var("CRAI_MODEL_SHA256").unwrap_or_default();
     let reviewer_hash=std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default();
     let tester_hash=std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default();
-    let fingerprints_verified=!primary_hash.is_empty() && !reviewer_hash.is_empty() && !tester_hash.is_empty()
+    let fingerprints_verified=agent_execution::is_sha256_fingerprint(&primary_hash)
+        && agent_execution::is_sha256_fingerprint(&reviewer_hash)
+        && agent_execution::is_sha256_fingerprint(&tester_hash)
         && primary_hash!=reviewer_hash && primary_hash!=tester_hash && reviewer_hash!=tester_hash;
     Json(json!({
         "roles":{
@@ -3621,7 +3623,8 @@ async fn verify_project_claim_semantics(
     let reviewer_hash = fingerprints.and_then(|value|value.get("citation_reviewer")).and_then(Value::as_str)
         .or_else(||fingerprints.and_then(|value|value.get("reviewer")).and_then(Value::as_str))
         .unwrap_or_default();
-    let independent_weights = !primary_hash.is_empty() && !reviewer_hash.is_empty()
+    let independent_weights = agent_execution::is_sha256_fingerprint(primary_hash)
+        && agent_execution::is_sha256_fingerprint(reviewer_hash)
         && primary_hash != reviewer_hash;
     let reviewer_independent = independent_url && independent_model && independent_weights;
     let prompt = json!({
