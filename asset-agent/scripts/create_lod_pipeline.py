@@ -207,6 +207,7 @@ def main():
     bpy.ops.export_scene.gltf(
         filepath=os.path.abspath(manifest["output_glb"]),
         export_format="GLB",
+        use_selection=True,
         export_skins=True,
         export_animations=True,
         export_animation_mode="NLA_TRACKS",

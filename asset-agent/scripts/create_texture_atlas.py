@@ -305,6 +305,7 @@ def main():
     bpy.ops.export_scene.gltf(
         filepath=os.path.abspath(manifest["output_glb"]),
         export_format="GLB",
+        use_selection=True,
         export_apply=False,
         export_skins=True,
         export_morph=True,
