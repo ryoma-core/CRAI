@@ -1241,9 +1241,17 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                      WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
                        AND retry_after_unix<=?
                        AND EXISTS (SELECT 1 FROM agent_project_dag_schedulers
-                                   WHERE project_id=? AND enabled=1)"
+                                   WHERE project_id=? AND enabled=1)
+                       AND (
+                         SELECT COUNT(*) FROM agent_task_dispatches AS active
+                         WHERE active.project_id=agent_task_dispatches.project_id
+                           AND active.status IN ('claimed','running')
+                           AND active.lease_expires_at_unix>=?
+                           AND active.lease_expires_at_unix<9223372036854775807
+                       ) < ?"
                 ).bind(&recovery_lease_owner).bind(now.saturating_add(2*60*60)).bind(now)
                  .bind(&dispatch_id).bind(attempt).bind(now).bind(&project_id)
+                 .bind(now).bind(max_parallelism.max(1))
                  .execute(&state.agent_db).await;
                 if !matches!(claimed,Ok(result) if result.rows_affected()==1) {
                     continue;
