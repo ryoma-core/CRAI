@@ -2844,7 +2844,12 @@ fn parallel_specialist_consultation_enabled(request_payload: &Value, fallback_ru
     let primary_hash = fingerprints.and_then(|value|value.get("primary")).and_then(Value::as_str).unwrap_or_default();
     let reviewer_hash = fingerprints.and_then(|value|value.get("reviewer")).and_then(Value::as_str).unwrap_or_default();
     let tester_hash = fingerprints.and_then(|value|value.get("tester")).and_then(Value::as_str).unwrap_or_default();
-    reviewer_url != tester_url
+    let primary_runtime = fallback_runtime_url.trim_end_matches('/');
+    let reviewer_runtime = reviewer_url.trim_end_matches('/');
+    let tester_runtime = tester_url.trim_end_matches('/');
+    reviewer_runtime != primary_runtime
+        && tester_runtime != primary_runtime
+        && reviewer_runtime != tester_runtime
         && reviewer_model != tester_model
         && is_sha256_fingerprint(primary_hash)
         && is_sha256_fingerprint(reviewer_hash)
@@ -6759,6 +6764,32 @@ mod tests {
             }
         });
         assert!(parallel_specialist_consultation_enabled(&independent,"http://127.0.0.1:8081"));
+
+        let reviewer_reuses_primary_runtime = json!({
+            "model":"shared-default",
+            "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8081/","tester":"http://127.0.0.1:8083"},
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
+            "crai_agent_runtime_model_sha256":{
+                "primary":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "reviewer":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "tester":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+        });
+        assert!(!parallel_specialist_consultation_enabled(&reviewer_reuses_primary_runtime,"http://127.0.0.1:8081"),
+            "a distinct model hash does not make a shared primary runtime independent");
+
+        let tester_reuses_primary_runtime = json!({
+            "model":"shared-default",
+            "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8081"},
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
+            "crai_agent_runtime_model_sha256":{
+                "primary":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "reviewer":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "tester":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+        });
+        assert!(!parallel_specialist_consultation_enabled(&tester_reuses_primary_runtime,"http://127.0.0.1:8081"),
+            "Tester must not reuse the primary runtime");
 
         let duplicate_weights = json!({
             "model":"shared-default",
