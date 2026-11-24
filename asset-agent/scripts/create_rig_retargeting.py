@@ -7,6 +7,7 @@ import sys
 
 import bpy
 from mathutils import Matrix, Vector
+from asset_qa import action_fcurves
 
 
 SUPPORTED_CLIPS = {
@@ -474,9 +475,7 @@ def main():
 
 
 def action_has_animation(action):
-    if hasattr(action, "layers"):
-        return bool(action.layers)
-    return bool(getattr(action, "fcurves", []))
+    return any(curve.keyframe_points for curve in action_fcurves(action))
 
 
 if __name__ == "__main__":
