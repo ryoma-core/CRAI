@@ -196,7 +196,7 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
     let root = state.knowledge_root.join("ANNArtifacts");
     let model = provider.model_id().to_string();
     let generation_for_build = generation.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<ann_hnsw::AnnBuildReport, String> {
+    let result = tokio::task::spawn_blocking(move || -> Result<(ann_hnsw::AnnBuildReport, bool, Vec<String>), String> {
         use std::cmp::Reverse;
         fs::create_dir_all(&root).map_err(|e| format!("Create ANN artifact root: {e}"))?;
         let mut candidates = Vec::<(usize, PathBuf)>::new();
@@ -217,11 +217,10 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
             }
         }
         candidates.sort_by_key(|(count, _)| Reverse(*count));
-        if candidates.is_empty() {
-            return Err("No smaller HNSW base artifact exists for this model; use the full build endpoint".into());
-        }
-
         let mut failures = Vec::new();
+        if candidates.is_empty() {
+            failures.push("no smaller base artifact exists for the active generation".to_string());
+        }
         for (base_count, base_path) in candidates {
             let delta_path = root.join(format!(".delta-{}.jsonl", uuid::Uuid::new_v4()));
             let attempt = (|| {
@@ -237,23 +236,31 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
             })();
             let _ = fs::remove_file(&delta_path);
             match attempt {
-                Ok(report) => return Ok(report),
+                Ok(report) => return Ok((report, true, failures)),
                 Err(reason) => failures.push(format!("base={} vectors: {reason}", base_count)),
             }
         }
-        Err(format!(
-            "No append-compatible HNSW base artifact was found. Full rebuild is required. Attempts: {}",
-            failures.join(" | ")
-        ))
+        // Changed, deleted, or reordered source records cannot be appended safely.
+        // Build a new immutable artifact from the complete active generation instead
+        // of leaving callers to infer that a second API call is required.
+        let report = ann_hnsw::build_artifact(
+            &embeddings,
+            &root,
+            &generation_for_build,
+            &model,
+        )?;
+        Ok((report, false, failures))
     }).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let report = result.map_err(|e| error(StatusCode::CONFLICT, e))?;
+    let (report, incremental, fallback_reasons) =
+        result.map_err(|e| error(StatusCode::CONFLICT, e))?;
     Ok(Json(json!({
         "success": true,
         "artifact": report,
-        "incremental": true,
-        "default_retrieval_unchanged": true,
-        "fallback": "If no append-compatible base exists, invoke /api/evaluation/ann/build for a full immutable rebuild."
+        "incremental": incremental,
+        "build_mode": if incremental { "append_only_incremental" } else { "safe_full_rebuild_fallback" },
+        "fallback_reasons": fallback_reasons,
+        "default_retrieval_unchanged": true
     })))
 }
 
