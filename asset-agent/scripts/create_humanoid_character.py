@@ -163,12 +163,18 @@ def create_basic_animation_clips(armature, params):
         kind = profile["kind"]
         if kind in ("cycle", "idle", "death"):
             frame_samples = [1, 9, 17, 25, 33, 41, 49]
-        elif kind in ("attack", "hit"):
-            frame_samples = [1, 8, 15, 22, 31] if kind == "attack" else [1, 7, 13, 19, 25]
+        elif kind == "attack":
+            frame_samples = [1, int(frame_count * 0.25), int(frame_count * 0.50), int(frame_count * 0.75), frame_count]
+        elif kind == "hit":
+            frame_samples = [1, 7, 13, 19, 25]
         else:
             frame_samples = [1, 10, 19, 28, 37]
         frame_samples = [frame for frame in frame_samples if frame <= frame_count]
         action = bpy.data.actions.new("CRAI_" + clip_name)
+        action["crai_clip_name"] = clip_name
+        action["crai_category"] = kind
+        action["crai_loop"] = kind in ("idle", "cycle")
+        action["crai_fps"] = fps
         animation_data.action = action
 
         for index, frame in enumerate(frame_samples):
