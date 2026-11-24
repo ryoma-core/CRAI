@@ -231,7 +231,7 @@ pub async fn create_corpus_golden_dataset(
         .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "Embedding provider is not configured"))?;
     let (generation, chunks, embeddings) = active_generation(&state.knowledge_root)
         .map_err(|e| error(StatusCode::CONFLICT, e))?;
-    if request.expected_generation_id.as_deref().is_some_and(|expected|expected!=generation) {
+    if request.expected_generation_id.as_deref().is_some_and(|expected|expected!=generation.as_str()) {
         return Err(error(StatusCode::CONFLICT, "Active Knowledge Generation changed after corpus export; export the current chunks and curate against the new generation"));
     }
     let (vector_count, dimensions, _) = ann_hnsw::inspect_source(&embeddings, provider.model_id())
