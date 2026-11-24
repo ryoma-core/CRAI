@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -171,11 +172,32 @@ impl Retriever {
                 (path, count)
             }
         };
-        if vector_count != retriever.document_count() {
-            return Err(format!(
-                "ANN vector count does not match Chunk count: {} vectors vs {} chunks",
-                vector_count, retriever.document_count()
+        let mapping = retriever.index.as_ref()
+            .ok_or("Disk BM25 index is unavailable during ANN mapping validation")?
+            .validate_chunk_mapping(&artifact_path.join("chunk_ids.jsonl"))?;
+        retriever.embedding_records = mapping.total;
+        retriever.matched_embedding_records = mapping.matched;
+        retriever.unmatched_embedding_records = mapping.unmatched;
+        retriever.sample_unmatched_embedding_ids = mapping.sample_unmatched.clone();
+
+        if mapping.unmatched > 0 || mapping.matched == 0 {
+            // A stale or partially mismatched embedding file must not make the
+            // whole Knowledge generation unavailable. Keep lexical retrieval
+            // ready and disable only the vector path.
+            retriever.vector_index_state = "ann_chunk_mapping_mismatch";
+            retriever.vector_index_error = Some(format!(
+                "{} of {} ANN Chunk IDs do not exist in the active Chunk generation; sample={:?}",
+                mapping.unmatched, mapping.total, mapping.sample_unmatched
             ));
+            eprintln!("ANN disabled for Generation {generation_id}: {}", retriever.vector_index_error.as_deref().unwrap_or("Chunk mapping mismatch"));
+            return Ok(retriever);
+        }
+
+        if mapping.total != retriever.document_count() {
+            eprintln!(
+                "ANN uses a partial Chunk mapping: {} vectors map to {} indexed Chunks",
+                mapping.total, retriever.document_count()
+            );
         }
         retriever.ann_vector_count = vector_count;
         retriever.ann_artifact_path = Some(artifact_path);
@@ -310,7 +332,8 @@ impl Retriever {
             Ok(mut batches) => batches.pop().unwrap_or_default(),
             Err(error) => { eprintln!("Disk-backed HNSW search failed: {error}"); return Vec::new(); }
         };
-        hits.into_iter().filter_map(|hit| {
+        let mut seen = HashSet::new();
+        hits.into_iter().filter(|hit| seen.insert(hit.chunk_id.clone())).filter_map(|hit| {
             let mut chunk = self.load_chunk(&hit.chunk_id)?;
             chunk.score = 1.0 / (1.0 + hit.distance.max(0.0) as f64);
             Some(chunk)
@@ -375,8 +398,13 @@ impl Retriever {
             match crate::ann_hnsw::search_batch_from_validated_artifact(
                 artifact, generation, model, &[query_vector.to_vec()], candidate_k
             ) {
-                Ok(mut batches) => batches.pop().unwrap_or_default().into_iter()
-                    .map(|hit| hit.chunk_id).collect::<Vec<_>>(),
+                Ok(mut batches) => {
+                    let mut seen = HashSet::new();
+                    batches.pop().unwrap_or_default().into_iter()
+                        .map(|hit| hit.chunk_id)
+                        .filter(|chunk_id| seen.insert(chunk_id.clone()))
+                        .collect::<Vec<_>>()
+                },
                 Err(error) => { eprintln!("Disk-backed HNSW search failed; using BM25: {error}"); Vec::new() }
             }
         } else { Vec::new() };

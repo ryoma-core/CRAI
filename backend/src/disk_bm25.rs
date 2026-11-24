@@ -19,6 +19,14 @@ const IDENTIFIER_WEIGHT: f64 = 2.0;
 const RARE_TERM_WEIGHT: f64 = 0.35;
 
 #[derive(Debug, Clone)]
+pub struct ChunkMappingValidation {
+    pub total: usize,
+    pub matched: usize,
+    pub unmatched: usize,
+    pub sample_unmatched: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct DiskChunkRecord {
     pub chunk_id: String,
     pub document_id: String,
@@ -204,8 +212,6 @@ impl DiskBm25Index {
     fn open_validated(path: &Path, source_hash: &str, source_path: &Path) -> Result<Self, String> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("BM25 artifact open failed: {e}"))?;
-        connection.pragma_update(None, "query_only", "ON")
-            .map_err(|e| format!("BM25 query-only mode failed: {e}"))?;
         connection.pragma_update(None, "temp_store", "FILE")
             .map_err(|e| format!("BM25 query temp-store configuration failed: {e}"))?;
         connection.pragma_update(None, "cache_size", -8192i64)
@@ -232,6 +238,71 @@ impl DiskBm25Index {
 
     pub fn artifact_path(&self) -> &Path { &self.artifact_path }
     pub fn document_count(&self) -> usize { self.document_count }
+
+    /// Verifies every ANN Chunk ID against the disk-backed BM25 document table.
+    /// The temporary mapping table is file-backed, so validation does not retain
+    /// millions of IDs in a process-sized HashSet.
+    pub fn validate_chunk_mapping(&self, mapping_path: &Path) -> Result<ChunkMappingValidation, String> {
+        let mut connection = self.connection.lock()
+            .map_err(|_| "BM25 connection lock poisoned".to_string())?;
+        connection.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS ann_mapping_validation(chunk_id TEXT NOT NULL);
+             DELETE FROM temp.ann_mapping_validation;"
+        ).map_err(|e| format!("ANN mapping validation table initialization failed: {e}"))?;
+
+        let transaction = connection.transaction()
+            .map_err(|e| format!("ANN mapping validation transaction failed: {e}"))?;
+        let file = File::open(mapping_path)
+            .map_err(|e| format!("ANN Chunk ID mapping open failed: {e}"))?;
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        let mut line_number = 0usize;
+        let mut total = 0usize;
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO temp.ann_mapping_validation(chunk_id) VALUES(?1)"
+            ).map_err(|e| format!("ANN mapping validation insert preparation failed: {e}"))?;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line)
+                    .map_err(|e| format!("ANN mapping validation read failed: {e}"))? == 0 { break; }
+                line_number += 1;
+                if line.trim().is_empty() { continue; }
+                let chunk_id: String = serde_json::from_str(&line)
+                    .map_err(|e| format!("ANN Chunk ID mapping JSON invalid at line {line_number}: {e}"))?;
+                insert.execute([chunk_id.trim()])
+                    .map_err(|e| format!("ANN Chunk ID mapping insert failed at line {line_number}: {e}"))?;
+                total += 1;
+            }
+        }
+        transaction.commit()
+            .map_err(|e| format!("ANN mapping validation commit failed: {e}"))?;
+
+        let matched: usize = connection.query_row(
+            "SELECT COUNT(*) FROM temp.ann_mapping_validation a
+             INNER JOIN main.documents d ON d.document_id = a.chunk_id",
+            [], |row| row.get::<_, i64>(0)
+        ).map_err(|e| format!("ANN mapping membership query failed: {e}"))?.max(0) as usize;
+        let mut sample_unmatched = Vec::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT DISTINCT a.chunk_id FROM temp.ann_mapping_validation a
+                 LEFT JOIN main.documents d ON d.document_id = a.chunk_id
+                 WHERE d.document_id IS NULL LIMIT 20"
+            ).map_err(|e| format!("ANN mapping diagnostics query preparation failed: {e}"))?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("ANN mapping diagnostics query failed: {e}"))?;
+            for row in rows {
+                sample_unmatched.push(row.map_err(|e| format!("ANN mapping diagnostic read failed: {e}"))?);
+            }
+        }
+        Ok(ChunkMappingValidation {
+            total,
+            matched,
+            unmatched: total.saturating_sub(matched),
+            sample_unmatched,
+        })
+    }
 
     /// Resolves only one selected Chunk body from its original JSONL byte range.
     pub fn load_chunk(&self, chunk_id: &str) -> Option<DiskChunkRecord> {
