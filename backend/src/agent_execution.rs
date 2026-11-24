@@ -6748,6 +6748,16 @@ mod tests {
         });
         assert!(parallel_specialist_consultation_enabled(&independent,"http://127.0.0.1:8081"));
 
+        let duplicate_weights = json!({
+            "model":"shared-default",
+            "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"},
+            "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
+            "crai_agent_runtime_model_sha256":{
+                "primary":"primary-hash","reviewer":"same-weights","tester":"same-weights"
+            }
+        });
+        assert!(!parallel_specialist_consultation_enabled(&duplicate_weights,"http://127.0.0.1:8081"));
+
         let shared = json!({
             "model":"shared-default",
             "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"},
