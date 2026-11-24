@@ -44,6 +44,9 @@ export default function AssetWorkspace() {
   const [animationProfile, setAnimationProfile] = useState('baseline')
   const [animationFps, setAnimationFps] = useState('24')
   const [environmentPreset, setEnvironmentPreset] = useState('laboratory')
+  const [environmentWidth, setEnvironmentWidth] = useState('8')
+  const [environmentLength, setEnvironmentLength] = useState('12')
+  const [environmentHeight, setEnvironmentHeight] = useState('3.5')
   const [referenceImage, setReferenceImage] = useState('')
   const [cargoBinary, setCargoBinary] = useState('')
   const [cargoArgs, setCargoArgs] = useState('[]')
@@ -143,7 +146,7 @@ export default function AssetWorkspace() {
                 blender_job_type: pipelineBlenderType,
                 ...(pipelineBlenderType === 'static_prop' ? { shape, scale: 1.0 } : {}),
                 ...(pipelineBlenderType === 'humanoid_character' ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim(), animation_profile: animationProfile, animation_fps: Number(animationFps) } : {}),
-                ...(pipelineBlenderType === 'modular_environment' ? { environment_preset: environmentPreset, width: 8, length: 12, height: 3.5 } : {}),
+                ...(pipelineBlenderType === 'modular_environment' ? { environment_preset: environmentPreset, width: Number(environmentWidth), length: Number(environmentLength), height: Number(environmentHeight) } : {}),
                 ...(pipelineBlenderType === 'image_to_3d' ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 } : {}),
               }
             : jobType === 'static_prop'
@@ -243,7 +246,7 @@ export default function AssetWorkspace() {
                     : (jobType === 'humanoid_character' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'humanoid_character'))
                       ? <><label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label><label>Animation profile<select value={animationProfile} onChange={(event) => setAnimationProfile(event.target.value)}><option value="baseline">Baseline · locomotion</option><option value="combat">Combat · combo + directional hit</option></select></label><label>Animation FPS<select value={animationFps} onChange={(event) => setAnimationFps(event.target.value)}><option value="24">24 FPS</option><option value="30">30 FPS</option><option value="60">60 FPS</option></select></label><label>MPFB Clothing Asset (optional)<input value={clothingAsset} onChange={(event) => setClothingAsset(event.target.value)} placeholder="jeans/jeans.mhclo" /></label><label>MPFB Hair Asset (optional)<input value={hairAsset} onChange={(event) => setHairAsset(event.target.value)} placeholder="short/short.mhclo" /></label></>
                       : (jobType === 'modular_environment' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'modular_environment'))
-                        ? <label>Environment preset<select value={environmentPreset} onChange={(event) => setEnvironmentPreset(event.target.value)}><option value="laboratory">Laboratory</option><option value="corridor">Corridor</option><option value="industrial_room">Industrial Room</option></select></label>
+                        ? <label>Environment preset<select value={environmentPreset} onChange={(event) => setEnvironmentPreset(event.target.value)}><option value="laboratory">Laboratory</option><option value="corridor">Corridor</option><option value="industrial_room">Industrial Room</option></select></label><label>Width (m)<input type="number" min="3" max="30" step="0.5" value={environmentWidth} onChange={(event) => setEnvironmentWidth(event.target.value)} /></label><label>Length (m)<input type="number" min="3" max="30" step="0.5" value={environmentLength} onChange={(event) => setEnvironmentLength(event.target.value)} /></label><label>Height (m)<input type="number" min="3" max="30" step="0.5" value={environmentHeight} onChange={(event) => setEnvironmentHeight(event.target.value)} /></label>
                       : (jobType === 'image_to_3d' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'image_to_3d'))
                         ? <label>Reference image path<input value={referenceImage} onChange={(event) => setReferenceImage(event.target.value)} placeholder="references/teapot.png" /></label>
                         : jobType === 'cargo_run'
