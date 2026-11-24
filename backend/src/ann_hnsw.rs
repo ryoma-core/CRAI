@@ -731,6 +731,57 @@ mod tests {
     }
 
     #[test]
+    fn hnsw_reverse_edge_fix_retrieves_every_inserted_vector() {
+        let root = std::env::temp_dir().join(format!("crai-ann-reverse-edge-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("embeddings.jsonl");
+        let artifact_root = root.join("ann");
+        let mut records = Vec::new();
+        let mut bytes = Vec::new();
+        for index in 0..128usize {
+            let angle = std::f32::consts::TAU * index as f32 / 128.0;
+            let embedding = vec![
+                angle.cos(),
+                angle.sin(),
+                (index % 17) as f32 / 17.0,
+                (index % 29) as f32 / 29.0,
+            ];
+            let record = EmbeddingRecord {
+                chunk_id: format!("reverse-edge-{index:03}"),
+                model_id: "reverse-edge-test".into(),
+                dimensions: embedding.len(),
+                embedding,
+            };
+            serde_json::to_writer(&mut bytes, &record).unwrap();
+            bytes.push(b'\\n');
+            records.push(record);
+        }
+        fs::write(&source, bytes).unwrap();
+
+        let report = build_artifact(&source, &artifact_root, "reverse-edge-generation", "reverse-edge-test").unwrap();
+        let artifact = PathBuf::from(report.artifact_path);
+        let queries = records.iter().map(|record| record.embedding.clone()).collect::<Vec<_>>();
+        let results = search_batch_from_validated_artifact(
+            &artifact,
+            "reverse-edge-generation",
+            "reverse-edge-test",
+            &queries,
+            1,
+        ).unwrap();
+
+        assert_eq!(results.len(), records.len());
+        for (index, (hits, record)) in results.iter().zip(records.iter()).enumerate() {
+            assert_eq!(
+                hits.first().map(|hit| hit.chunk_id.as_str()),
+                Some(record.chunk_id.as_str()),
+                "identical query vector {index} did not retrieve its own inserted point"
+            );
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn build_and_reload_keeps_source_embedding_jsonl_read_only() {
         let root = std::env::temp_dir().join(format!("crai-ann-hnsw-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
