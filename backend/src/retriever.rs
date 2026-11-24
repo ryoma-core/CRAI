@@ -154,7 +154,9 @@ impl Retriever {
             &artifact_root, &generation_id, provider.model_id()
         )?;
         let (artifact_path, vector_count) = match existing_artifact {
-            Some(path) => match crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id()) {
+            Some(path) => match crate::ann_hnsw::validate_artifact_against_source(
+                &path, embeddings_path, &generation_id, provider.model_id()
+            ) {
                 Ok(count) => (path, count),
                 Err(error) => {
                     eprintln!("Existing ANN artifact is invalid; preserving it and rebuilding: {error}");

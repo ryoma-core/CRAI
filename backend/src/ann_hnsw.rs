@@ -251,6 +251,28 @@ pub fn validate_artifact(artifact_path: &Path, generation_id: &str, model_id: &s
     Ok(manifest.vector_count)
 }
 
+/// Validates an existing immutable artifact against the current Embeddings JSONL.
+/// This expensive provenance scan runs at Generation load, never per query.
+pub fn validate_artifact_against_source(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    model_id: &str,
+) -> Result<usize, String> {
+    let (source_count, dimensions, source_hash) = inspect_source(embeddings_path, model_id)?;
+    let vector_count = validate_artifact(artifact_path, generation_id, model_id)?;
+    let manifest: AnnArtifactManifest = serde_json::from_slice(
+        &fs::read(artifact_path.join("manifest.json"))
+            .map_err(|error| format!("ANN manifest read failed: {error}"))?
+    ).map_err(|error| format!("ANN manifest parse failed: {error}"))?;
+    if vector_count != source_count
+        || manifest.dimensions != dimensions
+        || manifest.source_embedding_sha256 != source_hash {
+        return Err("ANN artifact does not match the current Embeddings JSONL source".into());
+    }
+    Ok(vector_count)
+}
+
 /// Searches an already validated immutable artifact. The source Embeddings JSONL
 /// is not reopened or deserialized at query time.
 pub fn search_batch_from_validated_artifact(
@@ -691,6 +713,21 @@ mod tests {
             &artifact, "generation-test", "test-model", &[vec![1.0, 0.0, 0.0]], 2
         ).unwrap();
         assert_eq!(validated_results[0][0].chunk_id, "chunk-a");
+        assert_eq!(
+            validate_artifact_against_source(&artifact, &source, "generation-test", "test-model").unwrap(),
+            3
+        );
+        let mut changed = records[0].clone();
+        changed.embedding = vec![0.5, 0.5, 0.0];
+        let mut changed_bytes = Vec::new();
+        for record in [changed, records[1].clone(), records[2].clone()] {
+            serde_json::to_writer(&mut changed_bytes, &record).unwrap();
+            changed_bytes.push(b'\n');
+        }
+        fs::write(&source, changed_bytes).unwrap();
+        assert!(validate_artifact_against_source(
+            &artifact, &source, "generation-test", "test-model"
+        ).is_err());
         assert_eq!(results.len(), 1);
         assert_eq!(results[0][0].chunk_id, "chunk-a");
 
