@@ -428,14 +428,20 @@ pub fn build_generation(
         BuildMode::FullRebuild => None,
     };
 
+    // A generation is assembled in a private sibling directory. The final
+    // Generation name is published only after all Chunk and manifest checks pass.
+    let generations_root = knowledge_root.join("Generations");
+    fs::create_dir_all(&generations_root)
+        .map_err(|e| format!("Generations directory creation failed: {e}"))?;
+    recover_stale_generation_staging(&generations_root, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
+
     let generation_id = format!("generation-{}", Uuid::new_v4());
-
-    let generation_dir = knowledge_root.join("Generations").join(&generation_id);
-
+    let generation_dir = generations_root.join(format!(".staging-{generation_id}"));
+    let published_generation_dir = generations_root.join(&generation_id);
     let documents_dir = generation_dir.join("documents");
 
-    fs::create_dir_all(&documents_dir)
-        .map_err(|e| format!("Generation directory creation failed: {e}"))?;
+    fs::create_dir(&documents_dir)
+        .map_err(|e| format!("Generation staging directory creation failed: {e}"))?;
 
     let result = (|| {
         let mut manifest = Manifest {
@@ -570,9 +576,45 @@ pub fn build_generation(
         Ok(stats)
     })();
 
-    // Failed generations are retained for diagnosis.
-    // The active generation is never changed here.
-    result
+    // Failed staging generations are retained for diagnosis and never become
+    // visible through the active-generation pointer. Successful candidates are
+    // atomically renamed into their immutable Generation directory.
+    match result {
+        Ok(stats) => {
+            if published_generation_dir.exists() {
+                return Err(format!("Refusing to replace existing Generation: {}", published_generation_dir.display()));
+            }
+            fs::rename(&generation_dir, &published_generation_dir)
+                .map_err(|error| format!("Generation staging publication failed: {error}"))?;
+            Ok(stats)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes only abandoned private Generation staging directories older than
+/// the recovery horizon. Active Generation directories are never considered.
+pub fn recover_stale_generation_staging(
+    generations_root: &Path,
+    max_age: std::time::Duration,
+) -> Result<usize, String> {
+    if !generations_root.is_dir() { return Ok(0); }
+    let mut recovered = 0usize;
+    for entry in fs::read_dir(generations_root)
+        .map_err(|error| format!("Generation recovery scan failed: {error}"))? {
+        let entry = entry.map_err(|error| format!("Generation recovery entry failed: {error}"))?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() { continue; }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if !name.starts_with(".staging-generation-") { continue; }
+        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+            .map_err(|error| format!("Generation staging timestamp unavailable: {error}"))?;
+        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        fs::remove_dir_all(entry.path())
+            .map_err(|error| format!("Stale Generation staging cleanup failed: {error}"))?;
+        recovered += 1;
+    }
+    Ok(recovered)
 }
 
 pub fn activate_generation(knowledge_root: &Path, generation_id: &str) -> Result<(), String> {
