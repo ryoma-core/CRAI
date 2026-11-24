@@ -21,20 +21,20 @@ foreach($mode in $Modes){
  if(-not $response.success -or -not $response.report){throw "Incomplete evaluation response for $mode"}
  $report=$response.report
  if($report.case_count -ne @($dataset.cases).Count){throw "Case count mismatch for $mode"}
- $runs[$mode]=$report
+ $runs[$mode]=@{report=$report;report_path=$response.report_path}
  $report | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath (Join-Path $OutputDirectory "$stamp-$mode.json") -Encoding utf8
 }
 $baselineMode=$Modes[0]
-$baseline=$runs[$baselineMode]
+$baseline=$runs[$baselineMode].report
 foreach($mode in $Modes){
- $candidate=$runs[$mode]
+ $candidate=$runs[$mode].report
  if($candidate.dataset_fingerprint -ne $baseline.dataset_fingerprint){throw "Dataset fingerprint mismatch: $mode"}
  if($candidate.generation_id -ne $baseline.generation_id){throw "Generation changed between runs. Discard comparison and rerun."}
  if($candidate.top_k -ne $TopK){throw "top_k mismatch: $mode"}
 }
 $comparisons=[ordered]@{}
 foreach($mode in ($Modes|Select-Object -Skip 1)){
- $baseFile=[System.IO.Path]::GetFileName([string]$baseline.report_path)
+ $baseFile=[System.IO.Path]::GetFileName([string]$runs[$baselineMode].report_path)
  $candidateFile=[System.IO.Path]::GetFileName([string]$runs[$mode].report_path)
  $body=@{baseline_file=$baseFile;candidate_file=$candidateFile}|ConvertTo-Json
  $comparisons[$mode]=Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/evaluation/compare" -ContentType "application/json" -Body $body -TimeoutSec 120
@@ -52,7 +52,7 @@ $summary=[ordered]@{
  comparisons=$comparisons
 }
 foreach($mode in $Modes){
- $m=$runs[$mode].metrics
+ $m=$runs[$mode].report.metrics
  $summary.metrics[$mode]=@{recall_at_k=$m.recall_at_k;precision_at_k=$m.precision_at_k;mean_reciprocal_rank=$m.mean_reciprocal_rank;ndcg_at_k=$m.ndcg_at_k;report_path=$runs[$mode].report_path}
 }
 $summaryPath=Join-Path $OutputDirectory "$stamp-summary.json"

@@ -35,7 +35,9 @@ if(-not $markerFound){Stop-Job $requestJob -ErrorAction SilentlyContinue;Remove-
 Stop-Process -Id $BackendProcessId -Force
 Start-Sleep -Milliseconds 500
 $after=if(Test-Path -LiteralPath $pointer){(Get-Content -LiteralPath $pointer -Raw).Trim()}else{$null}
-$requestResult=Receive-Job -Job $requestJob -Wait -AutoRemoveJob -ErrorAction SilentlyContinue
+$null=Wait-Job -Job $requestJob -Timeout 10
+if($requestJob.State -eq 'Running'){Stop-Job $requestJob -ErrorAction SilentlyContinue}
+$requestResult=Receive-Job -Job $requestJob -AutoRemoveJob -ErrorAction SilentlyContinue
 $evidence=[ordered]@{
  created_at=(Get-Date).ToUniversalTime().ToString("o")
  operation=$Operation
