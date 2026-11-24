@@ -439,6 +439,8 @@ pub async fn report_job_result(
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Running job not found for this agent"))?;
     let project_id:String=row.get("asset_project_id");
     let job_type:String=row.get("job_type");
+    let previous_status:String=row.get("status");
+    let cancelled = previous_status=="cancelled" || p.cancelled==Some(true);
     effective_success = effective_job_result_success(&job_type, &p)
         && !quality_failed && !verification_failed;
     result["success"] = json!(effective_success);
@@ -450,9 +452,7 @@ pub async fn report_job_result(
     let title:String=row.get("title");
     let brief:String=row.get("brief");
     let parameters_raw:String=row.get("parameters_json");
-    let previous_status:String=row.get("status");
     let parameters:Value=serde_json::from_str(&parameters_raw).unwrap_or_else(|_|json!({}));
-    let cancelled = previous_status=="cancelled" || p.cancelled==Some(true);
     let changed=sqlx::query(
         "UPDATE asset_jobs SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE ? END,
          result_json=?,updated_at_unix=? WHERE id=? AND agent_id=? AND status IN ('running','cancelled')"
