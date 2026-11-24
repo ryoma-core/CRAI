@@ -1109,10 +1109,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
 fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str,String> {
     let kind = parameters.get("blender_job_type").and_then(Value::as_str)
         .unwrap_or("static_prop");
-    if matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d") {
+    if matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment") {
         Ok(kind)
     } else {
-        Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d".into())
+        Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, or modular_environment".into())
     }
 }
 
@@ -1223,7 +1223,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     if is_toolchain_job_type(&job.job_type) {
         return run_toolchain_project_job(client,config,job).await;
     }
-    if job.job_type!="static_prop" && job.job_type!="humanoid_character" && job.job_type!="image_to_3d" {return Err(format!("Unsupported job type: {}",job.job_type));}
+    if job.job_type!="static_prop" && job.job_type!="humanoid_character" && job.job_type!="image_to_3d" && job.job_type!="modular_environment" {return Err(format!("Unsupported job type: {}",job.job_type));}
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
@@ -1243,6 +1243,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         "static_prop"=>("create_static_prop.py",include_str!("../scripts/create_static_prop.py")),
         "humanoid_character"=>("create_humanoid_character.py",include_str!("../scripts/create_humanoid_character.py")),
         "image_to_3d"=>("create_image_to_3d.py",include_str!("../scripts/create_image_to_3d.py")),
+        "modular_environment"=>("create_modular_environment.py",include_str!("../scripts/create_modular_environment.py")),
         _=>return Err("Unsupported job type".into()),
     };
     let script=work.join(script_name);
@@ -1471,7 +1472,7 @@ mod toolchain_policy_tests {
 
     #[test]
     fn blender_bevy_pipeline_accepts_only_supported_generation_stages() {
-        for kind in ["static_prop","humanoid_character","image_to_3d"] {
+        for kind in ["static_prop","humanoid_character","image_to_3d","modular_environment"] {
             assert_eq!(
                 super::validated_pipeline_blender_job_type(&serde_json::json!({"blender_job_type":kind})).unwrap(),
                 kind
