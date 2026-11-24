@@ -263,7 +263,7 @@ pub async fn create_corpus_golden_dataset(
             query: query.to_string(),
             language: language.to_string(),
             domain: domain.to_string(),
-            origin: "user_observed".into(),
+            origin: "corpus_curated".into()
             relevant_chunk_ids,
             label_status: RelevanceLabelStatus::Reviewed,
             label_rationale: Some(rationale.to_string()),
@@ -291,7 +291,7 @@ pub async fn create_corpus_golden_dataset(
         "generation_id":generation,
         "path":path.to_string_lossy(),
         "validation":validation,
-        "origin":"user_observed",
+        "origin":"corpus_curated",
         "label_status":"reviewed",
         "immutable":true,
         "note":"Questions and relevance labels were supplied by a curator and validated against real Chunk IDs in the active Generation."

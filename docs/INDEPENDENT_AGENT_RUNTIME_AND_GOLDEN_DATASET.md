@@ -79,7 +79,7 @@ Example:
 }
 ```
 
-The API validates every Chunk ID against the active Generation, binds the dataset to that Generation and embedding model, marks curator-supplied cases as `user_observed` and `reviewed`, and publishes a new immutable dataset. It does not fabricate a question or relevance label from the source excerpt. Curators must provide the natural-language query, relevant Chunk IDs, and rationale.
+The API validates every Chunk ID against the active Generation, binds the dataset to that Generation and embedding model, marks curator-supplied cases as `corpus_curated` and `reviewed`, and publishes a new immutable dataset. It does not fabricate a question or relevance label from the source excerpt. Curators must provide the natural-language query, relevant Chunk IDs, and rationale.
 
 When the active Knowledge Generation changes, the old dataset remains tied to its original Generation and must not be silently reused as current labels.
 

@@ -203,7 +203,7 @@ impl AnnQuerySet {
             {
                 return Err(format!("ANN Query Set case '{}' has empty query metadata", case.query_id));
             }
-            if case.origin != "user_observed" && case.origin != "synthetic" {
+            if case.origin != "user_observed" && case.origin != "synthetic" && case.origin != "corpus_curated" {
                 return Err(format!("ANN Query Set case '{}' has unsupported origin '{}'", case.query_id, case.origin));
             }
 
@@ -293,6 +293,23 @@ mod tests {
                 && case.label_status == RelevanceLabelStatus::Unreviewed
                 && case.relevant_chunk_ids.is_empty()
         }));
+    }
+
+    #[test]
+    fn accepts_curator_authored_corpus_cases_as_a_distinct_origin() {
+        let chunks = expected();
+        let mut curated = case(RelevanceLabelStatus::Reviewed);
+        curated.origin = "corpus_curated".into();
+        curated.relevant_chunk_ids = vec!["chunk-a".into()];
+        curated.label_rationale = Some("The active corpus chunk contains the exact implementation details.".into());
+        let validation = dataset(curated).validate(&AnnQuerySetExpectation {
+            generation_id: "gen-1",
+            embedding_model_id: "embed-v1",
+            dimensions: 3,
+            available_chunk_ids: &chunks,
+        }).unwrap();
+        assert_eq!(validation.reviewed_count, 1);
+        assert!(validation.relevance_ready);
     }
 
     #[test]
