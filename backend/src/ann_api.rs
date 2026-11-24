@@ -157,6 +157,9 @@ pub async fn list_corpus_chunks(
     let (generation, chunks, _) = active_generation(&state.knowledge_root)
         .map_err(|e| error(StatusCode::CONFLICT, e))?;
     let offset = query.offset.unwrap_or(0);
+    if offset > 1_000_000 {
+        return Err(error(StatusCode::BAD_REQUEST, "offset must not exceed 1,000,000"));
+    }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let filter = query.filter.as_deref().unwrap_or("").trim().to_lowercase();
     if filter.len() > 256 {

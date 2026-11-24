@@ -183,11 +183,9 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
             Err(error) => ("no-bom-unknown-encoding", Some(error.valid_up_to()), format!("invalid_utf8_error_len={:?}", error.error_len())),
         }
     };
-    let sample = offset.map(|start| bytes.iter().skip(start).take(16)
-        .map(|byte|format!("{byte:02X}")).collect::<Vec<_>>().join(" ")).unwrap_or_default();
     let zero_bytes = bytes.iter().filter(|byte|**byte==0).count();
     format!(
-        "encoding_hint={encoding}; byte_offset={}; {error_kind}; zero_byte_count={zero_bytes}; byte_sample=[{sample}]; legacy_codepage_not_guessed",
+        "encoding_hint={encoding}; byte_offset={}; {error_kind}; zero_byte_count={zero_bytes}; legacy_codepage_not_guessed",
         offset.map(|value|value.to_string()).unwrap_or_else(||"unknown".into())
     )
 }

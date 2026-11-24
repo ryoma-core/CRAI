@@ -3688,6 +3688,17 @@ async fn verify_project_claim_semantics(
         })
     }};
 
+    let primary_runtime = request_payload.pointer("/crai_agent_runtime_urls/architect")
+        .and_then(Value::as_str).unwrap_or(state.runtime_url.as_str());
+    let primary_model = request_payload.pointer("/crai_agent_runtime_models/architect")
+        .and_then(Value::as_str)
+        .or_else(||request_payload.get("model").and_then(Value::as_str))
+        .unwrap_or_default();
+    audit["independent_from_primary"] = json!(
+        reviewer_url != primary_runtime || reviewer_model != primary_model
+    );
+    audit["runtime_identity"] = reviewer_identity.clone();
+
     let verdicts = audit.get("verdicts").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut reviewed = 0usize;
     let mut partially_supported = 0usize;
