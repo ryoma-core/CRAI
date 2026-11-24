@@ -3591,6 +3591,19 @@ async fn verify_project_claim_semantics(
         return;
     }
 
+    // Keep a deterministic record of which claims were actually accompanied by
+    // matching source lines. A model verdict cannot manufacture missing evidence.
+    let source_evidence_by_claim: std::collections::HashMap<usize, bool> = review_items
+        .iter()
+        .filter_map(|item| {
+            let index = item.get("claim_index").and_then(Value::as_u64)? as usize;
+            let has_source_lines = item.get("source_lines")
+                .and_then(Value::as_array)
+                .is_some_and(|lines| !lines.is_empty());
+            Some((index, has_source_lines))
+        })
+        .collect();
+
     let fallback_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &state.runtime_url);
     let reviewer_url = configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &fallback_url);
     let fallback_model = request_payload.pointer("/crai_agent_runtime_models/reviewer")
@@ -3749,11 +3762,17 @@ async fn verify_project_claim_semantics(
             if !seen.insert(index) || index >= claims_mut.len() { continue; }
             let Some(status) = verdict.get("verdict").and_then(Value::as_str) else { continue; };
             if !matches!(status,"supported"|"partially_supported"|"unsupported"|"contradicted"|"insufficient_evidence") { continue; }
-            claims_mut[index]["semantic_status"] = json!(status);
-            claims_mut[index]["semantic_rationale"] = verdict.get("rationale").cloned().unwrap_or(Value::Null);
+            let has_source_lines = source_evidence_by_claim.get(&index).copied().unwrap_or(false);
+            let effective_status = if has_source_lines { status } else { "insufficient_evidence" };
+            claims_mut[index]["semantic_status"] = json!(effective_status);
+            claims_mut[index]["semantic_rationale"] = if has_source_lines {
+                verdict.get("rationale").cloned().unwrap_or(Value::Null)
+            } else {
+                json!("No matching cited source lines were supplied; a supported verdict is not admissible.")
+            };
             claims_mut[index]["semantic_reviewer_model"] = json!(reviewer_model.clone());
             reviewed += 1;
-            match status {
+            match effective_status {
                 "partially_supported" => partially_supported += 1,
                 "unsupported" => unsupported += 1,
                 "contradicted" => contradicted += 1,
