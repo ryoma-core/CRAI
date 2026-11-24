@@ -29,7 +29,8 @@ fn parse_specs(args: &[String]) -> Vec<ColliderSpec> {
                 .expect("invalid collider numeric argument");
             assert_eq!(values.len(), 10, "collider requires center xyz, half-extents xyz, and Blender quaternion wxyz");
             assert!(values.iter().all(|value| value.is_finite()), "collider values must be finite");
-            assert!(values[3..].iter().all(|value| *value > 0.0), "collider half-extents must be positive");
+            assert!(values[3..6].iter().all(|value| *value > 0.0), "collider half-extents must be positive");
+            assert!(values[6..10].iter().map(|value| value * value).sum::<f32>() > 0.0, "collider rotation quaternion must be non-zero");
             let basis = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
             let blender_rotation = Quat::from_xyzw(values[7], values[8], values[9], values[6]);
             let gltf_rotation = basis * blender_rotation * basis.inverse();
