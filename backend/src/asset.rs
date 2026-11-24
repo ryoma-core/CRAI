@@ -412,19 +412,19 @@ pub async fn report_job_result(
     } else { None };
 
     let mut result=json!({
-        "output_files":p.output_files,
+        "output_files":p.output_files.clone(),
         "success":effective_success,
         "worker_reported_success":p.success,
-        "blender_version":p.blender_version,
-        "bevy_version":p.bevy_version,
-        "asset_path":p.asset_path,
-        "quality_report":p.quality_report,
-        "verification_report":p.verification_report,
+        "blender_version":p.blender_version.clone(),
+        "bevy_version":p.bevy_version.clone(),
+        "asset_path":p.asset_path.clone(),
+        "quality_report":p.quality_report.clone(),
+        "verification_report":p.verification_report.clone(),
         "timed_out":p.timed_out,
         "cancelled":p.cancelled,
         "exit_code":p.exit_code,
-        "log_tail":p.log_tail,
-        "error":p.error
+        "log_tail":p.log_tail.clone(),
+        "error":p.error.clone()
     });
     if result.to_string().len()>64*1024 {
         return Err(err(StatusCode::PAYLOAD_TOO_LARGE,"Structured worker result exceeds the 64 KiB limit"));
