@@ -323,11 +323,11 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
                 let chain=entry.get("chain_bone").and_then(Value::as_str).unwrap_or("");
                 let end=entry.get("end_bone").and_then(Value::as_str).unwrap_or("");
                 let side=entry.get("side").and_then(Value::as_str);
-                let count=entry.get("chain_count").and_then(Value::as_u64).unwrap_or(2);
+                let count=entry.get("chain_count").map(Value::as_u64).unwrap_or(Some(2));
                 let name=entry.get("name");
                 chain.trim().is_empty() || end.trim().is_empty() || chain.len()>128 || end.len()>128
                     || !seen.insert(chain) || side.is_some_and(|value| !matches!(value,"L"|"R"))
-                    || !(1..=4).contains(&count)
+                    || count.is_none_or(|value| !(1..=4).contains(&value))
                     || name.is_some_and(|value| value.as_str().is_none_or(|value| value.trim().is_empty() || value.len()>80))
             }) {
                 return Err(err(StatusCode::BAD_REQUEST,"ik_chain_map requires up to 32 unique valid chain_bone/end_bone mappings"));
