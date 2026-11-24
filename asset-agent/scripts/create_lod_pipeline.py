@@ -182,14 +182,14 @@ def main():
     render_preview(manifest["output_preview"], generated)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
     bpy.ops.object.select_all(action="DESELECT")
-    export_objects = set(generated)
+    export_objects = {obj.name: obj for obj in generated}
     for obj in generated:
         for modifier in obj.modifiers:
             if modifier.type == "ARMATURE" and modifier.object is not None:
-                export_objects.add(modifier.object)
+                export_objects[modifier.object.name] = modifier.object
         if obj.parent is not None and obj.parent.type == "ARMATURE":
-            export_objects.add(obj.parent)
-    for obj in export_objects:
+            export_objects[obj.parent.name] = obj.parent
+    for obj in export_objects.values():
         obj.select_set(True)
     bpy.context.view_layer.objects.active = generated[0]
     bpy.ops.export_scene.gltf(
