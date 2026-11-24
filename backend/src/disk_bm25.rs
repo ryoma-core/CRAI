@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const SCHEMA_VERSION: &str = "2";
+const SCHEMA_VERSION: &str = "3";
 const K1: f64 = 1.5;
 const B: f64 = 0.75;
 const COVERAGE_WEIGHT: f64 = 2.0;
@@ -67,7 +67,7 @@ impl DiskBm25Index {
     /// rebuild never overwrites an index belonging to another source revision.
     pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         let source_hash = sha256_file(chunks_path)?;
-        let file_name = format!("bm25-v2-{source_hash}.sqlite");
+        let file_name = format!("bm25-v3-{source_hash}.sqlite");
         let artifact_path = chunks_path.parent()
             .ok_or("Chunk source has no parent directory")?
             .join(file_name);
@@ -130,6 +130,7 @@ impl DiskBm25Index {
             .map_err(|e| format!("BM25 cache limit failed: {e}"))?;
         connection.execute_batch(
             "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE chunks(chunk_id TEXT PRIMARY KEY, source_offset INTEGER NOT NULL, source_length INTEGER NOT NULL);
              CREATE TABLE documents(
                document_id TEXT PRIMARY KEY,
                document_order INTEGER NOT NULL,
@@ -157,6 +158,9 @@ impl DiskBm25Index {
         let mut line_number = 0usize;
         let mut total_documents = 0usize;
         let mut total_length = 0usize;
+        let mut insert_chunk = transaction.prepare(
+            "INSERT INTO chunks(chunk_id,source_offset,source_length) VALUES(?1,?2,?3)"
+        ).map_err(|e| format!("BM25 Chunk metadata statement failed: {e}"))?;
         let mut insert_document = transaction.prepare(
             "INSERT INTO documents(document_id,document_order,document_length,normalized_content,source_offset,source_length) VALUES(?1,?2,?3,?4,?5,?6)"
         ).map_err(|e| format!("BM25 document statement failed: {e}"))?;
@@ -182,6 +186,8 @@ impl DiskBm25Index {
                 .map_err(|e| format!("BM25 invalid Chunk JSON at line {line_number}: {e}"))?;
             let id = record.chunk_id.trim().to_string();
             let content = record.content.as_str();
+            insert_chunk.execute(params![id, source_offset as i64, bytes_read as i64])
+                .map_err(|e| format!("BM25 Chunk metadata insert failed at line {line_number}: {e}"))?;
             let tokens = tokenize(content);
             // Match Bm25Index::add_document_internal: documents with no tokens
             // are not indexed and must not affect N, average length, or RRF IDs.
@@ -203,6 +209,7 @@ impl DiskBm25Index {
                 eprintln!("Disk BM25 build progress: documents={total_documents}, source={}", chunks_path.display());
             }
         }
+        drop(insert_chunk);
         drop(insert_document);
         drop(insert_posting);
         drop(insert_term);
@@ -294,15 +301,15 @@ impl DiskBm25Index {
 
         let matched: usize = connection.query_row(
             "SELECT COUNT(*) FROM temp.ann_mapping_validation a
-             INNER JOIN main.documents d ON d.document_id = a.chunk_id",
+             INNER JOIN main.chunks c ON c.chunk_id = a.chunk_id",
             [], |row| row.get::<_, i64>(0)
         ).map_err(|e| format!("ANN mapping membership query failed: {e}"))?.max(0) as usize;
         let mut sample_unmatched = Vec::new();
         {
             let mut statement = connection.prepare(
                 "SELECT DISTINCT a.chunk_id FROM temp.ann_mapping_validation a
-                 LEFT JOIN main.documents d ON d.document_id = a.chunk_id
-                 WHERE d.document_id IS NULL LIMIT 20"
+                 LEFT JOIN main.chunks c ON c.chunk_id = a.chunk_id
+                 WHERE c.chunk_id IS NULL LIMIT 20"
             ).map_err(|e| format!("ANN mapping diagnostics query preparation failed: {e}"))?;
             let rows = statement.query_map([], |row| row.get::<_, String>(0))
                 .map_err(|e| format!("ANN mapping diagnostics query failed: {e}"))?;
@@ -323,7 +330,7 @@ impl DiskBm25Index {
         let (offset, length): (i64, i64) = {
             let connection = self.connection.lock().ok()?;
             connection.query_row(
-                "SELECT source_offset,source_length FROM documents WHERE document_id=?1",
+                "SELECT source_offset,source_length FROM chunks WHERE chunk_id=?1",
                 [chunk_id], |row| Ok((row.get(0)?, row.get(1)?))
             ).ok()?
         };
@@ -525,7 +532,7 @@ mod tests {
         let loaded = disk.load_chunk("ko").expect("lazy Chunk lookup");
         assert_eq!(loaded.content, records[0].1);
         assert_eq!(loaded.chunk_id, "ko");
-        assert!(disk.load_chunk("empty").is_none());
+        assert_eq!(disk.load_chunk("empty").unwrap().content, "  \n\t ");
 
         for query in [
             "윈도우 커널",
@@ -554,7 +561,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("crai-bm25-recovery-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let staging = root.join(".bm25-abandoned.sqlite.tmp");
-        let published = root.join("bm25-v2-published.sqlite");
+        let published = root.join("bm25-v3-published.sqlite");
         fs::write(&staging, "partial").unwrap();
         fs::write(&published, "published").unwrap();
 
