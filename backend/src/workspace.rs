@@ -2681,7 +2681,7 @@ async fn existing_agent_patch_batch_response(
     expected_hash: &str,
 ) -> Result<Option<Value>,(StatusCode,Json<Value>)> {
     let existing = sqlx::query(
-        "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash
+        "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
          FROM project_patch_batches WHERE project_id=? AND agent_action_key=?"
     ).bind(project_id).bind(key).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2714,7 +2714,9 @@ async fn existing_agent_patch_batch_response(
         "status":existing_status,
         "file_count":existing.get::<i64,_>("file_count"),
         "total_bytes":existing.get::<i64,_>("total_bytes"),
-        "files":files,"audit_recorded":false,
+        "files":files,
+        "impact_analysis":serde_json::from_str::<Value>(&existing.get::<String,_>("impact_analysis_json")).unwrap_or(json!({})),
+        "audit_recorded":false,
         "approval_required":existing_status == "proposed",
         "awaiting_apply":existing_status == "approved",
         "applied":existing_status == "applied",

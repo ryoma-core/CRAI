@@ -500,7 +500,8 @@ pub(crate) async fn analyze_patch_batch_impact(
             direct.extend(parents.iter().filter(|path|!seeds.contains(*path)).cloned());
         }
     }
-    let transitive=transitive_file_dependents(&seeds,&reverse,&seeds);
+    let all_dependents=transitive_file_dependents(&seeds,&reverse,&seeds);
+    let transitive:BTreeSet<String>=all_dependents.difference(&direct).cloned().collect();
     let mut impacted=direct.clone();
     impacted.extend(transitive.iter().cloned());
     let risk=impact_risk_tier(incoming_references,impacted.len());
