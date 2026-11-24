@@ -1034,8 +1034,8 @@ async fn report_asset_pipeline_failure(
     let verification_report = read_report("bevy-reload-report.json");
     let mut log_tail = read_tail(&work.join("blender.stdout.log"),6000);
     log_tail.push_str(&read_tail(&work.join("blender.stderr.log"),6000));
-    log_tail.push_str(&read_tail(&work.join("bevy.stdout.log"),4000));
-    log_tail.push_str(&read_tail(&work.join("bevy.stderr.log"),6000));
+    log_tail.push_str(&read_tail(&work.join("bevy-reload.stdout.log"),4000));
+    log_tail.push_str(&read_tail(&work.join("bevy-reload.stderr.log"),6000));
     let output_files = [
         "asset.glb","preview.png","quality-report.json",
         "glb-validation.json","bevy-reload-report.json"
