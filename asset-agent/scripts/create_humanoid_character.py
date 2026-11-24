@@ -341,13 +341,24 @@ def main():
         raise RuntimeError("MPFB did not return an active base mesh")
 
     # Apply a single game-friendly Principled material to the generated base mesh.
+    skin_color = params.get("skin_base_color", [0.72, 0.48, 0.36])
+    if not isinstance(skin_color, list) or len(skin_color) != 3:
+        raise ValueError("skin_base_color must contain three linear RGB values")
+    skin_color = [float(value) for value in skin_color]
+    if any(not math.isfinite(value) or value < 0.0 or value > 1.0 for value in skin_color):
+        raise ValueError("skin_base_color values must be finite and between 0 and 1")
+    skin_roughness = float(params.get("skin_roughness", 0.78))
+    skin_metallic = float(params.get("skin_metallic", 0.0))
+    if not 0.0 <= skin_roughness <= 1.0 or not 0.0 <= skin_metallic <= 1.0:
+        raise ValueError("skin_roughness and skin_metallic must be between 0 and 1")
     mat = bpy.data.materials.new("CRAI_Character_Base")
-    mat.diffuse_color = (0.72, 0.48, 0.36, 1.0)
+    mat.diffuse_color = (*skin_color, 1.0)
     mat.use_nodes = True
     shader = mat.node_tree.nodes.get("Principled BSDF")
     if shader:
-        shader.inputs["Base Color"].default_value = (0.72, 0.48, 0.36, 1.0)
-        shader.inputs["Roughness"].default_value = 0.78
+        shader.inputs["Base Color"].default_value = (*skin_color, 1.0)
+        shader.inputs["Roughness"].default_value = skin_roughness
+        shader.inputs["Metallic"].default_value = skin_metallic
     for obj in bpy.context.scene.objects:
         if obj.type == "MESH":
             obj.data.materials.clear()
