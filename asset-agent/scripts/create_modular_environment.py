@@ -143,12 +143,21 @@ def main():
     for obj in objects:
         obj["crai_module"] = obj.name
         obj["crai_collision"] = "box"
+        bounds = [Vector(corner) for corner in obj.bound_box]
+        local_min = Vector(tuple(min(point[axis] for point in bounds) for axis in range(3)))
+        local_max = Vector(tuple(max(point[axis] for point in bounds) for axis in range(3)))
+        local_center = (local_min + local_max) * 0.5
+        local_half = (local_max - local_min) * 0.5
+        world_scale = obj.matrix_world.to_scale()
+        world_center = obj.matrix_world @ local_center
+        world_half = Vector(tuple(local_half[axis] * abs(world_scale[axis]) for axis in range(3)))
+        world_rotation = obj.matrix_world.to_quaternion()
         collision_manifest.append({
             "entity": obj.name,
             "shape": "box",
-            "center": [round(float(v), 5) for v in obj.location],
-            "half_extents": [round(float(v) * 0.5, 5) for v in obj.dimensions],
-            "rotation_quaternion": [round(float(v), 7) for v in obj.rotation_quaternion],
+            "center": [round(float(v), 5) for v in world_center],
+            "half_extents": [round(float(v), 5) for v in world_half],
+            "rotation_quaternion": [round(float(v), 7) for v in world_rotation],
         })
 
     from asset_qa import write_report
