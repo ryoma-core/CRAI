@@ -100,11 +100,12 @@ The original problematic file and original runtime logs are still required to de
 
 ## Windows llama.cpp runtime launcher
 
-Use the PowerShell script at scripts/Start-CraiIndependentAgentRuntimes.ps1 after obtaining two different GGUF weight files. It hashes both files and refuses identical weights, starts separate llama-server processes on loopback ports 8082 and 8083, checks /health and the exact /v1/models aliases, and sets role-specific environment variables.
+Use the PowerShell script at scripts/Start-CraiIndependentAgentRuntimes.ps1 after obtaining two GGUF weight files that are each different from the primary CRAI model. It hashes the primary, Reviewer, and Tester files and refuses any duplicate weights, starts separate llama-server processes on loopback ports 8082 and 8083, checks /health and the exact /v1/models aliases, and sets role-specific environment variables.
 
 Example (paths are illustrative):
 
 ```powershell
+$env:CRAI_MODEL = "D:\Models\qwen3-8b-q4_k_m.gguf"
 .\scripts\Start-CraiIndependentAgentRuntimes.ps1 -ReviewerModelPath "D:\Models\reviewer-model.gguf" -TesterModelPath "D:\Models\tester-model.gguf" -ContextSize 4096 -GpuLayers 0
 ```
 

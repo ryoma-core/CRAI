@@ -2,6 +2,10 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string]$PrimaryModelPath = $env:CRAI_MODEL,
+
+    [Parameter(Mandatory = $true)]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string]$ReviewerModelPath,
 
     [Parameter(Mandatory = $true)]
@@ -52,14 +56,20 @@ function Wait-AgentRuntime([string]$BaseUrl, [string]$ExpectedModel, [System.Dia
     throw "Runtime startup timed out at $BaseUrl. Last probe: $lastError"
 }
 
+$PrimaryModelPath = Resolve-ModelFile $PrimaryModelPath
 $ReviewerModelPath = Resolve-ModelFile $ReviewerModelPath
 $TesterModelPath = Resolve-ModelFile $TesterModelPath
 $LlamaServer = (Get-Command $LlamaServerPath -ErrorAction Stop).Source
 
 if ($ReviewerPort -eq $TesterPort) { throw "ReviewerPort and TesterPort must be different." }
-if ((Get-FileHash -LiteralPath $ReviewerModelPath -Algorithm SHA256).Hash -eq
-    (Get-FileHash -LiteralPath $TesterModelPath -Algorithm SHA256).Hash) {
-    throw "Reviewer and Tester model files have identical SHA-256 hashes. Different aliases over identical weights are not independent models."
+$primaryHash = (Get-FileHash -LiteralPath $PrimaryModelPath -Algorithm SHA256).Hash
+$reviewerHash = (Get-FileHash -LiteralPath $ReviewerModelPath -Algorithm SHA256).Hash
+$testerHash = (Get-FileHash -LiteralPath $TesterModelPath -Algorithm SHA256).Hash
+if ($reviewerHash -eq $testerHash) {
+    throw "Reviewer and Tester model files have identical SHA-256 hashes."
+}
+if ($reviewerHash -eq $primaryHash -or $testerHash -eq $primaryHash) {
+    throw "Reviewer and Tester weights must both differ from the primary CRAI model."
 }
 
 $reviewerAlias = "crai-reviewer-independent"
@@ -131,6 +141,7 @@ try {
         LlamaServer = $LlamaServer
         ContextSize = $ContextSize
         GpuLayers = $GpuLayers
+        PrimaryModel = $PrimaryModelPath
         Runtimes = @($started | ForEach-Object {
             [pscustomobject]@{
                 Role = $_.Role
