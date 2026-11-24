@@ -1307,6 +1307,16 @@ mod content_tests {
     }
 
     #[test]
+    fn flags_bomless_utf16_patterns_without_silently_decoding_them_as_utf8() {
+        let little_endian = [b'h',0,b'i',0,b'!',0];
+        let big_endian = [0,b'h',0,b'i',0,b'!'];
+        assert_eq!(bomless_utf16_hint(&little_endian),Some("possible-utf16le-no-bom"));
+        assert_eq!(bomless_utf16_hint(&big_endian),Some("possible-utf16be-no-bom"));
+        let (_, warning) = decode_text_bytes(&little_endian);
+        assert!(warning);
+    }
+
+    #[test]
     fn invalid_utf8_uses_lossy_fallback_and_is_reported() {
         let (decoded, lossy) = decode_text_bytes(&[b'a', 0xFF, b'b']);
         assert!(lossy);
