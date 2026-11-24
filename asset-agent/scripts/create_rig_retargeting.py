@@ -370,7 +370,7 @@ def main():
                     root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta]})
             track = target_data.nla_tracks.new()
             track.name = clip_name
-                strip = track.strips.new(clip_name, start, target_action)
+            strip = track.strips.new(clip_name, start, target_action)
             strip.blend_type = "REPLACE"
             strip.extrapolation = "NOTHING"
             target_data.action = None
