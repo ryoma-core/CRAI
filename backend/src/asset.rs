@@ -455,9 +455,25 @@ pub async fn report_job_result(
         && !quality_failed && !verification_failed;
     result["success"] = json!(effective_success);
     if !effective_success && !cancelled && failure_feedback.is_none() {
-        failure_feedback = Some(
-            "Asset generation was reported successful but did not provide the required positive QA evidence. Review the missing quality/verification report and regenerate the asset.".to_string()
-        );
+        let mut parts = Vec::new();
+        if let Some(report) = p.quality_report.as_ref() {
+            parts.push(format!("Quality report: {}",report.to_string().chars().take(3000).collect::<String>()));
+        } else {
+            parts.push("Quality report is missing.".to_string());
+        }
+        if let Some(report) = p.glb_validation.as_ref() {
+            parts.push(format!("GLB validation: {}",report.to_string().chars().take(2000).collect::<String>()));
+        } else {
+            parts.push("GLB validation report is missing.".to_string());
+        }
+        if let Some(report) = p.verification_report.as_ref() {
+            parts.push(format!("Verification report: {}",report.to_string().chars().take(3000).collect::<String>()));
+        }
+        if let Some(log) = p.log_tail.as_deref().filter(|value|!value.trim().is_empty()) {
+            parts.push(format!("Worker log tail: {}",log.chars().take(4000).collect::<String>()));
+        }
+        parts.push("Worker reported success but the backend QA acceptance policy did not receive all required positive evidence.".to_string());
+        failure_feedback = Some(parts.join("\\n"));
     }
     let title:String=row.get("title");
     let brief:String=row.get("brief");
