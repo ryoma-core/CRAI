@@ -497,12 +497,14 @@ async fn generate_image_to_3d(
 
 struct BevyReloadTempFiles {
     example: PathBuf,
+    runtime_module: PathBuf,
     asset_copy: PathBuf,
     asset_directory: PathBuf,
 }
 impl Drop for BevyReloadTempFiles {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.example);
+        let _ = fs::remove_file(&self.runtime_module);
         let _ = fs::remove_file(&self.asset_copy);
         let _ = fs::remove_dir(&self.asset_directory);
     }
