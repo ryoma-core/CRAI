@@ -147,7 +147,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
-    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="bevy_reload_check" && job_type!="asset_pipeline_e2e" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
+    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="modular_environment" && job_type!="bevy_reload_check" && job_type!="asset_pipeline_e2e" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
     if job_type=="cargo_run" {
         let Some(binary)=params.get("binary").and_then(Value::as_str) else {
@@ -165,8 +165,8 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     }
     if job_type=="asset_pipeline_e2e" {
         let kind=params.get("blender_job_type").and_then(Value::as_str).unwrap_or("static_prop");
-        if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d") {
-            return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, or image_to_3d"));
+        if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment") {
+            return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, or modular_environment"));
         }
         if kind=="image_to_3d" {
             let reference=params.get("reference_image").and_then(Value::as_str).unwrap_or("");
@@ -175,6 +175,46 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
                 || reference.contains('\\') || reference.starts_with('/') || reference.contains(':')
                 || !matches!(extension.as_str(),"png"|"jpg"|"jpeg"|"webp") {
                 return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e image_to_3d requires a safe relative reference image"));
+            }
+        }
+    }
+    let environment_job = job_type=="modular_environment" ||
+        (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("modular_environment"));
+    if environment_job {
+        let preset=params.get("environment_preset").and_then(Value::as_str).unwrap_or("laboratory");
+        if !matches!(preset,"laboratory"|"corridor"|"industrial_room") {
+            return Err(err(StatusCode::BAD_REQUEST,"environment_preset must be laboratory, corridor, or industrial_room"));
+        }
+        for (key,default) in [("width",8.0),("length",10.0),("height",3.5)] {
+            let dimension=params.get(key).and_then(Value::as_f64).unwrap_or(default);
+            if !dimension.is_finite() || !(3.0..=30.0).contains(&dimension) {
+                return Err(err(StatusCode::BAD_REQUEST,format!("{key} must be between 3 and 30 meters")));
+            }
+        }
+    }
+    let humanoid_job = job_type=="humanoid_character" ||
+        (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("humanoid_character"));
+    if humanoid_job {
+        if let Some(profile)=params.get("animation_profile").and_then(Value::as_str) {
+            if !matches!(profile,"baseline"|"combat") {
+                return Err(err(StatusCode::BAD_REQUEST,"animation_profile must be baseline or combat"));
+            }
+        }
+        if let Some(fps)=params.get("animation_fps") {
+            if fps.as_u64().is_none_or(|value| !(12..=60).contains(&value)) {
+                return Err(err(StatusCode::BAD_REQUEST,"animation_fps must be an integer between 12 and 60"));
+            }
+        }
+        if let Some(clips)=params.get("animation_clips") {
+            let Some(clips)=clips.as_array() else {
+                return Err(err(StatusCode::BAD_REQUEST,"animation_clips must be an array of supported clip names"));
+            };
+            let allowed=["Idle","Walk","Run","Jump","Attack","Hit","Death","Attack_1","Attack_2","Attack_3","Hit_Front","Hit_Back","Hit_Left","Hit_Right"];
+            let mut seen=std::collections::HashSet::new();
+            if clips.len()>allowed.len() || clips.iter().any(|clip| {
+                clip.as_str().is_none_or(|name| !allowed.contains(&name) || !seen.insert(name))
+            }) {
+                return Err(err(StatusCode::BAD_REQUEST,"animation_clips contains unsupported or duplicate clip names"));
             }
         }
     }
@@ -343,7 +383,7 @@ fn effective_job_result_success(job_type: &str, result: &JobResult) -> bool {
         return false;
     }
     let reworkable = matches!(job_type,
-        "static_prop" | "humanoid_character" | "image_to_3d" | "asset_pipeline_e2e"
+        "static_prop" | "humanoid_character" | "image_to_3d" | "modular_environment" | "asset_pipeline_e2e"
     );
     if reworkable && result.quality_report.as_ref()
         .and_then(|report| report.get("passed"))
@@ -491,7 +531,7 @@ pub async fn report_job_result(
 
     let mut followup_job:Option<Value>=None;
     let attempt=parameters.get("_crai_rework_attempt").and_then(Value::as_u64).unwrap_or(0);
-    let reworkable=matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"asset_pipeline_e2e");
+    let reworkable=matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"asset_pipeline_e2e");
     if !effective_success && !cancelled && reworkable && attempt<2 {
         if let Some(feedback)=failure_feedback.as_deref().filter(|value|!value.trim().is_empty()) {
             let mut next_parameters=parameters.clone();
