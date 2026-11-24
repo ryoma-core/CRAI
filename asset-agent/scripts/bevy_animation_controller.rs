@@ -100,6 +100,7 @@ pub struct CraiAnimationController {
     pub state: CraiAnimationState,
     pub combo_index: usize,
     action_remaining: f32,
+    initialized: bool,
 }
 
 impl Default for CraiAnimationController {
@@ -108,6 +109,7 @@ impl Default for CraiAnimationController {
             state: CraiAnimationState::Idle,
             combo_index: 2,
             action_remaining: 0.0,
+            initialized: false,
         }
     }
 }
@@ -211,7 +213,7 @@ fn transition_to(
     action_duration: f32,
 ) {
     let Some(node) = node else { return; };
-    if controller.state == next && !matches!(next, CraiAnimationState::Attack | CraiAnimationState::Hit) {
+    if controller.initialized && controller.state == next && !matches!(next, CraiAnimationState::Attack | CraiAnimationState::Hit) {
         return;
     }
     let active = transitions.play(
@@ -224,4 +226,5 @@ fn transition_to(
     }
     controller.state = next;
     controller.action_remaining = action_duration;
+    controller.initialized = true;
 }
