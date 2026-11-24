@@ -3222,7 +3222,7 @@ async fn probe_agent_runtime(
                         "runtime_url":runtime_url,
                         "requested_model":if requested_model.is_empty(){Value::Null}else{json!(requested_model)},
                         "reported_models":models,
-                        "selected_model":selected,
+                        "selected_model":selected.clone(),
                         "status":if selected.is_some(){"ready"}else{"model_mismatch"},
                         "identity_verified":selected.is_some()
                     })
@@ -3254,9 +3254,9 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         probe_agent_runtime(&state.client,"citation_reviewer",citation_url,citation_model)
     );
     let distinct_runtime=reviewer.get("runtime_url")!=tester.get("runtime_url");
-    let distinct_model=reviewer.get("selected_model")!=tester.get("selected_model")
-        && !reviewer.get("selected_model").unwrap_or(&Value::Null).is_null()
-        && !tester.get("selected_model").unwrap_or(&Value::Null).is_null();
+    let reviewer_model_id=reviewer.get("selected_model").and_then(Value::as_str);
+    let tester_model_id=tester.get("selected_model").and_then(Value::as_str);
+    let distinct_model=matches!((reviewer_model_id,tester_model_id),(Some(left),Some(right)) if left!=right);
     let identities_verified=reviewer.get("identity_verified").and_then(Value::as_bool)==Some(true)
         && tester.get("identity_verified").and_then(Value::as_bool)==Some(true);
     Json(json!({
@@ -3537,7 +3537,7 @@ async fn verify_project_claim_semantics(
     let claims = response.pointer("/crai_project_grounding/claims")
         .and_then(Value::as_array).cloned().unwrap_or_default();
     let mut review_items = Vec::new();
-    for (claim_index, claim) in claims.iter().enumerate() {
+    for (claim_index, claim) in claims.iter().take(40).enumerate() {
         let citations = claim.get("citations").and_then(Value::as_array)
             .cloned().unwrap_or_default();
         if citations.is_empty() { continue; }
@@ -3663,8 +3663,8 @@ async fn verify_project_claim_semantics(
         }),
         Err(error) => json!({
             "status":"reviewer_unavailable",
-            "reviewer_runtime":reviewer_url,
-            "reviewer_model":reviewer_model,
+            "reviewer_runtime":reviewer_url.clone(),
+            "reviewer_model":reviewer_model.clone(),
             "error":error.to_string()
         })
     };
