@@ -135,3 +135,35 @@ Example parameters:
 ## Independent animation job
 
 Choose **Animation Authoring · Existing Rig** and provide a project-relative source path such as `characters/player.blend`. The source file is opened read-only from the job perspective: the generator saves a separate `asset.blend` and `asset.glb` under the job output directory. The selected armature can be specified with `armature_name`; otherwise the first scene armature is used. The `baseline` or `combat` profile and FPS controls are shared with humanoid generation. The composite Blender → Bevy E2E job can also use `animation_authoring` as its Blender stage.
+
+
+## Extended Asset Authoring Jobs
+
+The Asset Workspace exposes four additional independent Blender jobs:
+
+- **Rig Retargeting** (rig_retargeting): opens a project-relative .blend containing source and target armatures, maps matching bones (or accepts an explicit bone_map), samples source Actions/NLA strips, and bakes retargeted target-armature Actions. root_motion supports in_place, preserve, and extract. The job adds muted IK authoring controls for recognized MPFB/Mixamo limb chains; they are deliberately muted during GLB export so baked motion remains deterministic.
+- **Facial Animation** (facial_animation): authors Blink, Smile, Angry, Fear, and Jaw_Open shape-key actions. Existing shape keys are reused. Missing keys can be generated from named facial vertex groups (CRAI_Face_Blink_L, CRAI_Face_Blink_R, CRAI_Face_Smile, CRAI_Face_Angry, CRAI_Face_Fear, CRAI_Face_Jaw, with normalized short names also accepted). The mesh must have meaningful facial vertex groups or artist-authored shape keys; the generator does not guess facial topology.
+- **PBR Texture Atlas** (texture_atlas): uses Cycles baking to produce Base Color, Roughness, Metallic, and tangent Normal maps, then assigns a single atlas material and exports the images both as PNG artifacts and embedded GLB textures. Supported resolutions are 512, 1024, 2048, and 4096. Multiple source meshes driven by different armatures, or multi-mesh shape-key merges, are rejected rather than silently breaking skinning/morph data.
+- **Mesh LOD** (lod_generation): creates two to four decimated levels per selected mesh. Ratios start at 1.0 and strictly decrease; distance thresholds start at 0 and strictly increase. Shape-key meshes are rejected unless drop_shape_keys_for_lod=true. Rigged LOD copies retain their armature dependencies. GLB node names encode level and distance, and lod-manifest.json describes the generated groups.
+
+### Bevy Runtime Integration
+
+The Bevy reload harness now checks:
+
+- GLB scene and mesh loading
+- Named animation import and AnimationTransitions playback
+- Locomotion transitions Idle → Walk → Run → Jump → Walk → Idle, with a 250 ms transition and an overlap assertion
+- LOD visibility selection on both sides of every encoded distance threshold
+
+For LOD jobs, the generated bevy_asset_runtime.rs artifact contains CraiAssetRuntimePlugin. Add that plugin to the game App to register LOD nodes and switch visibility based on the active Camera3d.
+
+For environment jobs with collision metadata, the composite Blender → Bevy E2E job detects bevy_rapier3d or avian3d in the game's Cargo.toml and Cargo.lock. It creates fixed/static box collider entities from the collision manifest and verifies the entity count. The conversion accounts for Blender Z-up to glTF/Bevy Y-up coordinates and quaternion basis conversion. If both backends are present, choose physics_backend explicitly; if neither is installed, the E2E job fails instead of reporting a metadata-only pass. The generated bevy_asset_runtime_physics.rs adapter provides reusable collider-spawn helpers.
+
+### Authoring Preconditions and Current Boundaries
+
+- Rig retargeting currently requires source and target armatures in the same source .blend. Name-based mapping is conservative; unusual rigs should supply bone_map.
+- IK controls are Blender authoring controls and are muted by default for GLB export. The retargeted animation is baked onto the target armature; GLTF does not carry Blender IK constraints.
+- Facial shape-key generation is group-driven and intentionally conservative. It is not a replacement for facial landmark fitting or a sculpted facial rig.
+- Texture baking requires Blender's Cycles bake support and can be expensive at 4K.
+- LOD is mesh simplification plus runtime visibility selection. It does not yet perform silhouette-aware retopology or automatic per-level collision simplification.
+- The physics E2E check verifies that the selected physics backend accepts the generated collider entities. It does not yet simulate gameplay contacts, friction tuning, or collision-event behavior.
