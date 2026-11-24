@@ -904,7 +904,7 @@ fn normalize_action_json_payload(raw: &str) -> String {
         if in_string {
             normalized.push(ch);
             if escaped { escaped = false; }
-            else if ch == '\\\\' { escaped = true; }
+            else if ch == '\\' { escaped = true; }
             else if ch == '"' { in_string = false; }
             index += 1;
             continue;
@@ -944,7 +944,7 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
         return Err("Only one Agent Action Protocol envelope is allowed per model response".to_string());
     }
     let normalized_raw = normalize_action_json_payload(raw);
-    let envelope: ActionEnvelope = serde_json::from_str(normalized_raw)
+    let envelope: ActionEnvelope = serde_json::from_str(&normalized_raw)
         .map_err(|error| format!("Invalid Agent Action Protocol JSON: {error}"))?;
     if envelope.version != 1 {
         return Err("Unsupported Agent Action Protocol version".to_string());
