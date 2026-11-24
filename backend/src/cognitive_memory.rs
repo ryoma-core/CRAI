@@ -258,28 +258,28 @@ fn experience_reuse_policy(outcome_class: &str) -> &'static str {
 }
 
 /// Rank experiences by lexical relevance, confidence and age.
+fn count_lexical_term_matches(text: &str, term: &str) -> usize {
+    text.split(|character:char|!character.is_alphanumeric())
+        .filter(|token|!token.is_empty() && token.to_lowercase()==term)
+        .count()
+}
+
 fn experience_relevance_score(
     terms: &[String], category: &str, situation: &str, decision: &str,
     rationale: &str, outcome: &str, tags: &str, confidence: f64, age_days: f64,
 ) -> f64 {
-    let category = category.to_lowercase();
-    let situation = situation.to_lowercase();
-    let decision = decision.to_lowercase();
-    let rationale = rationale.to_lowercase();
-    let outcome = outcome.to_lowercase();
-    let tags = tags.to_lowercase();
     let mut score = 0.0;
     for term in terms {
-        score += category.matches(term.as_str()).count() as f64 * 1.5;
-        score += situation.matches(term.as_str()).count() as f64;
-        score += decision.matches(term.as_str()).count() as f64 * 1.25;
-        score += rationale.matches(term.as_str()).count() as f64;
-        score += outcome.matches(term.as_str()).count() as f64 * 0.75;
-        score += tags.matches(term.as_str()).count() as f64 * 2.0;
+        score += count_lexical_term_matches(category,term) as f64 * 1.5;
+        score += count_lexical_term_matches(situation,term) as f64;
+        score += count_lexical_term_matches(decision,term) as f64 * 1.25;
+        score += count_lexical_term_matches(rationale,term) as f64;
+        score += count_lexical_term_matches(outcome,term) as f64 * 0.75;
+        score += count_lexical_term_matches(tags,term) as f64 * 2.0;
     }
     if score <= 0.0 { return 0.0; }
     let confidence_weight = 0.5 + confidence.clamp(0.0, 1.0);
-    let outcome_weight = match experience_outcome_class(&outcome) {
+    let outcome_weight = match experience_outcome_class(outcome) {
         "verified_success" => 1.15,
         "failure_or_unresolved" => 1.05,
         _ => 0.85,
@@ -494,6 +494,19 @@ mod context_tests {
             Some(1_800_000_000), "verified"
         );
         assert_eq!(failed, "failure_or_unresolved");
+    }
+
+    #[test]
+    fn experience_relevance_uses_token_boundaries_instead_of_substrings() {
+        let terms=vec!["rust".to_string(),"인증".to_string()];
+        let false_positive=super::experience_relevance_score(
+            &terms,"engineering","Trust the system","trusted path","", "", "[]",0.8,1.0
+        );
+        assert_eq!(false_positive,0.0,"rust must not match the substring in trust/trusted");
+        let exact=super::experience_relevance_score(
+            &terms,"engineering","Rust 인증 정책","Use Rust ownership","", "", "[]",0.8,1.0
+        );
+        assert!(exact>0.0,"Unicode and ASCII lexical tokens should both match exactly");
     }
 
     #[test]
