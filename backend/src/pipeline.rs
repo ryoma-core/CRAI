@@ -725,7 +725,7 @@ pub fn build_generation(
                     if lossy {
                         stats.lossy_decoded_files += 1;
                         stats.decode_warnings.push(format!(
-                            "Decoded with replacement characters: {relative}"
+                            "Decoded with replacement characters: {relative}; {}", encoding_failure_diagnostic(&source)
                         ));
                     }
                         document
