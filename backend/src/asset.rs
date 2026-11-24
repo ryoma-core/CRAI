@@ -338,10 +338,10 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
                 return Err(err(StatusCode::BAD_REQUEST,"clip_names must be an array of source Action names"));
             };
             let mut seen=std::collections::HashSet::new();
-            if clips.len()>128 || clips.iter().any(|value| {
+            if clips.len()>32 || clips.iter().any(|value| {
                 value.as_str().is_none_or(|name| name.trim().is_empty() || name.len()>128 || !seen.insert(name))
             }) {
-                return Err(err(StatusCode::BAD_REQUEST,"clip_names accepts at most 128 unique non-empty Action names"));
+                return Err(err(StatusCode::BAD_REQUEST,"clip_names accepts at most 32 unique non-empty Action names"));
             }
         }
     }
