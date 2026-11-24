@@ -2,7 +2,7 @@ use crate::bm25::{is_explicit_identifier, is_query_stopword, normalize_phrase, t
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -18,7 +18,6 @@ const EXACT_PHRASE_WEIGHT: f64 = 2.5;
 const IDENTIFIER_WEIGHT: f64 = 2.0;
 const RARE_TERM_WEIGHT: f64 = 0.35;
 
-#[derive(Debug)]
 #[derive(Debug, Clone)]
 pub struct DiskChunkRecord {
     pub chunk_id: String,
@@ -80,7 +79,7 @@ impl DiskBm25Index {
         // Hard-link publication is no-clobber and atomic on the same volume.
         match fs::hard_link(&staging, &artifact_path) {
             Ok(()) => { let _ = fs::remove_file(&staging); }
-            Err(error) if artifact_path.exists() => { let _ = fs::remove_file(&staging); }
+            Err(_error) if artifact_path.exists() => { let _ = fs::remove_file(&staging); }
             Err(error) => {
                 let _ = fs::remove_file(&staging);
                 return Err(format!("BM25 artifact publication failed: {error}"));
@@ -144,7 +143,7 @@ impl DiskBm25Index {
             let source_offset = reader.stream_position()
                 .map_err(|e| format!("BM25 source position failed: {e}"))?;
             line.clear();
-            let bytes_read = if reader.read_line(&mut line)
+            let bytes_read = reader.read_line(&mut line)
                 .map_err(|e| format!("BM25 source read failed at line {}: {e}", line_number + 1))?;
             if bytes_read == 0 { break; }
             line_number += 1;
@@ -186,7 +185,7 @@ impl DiskBm25Index {
         transaction.commit().map_err(|e| format!("BM25 transaction commit failed: {e}"))?;
         connection.execute_batch("PRAGMA optimize;").map_err(|e| format!("BM25 optimize failed: {e}"))?;
         drop(connection);
-        let file = OpenOptions::new().read(true).open(staging)
+        let file = OpenOptions::new().read(true).write(true).open(staging)
             .map_err(|e| format!("BM25 staged artifact reopen failed: {e}"))?;
         file.sync_all().map_err(|e| format!("BM25 staged artifact sync failed: {e}"))?;
         Ok(())
