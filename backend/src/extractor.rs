@@ -177,16 +177,8 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
 
 fn extract_file(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
-    String::from_utf8(bytes).map_err(|error| {
-        let utf8_error = error.utf8_error();
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "invalid UTF-8 at byte offset {} (error_len={:?})",
-                utf8_error.valid_up_to(),
-                utf8_error.error_len()
-            ),
-        )
+    crate::knowledge_extraction::decode_text_source(&bytes).map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error)
     })
 }
 
