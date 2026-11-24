@@ -263,7 +263,7 @@ pub async fn create_corpus_golden_dataset(
             query: query.to_string(),
             language: language.to_string(),
             domain: domain.to_string(),
-            origin: "corpus_curated".into()
+            origin: "corpus_curated".into(),
             relevant_chunk_ids,
             label_status: RelevanceLabelStatus::Reviewed,
             label_rationale: Some(rationale.to_string()),
