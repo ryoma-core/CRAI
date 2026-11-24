@@ -120,6 +120,8 @@ impl Retriever {
         };
 
         if !embeddings_path.is_file() {
+            retriever.vector_index_state = "embedding_source_missing";
+            retriever.vector_index_error = Some("Embedding JSONL is missing; BM25 remains active".into());
             return Ok(retriever);
         }
         let generation_dir = chunks_path.parent().ok_or("Chunk generation directory is missing")?;
@@ -139,27 +141,39 @@ impl Retriever {
                 generation_dir.parent().unwrap_or(generation_dir).to_path_buf()
             )
         };
-        let artifact_root = if generation_dir.parent().and_then(Path::file_name).and_then(|v| v.to_str()) == Some("Generations") {
-            knowledge_root.join("ANNArtifacts")
-        } else {
-            generation_dir.join("ANNArtifacts")
-        };
+        let ann_result = (|| -> Result<(
+            PathBuf,
+            usize,
+            crate::disk_bm25::ChunkMappingValidation,
+        ), String> {
+            let artifact_root = if generation_dir.parent().and_then(Path::file_name).and_then(|v| v.to_str()) == Some("Generations") {
+                knowledge_root.join("ANNArtifacts")
+            } else {
+                generation_dir.join("ANNArtifacts")
+            };
 
-        // Reuse only a fully validated immutable artifact. If none exists,
-        // build a new artifact in a private staging directory from streamed JSONL.
-        crate::ann_hnsw::recover_stale_ann_staging(
-            &artifact_root, std::time::Duration::from_secs(7 * 24 * 60 * 60)
-        )?;
-        let existing_artifact = crate::ann_hnsw::find_generation_artifact(
-            &artifact_root, &generation_id, provider.model_id()
-        )?;
-        let (artifact_path, vector_count) = match existing_artifact {
-            Some(path) => match crate::ann_hnsw::validate_artifact_against_source(
-                &path, embeddings_path, &generation_id, provider.model_id()
-            ) {
-                Ok(count) => (path, count),
-                Err(error) => {
-                    eprintln!("Existing ANN artifact is invalid; preserving it and rebuilding: {error}");
+            crate::ann_hnsw::recover_stale_ann_staging(
+                &artifact_root, std::time::Duration::from_secs(7 * 24 * 60 * 60)
+            )?;
+            let existing_artifact = crate::ann_hnsw::find_generation_artifact(
+                &artifact_root, &generation_id, provider.model_id()
+            )?;
+            let (artifact_path, vector_count) = match existing_artifact {
+                Some(path) => match crate::ann_hnsw::validate_artifact_against_source(
+                    &path, embeddings_path, &generation_id, provider.model_id()
+                ) {
+                    Ok(count) => (path, count),
+                    Err(error) => {
+                        eprintln!("Existing ANN artifact is invalid; preserving it and rebuilding: {error}");
+                        let report = crate::ann_hnsw::build_artifact(
+                            embeddings_path, &artifact_root, &generation_id, provider.model_id()
+                        )?;
+                        let path = PathBuf::from(report.artifact_path);
+                        let count = crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id())?;
+                        (path, count)
+                    }
+                },
+                None => {
                     let report = crate::ann_hnsw::build_artifact(
                         embeddings_path, &artifact_root, &generation_id, provider.model_id()
                     )?;
@@ -167,19 +181,25 @@ impl Retriever {
                     let count = crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id())?;
                     (path, count)
                 }
-            },
-            None => {
-                let report = crate::ann_hnsw::build_artifact(
-                    embeddings_path, &artifact_root, &generation_id, provider.model_id()
-                )?;
-                let path = PathBuf::from(report.artifact_path);
-                let count = crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id())?;
-                (path, count)
+            };
+            let mapping = retriever.index.as_ref()
+                .ok_or("Disk BM25 index is unavailable during ANN mapping validation")?
+                .validate_chunk_mapping(&artifact_path.join("chunk_ids.jsonl"))?;
+            Ok((artifact_path, vector_count, mapping))
+        })();
+
+        let (artifact_path, vector_count, mapping) = match ann_result {
+            Ok(result) => result,
+            Err(error) => {
+                // ANN is an optional acceleration path. A graph build or
+                // artifact validation failure must not take the lexical index
+                // or a fully built Knowledge Generation offline.
+                retriever.vector_index_state = "ann_unavailable";
+                retriever.vector_index_error = Some(error.clone());
+                eprintln!("ANN unavailable for Generation {generation_id}; retaining BM25: {error}");
+                return Ok(retriever);
             }
         };
-        let mapping = retriever.index.as_ref()
-            .ok_or("Disk BM25 index is unavailable during ANN mapping validation")?
-            .validate_chunk_mapping(&artifact_path.join("chunk_ids.jsonl"))?;
         retriever.embedding_records = mapping.total;
         retriever.matched_embedding_records = mapping.matched;
         retriever.unmatched_embedding_records = mapping.unmatched;
@@ -209,7 +229,7 @@ impl Retriever {
         }
         if mapping.total != retriever.document_count() {
             eprintln!(
-                "ANN mapping contains {} vector records for {} lexical documents",
+                "ANN mapping contains {} vector records for {} Chunk records",
                 mapping.total, retriever.document_count()
             );
         }

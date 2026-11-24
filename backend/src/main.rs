@@ -4205,20 +4205,21 @@ async fn run_knowledge_pipeline(
 
     let (new_retriever, loaded_count) = new_retriever;
 
-    if embedding_stats.enabled {
-        let indexed_vectors = new_retriever.vector_document_count();
-        if !new_retriever.has_vector_index() || indexed_vectors != loaded_count {
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "Knowledge disk-backed ANN index validation failed",
-                    "expected_vectors": loaded_count,
-                    "loaded_vectors": indexed_vectors,
-                    "generation_id": stats.generation_id,
-                    "active_generation_unchanged": true
-                })),
-            ));
-        }
+    if embedding_stats.enabled && !new_retriever.has_vector_index() {
+        eprintln!(
+            "Knowledge Generation {} will activate with BM25-only retrieval: state={}, error={}",
+            stats.generation_id,
+            new_retriever.vector_index_state(),
+            new_retriever.vector_index_error().unwrap_or("ANN is unavailable")
+        );
+    } else if new_retriever.has_vector_index() {
+        eprintln!(
+            "Knowledge ANN mapping: vectors={}, matched={}, unmatched={}, chunks={}",
+            new_retriever.vector_document_count(),
+            new_retriever.matched_embedding_record_count(),
+            new_retriever.unmatched_embedding_record_count(),
+            loaded_count
+        );
     }
 
     // Acquire the write lock before activating the new generation.
