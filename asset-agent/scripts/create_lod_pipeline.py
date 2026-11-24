@@ -170,7 +170,7 @@ def main():
         "ratios": ratios,
         "distances": distances,
         "entries": manifest_entries,
-        "runtime_grouping": "CRAI_LOD<level>__<mesh-name>",
+        "runtime_grouping": "CRAI_LOD<level>_D<distance_centimeters>__<mesh-group>",
     }
     groups = {}
     for entry in manifest_entries:
