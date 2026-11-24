@@ -55,18 +55,10 @@ pub fn build_artifact(
         return Err("Generation ID and embedding model ID are required".into());
     }
     let started = Instant::now();
-    let (mut vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
-    if vectors.is_empty() {
-        return Err("Cannot build HNSW from an empty embedding source".into());
-    }
-    vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
-    let dimensions = vectors[0].embedding.len();
-    if vectors.iter().any(|v| v.embedding.len() != dimensions) {
-        return Err("Embedding source contains inconsistent dimensions".into());
-    }
-    if vectors.len() > u32::MAX as usize {
-        return Err("HNSW point ID capacity exceeded".into());
-    }
+    // Pass one validates the complete source and computes its immutable fingerprint.
+    let (vector_count, dimensions, source_hash) = inspect_source(embeddings_path, embedding_model_id)?;
+    if vector_count == 0 { return Err("Cannot build HNSW from an empty embedding source".into()); }
+    if vector_count > u32::MAX as usize { return Err("HNSW point ID capacity exceeded".into()); }
 
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
@@ -77,16 +69,14 @@ pub fn build_artifact(
         .map_err(|error| format!("ANN staging directory creation failed: {error}"))?;
 
     let result = (|| {
-        let hnsw = Hnsw::new(
-            HNSW_M,
-            vectors.len(),
-            HNSW_MAX_LAYER,
-            HNSW_EF_CONSTRUCTION,
-            DistCosine {},
-        );
-        for (index, vector) in vectors.iter().enumerate() {
-            hnsw.insert((&vector.embedding, index));
-        }
+        let hnsw = Hnsw::new(HNSW_M, vector_count, HNSW_MAX_LAYER, HNSW_EF_CONSTRUCTION, DistCosine {});
+        // Pass two inserts one embedding at a time. The 45GB JSONL is never
+        // materialized as Vec<SourceVector>; only HNSW's build graph is resident.
+        let (chunk_ids_sha256, chunk_id_offsets_sha256) =
+            stream_vectors_into_hnsw(embeddings_path, embedding_model_id, dimensions, &staging, |embedding, point_id| {
+                hnsw.insert((embedding, point_id));
+                Ok(())
+            })?;
         hnsw.file_dump(&staging, "index")
             .map_err(|error| format!("HNSW graph/data dump failed: {error}"))?;
 
@@ -94,8 +84,6 @@ pub fn build_artifact(
         let data_path = staging.join("index.hnsw.data");
         let graph_hash = sha256_file(&graph_path)?;
         let data_hash = sha256_file(&data_path)?;
-        let (chunk_ids_sha256, chunk_id_offsets_sha256) =
-            write_chunk_id_mapping(&vectors, &staging)?;
         let mut parameters = BTreeMap::new();
         parameters.insert("chunk_ids_sha256".into(), chunk_ids_sha256);
         parameters.insert("chunk_id_offsets_sha256".into(), chunk_id_offsets_sha256);
@@ -104,26 +92,22 @@ pub fn build_artifact(
         parameters.insert("m".into(), HNSW_M.to_string());
         parameters.insert("ef_construction".into(), HNSW_EF_CONSTRUCTION.to_string());
         parameters.insert("max_layer".into(), HNSW_MAX_LAYER.to_string());
-        parameters.insert("point_id_mapping".into(), "chunk_id_sorted_lexicographically_v1".into());
+        parameters.insert("point_id_mapping".into(), "embedding_source_order_v1".into());
         let manifest = AnnArtifactManifest {
             schema_version: ANN_ARTIFACT_SCHEMA_VERSION,
             backend: ANN_BACKEND_HNSW.into(),
             generation_id: generation_id.into(),
             embedding_model_id: embedding_model_id.into(),
             dimensions,
-            vector_count: vectors.len(),
+            vector_count,
             source_embedding_sha256: source_hash.clone(),
             graph_sha256: graph_hash,
             data_sha256: data_hash,
             parameters,
         };
         let expected = AnnArtifactExpectation {
-            backend: ANN_BACKEND_HNSW,
-            generation_id,
-            embedding_model_id,
-            dimensions,
-            vector_count: vectors.len(),
-            source_embedding_sha256: &source_hash,
+            backend: ANN_BACKEND_HNSW, generation_id, embedding_model_id,
+            dimensions, vector_count, source_embedding_sha256: &source_hash,
         };
         manifest.validate(&expected)?;
         manifest.verify_payloads(&graph_path, &data_path)?;
@@ -132,20 +116,62 @@ pub fn build_artifact(
         Ok::<(), String>(())
     })();
 
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-    }
+    if result.is_err() { let _ = fs::remove_dir_all(&staging); }
     result?;
-
     Ok(AnnBuildReport {
         artifact_path: destination.to_string_lossy().into_owned(),
         generation_id: generation_id.into(),
         embedding_model_id: embedding_model_id.into(),
         dimensions,
-        vector_count: vectors.len(),
+        vector_count,
         source_embedding_sha256: source_hash,
         build_duration_ms: started.elapsed().as_millis(),
     })
+}
+
+/// Sequentially streams the source JSONL, writing the point-to-Chunk mapping
+/// in exactly the same point order as HNSW insertion.
+fn stream_vectors_into_hnsw<F>(
+    embeddings_path: &Path,
+    embedding_model_id: &str,
+    dimensions: usize,
+    staging: &Path,
+    mut insert: F,
+) -> Result<(String, String), String>
+where F: FnMut(&[f32], usize) -> Result<(), String> {
+    let file = File::open(embeddings_path)
+        .map_err(|error| format!("ANN embedding source open failed: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let ids_path = staging.join("chunk_ids.jsonl");
+    let offsets_path = staging.join("chunk_id_offsets.bin");
+    let mut ids = OpenOptions::new().write(true).create_new(true).open(&ids_path)
+        .map_err(|error| format!("ANN Chunk ID mapping create failed: {error}"))?;
+    let mut offsets = OpenOptions::new().write(true).create_new(true).open(&offsets_path)
+        .map_err(|error| format!("ANN Chunk ID offsets create failed: {error}"))?;
+    let mut line = String::new();
+    let mut point_id = 0usize;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).map_err(|e| format!("ANN embedding source read failed: {e}"))? == 0 { break; }
+        if line.trim().is_empty() { continue; }
+        let record: EmbeddingRecord = serde_json::from_str(&line)
+            .map_err(|e| format!("ANN embedding record {} invalid: {e}", point_id + 1))?;
+        if record.model_id != embedding_model_id || record.dimensions != dimensions
+            || record.embedding.len() != dimensions
+            || !record.embedding.iter().all(|value| value.is_finite()) {
+            return Err(format!("ANN embedding record {} failed model/dimension/value validation", point_id + 1));
+        }
+        let offset = ids.stream_position().map_err(|e| format!("ANN ID map position failed: {e}"))?;
+        offsets.write_all(&offset.to_le_bytes()).map_err(|e| format!("ANN offset write failed: {e}"))?;
+        serde_json::to_writer(&mut ids, &record.chunk_id).map_err(|e| format!("ANN ID serialization failed: {e}"))?;
+        ids.write_all(b"\n").map_err(|e| format!("ANN ID newline write failed: {e}"))?;
+        insert(&record.embedding, point_id)?;
+        point_id += 1;
+    }
+    if point_id == 0 { return Err("ANN embedding source is empty".into()); }
+    ids.sync_all().map_err(|e| format!("ANN ID mapping sync failed: {e}"))?;
+    offsets.sync_all().map_err(|e| format!("ANN ID offsets sync failed: {e}"))?;
+    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?))
 }
 
 /// Reloads and verifies the immutable artifact on each batch invocation. The
