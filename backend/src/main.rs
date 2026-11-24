@@ -4202,7 +4202,7 @@ async fn run_knowledge_pipeline(
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
-                    "error": "Knowledge vector index validation failed",
+                    "error": "Knowledge disk-backed ANN index validation failed",
                     "expected_vectors": loaded_count,
                     "loaded_vectors": indexed_vectors,
                     "generation_id": stats.generation_id,

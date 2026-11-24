@@ -174,6 +174,100 @@ where F: FnMut(&[f32], usize) -> Result<(), String> {
     Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?))
 }
 
+
+/// Finds an immutable HNSW artifact for a Generation/model pair.
+pub fn find_generation_artifact(root: &Path, generation_id: &str, model_id: &str) -> Result<Option<PathBuf>, String> {
+    if !root.is_dir() { return Ok(None); }
+    let mut matches = Vec::new();
+    for entry in fs::read_dir(root).map_err(|e| format!("ANN artifact root read failed: {e}"))? {
+        let entry = entry.map_err(|e| format!("ANN artifact entry read failed: {e}"))?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() { continue; }
+        let path = entry.path();
+        let manifest_path = path.join("manifest.json");
+        if !manifest_path.is_file() { continue; }
+        let manifest: AnnArtifactManifest = match fs::read(&manifest_path)
+            .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+                Some(value) => value, None => continue
+            };
+        if manifest.generation_id == generation_id && manifest.embedding_model_id == model_id
+            && manifest.backend == ANN_BACKEND_HNSW && manifest.schema_version == ANN_ARTIFACT_SCHEMA_VERSION {
+            matches.push(path);
+        }
+    }
+    matches.sort_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok());
+    Ok(matches.pop())
+}
+
+/// Performs the expensive integrity checks once when a Generation is loaded,
+/// not on every user query.
+pub fn validate_artifact(artifact_path: &Path, generation_id: &str, model_id: &str) -> Result<usize, String> {
+    let manifest: AnnArtifactManifest = serde_json::from_slice(
+        &fs::read(artifact_path.join("manifest.json")).map_err(|e| format!("ANN manifest read failed: {e}"))?
+    ).map_err(|e| format!("ANN manifest parse failed: {e}"))?;
+    if manifest.schema_version != ANN_ARTIFACT_SCHEMA_VERSION || manifest.backend != ANN_BACKEND_HNSW
+        || manifest.generation_id != generation_id || manifest.embedding_model_id != model_id {
+        return Err("ANN artifact Generation/model/schema identity mismatch".into());
+    }
+    manifest.verify_payloads(&artifact_path.join("index.hnsw.graph"), &artifact_path.join("index.hnsw.data"))?;
+    let ids_path = artifact_path.join("chunk_ids.jsonl");
+    let offsets_path = artifact_path.join("chunk_id_offsets.bin");
+    let ids_hash = manifest.parameters.get("chunk_ids_sha256").ok_or("ANN Chunk ID mapping checksum missing")?;
+    let offsets_hash = manifest.parameters.get("chunk_id_offsets_sha256").ok_or("ANN Chunk ID offsets checksum missing")?;
+    if sha256_file(&ids_path)? != *ids_hash || sha256_file(&offsets_path)? != *offsets_hash {
+        return Err("ANN Chunk ID mapping checksum mismatch".into());
+    }
+    let _ = read_chunk_id_offsets(&offsets_path, manifest.vector_count)?;
+    Ok(manifest.vector_count)
+}
+
+/// Searches an already validated immutable artifact. The source Embeddings JSONL
+/// is not reopened or deserialized at query time.
+pub fn search_batch_from_validated_artifact(
+    artifact_path: &Path,
+    generation_id: &str,
+    model_id: &str,
+    query_vectors: &[Vec<f32>],
+    k: usize,
+) -> Result<Vec<Vec<AnnSearchHit>>, String> {
+    if k == 0 { return Err("HNSW top-k must be greater than zero".into()); }
+    let manifest: AnnArtifactManifest = serde_json::from_slice(
+        &fs::read(artifact_path.join("manifest.json")).map_err(|e| format!("ANN manifest read failed: {e}"))?
+    ).map_err(|e| format!("ANN manifest parse failed: {e}"))?;
+    if manifest.generation_id != generation_id || manifest.embedding_model_id != model_id
+        || manifest.backend != ANN_BACKEND_HNSW || manifest.schema_version != ANN_ARTIFACT_SCHEMA_VERSION {
+        return Err("Validated ANN artifact identity changed".into());
+    }
+    if query_vectors.iter().any(|q| q.len() != manifest.dimensions || !q.iter().all(|v| v.is_finite())) {
+        return Err("Query embedding contains invalid values or wrong dimensions".into());
+    }
+    let offsets = read_chunk_id_offsets(&artifact_path.join("chunk_id_offsets.bin"), manifest.vector_count)?;
+    let ids_path = artifact_path.join("chunk_ids.jsonl");
+    let mut ids_file = File::open(&ids_path).map_err(|e| format!("ANN Chunk ID mapping open failed: {e}"))?;
+    let mut io_owner = HnswIo::new(artifact_path, "index");
+    let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+        .map_err(|e| format!("HNSW mmap reload failed: {e}"))?;
+    if hnsw.get_nb_point() != manifest.vector_count {
+        return Err("HNSW point count changed after artifact validation".into());
+    }
+    let mut all = Vec::with_capacity(query_vectors.len());
+    for query in query_vectors {
+        let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)));
+        let mut hits = Vec::with_capacity(neighbours.len());
+        for neighbour in neighbours {
+            if let Some(offset) = offsets.get(neighbour.d_id) {
+                hits.push(AnnSearchHit {
+                    chunk_id: read_chunk_id_at(&mut ids_file, *offset)?,
+                    distance: neighbour.distance,
+                });
+            }
+        }
+        all.push(hits);
+    }
+    drop(hnsw);
+    drop(io_owner);
+    Ok(all)
+}
+
 /// Reloads and verifies the immutable artifact on each batch invocation. The
 /// HnswIo owner remains alive while its mmap-backed HNSW graph is queried.
 pub fn search_batch_after_reload(

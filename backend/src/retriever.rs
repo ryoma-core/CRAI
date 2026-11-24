@@ -2,7 +2,7 @@ use crate::{
     bm25::SearchResult,
     disk_bm25::DiskBm25Index,
     embedding::{EmbeddingProvider, EmbeddingStore},
-    vector_search::{reciprocal_rank_fusion, VectorDocument, VectorIndex},
+    vector_search::reciprocal_rank_fusion,
 };
 use serde::Deserialize;
 use std::{
@@ -38,7 +38,10 @@ pub struct RetrievedChunk {
 
 pub struct Retriever {
     index: Option<DiskBm25Index>,
-    vector_index: Option<VectorIndex>,
+    ann_artifact_path: Option<PathBuf>,
+    ann_generation_id: Option<String>,
+    ann_model_id: Option<String>,
+    ann_vector_count: usize,
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     chunks: Vec<RetrievedChunk>,
     chunk_offsets: Vec<(u64, u64)>,
@@ -57,7 +60,10 @@ impl Retriever {
     pub fn new() -> Self {
         Self {
             index: None,
-            vector_index: None,
+            ann_artifact_path: None,
+            ann_generation_id: None,
+            ann_model_id: None,
+            ann_vector_count: 0,
             embedding_provider: None,
             chunks: Vec::new(),
             chunk_offsets: Vec::new(),
@@ -130,91 +136,45 @@ impl Retriever {
             return Ok(retriever);
         };
 
-        let max_in_memory_bytes = std::env::var("CRAI_MAX_IN_MEMORY_EMBEDDING_BYTES")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(512 * 1024 * 1024);
-        if let Ok(metadata) = std::fs::metadata(embeddings_path) {
-            if metadata.len() > max_in_memory_bytes {
-                retriever.vector_index_state = "embedding_store_exceeds_memory_budget";
-                retriever.vector_index_error = Some(format!(
-                    "Embedding store is {} bytes; in-memory loading limit is {} bytes.                      Configure a disk-backed vector index before loading this generation.",
-                    metadata.len(),
-                    max_in_memory_bytes
-                ));
-                eprintln!(
-                    "Hybrid retrieval disabled to protect memory: {}",
-                    retriever.vector_index_error.as_deref().unwrap_or("embedding store exceeds memory budget")
-                );
-                return Ok(retriever);
-            }
-        }
+        let generation_dir = chunks_path.parent().ok_or("Chunk generation directory is missing")?;
+        let generation_id = generation_dir.file_name().and_then(|name| name.to_str())
+            .ok_or("Generation ID is invalid")?.to_string();
+        let knowledge_root = generation_dir.parent().and_then(Path::parent)
+            .ok_or("Knowledge root could not be resolved from Generation path")?;
+        let artifact_root = knowledge_root.join("ANNArtifacts");
 
-        let store = match EmbeddingStore::load(embeddings_path, provider.model_id()) {
-            Ok(store) => store,
-            Err(error) => {
-                retriever.vector_index_state = "embedding_store_unavailable";
-                retriever.vector_index_error = Some(error.clone());
-                eprintln!("Hybrid retrieval disabled; embedding store unavailable: {error}");
-                return Ok(retriever);
+        // Existing immutable artifacts are reused. Missing artifacts are built
+        // by streaming the Embeddings JSONL, never by constructing VectorIndex.
+        let artifact_path = match crate::ann_hnsw::find_generation_artifact(
+            &artifact_root, &generation_id, provider.model_id()
+        )? {
+            Some(path) => path,
+            None => {
+                let report = crate::ann_hnsw::build_artifact(
+                    embeddings_path, &artifact_root, &generation_id, provider.model_id()
+                )?;
+                PathBuf::from(report.artifact_path)
             }
         };
-
-        retriever.embedding_records = store.len();
-        let mut documents = Vec::new();
-        for record in store.into_records() {
-            let normalized_id = normalize_chunk_id(&record.chunk_id);
-            if retriever.chunk_lookup.contains_key(&normalized_id) {
-                documents.push(VectorDocument {
-                    id: normalized_id,
-                    embedding: record.embedding,
-                });
-            } else if retriever.sample_unmatched_embedding_ids.len() < 5 {
-                retriever.sample_unmatched_embedding_ids.push(record.chunk_id);
-            }
-        }
-        let matched_ids: std::collections::HashSet<&str> =
-            documents.iter().map(|document| document.id.as_str()).collect();
-        retriever.sample_missing_chunk_ids = retriever.chunks.iter()
-            .filter(|chunk| !matched_ids.contains(chunk.chunk_id.as_str()))
-            .take(5)
-            .map(|chunk| chunk.chunk_id.clone())
-            .collect();
-
-        retriever.matched_embedding_records = documents.len();
-        retriever.unmatched_embedding_records = retriever
-            .embedding_records
-            .saturating_sub(retriever.matched_embedding_records);
-
-        if documents.is_empty() {
-            retriever.vector_index_state = "no_matching_embeddings";
-            retriever.vector_index_error = Some(format!(
-                "Embedding store contains {} records but none match the {} loaded chunks",
-                retriever.embedding_records,
-                retriever.document_count()
+        let vector_count = crate::ann_hnsw::validate_artifact(
+            &artifact_path, &generation_id, provider.model_id()
+        )?;
+        if vector_count != retriever.document_count() {
+            return Err(format!(
+                "ANN vector count does not match Chunk count: {} vectors vs {} chunks",
+                vector_count, retriever.document_count()
             ));
-            eprintln!("Hybrid retrieval disabled; {}", retriever.vector_index_error.as_deref().unwrap_or("no matching embeddings"));
-            return Ok(retriever);
         }
-
-        let mut vector_index = VectorIndex::new();
-        if let Err(error) = vector_index.add_documents(documents) {
-            retriever.vector_index_state = "vector_index_invalid";
-            retriever.vector_index_error = Some(error.clone());
-            eprintln!("Hybrid retrieval disabled; vector index validation failed: {error}");
-            return Ok(retriever);
-        }
-
+        retriever.ann_vector_count = vector_count;
+        retriever.ann_artifact_path = Some(artifact_path);
+        retriever.ann_generation_id = Some(generation_id);
+        retriever.ann_model_id = Some(provider.model_id().to_string());
         retriever.vector_index_state = "ready";
-        eprintln!(
-            "Hybrid retrieval ready: {} vectors, {} unmatched embeddings, model={}",
-            vector_index.document_count(),
-            retriever.unmatched_embedding_records,
-            provider.model_id()
-        );
-        retriever.vector_index = Some(vector_index);
         retriever.embedding_provider = Some(provider);
+        eprintln!(
+            "Disk-backed HNSW retrieval ready: {} vectors; mmap artifact validated",
+            retriever.ann_vector_count
+        );
         Ok(retriever)
     }
 
@@ -372,47 +332,30 @@ impl Retriever {
 
     /// Searches only the vector index. It never falls back to BM25, so evaluation
     /// can distinguish an unavailable vector path from lexical retrieval.
+    /// Searches the disk-backed HNSW artifact only. It never falls back to BM25.
     pub async fn search_vector_only(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
-        if top_k == 0 {
-            return Vec::new();
-        }
-        let (Some(provider), Some(index)) =
-            (self.embedding_provider.as_ref(), self.vector_index.as_ref())
-        else {
-            return Vec::new();
-        };
-
-        let input = vec![query.to_string()];
-        let vectors = match provider.embed(&input).await {
+        if top_k == 0 { return Vec::new(); }
+        let (Some(provider), Some(artifact), Some(generation), Some(model)) = (
+            self.embedding_provider.as_ref(), self.ann_artifact_path.as_ref(),
+            self.ann_generation_id.as_deref(), self.ann_model_id.as_deref()
+        ) else { return Vec::new(); };
+        let vectors = match provider.embed(&[query.to_string()]).await {
             Ok(vectors) if vectors.len() == 1 => vectors,
-            Ok(_) => {
-                eprintln!("Vector-only query embedding count mismatch.");
-                return Vec::new();
-            }
-            Err(error) => {
-                eprintln!("Vector-only query embedding failed: {error}");
-                return Vec::new();
-            }
+            Ok(_) => return Vec::new(),
+            Err(error) => { eprintln!("Vector-only query embedding failed: {error}"); return Vec::new(); }
         };
-        let vector = &vectors[0];
-        if index.dimensions() != Some(vector.len()) {
-            eprintln!(
-                "Vector-only query dimension mismatch: expected {:?}, got {}",
-                index.dimensions(),
-                vector.len()
-            );
-            return Vec::new();
-        }
-
-        index.search(vector, top_k)
-            .into_iter()
-            .filter_map(|result| {
-                let chunk_index = self.chunk_lookup.get(&result.document_id)?;
-                let mut chunk = self.load_chunk(*chunk_index)?;
-                chunk.score = result.score as f64;
-                Some(chunk)
-            })
-            .collect()
+        let hits = match crate::ann_hnsw::search_batch_from_validated_artifact(
+            artifact, generation, model, &vectors, top_k
+        ) {
+            Ok(mut batches) => batches.pop().unwrap_or_default(),
+            Err(error) => { eprintln!("Disk-backed HNSW search failed: {error}"); return Vec::new(); }
+        };
+        hits.into_iter().filter_map(|hit| {
+            let index = self.chunk_lookup.get(&hit.chunk_id)?;
+            let mut chunk = self.load_chunk(*index)?;
+            chunk.score = 1.0 / (1.0 + hit.distance.max(0.0) as f64);
+            Some(chunk)
+        }).collect()
     }
 
     /// Uses the configured embedding provider for a single query. Any provider
@@ -466,24 +409,18 @@ impl Retriever {
             .map(|result| result.document_id.clone())
             .collect::<Vec<_>>();
 
-        let vector_results = query_embedding
-            .zip(self.vector_index.as_ref())
-            .and_then(|(query_vector, index)| {
-                if index.dimensions() != Some(query_vector.len()) {
-                    eprintln!(
-                        "Query embedding dimension mismatch; expected {:?}, got {}; using BM25 fallback for this query.",
-                        index.dimensions(),
-                        query_vector.len()
-                    );
-                    return None;
-                }
-                Some(index.search(query_vector, candidate_k))
-            })
-            .unwrap_or_default();
-        let vector_ids = vector_results
-            .iter()
-            .map(|result| result.document_id.clone())
-            .collect::<Vec<_>>();
+        let vector_ids = if let (Some(query_vector), Some(artifact), Some(generation), Some(model)) = (
+            query_embedding, self.ann_artifact_path.as_ref(),
+            self.ann_generation_id.as_deref(), self.ann_model_id.as_deref()
+        ) {
+            match crate::ann_hnsw::search_batch_from_validated_artifact(
+                artifact, generation, model, &[query_vector.to_vec()], candidate_k
+            ) {
+                Ok(mut batches) => batches.pop().unwrap_or_default().into_iter()
+                    .map(|hit| hit.chunk_id).collect::<Vec<_>>(),
+                Err(error) => { eprintln!("Disk-backed HNSW search failed; using BM25: {error}"); Vec::new() }
+            }
+        } else { Vec::new() };
 
         let fused = if vector_ids.is_empty() {
             bm25_ids
@@ -511,17 +448,11 @@ impl Retriever {
     }
 
     pub fn has_vector_index(&self) -> bool {
-        self.vector_index
-            .as_ref()
-            .map(|index| index.document_count() > 0)
-            .unwrap_or(false)
+        self.ann_artifact_path.is_some() && self.ann_vector_count > 0
     }
 
     pub fn vector_document_count(&self) -> usize {
-        self.vector_index
-            .as_ref()
-            .map(VectorIndex::document_count)
-            .unwrap_or(0)
+        self.ann_vector_count
     }
 
     pub fn embedding_model_id(&self) -> Option<&str> {
