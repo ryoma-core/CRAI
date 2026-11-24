@@ -32,7 +32,7 @@ def inspect_animation_playback(armatures, actions):
     issues = []
     for action in actions:
         clip_name = action.name.removeprefix("CRAI_")
-        if clip_name not in ("Idle", "Walk", "Run"):
+        if clip_name not in ("Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"):
             continue
         start, end = action.frame_range
         # Sample quarter points too: cyclic motion may return to rest at midpoint.
@@ -49,6 +49,11 @@ def inspect_animation_playback(armatures, actions):
             animation_data = armature.animation_data_create()
             previous_action = animation_data.action
             previous_slot = getattr(animation_data, "action_slot", None)
+            # Isolate the Action under inspection. Otherwise the generated NLA
+            # strips can evaluate simultaneously and contaminate QA samples.
+            track_mutes = [(track, track.mute) for track in animation_data.nla_tracks]
+            for track, _ in track_mutes:
+                track.mute = True
             pose_samples = []
             mesh_samples = []
             non_finite_pose = False
@@ -120,6 +125,8 @@ def inspect_animation_playback(armatures, actions):
                 animation_data.action = previous_action
                 if hasattr(animation_data, "action_slot"):
                     animation_data.action_slot = previous_slot
+                for track, was_muted in track_mutes:
+                    track.mute = was_muted
                 if not had_animation_data:
                     armature.animation_data_clear()
                 scene.frame_set(original_frame, subframe=original_subframe)

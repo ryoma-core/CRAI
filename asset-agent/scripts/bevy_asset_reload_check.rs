@@ -90,7 +90,7 @@ fn verify_load(
                 "Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death",
             ];
             let missing = REQUIRED_CLIPS.iter()
-                .filter(|name| !gltf.named_animations.contains_key(**name))
+                .filter(|name| !gltf.named_animations.contains_key(*name))
                 .copied()
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
