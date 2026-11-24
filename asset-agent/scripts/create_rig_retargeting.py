@@ -97,9 +97,50 @@ def bone_side(value):
     return None
 
 
-def add_ik_authoring_controls(armature):
+def add_ik_authoring_controls(armature, params):
     controls = []
     pose_bones = list(armature.pose.bones)
+    explicit_chains = params.get("ik_chain_map") or []
+    if explicit_chains:
+        for entry in explicit_chains:
+            if not isinstance(entry, dict):
+                raise ValueError("ik_chain_map entries must be objects")
+            chain_name = entry.get("chain_bone")
+            end_name = entry.get("end_bone")
+            if not isinstance(chain_name, str) or not isinstance(end_name, str):
+                raise ValueError("ik_chain_map requires chain_bone and end_bone names")
+            lower = armature.pose.bones.get(chain_name)
+            end = armature.pose.bones.get(end_name)
+            if lower is None or end is None:
+                raise ValueError("IK chain references an unknown bone: " + chain_name + " -> " + end_name)
+            side = entry.get("side")
+            if side not in (None, "L", "R"):
+                raise ValueError("IK chain side must be L, R, or omitted")
+            chain_count = int(entry.get("chain_count", 2))
+            if chain_count < 1 or chain_count > 4:
+                raise ValueError("IK chain_count must be between 1 and 4")
+            control_name = entry.get("name") or ("CRAI_IK_" + (side or lower.name))
+            control = bpy.data.objects.new(control_name, None)
+            control.empty_display_type = "SPHERE"
+            control.empty_display_size = 0.10
+            bpy.context.scene.collection.objects.link(control)
+            control.location = armature.matrix_world @ end.matrix.translation
+            constraint = lower.constraints.new("IK")
+            constraint.name = control_name + "_Constraint"
+            constraint.target = control
+            constraint.chain_count = chain_count
+            constraint.use_tail = True
+            constraint.mute = True
+            control["crai_ik_chain_end"] = end.name
+            controls.append({
+                "control": control.name,
+                "chain_root": lower.name,
+                "chain_end": end.name,
+                "side": side,
+                "chain_count": chain_count,
+                "enabled_by_default": False,
+            })
+        return controls
     normalized = {
         bone.name: canonical_bone_name(bone.name).replace("left", "").replace("right", "")
         for bone in pose_bones
@@ -351,7 +392,7 @@ def main():
         scene.frame_set(original_frame)
         bpy.context.view_layer.update()
 
-    ik_controls = add_ik_authoring_controls(target)
+    ik_controls = add_ik_authoring_controls(target, params)
     # IK constraints are authoring controls. Keep them muted during export so
     # the baked retargeted animation is deterministic and portable to glTF.
     constraints = [constraint for pose in target.pose.bones for constraint in pose.constraints
