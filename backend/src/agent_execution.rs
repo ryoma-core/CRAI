@@ -4314,9 +4314,6 @@ pub async fn process_chat_response(
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not finalize Agent Run: {error}")))?;
-    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
-        &state.agent_db,&project_id,&run_id,&results,&status
-    ).await.err();
     if cancelled { followup_status = "cancelled"; }
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status.as_str() {
@@ -4360,6 +4357,9 @@ pub async fn process_chat_response(
         }
         dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     }
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
+        &state.agent_db,&project_id,&run_id,&results,&status
+    ).await.err();
     response["choices"][0]["message"]["content"] = json!(final_answer);
 
     persist_action_experiences(&state.agent_db, project_id, &run_id, &actions, &results).await;
@@ -5367,14 +5367,10 @@ pub(crate) async fn resume_run_impl(
                 .map(str::to_string)
         } else { None }
     )) };
-    persist_action_experiences(&state.agent_db,&project_id,&run_id,&all_actions,&results).await;
     let actions_json = serde_json::to_string(&all_actions).unwrap_or_else(|_|"[]".into());
     let (status,cancelled) = finalize_agent_run(
         &state.agent_db,&project_id,&run_id,status,&actions_json,&mut results,&mut error_text,&mut final_answer
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
-        &state.agent_db,&project_id,&run_id,&results,&status
-    ).await.err();
     if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
         let dispatch_status = match status.as_str() {
             "awaiting_approval" => "running",
@@ -5417,6 +5413,11 @@ pub(crate) async fn resume_run_impl(
         }
         dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     }
+
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
+        &state.agent_db,&project_id,&run_id,&results,&status
+    ).await.err();
+    persist_action_experiences(&state.agent_db,&project_id,&run_id,&all_actions,&results).await;
 
     let mut response = json!({
         "run_id":run_id,"status":status,"resumed":true,
