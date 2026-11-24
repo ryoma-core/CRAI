@@ -3584,10 +3584,20 @@ async fn verify_project_claim_semantics(
         .and_then(Value::as_str)
         .or_else(|| request_payload.get("model").and_then(Value::as_str))
         .unwrap_or_default();
-    let reviewer_model = configured_agent_runtime_model(
+    let mut reviewer_model = configured_agent_runtime_model(
         "CRAI_AGENT_CITATION_REVIEWER_MODEL",
         fallback_model,
     );
+    let reviewer_identity = probe_agent_runtime(
+        &state.client,
+        "citation_reviewer",
+        reviewer_url.clone(),
+        reviewer_model.clone(),
+    ).await;
+    if let Some(selected) = reviewer_identity.get("selected_model").and_then(Value::as_str) {
+        reviewer_model = selected.to_string();
+    }
+    let reviewer_identity_verified = reviewer_identity.get("identity_verified").and_then(Value::as_bool)==Some(true);
     let prompt = json!({
         "task":"independent_claim_evidence_entailment_review",
         "rules":[
@@ -3622,11 +3632,20 @@ async fn verify_project_claim_semantics(
         "response_format":{"type":"json_object"}
     });
     let url = format!("{}/v1/chat/completions", reviewer_url.trim_end_matches('/'));
-    let review_response = state.client.post(url)
-        .timeout(std::time::Duration::from_secs(45))
-        .json(&request)
-        .send().await;
-    let mut audit = match review_response {
+    let review_response = if reviewer_identity_verified {
+        Some(state.client.post(url)
+            .timeout(std::time::Duration::from_secs(45))
+            .json(&request)
+            .send().await)
+    } else { None };
+    let mut audit = if !reviewer_identity_verified {
+        json!({
+            "status":"reviewer_model_identity_unverified",
+            "reviewer_runtime":reviewer_url.clone(),
+            "reviewer_model":reviewer_model.clone(),
+            "runtime_identity":reviewer_identity
+        })
+    } else { match review_response.expect("verified reviewer request must be dispatched") {
         Ok(http) if http.status().is_success() => {
             match http.json::<Value>().await {
                 Ok(body) => {
@@ -3667,10 +3686,11 @@ async fn verify_project_claim_semantics(
             "reviewer_model":reviewer_model.clone(),
             "error":error.to_string()
         })
-    };
+    }}};
 
     let verdicts = audit.get("verdicts").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut reviewed = 0usize;
+    let mut partially_supported = 0usize;
     let mut unsupported = 0usize;
     let mut contradicted = 0usize;
     let mut incomplete = 0usize;
@@ -3687,6 +3707,7 @@ async fn verify_project_claim_semantics(
             claims_mut[index]["semantic_reviewer_model"] = json!(reviewer_model.clone());
             reviewed += 1;
             match status {
+                "partially_supported" => partially_supported += 1,
                 "unsupported" => unsupported += 1,
                 "contradicted" => contradicted += 1,
                 "insufficient_evidence" => incomplete += 1,
@@ -3702,11 +3723,12 @@ async fn verify_project_claim_semantics(
         }
     }
     audit["reviewed_claims"] = json!(reviewed);
+    audit["partially_supported_claims"] = json!(partially_supported);
     audit["unsupported_claims"] = json!(unsupported);
     audit["contradicted_claims"] = json!(contradicted);
     audit["incomplete_claims"] = json!(incomplete);
     if audit.get("status").and_then(Value::as_str) == Some("completed") {
-        audit["status"] = json!(if contradicted > 0 || unsupported > 0 {
+        audit["status"] = json!(if partially_supported > 0 || contradicted > 0 || unsupported > 0 {
             "warnings_found"
         } else if incomplete > 0 {
             "partially_reviewed"
@@ -3717,7 +3739,7 @@ async fn verify_project_claim_semantics(
     response["crai_project_grounding"]["semantic_verification"] = audit;
     let semantic_status = response.pointer("/crai_project_grounding/semantic_verification/status")
         .and_then(Value::as_str).unwrap_or("unavailable");
-    if matches!(semantic_status,"warnings_found"|"partially_reviewed"|"reviewer_unavailable"|"reviewer_http_error"|"invalid_reviewer_output"|"invalid_http_response") {
+    if matches!(semantic_status,"warnings_found"|"partially_reviewed"|"reviewer_unavailable"|"reviewer_http_error"|"reviewer_model_identity_unverified"|"invalid_reviewer_output"|"invalid_http_response") {
         response["crai_project_grounding"]["status"] = json!("semantic_verification_warnings");
     }
 }
