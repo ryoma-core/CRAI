@@ -5086,8 +5086,9 @@ pub(crate) async fn resume_run_impl(
             let reset = sqlx::query(
                 "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                  retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
-                 WHERE id=? AND project_id=? AND lease_owner=? AND status='running'"
+                 WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running'"
             ).bind(now).bind(now).bind(now).bind(dispatch_id).bind(&project_id).bind(lease_owner)
+             .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0))
              .execute(&state.agent_db).await;
             if matches!(reset,Ok(result) if result.rows_affected()==1) {
                 let _ = sqlx::query(
