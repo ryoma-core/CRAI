@@ -309,6 +309,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/intent-top-k/run", post(run_intent_top_k_evaluation))
         .route("/api/evaluation/ann/status", get(ann_api::status))
         .route("/api/evaluation/ann/bootstrap-query-set", post(ann_api::bootstrap_query_set))
+        .route("/api/evaluation/ann/corpus-chunks", get(ann_api::list_corpus_chunks))
+        .route("/api/evaluation/ann/corpus-datasets", post(ann_api::create_corpus_golden_dataset))
         .route("/api/evaluation/ann/labels", post(ann_api::label_query))
         .route("/api/evaluation/ann/build", post(ann_api::build_artifact))
         .route("/api/evaluation/ann/build-incremental", post(ann_api::build_incremental_artifact))
