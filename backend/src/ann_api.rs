@@ -158,6 +158,105 @@ pub async fn bootstrap_query_set(State(state): State<Arc<AppState>>) -> ApiResul
     Ok(Json(json!({"success":true,"dataset_id":dataset_id,"path":path.to_string_lossy(),"validation":validation,"query_ids":query_ids,"note":"All starter queries are synthetic and unreviewed; they measure Exact/ANN agreement only, not relevance."})))
 }
 
+
+fn write_embedding_suffix(source: &Path, destination: &Path, skip_records: usize) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+    let input = fs::File::open(source).map_err(|e| format!("Open current embeddings: {e}"))?;
+    let mut output = OpenOptions::new().write(true).create_new(true).open(destination)
+        .map_err(|e| format!("Create incremental delta file: {e}"))?;
+    let mut seen = 0usize;
+    for (index, line) in BufReader::new(input).lines().enumerate() {
+        let line = line.map_err(|e| format!("Read embedding line {}: {e}", index + 1))?;
+        if line.trim().is_empty() { continue; }
+        if seen >= skip_records {
+            output.write_all(line.as_bytes()).and_then(|_| output.write_all(b"\\n"))
+                .map_err(|e| format!("Write incremental delta line {}: {e}", index + 1))?;
+        }
+        seen += 1;
+    }
+    if seen <= skip_records {
+        return Err(format!("Incremental base has {skip_records} vectors but current source has only {seen}"));
+    }
+    output.sync_all().map_err(|e| format!("Sync incremental delta file: {e}"))?;
+    Ok(())
+}
+
+pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
+    let provider = state.embedding_provider.as_ref()
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "Embedding provider is not configured"))?;
+    let (generation, chunks, embeddings) = active_generation(&state.knowledge_root)
+        .map_err(|e| error(StatusCode::CONFLICT, e))?;
+    let (current_count, _, _) = ann_hnsw::inspect_source(&embeddings, provider.model_id())
+        .map_err(|e| error(StatusCode::CONFLICT, e))?;
+    let ids = available_chunk_ids(&chunks).map_err(|e| error(StatusCode::CONFLICT, e))?;
+    if current_count != ids.len() {
+        return Err(error(StatusCode::CONFLICT, "Embedding and Chunk counts do not match"));
+    }
+
+    let root = state.knowledge_root.join("ANNArtifacts");
+    let model = provider.model_id().to_string();
+    let generation_for_build = generation.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<ann_hnsw::AnnBuildReport, String> {
+        use std::cmp::Reverse;
+        fs::create_dir_all(&root).map_err(|e| format!("Create ANN artifact root: {e}"))?;
+        let mut candidates = Vec::<(usize, PathBuf)>::new();
+        for entry in fs::read_dir(&root).map_err(|e| format!("Read ANN artifact root: {e}"))? {
+            let entry = entry.map_err(|e| format!("Read ANN artifact entry: {e}"))?;
+            if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) { continue; }
+            let path = entry.path();
+            let manifest_path = path.join("manifest.json");
+            let Ok(bytes) = fs::read(&manifest_path) else { continue; };
+            let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else { continue; };
+            if manifest.get("embedding_model_id").and_then(Value::as_str) != Some(model.as_str())
+                || manifest.get("generation_id").and_then(Value::as_str) == Some(generation_for_build.as_str()) {
+                continue;
+            }
+            let Some(count) = manifest.get("vector_count").and_then(Value::as_u64).map(|v| v as usize) else { continue; };
+            if count > 0 && count < current_count {
+                candidates.push((count, path));
+            }
+        }
+        candidates.sort_by_key(|(count, _)| Reverse(*count));
+        if candidates.is_empty() {
+            return Err("No smaller HNSW base artifact exists for this model; use the full build endpoint".into());
+        }
+
+        let mut failures = Vec::new();
+        for (base_count, base_path) in candidates {
+            let delta_path = root.join(format!(".delta-{}.jsonl", uuid::Uuid::new_v4()));
+            let attempt = (|| {
+                write_embedding_suffix(&embeddings, &delta_path, base_count)?;
+                ann_hnsw::build_incremental_artifact(
+                    &base_path,
+                    &embeddings,
+                    &delta_path,
+                    &root,
+                    &generation_for_build,
+                    &model,
+                )
+            })();
+            let _ = fs::remove_file(&delta_path);
+            match attempt {
+                Ok(report) => return Ok(report),
+                Err(reason) => failures.push(format!("base={} vectors: {reason}", base_count)),
+            }
+        }
+        Err(format!(
+            "No append-compatible HNSW base artifact was found. Full rebuild is required. Attempts: {}",
+            failures.join(" | ")
+        ))
+    }).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let report = result.map_err(|e| error(StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({
+        "success": true,
+        "artifact": report,
+        "incremental": true,
+        "default_retrieval_unchanged": true,
+        "fallback": "If no append-compatible base exists, invoke /api/evaluation/ann/build for a full immutable rebuild."
+    })))
+}
+
 pub async fn build_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
     let provider = state.embedding_provider.as_ref().ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE,"Embedding provider is not configured"))?;
     let (generation, _chunks, embeddings) = active_generation(&state.knowledge_root).map_err(|e|error(StatusCode::CONFLICT,e))?;
