@@ -6755,7 +6755,7 @@ mod tests {
             "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8082","tester":"http://127.0.0.1:8083"},
             "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"},
             "crai_agent_runtime_model_sha256":{
-                "primary":"primary-hash","reviewer":"reviewer-hash","tester":"tester-hash"
+                "primary":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewer":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tester":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
             }
         });
         assert!(parallel_specialist_consultation_enabled(&independent,"http://127.0.0.1:8081"));
