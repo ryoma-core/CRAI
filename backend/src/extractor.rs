@@ -177,8 +177,17 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
 
 fn extract_file(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
-    String::from_utf8(bytes)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    String::from_utf8(bytes).map_err(|error| {
+        let utf8_error = error.utf8_error();
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "invalid UTF-8 at byte offset {} (error_len={:?})",
+                utf8_error.valid_up_to(),
+                utf8_error.error_len()
+            ),
+        )
+    })
 }
 
 fn extract_knowledge(source_root: &Path, output_root: &Path) -> Result<String, String> {
@@ -289,7 +298,13 @@ fn extract_knowledge(source_root: &Path, output_root: &Path) -> Result<String, S
 
         let metadata = match entry.metadata() {
             Ok(metadata) => metadata,
-            Err(_) => {
+            Err(error) => {
+                eprintln!(
+                    "Knowledge extraction failed: path={} kind={:?} error={}",
+                    path.display(),
+                    error.kind(),
+                    error
+                );
                 summary.failed_files += 1;
                 update_counters(&summary);
                 continue;
