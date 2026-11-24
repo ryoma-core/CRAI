@@ -88,41 +88,66 @@ def clip_name_from_action(action):
     return re.sub(r"[^A-Za-z0-9_]+", "_", name).strip("_")[:48] or "Retargeted"
 
 
+def bone_side(value):
+    name = value.lower()
+    if "left" in name or name.endswith((".l", "_l", "-l")):
+        return "L"
+    if "right" in name or name.endswith((".r", "_r", "-r")):
+        return "R"
+    return None
+
+
 def add_ik_authoring_controls(armature):
     controls = []
+    pose_bones = list(armature.pose.bones)
+    normalized = {
+        bone.name: canonical_bone_name(bone.name).replace("left", "").replace("right", "")
+        for bone in pose_bones
+    }
     patterns = (
-        ("leg", ("shin", "calf", "lowerleg", "leglower"), ("foot", "ankle")),
-        ("arm", ("forearm", "lowerarm", "armlower"), ("hand", "wrist")),
+        ("LEG", ("shin", "calf", "lowerleg", "leglower", "leg"), ("foot", "ankle"), ("upleg", "thigh", "upper")),
+        ("ARM", ("forearm", "lowerarm", "armlower"), ("hand", "wrist"), ("upperarm", "arm")),
     )
-    for kind, lower_tokens, end_tokens in patterns:
-        lower_bones = [bone for bone in armature.pose.bones
-                       if any(token in bone.name.lower().replace("_", "").replace(".", "") for token in lower_tokens)]
+    for kind, lower_tokens, end_tokens, excluded in patterns:
+        lower_bones = []
+        for bone in pose_bones:
+            name = normalized[bone.name]
+            if any(token in name for token in excluded):
+                continue
+            if any(token in name for token in lower_tokens):
+                if kind == "LEG" and name in ("leg", "lowerleg", "shin", "calf"):
+                    lower_bones.append(bone)
+                elif kind == "ARM" and any(token in name for token in ("forearm", "lowerarm")):
+                    lower_bones.append(bone)
         for lower in lower_bones:
-            suffix = ".L" if lower.name.lower().endswith((".l", "_l", "-l")) else (
-                ".R" if lower.name.lower().endswith((".r", "_r", "-r")) else ""
-            )
-            end = next((bone for bone in armature.pose.bones
-                        if any(token in bone.name.lower().replace("_", "").replace(".", "") for token in end_tokens)
-                        and (not suffix or bone.name.lower().endswith(suffix.lower()) or bone.name.lower().endswith(suffix.lower().replace(".", "_")))), None)
+            side = bone_side(lower.name)
+            end = next((bone for bone in pose_bones
+                        if any(token in normalized[bone.name] for token in end_tokens)
+                        and (side is None or bone_side(bone.name) in (None, side))), None)
             if end is None:
                 continue
-            control_name = "CRAI_IK_" + kind.upper() + (suffix or "_" + lower.name)
+            control_name = "CRAI_IK_" + kind + (("_" + side) if side else "_" + lower.name)
             control = bpy.data.objects.new(control_name, None)
             control.empty_display_type = "SPHERE"
             control.empty_display_size = 0.10
             bpy.context.scene.collection.objects.link(control)
             control.location = armature.matrix_world @ end.matrix.translation
             constraint = lower.constraints.new("IK")
-            constraint.name = "CRAI_IK_" + kind.upper()
+            constraint.name = control_name + "_Constraint"
             constraint.target = control
             constraint.chain_count = 2
             constraint.use_tail = True
             constraint.mute = True
             constraint["crai_authoring_control"] = True
             control["crai_ik_chain_end"] = end.name
-            controls.append({"control": control.name, "chain_root": lower.name, "chain_end": end.name, "enabled_by_default": False})
+            controls.append({
+                "control": control.name,
+                "chain_root": lower.name,
+                "chain_end": end.name,
+                "side": side,
+                "enabled_by_default": False,
+            })
     return controls
-
 
 def render_preview(output_path, target):
     scene = bpy.context.scene
