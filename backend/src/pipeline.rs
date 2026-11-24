@@ -409,6 +409,128 @@ fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), Str
     Ok(())
 }
 
+
+/// Cross-process exclusive lease for the complete Knowledge build/activation
+/// transaction. The OS releases no resources for this create-new lock file, so
+/// the owner PID is checked and a dead owner's file is quarantined on next use.
+#[derive(Debug, Serialize, Deserialize)]
+struct KnowledgeBuildLockRecord {
+    pid: u32,
+    created_at_unix: u64,
+    token: String,
+}
+
+pub struct KnowledgeBuildLock {
+    path: PathBuf,
+    token: String,
+}
+
+impl Drop for KnowledgeBuildLock {
+    fn drop(&mut self) {
+        let record = fs::read(&self.path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<KnowledgeBuildLockRecord>(&bytes).ok());
+        if record.as_ref().map(|record| record.token.as_str()) == Some(self.token.as_str()) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Acquires a per-Knowledge-root lock shared by independent CRAI backend
+/// processes. Existing locks owned by live processes are never stolen.
+pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBuildLock, String> {
+    let state_dir = knowledge_root.join("State");
+    fs::create_dir_all(&state_dir)
+        .map_err(|error| format!("Knowledge build lock directory creation failed: {error}"))?;
+    let lock_path = state_dir.join("knowledge-build.lock");
+
+    for _ in 0..4 {
+        let token = Uuid::new_v4().to_string();
+        let record = KnowledgeBuildLockRecord {
+            pid: std::process::id(),
+            created_at_unix: now_unix(),
+            token: token.clone(),
+        };
+        match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            Ok(mut file) => {
+                let bytes = serde_json::to_vec(&record)
+                    .map_err(|error| format!("Knowledge build lock serialization failed: {error}"))?;
+                file.write_all(&bytes)
+                    .map_err(|error| format!("Knowledge build lock write failed: {error}"))?;
+                file.sync_all()
+                    .map_err(|error| format!("Knowledge build lock sync failed: {error}"))?;
+                return Ok(KnowledgeBuildLock { path: lock_path, token });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let metadata = fs::metadata(&lock_path)
+                    .map_err(|read_error| format!("Existing Knowledge build lock metadata unavailable: {read_error}"))?;
+                let bytes = fs::read(&lock_path)
+                    .map_err(|read_error| format!("Existing Knowledge build lock read failed: {read_error}"))?;
+                let owner = serde_json::from_slice::<KnowledgeBuildLockRecord>(&bytes).ok();
+
+                let stale = if let Some(owner) = owner {
+                    if owner.pid == 0 || owner.token.trim().is_empty() {
+                        return Err("Existing Knowledge build lock has invalid owner metadata; refusing to steal it".into());
+                    }
+                    !knowledge_build_process_is_running(owner.pid)?
+                } else {
+                    metadata.modified().ok()
+                        .and_then(|modified| modified.elapsed().ok())
+                        .map(|age| age >= std::time::Duration::from_secs(30))
+                        .unwrap_or(false)
+                };
+
+                if !stale {
+                    let owner_text = owner.map(|record| format!("PID {}", record.pid))
+                        .unwrap_or_else(|| "unknown owner".into());
+                    return Err(format!("Knowledge build is already locked by {owner_text}"));
+                }
+
+                let quarantine = state_dir.join(format!(".knowledge-build-stale-{}.lock", Uuid::new_v4()));
+                match fs::rename(&lock_path, &quarantine) {
+                    Ok(()) => {
+                        fs::remove_file(&quarantine)
+                            .map_err(|remove_error| format!("Stale Knowledge build lock cleanup failed: {remove_error}"))?;
+                    }
+                    Err(rename_error) if rename_error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(rename_error) => return Err(format!("Stale Knowledge build lock quarantine failed: {rename_error}")),
+                }
+            }
+            Err(error) => return Err(format!("Knowledge build lock acquisition failed: {error}")),
+        }
+    }
+
+    Err("Knowledge build lock changed repeatedly while acquiring it; retry the operation".into())
+}
+
+fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .map_err(|error| format!("Unable to inspect Knowledge build owner PID {pid}: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("tasklist failed while inspecting Knowledge build owner PID {pid}"));
+        }
+        let output = String::from_utf8_lossy(&output.stdout);
+        return Ok(output.lines().any(|line| {
+            line.split(',').nth(1).map(|value| value.trim().trim_matches('"') == pid.to_string()).unwrap_or(false)
+        }));
+    }
+
+    #[cfg(unix)]
+    {
+        return Ok(Path::new("/proc").join(pid.to_string()).exists());
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        Err("Knowledge build lock recovery is unsupported on this operating system; refusing to steal the lock".into())
+    }
+}
+
 pub fn build_generation(
     source_root: &Path,
     knowledge_root: &Path,
@@ -1101,6 +1223,45 @@ mod content_tests {
         let (decoded, lossy) = decode_text_bytes(&[b'a', 0xFF, b'b']);
         assert!(lossy);
         assert_eq!(decoded, "a�b");
+    }
+
+    #[test]
+    fn knowledge_build_lock_excludes_second_writer_and_releases_on_drop() {
+        let root = std::env::temp_dir().join(format!("crai-build-lock-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+
+        let first = acquire_knowledge_build_lock(&root).unwrap();
+        assert!(acquire_knowledge_build_lock(&root).is_err());
+        drop(first);
+
+        let second = acquire_knowledge_build_lock(&root).unwrap();
+        drop(second);
+        assert!(!root.join("State").join("knowledge-build.lock").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn knowledge_build_lock_recovers_file_owned_by_missing_process() {
+        let root = std::env::temp_dir().join(format!("crai-build-lock-stale-{}", Uuid::new_v4()));
+        let state = root.join("State");
+        fs::create_dir_all(&state).unwrap();
+        let lock = state.join("knowledge-build.lock");
+        let missing_pid = u32::MAX;
+        let record = KnowledgeBuildLockRecord {
+            pid: missing_pid,
+            created_at_unix: now_unix(),
+            token: "abandoned-owner".into(),
+        };
+        fs::write(&lock, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        let acquired = acquire_knowledge_build_lock(&root).unwrap();
+        let active: KnowledgeBuildLockRecord =
+            serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+        assert_eq!(active.pid, std::process::id());
+        assert_ne!(active.token, "abandoned-owner");
+        drop(acquired);
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

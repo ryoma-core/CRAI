@@ -4081,6 +4081,17 @@ async fn run_knowledge_pipeline(
             })),
         )
     })?;
+    let _cross_process_build_lock = pipeline::acquire_knowledge_build_lock(&knowledge_root)
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "Knowledge build is already running or its lock is unavailable",
+                    "details": error
+                })),
+            )
+        })?;
+
     tokio::fs::create_dir_all(&source_root).await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
