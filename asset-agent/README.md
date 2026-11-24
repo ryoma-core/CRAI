@@ -51,6 +51,7 @@ Supported initial jobs:
 - `asset_pipeline_e2e`: one explicitly approved composite run that generates an asset with Blender, requires the Blender QA report and GLB export, then launches the project's locked Bevy AssetServer example to load and spawn that GLB. Set `blender_job_type` to `static_prop`, `humanoid_character`, or `image_to_3d`. The final job result is reported only after the Bevy stage finishes.
 
 - `static_prop`: `crate`, `pillar`, `sphere` pipeline smoke-test props.
+- `animation_authoring`: takes an existing `.blend` file from the registered Asset Project, finds the requested armature (or first armature), preserves the source file, and writes a separate animated `.blend` + `.glb` output. It adds the baseline or combat clip set and requires structural/skinning animation QA before export.
 - `modular_environment`: generates a modular PBR laboratory, corridor, or industrial-room kit. Width/length/height are bounded to 3-30 meters. The QA report includes module counts and box-collider metadata for Bevy-side entity/collider construction; collision proxies are metadata at this stage, not physics bodies automatically spawned by Bevy.
 - `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It generates seven separate baseline animation clips: `Idle`, `Walk`, `Run`, `Jump`, `Attack`, `Hit`, and `Death`. These are procedural blocking clips for controller integration and pipeline validation, not polished hand-authored animation. Hair and clothing can be selected from the installed MPFB asset library through `hair_asset` and `clothing_asset`. Humanoid base skin supports `skin_base_color` (linear RGB triplet), `skin_roughness`, and `skin_metallic` PBR parameters. Facial rig, blend shapes, final art direction, and polished authored motion remain future work.
 - `image_to_3d`: supports either the TRELLIS.2-4B provider (24 GiB-class VRAM) or Stable Fast 3D (upstream default approximately 6 GiB VRAM). Set `CRAI_3D_PROVIDER_MODEL` to the matching approved model ID; see [provider setup](./providers/README.md).
@@ -129,3 +130,8 @@ Example parameters:
   "height": 3.5
 }
 ```
+
+
+## Independent animation job
+
+Choose **Animation Authoring · Existing Rig** and provide a project-relative source path such as `characters/player.blend`. The source file is opened read-only from the job perspective: the generator saves a separate `asset.blend` and `asset.glb` under the job output directory. The selected armature can be specified with `armature_name`; otherwise the first scene armature is used. The `baseline` or `combat` profile and FPS controls are shared with humanoid generation. The composite Blender → Bevy E2E job can also use `animation_authoring` as its Blender stage.
