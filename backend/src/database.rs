@@ -901,6 +901,17 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ("last_verified_run_id", "TEXT"),
             ("last_verification_evidence_sha256", "TEXT NOT NULL DEFAULT ''"),
         ][..]),
+        // Historical cognitive experiences remain unverified. Provenance is
+        // populated only by trusted internal promotion workflows.
+        ("cognitive_experiences", &[
+            ("source_run_id", "TEXT"),
+            ("verification_run_id", "TEXT"),
+            ("artifact_path", "TEXT"),
+            ("artifact_sha256", "TEXT NOT NULL DEFAULT ''"),
+            ("verifier_identity", "TEXT NOT NULL DEFAULT ''"),
+            ("verified_at_unix", "INTEGER"),
+            ("verification_status", "TEXT NOT NULL DEFAULT 'unverified'"),
+        ][..]),
     ] {
         let existing = sqlx::query(&format!("PRAGMA table_info({table})"))
             .fetch_all(pool).await?;
