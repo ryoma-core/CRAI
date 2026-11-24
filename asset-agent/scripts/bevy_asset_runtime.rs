@@ -16,7 +16,7 @@ impl Plugin for CraiAssetRuntimePlugin {
     }
 }
 
-fn register_crai_lod_members(
+pub fn register_crai_lod_members(
     mut commands: Commands,
     query: Query<(Entity, &Name), Without<CraiLodMember>>,
 ) {
@@ -36,7 +36,7 @@ fn register_crai_lod_members(
     }
 }
 
-fn update_crai_lod_visibility(
+pub fn update_crai_lod_visibility(
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut members: Query<(&CraiLodMember, &GlobalTransform, &mut Visibility)>,
 ) {

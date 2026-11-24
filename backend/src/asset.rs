@@ -233,7 +233,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             }
         }
     }
-    let source_blend_job = matches!(job_type,"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") ||
+    let source_blend_job = matches!(job_type.as_str(),"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") ||
         (job_type=="asset_pipeline_e2e" && matches!(params.get("blender_job_type").and_then(Value::as_str),Some("animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation")));
     if source_blend_job {
         let source=params.get("source_blend").and_then(Value::as_str).unwrap_or("");
@@ -249,6 +249,11 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
         }
     }
     if job_type=="facial_animation" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("facial_animation")) {
+        if let Some(fps)=params.get("animation_fps") {
+            if fps.as_u64().is_none_or(|value| !(12..=60).contains(&value)) {
+                return Err(err(StatusCode::BAD_REQUEST,"animation_fps must be an integer between 12 and 60"));
+            }
+        }
         if let Some(expressions)=params.get("expressions") {
             let allowed=["Blink","Smile","Angry","Fear","Jaw_Open"];
             let Some(expressions)=expressions.as_array() else {

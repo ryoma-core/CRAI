@@ -332,6 +332,9 @@ fn verify_lod_runtime(
         probe.started = Instant::now();
         return;
     }
+    if probe.started.elapsed() < Duration::from_millis(60) {
+        return;
+    }
     let camera_position = camera_global.translation();
     let mut groups: HashMap<String, Vec<(u8, f32, Vec3, bool)>> = HashMap::new();
     for (member, transform, visibility) in &members {
@@ -467,8 +470,14 @@ fn main() {
                 })
                 .set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
         )
-        .add_plugins(crai_asset_runtime::CraiAssetRuntimePlugin)
         .add_systems(Startup, begin_load)
-        .add_systems(Update, (verify_load, verify_scene, verify_animation_playback, verify_lod_runtime).chain())
+        .add_systems(Update, (
+            crai_asset_runtime::register_crai_lod_members,
+            crai_asset_runtime::update_crai_lod_visibility,
+            verify_load,
+            verify_scene,
+            verify_animation_playback,
+            verify_lod_runtime,
+        ).chain())
         .run();
 }
