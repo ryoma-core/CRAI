@@ -643,7 +643,16 @@ pub fn activate_generation(knowledge_root: &Path, generation_id: &str) -> Result
 
     let temporary = state_dir.join(format!("active-generation-{}.tmp", Uuid::new_v4()));
 
-    fs::write(&temporary, generation_id).map_err(|e| e.to_string())?;
+    let mut pointer_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Generation pointer staging file create failed: {error}"))?;
+    pointer_file.write_all(generation_id.as_bytes())
+        .map_err(|error| format!("Generation pointer write failed: {error}"))?;
+    pointer_file.sync_all()
+        .map_err(|error| format!("Generation pointer flush failed: {error}"))?;
+    drop(pointer_file);
 
     replace_file(&temporary, &target)
 }
@@ -688,7 +697,13 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
-    fs::rename(source, target).map_err(|e| format!("Generation activation failed: {e}"))
+    fs::rename(source, target).map_err(|e| format!("Generation activation failed: {e}"))?;
+    if let Some(parent) = target.parent() {
+        File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("Generation state directory flush failed: {error}"))?;
+    }
+    Ok(())
 }
 
 // Pipeline Tests
@@ -768,6 +783,9 @@ mod tests {
         assert_eq!(first.modified, 0);
         assert_eq!(first.unchanged, 0);
         assert_eq!(first.deleted, 0);
+        let published = workspace.knowledge.join("Generations").join(&first.generation_id);
+        assert!(published.join("chunks.jsonl").is_file());
+        assert!(!workspace.knowledge.join("Generations").join(format!(".staging-{}", first.generation_id)).exists());
 
         activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
 
@@ -905,6 +923,21 @@ mod tests {
             .documents
             .values()
             .any(|document| document.source_path == "c.md"));
+    }
+
+    #[test]
+    fn recovery_removes_only_abandoned_staging_directories() {
+        let workspace = TestWorkspace::new();
+        let generations = workspace.knowledge.join("Generations");
+        fs::create_dir_all(generations.join(".staging-generation-abandoned")).unwrap();
+        fs::write(generations.join(".staging-generation-abandoned/partial.jsonl"), "partial").unwrap();
+        fs::create_dir_all(generations.join("generation-active")).unwrap();
+        fs::write(generations.join("generation-active/chunks.jsonl"), "active").unwrap();
+
+        let recovered = recover_stale_generation_staging(&generations, std::time::Duration::ZERO).unwrap();
+        assert_eq!(recovered, 1);
+        assert!(!generations.join(".staging-generation-abandoned").exists());
+        assert!(generations.join("generation-active/chunks.jsonl").exists());
     }
 
     #[test]
