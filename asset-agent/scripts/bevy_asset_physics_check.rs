@@ -51,7 +51,7 @@ fn parse_specs(args: &[String]) -> Vec<ColliderSpec> {
 }
 
 fn spawn_physics_entities(mut commands: Commands, specs: Res<ColliderSpecs>) {
-    for (index, spec) in specs.0.iter().enumerate() {
+    for spec in &specs.0 {
         // CRAI_PHYSICS_ENTITY
     }
 }
