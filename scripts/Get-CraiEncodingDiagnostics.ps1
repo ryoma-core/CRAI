@@ -51,18 +51,21 @@ if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $by
     $decoder = [System.Text.UTF8Encoding]::new($false, $true)
 }
 
-try {
-    if ($encoding -like "utf-16*" -and ($payload.Length % 2 -ne 0)) {
-        throw [System.Text.DecoderFallbackException]::new("UTF-16 payload has an incomplete code unit.")
-    }
-    $null = $decoder.GetString($payload)
-    $utf8Valid = $true
-    if ($encoding -eq "unknown") { $encoding = "utf-8-no-bom" }
-} catch [System.Text.DecoderFallbackException] {
-    $encoding = if ($bom -eq "none") { "invalid-utf8-or-legacy-codepage" } else { $encoding }
-    $offset = $baseOffset + [Math]::Max(0, $_.Exception.Index)
-    $errorKind = $_.Exception.GetType().Name
+if ($encoding -like "utf-16*" -and ($payload.Length % 2 -ne 0)) {
+    $offset = $bytes.Length - 1
+    $errorKind = "IncompleteUtf16CodeUnit"
     $errorLength = 1
+} else {
+    try {
+        $null = $decoder.GetString($payload)
+        $utf8Valid = $true
+        if ($encoding -eq "unknown") { $encoding = "utf-8-no-bom" }
+    } catch [System.Text.DecoderFallbackException] {
+        $encoding = if ($bom -eq "none") { "invalid-utf8-or-legacy-codepage" } else { $encoding }
+        $offset = $baseOffset + [Math]::Max(0, $_.Exception.Index)
+        $errorKind = $_.Exception.GetType().Name
+        $errorLength = 1
+    }
 }
 
 $zeroEven = 0
