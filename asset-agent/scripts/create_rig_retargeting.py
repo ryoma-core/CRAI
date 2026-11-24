@@ -1,0 +1,326 @@
+import argparse
+import json
+import math
+import os
+import re
+import sys
+
+import bpy
+from mathutils import Matrix, Vector
+
+
+SUPPORTED_CLIPS = {
+    "Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death",
+    "Attack_1", "Attack_2", "Attack_3",
+    "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right",
+}
+
+
+def arguments():
+    argv = sys.argv
+    argv = argv[argv.index("--") + 1:] if "--" in argv else []
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--manifest", required=True)
+    return parser.parse_args(argv)
+
+
+def resolve_source(root, relative):
+    root = os.path.realpath(root)
+    source = os.path.realpath(os.path.join(root, relative))
+    if os.path.commonpath([root, source]) != root:
+        raise ValueError("source_blend must stay inside the registered Asset Project")
+    if not os.path.isfile(source) or not source.lower().endswith(".blend"):
+        raise ValueError("source_blend must be an existing project-relative .blend file")
+    return source
+
+
+def canonical_bone_name(value):
+    name = value.lower()
+    for prefix in ("mixamorig:", "mixamorig_", "armature|", "bip001 ", "bip001_"):
+        name = name.replace(prefix, "")
+    name = re.sub(r"(^|[._ -])(left|right|l|r)(?=$|[._ -])", "", name)
+    return re.sub(r"[^a-z0-9]", "", name)
+
+
+def choose_armature(name, armatures, label):
+    if name:
+        matches = [obj for obj in armatures if obj.name == name]
+        if matches:
+            return matches[0]
+        raise ValueError(label + " armature was not found: " + name)
+    if len(armatures) < 2:
+        raise RuntimeError("Retargeting requires source and target armatures in source_blend")
+    return armatures[0]
+
+
+def make_bone_map(source, target, explicit):
+    source_bones = {bone.name: bone for bone in source.data.bones}
+    target_bones = {bone.name: bone for bone in target.data.bones}
+    mapping = {}
+    for source_name, target_name in explicit.items():
+        if source_name not in source_bones or target_name not in target_bones:
+            raise ValueError("bone_map references a missing source or target bone: " + source_name + " -> " + target_name)
+        mapping[source_name] = target_name
+    target_by_canonical = {}
+    for name in target_bones:
+        target_by_canonical.setdefault(canonical_bone_name(name), []).append(name)
+    for source_name in source_bones:
+        if source_name in mapping:
+            continue
+        candidates = target_by_canonical.get(canonical_bone_name(source_name), [])
+        if len(candidates) == 1:
+            mapping[source_name] = candidates[0]
+    if len(mapping) < 5:
+        raise RuntimeError("Retargeting found fewer than five unambiguous bone pairs; provide an explicit bone_map")
+    source_roles = [name.lower() for name in mapping]
+    if not any(any(token in name for token in ("hip", "pelvis", "root")) for name in source_roles):
+        raise RuntimeError("Retargeting requires a mapped root/hips/pelvis bone")
+    return mapping
+
+
+def clip_name_from_action(action):
+    name = action.name.removeprefix("CRAI_")
+    if name in SUPPORTED_CLIPS:
+        return name
+    for supported in sorted(SUPPORTED_CLIPS, key=len, reverse=True):
+        if name.lower() == supported.lower():
+            return supported
+    return re.sub(r"[^A-Za-z0-9_]+", "_", name).strip("_")[:48] or "Retargeted"
+
+
+def add_ik_authoring_controls(armature):
+    controls = []
+    patterns = (
+        ("leg", ("shin", "calf", "lowerleg", "leglower"), ("foot", "ankle")),
+        ("arm", ("forearm", "lowerarm", "armlower"), ("hand", "wrist")),
+    )
+    for kind, lower_tokens, end_tokens in patterns:
+        lower_bones = [bone for bone in armature.pose.bones
+                       if any(token in bone.name.lower().replace("_", "").replace(".", "") for token in lower_tokens)]
+        for lower in lower_bones:
+            suffix = ".L" if lower.name.lower().endswith((".l", "_l", "-l")) else (
+                ".R" if lower.name.lower().endswith((".r", "_r", "-r")) else ""
+            )
+            end = next((bone for bone in armature.pose.bones
+                        if any(token in bone.name.lower().replace("_", "").replace(".", "") for token in end_tokens)
+                        and (not suffix or bone.name.lower().endswith(suffix.lower()) or bone.name.lower().endswith(suffix.lower().replace(".", "_")))), None)
+            if end is None:
+                continue
+            control_name = "CRAI_IK_" + kind.upper() + (suffix or "_" + lower.name)
+            control = bpy.data.objects.new(control_name, None)
+            control.empty_display_type = "SPHERE"
+            control.empty_display_size = 0.10
+            bpy.context.scene.collection.objects.link(control)
+            control.location = armature.matrix_world @ end.matrix.translation
+            constraint = lower.constraints.new("IK")
+            constraint.name = "CRAI_IK_" + kind.upper()
+            constraint.target = control
+            constraint.chain_count = 2
+            constraint.use_tail = True
+            constraint.mute = True
+            constraint["crai_authoring_control"] = True
+            control["crai_ik_chain_end"] = end.name
+            controls.append({"control": control.name, "chain_root": lower.name, "chain_end": end.name, "enabled_by_default": False})
+    return controls
+
+
+def create_root_motion_object():
+    obj = bpy.data.objects.new("CRAI_RootMotion", None)
+    obj.empty_display_type = "ARROWS"
+    obj.empty_display_size = 0.35
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def main():
+    with open(arguments().manifest, "r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    params = manifest.get("parameters") or {}
+    relative = params.get("source_blend", "")
+    if not isinstance(relative, str) or not relative.strip():
+        raise ValueError("rig_retargeting requires source_blend")
+    source_path = resolve_source(manifest["asset_project_root"], relative.strip())
+    bpy.ops.wm.open_mainfile(filepath=source_path)
+
+    armatures = [obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE"]
+    source = choose_armature(params.get("source_armature"), armatures, "Source")
+    target_candidates = [obj for obj in armatures if obj != source]
+    if params.get("target_armature"):
+        target = choose_armature(params.get("target_armature"), armatures, "Target")
+        if target == source:
+            raise ValueError("Source and target armatures must be different")
+    else:
+        if not target_candidates:
+            raise RuntimeError("No target armature found; source_blend must contain both rigs")
+        target = target_candidates[0]
+
+    explicit_map = params.get("bone_map") or {}
+    if not isinstance(explicit_map, dict) or len(explicit_map) > 256:
+        raise ValueError("bone_map must be an object containing at most 256 source-to-target bone names")
+    mapping = make_bone_map(source, target, explicit_map)
+
+    source_data = source.animation_data
+    if source_data is None:
+        raise RuntimeError("Source armature has no animation data")
+    actions = list(bpy.data.actions)
+    requested = params.get("clip_names") or []
+    if not isinstance(requested, list) or any(not isinstance(name, str) for name in requested):
+        raise ValueError("clip_names must be an array of action names")
+    if len(requested) > 32:
+        raise ValueError("At most 32 source actions can be retargeted in one job")
+    if requested:
+        actions = [action for action in actions if action.name in requested or action.name.removeprefix("CRAI_") in requested]
+    actions = [action for action in actions if action != getattr(source_data, "action", None) or action_has_animation(action)]
+    if not actions:
+        raise RuntimeError("No source animation Actions were selected for retargeting")
+
+    scene = bpy.context.scene
+    fps = int(params.get("animation_fps", scene.render.fps))
+    if fps < 12 or fps > 60:
+        raise ValueError("animation_fps must be between 12 and 60")
+    scene.render.fps = fps
+    root_motion_policy = params.get("root_motion", "in_place")
+    if root_motion_policy not in ("in_place", "preserve", "extract"):
+        raise ValueError("root_motion must be in_place, preserve, or extract")
+
+    target_data = target.animation_data_create()
+    previous_target_action = target_data.action
+    previous_target_slot = getattr(target_data, "action_slot", None)
+    target_data.action = None
+    root_motion = create_root_motion_object() if root_motion_policy == "extract" else None
+    created = []
+    root_motion_records = []
+    original_frame = scene.frame_current
+    try:
+        for source_action in actions:
+            clip_name = clip_name_from_action(source_action)
+            start = int(math.floor(source_action.frame_range[0]))
+            end = int(math.ceil(source_action.frame_range[1]))
+            if end <= start or end - start > 6000:
+                raise RuntimeError("Source action has an invalid or excessive frame range: " + source_action.name)
+            source_data.action = source_action
+            if hasattr(source_data, "action_slot") and hasattr(source_action, "slots") and len(source_action.slots):
+                matching = next((slot for slot in source_action.slots if slot.identifier == getattr(source_data.action_slot, "identifier", None)), None)
+                if matching is not None:
+                    source_data.action_slot = matching
+                elif len(source_action.slots) == 1:
+                    source_data.action_slot = source_action.slots[0]
+
+            target_action = bpy.data.actions.new("CRAI_" + clip_name)
+            target_data.action = target_action
+            target_data.action_slot = None if not hasattr(target_data, "action_slot") else target_data.action_slot
+            root_action = bpy.data.actions.new("CRAI_" + clip_name + "_RootMotion") if root_motion else None
+            if root_motion:
+                root_motion.animation_data_create().action = root_action
+            root_reference = None
+            for frame in range(start, end + 1):
+                scene.frame_set(frame)
+                bpy.context.view_layer.update()
+                root_source_name = next((name for name in mapping if any(token in name.lower() for token in ("root", "hips", "pelvis"))), None)
+                root_delta = Vector((0.0, 0.0, 0.0))
+                if root_source_name:
+                    root_pose = source.pose.bones[root_source_name].matrix
+                    if root_reference is None:
+                        root_reference = root_pose.translation.copy()
+                    root_delta = root_pose.translation - root_reference
+                for source_name, target_name in mapping.items():
+                    source_pose = source.pose.bones[source_name]
+                    target_pose = target.pose.bones[target_name]
+                    source_rest = source.data.bones[source_name].matrix_local
+                    target_rest = target.data.bones[target_name].matrix_local
+                    delta = source_rest.inverted_safe() @ source_pose.matrix
+                    retargeted_matrix = target_rest @ delta
+                    if root_motion_policy == "in_place" and source_name == root_source_name:
+                        retargeted_matrix.translation -= root_delta
+                    target_pose.rotation_mode = "QUATERNION"
+                    target_pose.matrix = retargeted_matrix
+                bpy.context.view_layer.update()
+                for target_name in mapping.values():
+                    pose = target.pose.bones[target_name]
+                    pose.keyframe_insert(data_path="location", frame=frame, group=target_name)
+                    pose.keyframe_insert(data_path="rotation_quaternion", frame=frame, group=target_name)
+                    pose.keyframe_insert(data_path="scale", frame=frame, group=target_name)
+                if root_motion:
+                    root_motion.location = root_delta
+                    root_motion.keyframe_insert(data_path="location", frame=frame, group="RootMotion")
+                    root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta]})
+            track = target_data.nla_tracks.new()
+            track.name = clip_name
+            strip = track.strips.new(clip_name, start, target_action)
+            strip.blend_type = "REPLACE"
+            strip.extrapolation = "NOTHING"
+            target_data.action = None
+            if root_motion and root_action:
+                root_track = root_motion.animation_data.nla_tracks.new()
+                root_track.name = clip_name
+                root_strip = root_track.strips.new(clip_name, start, root_action)
+                root_strip.blend_type = "REPLACE"
+                root_strip.extrapolation = "NOTHING"
+                root_motion.animation_data.action = None
+            created.append(clip_name)
+    finally:
+        source_data.action = None
+        target_data.action = previous_target_action
+        if previous_target_slot is not None and hasattr(target_data, "action_slot"):
+            target_data.action_slot = previous_target_slot
+        scene.frame_set(original_frame)
+        bpy.context.view_layer.update()
+
+    ik_controls = add_ik_authoring_controls(target)
+    # IK constraints are authoring controls. Keep them muted during export so
+    # the baked retargeted animation is deterministic and portable to glTF.
+    constraints = [constraint for pose in target.pose.bones for constraint in pose.constraints
+                   if constraint.name.startswith("CRAI_IK_")]
+    for constraint in constraints:
+        constraint.mute = True
+
+    from asset_qa import write_report
+    report = write_report(manifest["output_qa"], require_rig=True, require_animation=True)
+    report["retargeting"] = {
+        "source_armature": source.name,
+        "target_armature": target.name,
+        "mapped_bone_count": len(mapping),
+        "bone_map": mapping,
+        "clips": created,
+        "root_motion_policy": root_motion_policy,
+        "root_motion_object": root_motion.name if root_motion else None,
+        "root_motion_samples": len(root_motion_records),
+        "ik_controls": ik_controls,
+        "ik_constraints_muted_for_glb_export": True,
+        "source_blend": relative,
+    }
+    report["passed"] = report["passed"] and len(mapping) >= 5 and bool(created)
+    if not report["passed"]:
+        raise RuntimeError("Retargeting QA did not pass")
+    with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=2)
+
+    # Restore the authoring controls as disabled constraints in the saved blend.
+    render_preview = getattr(__import__("create_humanoid_character"), "render_preview")
+    render_preview(manifest["output_preview"], (0, 0, 0.9))
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
+    bpy.ops.export_scene.gltf(
+        filepath=os.path.abspath(manifest["output_glb"]),
+        export_format="GLB",
+        export_skins=True,
+        export_animations=True,
+        export_animation_mode="NLA_TRACKS",
+        export_anim_slide_to_zero=True,
+        export_reset_pose_bones=True,
+        export_rest_position_armature=True,
+        export_yup=True,
+        export_apply=False,
+        export_cameras=False,
+        export_lights=False,
+    )
+    print("CRAI_RIG_RETARGET_RESULT " + json.dumps(report["retargeting"]))
+
+
+def action_has_animation(action):
+    if hasattr(action, "layers"):
+        return bool(action.layers)
+    return bool(getattr(action, "fcurves", []))
+
+
+if __name__ == "__main__":
+    main()
