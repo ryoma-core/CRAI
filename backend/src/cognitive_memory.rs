@@ -2,7 +2,7 @@ use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::sync::Arc;
+use std::{path::{Component,Path},sync::Arc};
 use uuid::Uuid;
 use crate::AppState;
 
@@ -197,11 +197,17 @@ fn experience_outcome_class_with_provenance(
     verified_at_unix: Option<i64>,
     verification_status: &str,
 ) -> &'static str {
+    let safe_artifact_path = artifact_path.is_some_and(|value| {
+        let path = Path::new(value);
+        !path.as_os_str().is_empty()
+            && !path.is_absolute()
+            && path.components().all(|component| matches!(component, Component::Normal(_)))
+    });
     let valid_provenance = verification_status == "verified"
         && source_run_id.is_some_and(|value| !value.trim().is_empty())
         && verification_run_id.is_some_and(|value| !value.trim().is_empty())
         && source_run_id != verification_run_id
-        && artifact_path.is_some_and(|value| !value.trim().is_empty())
+        && safe_artifact_path
         && artifact_sha256.len() == 64
         && artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         && !verifier_identity.trim().is_empty()
@@ -437,6 +443,13 @@ mod context_tests {
             Some(1_800_000_000), "verified"
         );
         assert_eq!(missing_hash, "reported_success_unverified");
+
+        let path_traversal = super::experience_outcome_class_with_provenance(
+            "Build passed", Some("source-run"), Some("verification-run"),
+            Some("../outside/report.json"), &hash, "reviewer+tester",
+            Some(1_800_000_000), "verified"
+        );
+        assert_eq!(path_traversal, "reported_success_unverified");
 
         let same_run = super::experience_outcome_class_with_provenance(
             "Build passed", Some("same-run"), Some("same-run"),
