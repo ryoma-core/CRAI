@@ -162,24 +162,26 @@ def create_facial_control_rig(mesh, expression_keys):
     bpy.context.scene.collection.objects.link(control)
 
     properties = {}
-    for expression, key in expression_keys.items():
-        property_name = "face_" + expression.removeprefix("Face_").lower()
-        control[property_name] = 0.0
-        fcurve = key.driver_add("value")
-        driver = fcurve.driver
-        driver.type = "SCRIPTED"
-        variable = driver.variables.new()
-        variable.name = "weight"
-        variable.type = "SINGLE_PROP"
-        variable.targets[0].id = control
-        variable.targets[0].data_path = '["' + property_name + '"]'
-        driver.expression = "min(max(weight, 0.0), 1.0)"
-        fcurve.mute = True
-        properties[expression] = {
-            "property": property_name,
-            "shape_key": key.name,
-            "driver_muted": True,
-        }
+    for expression, keys in expression_keys.items():
+        for key in keys:
+            property_name = "face_" + key.name.lower().replace(" ", "_")
+            control[property_name] = 0.0
+            fcurve = key.driver_add("value")
+            driver = fcurve.driver
+            driver.type = "SCRIPTED"
+            variable = driver.variables.new()
+            variable.name = "weight"
+            variable.type = "SINGLE_PROP"
+            variable.targets[0].id = control
+            variable.targets[0].data_path = '["' + property_name + '"]'
+            driver.expression = "min(max(weight, 0.0), 1.0)"
+            fcurve.mute = True
+            properties[key.name] = {
+                "expression": expression,
+                "property": property_name,
+                "shape_key": key.name,
+                "driver_muted": True,
+            }
     return {
         "object": control.name,
         "properties": properties,
@@ -302,7 +304,7 @@ def main():
         "source_blend": relative,
     }
     report["passed"] = report["passed"] and len(facial_actions) == len(selected) and facial_keyframes >= len(selected) * 3
-    report["passed"] = report["passed"] and facial_control_rig["driver_count"] == len(selected)
+    report["passed"] = report["passed"] and facial_control_rig["driver_count"] == len(generated)
     if not report["passed"]:
         raise RuntimeError("Facial animation QA failed: expected shape-key actions and keyframes were not produced")
     with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
