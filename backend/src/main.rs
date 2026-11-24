@@ -3616,7 +3616,14 @@ async fn verify_project_claim_semantics(
         .unwrap_or_default();
     let independent_url = reviewer_url.as_str() != primary_runtime;
     let independent_model = !primary_model.is_empty() && reviewer_model.as_str() != primary_model;
-    let reviewer_independent = independent_url && independent_model;
+    let fingerprints = request_payload.get("crai_agent_runtime_model_sha256");
+    let primary_hash = fingerprints.and_then(|value|value.get("primary")).and_then(Value::as_str).unwrap_or_default();
+    let reviewer_hash = fingerprints.and_then(|value|value.get("citation_reviewer")).and_then(Value::as_str)
+        .or_else(||fingerprints.and_then(|value|value.get("reviewer")).and_then(Value::as_str))
+        .unwrap_or_default();
+    let independent_weights = !primary_hash.is_empty() && !reviewer_hash.is_empty()
+        && primary_hash != reviewer_hash;
+    let reviewer_independent = independent_url && independent_model && independent_weights;
     let prompt = json!({
         "task":"independent_claim_evidence_entailment_review",
         "rules":[
@@ -3719,7 +3726,8 @@ async fn verify_project_claim_semantics(
     audit["runtime_separation"] = json!({
         "different_runtime_url": independent_url,
         "different_model_id": independent_model,
-        "independence_requires_both": true
+        "different_model_weights": independent_weights,
+        "independence_requires_all": true
     });
     audit["runtime_identity"] = reviewer_identity.clone();
 
