@@ -18,10 +18,10 @@ pub struct Bm25Document {
 
 #[derive(Debug)]
 struct IndexedDocument {
-    document: Bm25Document,
-
+    document_id: String,
+    content: Option<String>,
     document_length: usize,
-    normalized_content: String,
+    normalized_content: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +68,17 @@ impl Bm25Index {
     }
 
     pub fn add_documents(&mut self, documents: Vec<Bm25Document>) {
+        self.add_documents_with_content(documents, true);
+    }
+
+    /// Builds the lexical postings without retaining another copy of document
+    /// bodies. Use this when the caller owns an authoritative on-disk source
+    /// and resolves result content separately.
+    pub fn add_documents_compact(&mut self, documents: Vec<Bm25Document>) {
+        self.add_documents_with_content(documents, false);
+    }
+
+    fn add_documents_with_content(&mut self, documents: Vec<Bm25Document>, retain_content: bool) {
         self.documents.clear();
         self.document_frequencies.clear();
         self.inverted_index.clear();
@@ -105,10 +116,16 @@ impl Bm25Index {
                     });
             }
 
+            let normalized_content = if retain_content {
+                Some(normalize_phrase(&document.content))
+            } else {
+                None
+            };
             self.documents.push(IndexedDocument {
-                normalized_content: normalize_phrase(&document.content),
-                document,
+                document_id: document.id,
+                content: retain_content.then_some(document.content),
                 document_length,
+                normalized_content,
             });
         }
 
@@ -269,7 +286,9 @@ impl Bm25Index {
             }
 
             // Reward exact contiguous phrase matches.
-            if normalized_query.len() >= 3 && indexed.normalized_content.contains(&normalized_query)
+            if normalized_query.len() >= 3
+                && indexed.normalized_content.as_ref()
+                    .is_some_and(|content| content.contains(&normalized_query))
             {
                 score += EXACT_PHRASE_WEIGHT;
             }
@@ -277,8 +296,8 @@ impl Bm25Index {
             // Reject documents with no actual lexical relevance.
             if score > MIN_SCORE && score.is_finite() {
                 results.push(SearchResult {
-                    document_id: indexed.document.id.clone(),
-                    content: indexed.document.content.clone(),
+                    document_id: indexed.document_id.clone(),
+                    content: indexed.content.clone().unwrap_or_default(),
                     score,
                 });
             }

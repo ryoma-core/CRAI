@@ -74,6 +74,7 @@ pub struct AppState {
     runtime_url: String,
     system_prompt: String,
     retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
+    knowledge_status: Arc<tokio::sync::RwLock<String>>,
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
@@ -245,65 +246,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         println!("Embedding provider unavailable; semantic retrieval is disabled.");
     }
-    let initial_retriever = tokio::task::spawn_blocking(move || {
-        let pointer = knowledge_root.join("State").join("active-generation.txt");
-
-        let pointer_exists = pointer
-            .try_exists()
-            .map_err(|error| format!("Active generation pointer check failed: {error}"))?;
-
-        if pointer_exists {
-            let generation_id = std::fs::read_to_string(&pointer)
-                .map_err(|error| format!("Active generation pointer read failed: {error}"))?;
-
-            let generation_id = generation_id.trim();
-
-            if generation_id.is_empty()
-                || generation_id.contains('/')
-                || generation_id.contains('\\')
-                || generation_id.contains("..")
-            {
-                return Err("Invalid active generation ID".to_string());
-            }
-
-            let chunk_path = knowledge_root
-                .join("Generations")
-                .join(generation_id)
-                .join("chunks.jsonl");
-
-            let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
-            let retriever = retriever::Retriever::load_generation(
-                &chunk_path,
-                &embeddings_path,
-                startup_embedding_provider.clone(),
-            )?;
-
-            println!("Active Knowledge Generation: {}", generation_id);
-
-            Ok::<_, String>(retriever)
-        } else {
-            println!("No active generation found. Loading legacy index.");
-
-            retriever::Retriever::load_latest_with_provider(
-                &knowledge_root.join("Chunks"),
-                startup_embedding_provider,
-            )
-        }
-    })
-    .await
-    .map_err(|error| {
-        std::io::Error::other(format!("Retriever initialization task failed: {error}"))
-    })?
-    .map_err(|error| {
-        std::io::Error::other(format!(
-            "Knowledge Retriever initialization failed: {error}"
-        ))
-    })?;
-
-    println!(
-        "CRAI Knowledge Index initialized: {} chunks",
-        initial_retriever.document_count()
-    );
+    // Knowledge loading is intentionally deferred until after the HTTP listener
+    // is bound. The API can report liveness while the index initializes.
+    let initial_retriever = retriever::Retriever::new();
+    let knowledge_status = Arc::new(tokio::sync::RwLock::new("loading".to_string()));
     // Application state
     let state = Arc::new(AppState {
         client: Client::builder()
@@ -313,6 +259,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         system_prompt,
         knowledge_root: knowledge_root_dir(),
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
+        knowledge_status: knowledge_status.clone(),
         embedding_provider,
         user_db: databases.user,
         agent_db: databases.agent,
@@ -340,6 +287,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/projects/{project_id}/agent-task-scheduler", get(studio_workflow::get_dag_scheduler_status))
         .route("/api/projects/{project_id}/agent-task-scheduler/stop", post(studio_workflow::stop_dag_scheduler))
         .route("/health", get(health))
+        .route("/ready", get(knowledge_ready))
+        .route("/api/knowledge/index/status", get(knowledge_index_status))
         .route("/api/embedding/status", get(embedding_status))
         .route("/api/embedding/test", post(test_embedding_provider))
         .route("/api/knowledge/scan", post(scan_knowledge))
@@ -545,6 +494,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("CRAI Backend starting at http://{address}");
 
     let listener = tokio::net::TcpListener::bind(&address).await?;
+
+    let knowledge_root_for_load = knowledge_root.clone();
+    let retriever_slot = state.retriever.clone();
+    let knowledge_status_slot = state.knowledge_status.clone();
+    tokio::spawn(async move {
+        let load_result = tokio::task::spawn_blocking(move || {
+            let pointer = knowledge_root_for_load.join("State").join("active-generation.txt");
+            let pointer_exists = pointer.try_exists()
+                .map_err(|error| format!("Active generation pointer check failed: {error}"))?;
+
+            if pointer_exists {
+                let generation_id = std::fs::read_to_string(&pointer)
+                    .map_err(|error| format!("Active generation pointer read failed: {error}"))?;
+                let generation_id = generation_id.trim();
+                if generation_id.is_empty()
+                    || generation_id.contains('/')
+                    || generation_id.contains('\\')
+                    || generation_id.contains("..")
+                {
+                    return Err("Invalid active generation ID".to_string());
+                }
+                let chunk_path = knowledge_root_for_load
+                    .join("Generations")
+                    .join(generation_id)
+                    .join("chunks.jsonl");
+                let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
+                let retriever = retriever::Retriever::load_generation(
+                    &chunk_path,
+                    &embeddings_path,
+                    startup_embedding_provider,
+                )?;
+                println!("Active Knowledge Generation: {}", generation_id);
+                Ok::<_, String>(retriever)
+            } else {
+                println!("No active generation found. Loading legacy index.");
+                retriever::Retriever::load_latest_with_provider(
+                    &knowledge_root_for_load.join("Chunks"),
+                    startup_embedding_provider,
+                )
+            }
+        }).await.map_err(|error| format!("Retriever initialization task failed: {error}"))
+          .and_then(|result| result);
+
+        match load_result {
+            Ok(loaded) => {
+                let count = loaded.document_count();
+                *retriever_slot.write().await = Arc::new(loaded);
+                *knowledge_status_slot.write().await = "ready".to_string();
+                println!("CRAI Knowledge Index initialized: {count} chunks");
+            }
+            Err(error) => {
+                *knowledge_status_slot.write().await = "failed".to_string();
+                eprintln!("CRAI Knowledge Retriever initialization failed: {error}");
+            }
+        }
+    });
+
     axum::serve(listener, app).await?;
 
     Ok(())
@@ -638,11 +644,41 @@ async fn test_embedding_provider(
     })))
 }
 
-// Health Check
+// Liveness: the backend process and HTTP event loop are responding.
 async fn health() -> Json<Value> {
     Json(json!({
         "status": "ok",
         "service": "crai-backend"
+    }))
+}
+
+// Readiness: Knowledge retrieval is usable only after its active index is loaded.
+async fn knowledge_ready(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let status = state.knowledge_status.read().await.clone();
+    if status == "ready" {
+        Ok(Json(json!({ "status": "ready", "service": "crai-backend" })))
+    } else {
+        Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": status,
+                "service": "crai-backend",
+                "message": "Knowledge index initialization has not completed"
+            })),
+        ))
+    }
+}
+
+async fn knowledge_index_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let status = state.knowledge_status.read().await.clone();
+    let retriever = state.retriever.read().await.clone();
+    Json(json!({
+        "status": status,
+        "indexed_chunks": retriever.document_count(),
+        "vector_index_state": retriever.vector_index_state(),
+        "vector_documents": retriever.vector_document_count()
     }))
 }
 

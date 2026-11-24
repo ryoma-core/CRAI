@@ -127,6 +127,27 @@ impl Retriever {
             return Ok(retriever);
         };
 
+        let max_in_memory_bytes = std::env::var("CRAI_MAX_IN_MEMORY_EMBEDDING_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(512 * 1024 * 1024);
+        if let Ok(metadata) = std::fs::metadata(embeddings_path) {
+            if metadata.len() > max_in_memory_bytes {
+                retriever.vector_index_state = "embedding_store_exceeds_memory_budget";
+                retriever.vector_index_error = Some(format!(
+                    "Embedding store is {} bytes; in-memory loading limit is {} bytes.                      Configure a disk-backed vector index before loading this generation.",
+                    metadata.len(),
+                    max_in_memory_bytes
+                ));
+                eprintln!(
+                    "Hybrid retrieval disabled to protect memory: {}",
+                    retriever.vector_index_error.as_deref().unwrap_or("embedding store exceeds memory budget")
+                );
+                return Ok(retriever);
+            }
+        }
+
         let store = match EmbeddingStore::load(embeddings_path, provider.model_id()) {
             Ok(store) => store,
             Err(error) => {
@@ -245,7 +266,7 @@ impl Retriever {
         }
 
         let loaded_count = documents.len();
-        self.index.add_documents(documents);
+        self.index.add_documents_compact(documents);
         self.chunks = chunks;
         self.chunk_lookup = lookup;
         self.source_path = Some(path.to_path_buf());
