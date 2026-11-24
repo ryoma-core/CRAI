@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
@@ -453,12 +453,20 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
         };
         match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
             Ok(mut file) => {
-                let bytes = serde_json::to_vec(&record)
-                    .map_err(|error| format!("Knowledge build lock serialization failed: {error}"))?;
-                file.write_all(&bytes)
-                    .map_err(|error| format!("Knowledge build lock write failed: {error}"))?;
-                file.sync_all()
-                    .map_err(|error| format!("Knowledge build lock sync failed: {error}"))?;
+                let write_result = (|| {
+                    let bytes = serde_json::to_vec(&record)
+                        .map_err(|error| format!("Knowledge build lock serialization failed: {error}"))?;
+                    file.write_all(&bytes)
+                        .map_err(|error| format!("Knowledge build lock write failed: {error}"))?;
+                    file.sync_all()
+                        .map_err(|error| format!("Knowledge build lock sync failed: {error}"))?;
+                    Ok::<(), String>(())
+                })();
+                if let Err(error) = write_result {
+                    drop(file);
+                    let _ = fs::remove_file(&lock_path);
+                    return Err(error);
+                }
                 return Ok(KnowledgeBuildLock { path: lock_path, token });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -468,7 +476,7 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
                     .map_err(|read_error| format!("Existing Knowledge build lock read failed: {read_error}"))?;
                 let owner = serde_json::from_slice::<KnowledgeBuildLockRecord>(&bytes).ok();
 
-                let stale = if let Some(owner) = owner {
+                let stale = if let Some(owner) = owner.as_ref() {
                     if owner.pid == 0 || owner.token.trim().is_empty() {
                         return Err("Existing Knowledge build lock has invalid owner metadata; refusing to steal it".into());
                     }
