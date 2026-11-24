@@ -99,6 +99,28 @@ fn latest_generation_artifact(root: &Path, generation_id: &str) -> Result<PathBu
     candidates.pop().ok_or_else(|| "No HNSW artifact exists for the active Generation. Build one first.".into())
 }
 
+
+
+fn latest_incremental_generation_artifact(root: &Path, generation_id: &str) -> Result<PathBuf, String> {
+    let artifacts=root.join("ANNArtifacts");
+    let mut candidates=fs::read_dir(&artifacts)
+        .map_err(|e|format!("ANN artifact directory unavailable: {e}"))?
+        .filter_map(Result::ok)
+        .filter(|entry|entry.file_type().map(|kind|kind.is_dir()).unwrap_or(false))
+        .map(|entry|entry.path())
+        .filter(|path|path.join("manifest.json").is_file())
+        .filter(|path|fs::read(path.join("manifest.json")).ok()
+            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|manifest|
+                manifest.get("generation_id").and_then(Value::as_str)==Some(generation_id)
+                && manifest.pointer("/parameters/incremental_parent_generation")
+                    .and_then(Value::as_str).is_some()
+            ))
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|path|fs::metadata(path).and_then(|metadata|metadata.modified()).ok());
+    candidates.pop().ok_or_else(||"No Incremental HNSW artifact exists for the active Generation".into())
+}
+
 fn query_set_expectation<'a>(
     generation: &'a str,
     model: &'a str,
@@ -534,14 +556,8 @@ pub async fn run_rebuild_comparison(
     let query_path=evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{}.json",request.dataset_id));
     let (dataset,validation)=AnnQuerySet::load_validated(&query_path,&expected)
         .map_err(|e|error(StatusCode::CONFLICT,e))?;
-    let incremental_artifact=latest_generation_artifact(&state.knowledge_root,&generation)
+    let incremental_artifact=latest_incremental_generation_artifact(&state.knowledge_root,&generation)
         .map_err(|e|error(StatusCode::CONFLICT,e))?;
-    let manifest:Value=serde_json::from_slice(&fs::read(incremental_artifact.join("manifest.json"))
-        .map_err(|e|error(StatusCode::CONFLICT,format!("Incremental manifest unavailable: {e}")))?)
-        .map_err(|e|error(StatusCode::CONFLICT,format!("Incremental manifest invalid: {e}")))?;
-    if manifest.pointer("/parameters/incremental_parent_generation").and_then(Value::as_str).is_none() {
-        return Err(error(StatusCode::CONFLICT,"Latest active ANN artifact is not marked as an Incremental Build"));
-    }
     let full_build=ann_hnsw::build_artifact(
         &embeddings,&state.knowledge_root.join("ANNArtifacts"),&generation,provider.model_id()
     ).map_err(|e|error(StatusCode::BAD_GATEWAY,format!("Full Rebuild failed: {e}")))?;
