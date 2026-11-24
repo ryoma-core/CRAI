@@ -274,6 +274,19 @@ mod tests {
     }
 
     #[test]
+    fn computes_mrr_and_ndcg_from_reviewed_relevance_labels() {
+        let report = evaluate(AnnBenchmarkInput {
+            generation_id: "gen-1".into(), k: 3,
+            queries: vec![query("q1", &["a", "b", "c"], &["x", "b", "a"], &["a", "b"])],
+            build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+        }).unwrap();
+        assert_eq!(report.exact_mrr_at_k, Some(1.0));
+        assert_eq!(report.ann_mrr_at_k, Some(0.5));
+        assert_eq!(report.exact_ndcg_at_k, Some(1.0));
+        assert!(report.ann_ndcg_at_k.unwrap() < 1.0);
+    }
+
+    #[test]
     fn duplicate_result_ids_do_not_inflate_neighbor_recall() {
         let report = evaluate(AnnBenchmarkInput {
             generation_id: "gen-1".into(),
