@@ -4620,7 +4620,7 @@ async fn run_knowledge_pipeline(
 
     let ann_artifact_build = if std::env::var("CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE")
         .ok().is_some_and(|value|matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        if state.embedding_provider.is_some() {
+        if embedding_stats.enabled && state.embedding_provider.is_some() {
             match ann_api::build_incremental_artifact(axum::extract::State(state.clone())).await {
                 Ok(Json(report)) => report,
                 Err((status, Json(error))) => {
