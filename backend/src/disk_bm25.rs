@@ -72,13 +72,26 @@ impl DiskBm25Index {
             .ok_or("Chunk source has no parent directory")?
             .join(file_name);
 
-        if artifact_path.exists() {
-            return Self::open_validated(&artifact_path, &source_hash, chunks_path);
-        }
-
         let parent = artifact_path.parent().ok_or("BM25 artifact has no parent")?;
         fs::create_dir_all(parent).map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
         recover_stale_bm25_staging(parent, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
+
+        if artifact_path.exists() {
+            match Self::open_validated(&artifact_path, &source_hash, chunks_path) {
+                Ok(index) => return Ok(index),
+                Err(error) => {
+                    // Keep the failed immutable artifact for diagnosis. Move it
+                    // aside so a clean staging build can publish the same
+                    // content-addressed path without overwriting the old file.
+                    let quarantine = parent.join(format!(".bm25-corrupt-{}.sqlite", Uuid::new_v4()));
+                    fs::rename(&artifact_path, &quarantine)
+                        .map_err(|rename_error| format!(
+                            "BM25 artifact validation failed ({error}); quarantine failed: {rename_error}"
+                        ))?;
+                    eprintln!("Quarantined invalid BM25 artifact at {}: {error}", quarantine.display());
+                }
+            }
+        }
         let staging = parent.join(format!(".bm25-{}.sqlite.tmp", Uuid::new_v4()));
         let result = Self::build_staging(chunks_path, &staging, &source_hash);
         if let Err(error) = result {
@@ -599,6 +612,28 @@ mod tests {
         }
         for worker in workers { worker.join().unwrap(); }
         drop(index);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_artifact_is_preserved_and_rebuilt() {
+        let root = std::env::temp_dir().join(format!("crai-bm25-corrupt-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"Rust ownership lifetime\"}\n").unwrap();
+        let first = DiskBm25Index::build_for_chunks(&source).unwrap();
+        let artifact = first.artifact_path().to_path_buf();
+        drop(first);
+        fs::write(&artifact, b"corrupt sqlite bytes").unwrap();
+
+        let rebuilt = DiskBm25Index::build_for_chunks(&source).unwrap();
+        assert_eq!(rebuilt.document_count(), 1);
+        assert!(rebuilt.artifact_path().is_file());
+        let quarantined = fs::read_dir(&root).unwrap().filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".bm25-corrupt-"));
+        assert!(quarantined, "corrupt immutable artifact must be retained for diagnosis");
+
+        drop(rebuilt);
         fs::remove_dir_all(root).unwrap();
     }
 
