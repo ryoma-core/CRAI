@@ -473,7 +473,7 @@ pub async fn report_job_result(
             parts.push(format!("Worker log tail: {}",log.chars().take(4000).collect::<String>()));
         }
         parts.push("Worker reported success but the backend QA acceptance policy did not receive all required positive evidence.".to_string());
-        failure_feedback = Some(parts.join("\\n"));
+        failure_feedback = Some(parts.join("\n"));
     }
     let title:String=row.get("title");
     let brief:String=row.get("brief");
