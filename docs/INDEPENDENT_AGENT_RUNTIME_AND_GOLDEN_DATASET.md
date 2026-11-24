@@ -93,6 +93,6 @@ A failed approved generation job may create a follow-up job containing the prior
 
 ## Encoding diagnostics
 
-The Knowledge Pipeline records the source encoding hint, byte offset, invalid sequence metadata, zero-byte count, without logging raw source bytes. UTF-8, UTF-8 BOM, UTF-16LE BOM, and UTF-16BE BOM are distinguished. Legacy code pages are not guessed automatically.
+The Knowledge Pipeline records the source encoding hint, byte offset, invalid sequence metadata, zero-byte count, and does not log raw source bytes. UTF-8, UTF-8 BOM, UTF-16LE BOM, and UTF-16BE BOM are distinguished. Legacy code pages are not guessed automatically.
 
 The original problematic file and original runtime logs are still required to determine whether a specific failure is caused by a legacy encoding, a malformed sequence, a wrong file decoding path, or a downstream terminal/log encoding issue.

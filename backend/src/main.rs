@@ -3537,7 +3537,7 @@ async fn verify_project_claim_semantics(
     let claims = response.pointer("/crai_project_grounding/claims")
         .and_then(Value::as_array).cloned().unwrap_or_default();
     let mut review_items = Vec::new();
-    for (claim_index, claim) in claims.iter().take(40).enumerate() {
+    for (claim_index, claim) in claims.iter().take(24).enumerate() {
         let citations = claim.get("citations").and_then(Value::as_array)
             .cloned().unwrap_or_default();
         if citations.is_empty() { continue; }
@@ -3548,7 +3548,7 @@ async fn verify_project_claim_semantics(
                 .and_then(|(path, line)| line.parse::<usize>().ok().map(|n| (path, Some(n))))
                 .unwrap_or((normalized.as_str(), None));
             for item in evidence.get("matches").and_then(Value::as_array).into_iter().flatten().take(200) {
-                if source_lines.len() >= 4 { break; }
+                if source_lines.len() >= 3 { break; }
                 if item.get("path").and_then(Value::as_str) != Some(path) { continue; }
                 if let Some(number) = line_number {
                     if item.get("line").and_then(Value::as_u64) != Some(number as u64) { continue; }
@@ -3557,7 +3557,7 @@ async fn verify_project_claim_semantics(
                     source_lines.push(json!({
                         "path": path,
                         "line": item.get("line"),
-                        "content": content.chars().take(700).collect::<String>()
+                        "content": content.chars().take(500).collect::<String>()
                     }));
                 }
             }

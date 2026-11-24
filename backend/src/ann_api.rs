@@ -195,7 +195,7 @@ pub async fn list_corpus_chunks(
         "generation_id":generation,
         "offset":offset,
         "limit":limit,
-        "next_offset":if has_more { Value::from(next_offset) } else { Value::Null },
+        "next_offset":if has_more { json!(next_offset) } else { Value::Null },
         "has_more":has_more,
         "items":items,
         "labeling_guidance":"Use the excerpts as source evidence. Write a natural question that requires retrieving the source, then label every relevant Chunk ID and provide a rationale. Do not treat the excerpt itself as the question."
