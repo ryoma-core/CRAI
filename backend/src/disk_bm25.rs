@@ -33,10 +33,15 @@ pub struct DiskChunkRecord {
 #[derive(Debug, serde::Deserialize)]
 struct ChunkSourceRecord {
     chunk_id: String,
+    #[serde(default)]
     document_id: String,
+    #[serde(default)]
     source_path: String,
+    #[serde(default)]
     extension: String,
+    #[serde(default)]
     source_size_bytes: u64,
+    #[serde(default)]
     chunk_index: usize,
     content: String,
 }

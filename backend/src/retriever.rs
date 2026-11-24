@@ -448,7 +448,7 @@ impl Retriever {
     }
 
     pub fn document_count(&self) -> usize {
-        self.index.document_count()
+        self.document_count
     }
 }
 
