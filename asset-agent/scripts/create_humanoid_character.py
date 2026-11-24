@@ -73,48 +73,165 @@ def attach_mpfb_asset(asset_fragment, asset_subdir, asset_type, basemesh):
     )
 
 def create_basic_animation_clips(armature):
+    """Create separate, game-oriented baseline clips on the MPFB deform rig.
+
+    These are procedural blocking animations, not a substitute for hand-authored
+    polish or motion capture. Every clip is exported as its own NLA strip.
+    """
     import math
+
     scene = bpy.context.scene
     pose_bones = list(armature.pose.bones)
     if not pose_bones:
         raise RuntimeError("Generated armature has no pose bones")
-    frames = (1, 13, 25, 37, 49)
-    clips = {
-        "Idle": (0.035, 0.035, 0.0),
-        "Walk": (0.42, 0.55, 0.035),
-        "Run": (0.78, 0.85, 0.07),
+
+    clip_profiles = {
+        "Idle":   {"frames": 49, "kind": "idle",   "leg": 0.025, "arm": 0.035, "bob": 0.012},
+        "Walk":   {"frames": 49, "kind": "cycle",  "leg": 0.42,  "arm": 0.34,  "bob": 0.025},
+        "Run":    {"frames": 49, "kind": "cycle",  "leg": 0.78,  "arm": 0.62,  "bob": 0.055},
+        "Jump":   {"frames": 37, "kind": "jump",   "leg": 0.32,  "arm": 0.72,  "bob": 0.16},
+        "Attack": {"frames": 31, "kind": "attack", "leg": 0.12,  "arm": 0.25,  "bob": 0.0},
+        "Hit":    {"frames": 25, "kind": "hit",    "leg": 0.10,  "arm": 0.52,  "bob": 0.0},
+        "Death":  {"frames": 49, "kind": "death",  "leg": 0.24,  "arm": 0.58,  "bob": 0.0},
     }
+
+    def bone_role(name):
+        value = name.lower().replace(" ", "_")
+        if any(token in value for token in ("pelvis", "hips", "root")):
+            return "root"
+        if any(token in value for token in ("thigh", "upleg", "upper_leg", "calf", "shin", "foot", "ankle", "toe", "leg")):
+            return "leg"
+        if any(token in value for token in ("upperarm", "upper_arm", "forearm", "hand", "wrist", "clavicle", "shoulder", "arm")):
+            return "arm"
+        if any(token in value for token in ("spine", "chest", "torso", "neck")):
+            return "spine"
+        if "head" in value:
+            return "head"
+        return "other"
+
+    def bone_side(name):
+        value = name.lower()
+        if any(token in value for token in ("left", ".l", "_l", "-l")):
+            return -1.0
+        if any(token in value for token in ("right", ".r", "_r", "-r")):
+            return 1.0
+        return 1.0
+
+    original_modes = {bone.name: bone.rotation_mode for bone in pose_bones}
+    rest_pose = {
+        bone.name: (bone.rotation_euler.copy(), bone.location.copy())
+        for bone in pose_bones
+    }
+    # Euler channels must be active while rotation_euler is keyed. Otherwise a
+    # quaternion-mode bone can retain inert Euler curves in the exported GLB.
+    for bone in pose_bones:
+        bone.rotation_mode = "XYZ"
+
     animation_data = armature.animation_data_create()
-    for clip_name, (leg_amplitude, arm_amplitude, root_bob) in clips.items():
+    created = []
+    for clip_name, profile in clip_profiles.items():
+        frame_count = profile["frames"]
+        kind = profile["kind"]
+        if kind in ("cycle", "idle", "death"):
+            frame_samples = [1, 9, 17, 25, 33, 41, 49]
+        elif kind in ("attack", "hit"):
+            frame_samples = [1, 7, 13, 19, 25]
+        else:
+            frame_samples = [1, 10, 19, 28, 37]
+        frame_samples = [frame for frame in frame_samples if frame <= frame_count]
         action = bpy.data.actions.new("CRAI_" + clip_name)
-        # Keyframe insertion targets the active Action. Creating the NLA strip
-        # before assigning it leaves the named strip Action potentially empty.
         animation_data.action = action
-        for frame_index, frame in enumerate(frames):
-            phase = (frame_index / 4.0) * math.tau
+
+        for index, frame in enumerate(frame_samples):
+            progress = index / max(1, len(frame_samples) - 1)
+            phase = progress * math.tau
+            gait = math.sin(phase)
+            bounce = abs(math.sin(phase * 2.0))
+            if kind == "attack":
+                impact = (0.0, 0.35, 1.0, 0.18, 0.0)[min(index, 4)]
+            elif kind == "hit":
+                impact = (0.0, 1.0, 0.28, 0.0, 0.0)[min(index, 4)]
+            elif kind == "death":
+                impact = (0.0, 0.18, 0.52, 0.86, 1.0)[min(index, 4)]
+            elif kind == "jump":
+                impact = math.sin(math.pi * progress)
+            else:
+                impact = 0.0
+
             scene.frame_set(frame)
             for bone in pose_bones:
-                name = bone.name.lower()
-                base_rotation = bone.rotation_euler.copy()
-                base_location = bone.location.copy()
-                if any(token in name for token in ("thigh", "upleg", "upper_leg", "calf", "shin", "foot", "leg")):
-                    side = -1.0 if any(token in name for token in ("left", ".l", "_l")) else 1.0
-                    bone.rotation_euler.x = base_rotation.x + math.sin(phase) * leg_amplitude * side
-                elif any(token in name for token in ("upperarm", "forearm", "hand", "arm")):
-                    side = 1.0 if any(token in name for token in ("left", ".l", "_l")) else -1.0
-                    bone.rotation_euler.x = base_rotation.x + math.sin(phase) * arm_amplitude * side
-                elif any(token in name for token in ("pelvis", "hips", "root")):
-                    bone.location.z = base_location.z + abs(math.sin(phase)) * root_bob
+                role = bone_role(bone.name)
+                side = bone_side(bone.name)
+                rest_rotation, rest_location = rest_pose[bone.name]
+                bone.rotation_euler = rest_rotation.copy()
+                bone.location = rest_location.copy()
+
+                if kind in ("cycle", "idle"):
+                    if role == "leg":
+                        bone.rotation_euler.x += gait * profile["leg"] * side
+                    elif role == "arm":
+                        bone.rotation_euler.x -= gait * profile["arm"] * side
+                    elif role == "root":
+                        bone.location.z += bounce * profile["bob"]
+                    elif role == "spine":
+                        bone.rotation_euler.x += bounce * profile["bob"] * 0.35
+                elif kind == "jump":
+                    if role == "root":
+                        bone.location.z += impact * profile["bob"]
+                    elif role == "leg":
+                        bone.rotation_euler.x += impact * profile["leg"] * side
+                    elif role == "arm":
+                        bone.rotation_euler.x -= impact * profile["arm"] * side
+                    elif role == "spine":
+                        bone.rotation_euler.x -= impact * 0.16
+                elif kind == "attack":
+                    if role == "arm":
+                        dominant = 1.0 if side > 0 else 0.28
+                        bone.rotation_euler.y -= impact * profile["arm"] * 2.8 * dominant
+                        bone.rotation_euler.x -= impact * 0.18 * side
+                    elif role == "spine":
+                        bone.rotation_euler.z += impact * 0.22
+                    elif role == "leg":
+                        bone.rotation_euler.x -= impact * profile["leg"] * side
+                elif kind == "hit":
+                    if role == "spine":
+                        bone.rotation_euler.x -= impact * 0.42
+                    elif role == "head":
+                        bone.rotation_euler.x += impact * 0.22
+                    elif role == "arm":
+                        bone.rotation_euler.z += impact * 0.42 * side
+                    elif role == "leg":
+                        bone.rotation_euler.x += impact * profile["leg"] * side
+                elif kind == "death":
+                    if role == "root":
+                        bone.location.z -= impact * 0.42
+                    elif role == "spine":
+                        bone.rotation_euler.x += impact * 0.62
+                    elif role == "head":
+                        bone.rotation_euler.x += impact * 0.30
+                    elif role == "arm":
+                        bone.rotation_euler.z += impact * profile["arm"] * side
+                    elif role == "leg":
+                        bone.rotation_euler.x += impact * profile["leg"] * side
+
                 bone.keyframe_insert(data_path="rotation_euler", frame=frame, group=bone.name)
                 bone.keyframe_insert(data_path="location", frame=frame, group=bone.name)
+
         track = animation_data.nla_tracks.new()
         track.name = clip_name
         strip = track.strips.new(clip_name, 1, action)
         strip.name = clip_name
-        strip.frame_end = frames[-1]
+        strip.frame_end = frame_samples[-1]
+        strip.blend_type = "REPLACE"
+        strip.extrapolation = "NOTHING"
         animation_data.action = None
+        created.append(clip_name)
+
+    for bone in pose_bones:
+        bone.rotation_mode = original_modes[bone.name]
     scene.frame_set(1)
-    return list(clips.keys())
+    bpy.context.view_layer.update()
+    return created
 
 def main():
     if bpy.app.version < (4, 2, 0):

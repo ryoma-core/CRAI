@@ -51,7 +51,7 @@ Supported initial jobs:
 - `asset_pipeline_e2e`: one explicitly approved composite run that generates an asset with Blender, requires the Blender QA report and GLB export, then launches the project's locked Bevy AssetServer example to load and spawn that GLB. Set `blender_job_type` to `static_prop`, `humanoid_character`, or `image_to_3d`. The final job result is reported only after the Bevy stage finishes.
 
 - `static_prop`: `crate`, `pillar`, `sphere` pipeline smoke-test props.
-- `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It does not yet create final hair/clothing, facial rig, authored animation clips, or a polished art-directed character.
+- `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It generates seven separate baseline animation clips: `Idle`, `Walk`, `Run`, `Jump`, `Attack`, `Hit`, and `Death`. These are procedural blocking clips for controller integration and pipeline validation, not polished hand-authored animation. Final hair/clothing, facial rig, and art direction remain future work.
 - `image_to_3d`: supports either the TRELLIS.2-4B provider (24 GiB-class VRAM) or Stable Fast 3D (upstream default approximately 6 GiB VRAM). Set `CRAI_3D_PROVIDER_MODEL` to the matching approved model ID; see [provider setup](./providers/README.md).
 
 ## Safety notes
@@ -81,3 +81,17 @@ The agent uploads `asset.glb` and `preview.png` after a successful Blender run. 
 3. Download the MakeHuman system asset pack for later skin/hair/clothes workflows. The current base-human + game-engine-rig slice does not require that pack to create its untextured basemesh.
 4. In Asset Studio, choose **MPFB Humanoid**, choose a gender, write a brief, create the job, and explicitly approve it.
 5. The agent executes the bundled `create_humanoid_character.py`. It validates MPFB operators and scene-property schema before creating the base mesh and `game_engine` rig.
+
+
+## Humanoid animation baseline
+
+The MPFB humanoid generator authors independent NLA strips for `Idle`, `Walk`,
+`Run`, `Jump`, `Attack`, `Hit`, and `Death`. Blender QA samples multiple points
+inside each clip and checks evaluated armature motion. It also checks actual
+skinned mesh deformation for locomotion clips. The Bevy reload harness requires
+GLB animation import and starts an imported clip through an `AnimationPlayer`.
+
+These clips are a functional baseline for animation state-machine integration,
+not final character animation. Retargeted/mocap or artist-authored motion, root-
+motion policy, foot locking, transition blending, upper-body layers, facial
+animation, and per-character animation profiles remain future work.

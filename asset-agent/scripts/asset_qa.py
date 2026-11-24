@@ -35,7 +35,14 @@ def inspect_animation_playback(armatures, actions):
         if clip_name not in ("Idle", "Walk", "Run"):
             continue
         start, end = action.frame_range
-        sample_frames = sorted({int(round(start)), int(round((start + end) / 2)), int(round(end))})
+        # Sample quarter points too: cyclic motion may return to rest at midpoint.
+        sample_frames = sorted({
+            int(round(start)),
+            int(round(start + (end - start) * 0.25)),
+            int(round(start + (end - start) * 0.50)),
+            int(round(start + (end - start) * 0.75)),
+            int(round(end))
+        })
         matched_armatures = 0
         for armature in armatures:
             had_animation_data = armature.animation_data is not None
@@ -157,7 +164,7 @@ def inspect_animation_playback(armatures, actions):
                     "code": "animation_non_finite_pose",
                     "message": f"Action {action.name} produced a non-finite evaluated pose or skinned mesh vertex."
                 })
-            if clip_name in ("Walk", "Run") and not pose_changed:
+            if clip_name in ("Walk", "Run", "Jump", "Attack", "Hit", "Death") and not pose_changed:
                 issues.append({
                     "severity": "error",
                     "code": "animation_no_pose_motion",
@@ -279,7 +286,7 @@ def inspect_scene(require_rig=False, require_animation=False):
     ]
     actions = [action.name for action in valid_actions]
     available_clip_names = {name.removeprefix("CRAI_") for name in actions}
-    expected_clips = ("Idle", "Walk", "Run")
+    expected_clips = ("Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death")
     missing_clips = [name for name in expected_clips if name not in available_clip_names] if require_animation else []
     animation_playback, animation_issues = (
         inspect_animation_playback(armatures, valid_actions) if require_animation else ([], [])
