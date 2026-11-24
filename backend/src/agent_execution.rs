@@ -7707,6 +7707,76 @@ mod tests {
         db.close().await;
     }
     #[tokio::test]
+    async fn concurrent_dispatch_claims_have_exactly_one_epoch_winner() {
+        let directory = std::env::temp_dir().join(format!("crai-dispatch-race-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let database_path = directory.join("dispatch.db");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&database_path)
+            .create_if_missing(true);
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL
+            )"
+        ).execute(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches VALUES('dispatch-race','project-race','claimed','worker-old',7,200,50)"
+        ).execute(&db).await.unwrap();
+
+        let claim_sql = "UPDATE agent_task_dispatches
+            SET lease_owner=?,lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?
+            WHERE id=? AND project_id=? AND status='claimed'
+              AND lease_owner='worker-old' AND lease_epoch=7 AND lease_expires_at_unix>=?";
+        let left_db = db.clone();
+        let right_db = db.clone();
+        let (left,right) = tokio::join!(
+            async move {
+                sqlx::query(claim_sql).bind("worker-left").bind(300i64).bind(100i64)
+                    .bind("dispatch-race").bind("project-race").bind(100i64)
+                    .execute(&left_db).await.unwrap().rows_affected()
+            },
+            async move {
+                sqlx::query(claim_sql).bind("worker-right").bind(300i64).bind(100i64)
+                    .bind("dispatch-race").bind("project-race").bind(100i64)
+                    .execute(&right_db).await.unwrap().rows_affected()
+            }
+        );
+        assert_eq!(left + right,1,"exactly one concurrent claimant may advance the lease epoch");
+
+        let row = sqlx::query(
+            "SELECT lease_owner,lease_epoch FROM agent_task_dispatches WHERE id='dispatch-race'"
+        ).fetch_one(&db).await.unwrap();
+        let winner: String = row.get("lease_owner");
+        let epoch: i64 = row.get("lease_epoch");
+        assert!(winner=="worker-left" || winner=="worker-right");
+        assert_eq!(epoch,8);
+
+        let stale_finalize = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='completed'
+             WHERE id='dispatch-race' AND project_id='project-race'
+               AND status='claimed' AND lease_owner='worker-old' AND lease_epoch=7"
+        ).execute(&db).await.unwrap();
+        assert_eq!(stale_finalize.rows_affected(),0,"the previous epoch cannot finalize after a winning claim");
+
+        let current_finalize = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='completed'
+             WHERE id='dispatch-race' AND project_id='project-race'
+               AND status='claimed' AND lease_owner=? AND lease_epoch=8
+               AND lease_expires_at_unix>=100"
+        ).bind(&winner).execute(&db).await.unwrap();
+        assert_eq!(current_finalize.rows_affected(),1);
+        db.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn expired_dispatch_lease_cannot_be_finalized_even_before_reclaim() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
