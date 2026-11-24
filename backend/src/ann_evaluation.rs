@@ -213,7 +213,7 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
 }
 
 fn reciprocal_rank(ranked: &[&str], relevant: &HashSet<&str>) -> f64 {
-    ranked.iter().position(|id| relevant.contains(id)).map(|index| 1.0 / (index + 1) as f64).unwrap_or(0.0)
+    ranked.iter().position(|id| relevant.contains(*id)).map(|index| 1.0 / (index + 1) as f64).unwrap_or(0.0)
 }
 
 fn binary_dcg(ranked: &[&str], relevant: &HashSet<&str>) -> f64 {
