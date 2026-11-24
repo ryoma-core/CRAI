@@ -28,14 +28,14 @@ $payload = $bytes
 if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
     $encoding = "utf-8"
     $bom = "utf-8"
-    $payload = New-Object byte[] ($bytes.Length - 3)
+    $payload = [byte[]]::new($bytes.Length - 3)
     [Array]::Copy($bytes, 3, $payload, 0, $payload.Length)
     $baseOffset = 3
     $decoder = [System.Text.UTF8Encoding]::new($false, $true)
 } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
     $encoding = "utf-16le"
     $bom = "utf-16le"
-    $payload = New-Object byte[] ($bytes.Length - 2)
+    $payload = [byte[]]::new($bytes.Length - 2)
     [Array]::Copy($bytes, 2, $payload, 0, $payload.Length)
     $baseOffset = 2
     $decoder = [System.Text.UnicodeEncoding]::new($false, $false, $true)
@@ -80,7 +80,7 @@ $oddCount = [Math]::Floor($bytes.Length / 2.0)
 $evenRatio = if ($evenCount -gt 0) { $zeroEven / $evenCount } else { 0 }
 $oddRatio = if ($oddCount -gt 0) { $zeroOdd / $oddCount } else { 0 }
 $heuristic = "none"
-if ($bom -eq "none" -and -not $utf8Valid) {
+if ($bom -eq "none") {
     if ($oddRatio -gt 0.25 -and $evenRatio -lt 0.10) { $heuristic = "possible-utf16le-without-bom" }
     elseif ($evenRatio -gt 0.25 -and $oddRatio -lt 0.10) { $heuristic = "possible-utf16be-without-bom" }
 }
