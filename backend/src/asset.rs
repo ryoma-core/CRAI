@@ -798,6 +798,10 @@ mod job_result_tests {
         assert!(effective_job_result_success("asset_pipeline_e2e",&valid));
         assert!(effective_job_result_success("modular_environment",&valid));
         assert!(effective_job_result_success("animation_authoring",&valid));
+        assert!(effective_job_result_success("rig_retargeting",&valid));
+        assert!(effective_job_result_success("facial_animation",&valid));
+        assert!(effective_job_result_success("texture_atlas",&valid));
+        assert!(effective_job_result_success("lod_generation",&valid));
         for kind in ["rig_retargeting","facial_animation","texture_atlas","lod_generation"] {
             assert!(effective_job_result_success(kind,&valid));
         }
