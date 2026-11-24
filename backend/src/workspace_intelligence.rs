@@ -512,6 +512,12 @@ pub(crate) async fn analyze_patch_batch_impact(
     let transitive:BTreeSet<String>=all_dependents.difference(&direct).cloned().collect();
     let mut impacted=direct.clone();
     impacted.extend(transitive.iter().cloned());
+    let is_test_path=|path:&str| {
+        let lower=path.to_ascii_lowercase();
+        lower.split('/').any(|part| matches!(part,"tests"|"test"|"__tests__"))
+            || lower.rsplit('/').next().is_some_and(|name| name.contains("test") || name.contains("spec"))
+    };
+    let selected_tests:Vec<String>=impacted.iter().filter(|path|is_test_path(path)).take(100).cloned().collect();
     let risk=impact_risk_tier(incoming_references,impacted.len());
     let partial=malformed>0 || missing_dependency_metadata>0 || unresolved>0
         || !missing.is_empty() || scan_truncated;
@@ -526,6 +532,9 @@ pub(crate) async fn analyze_patch_batch_impact(
         "transitive_dependent_count":transitive.len(),
         "impacted_file_count":impacted.len(),
         "impacted_files":files,
+        "selected_test_files":selected_tests,
+        "test_selection_status":if partial {"incomplete_static_candidates"} else {"static_dependency_candidates"},
+        "test_selection_is_heuristic":true,
         "incoming_dependency_references":incoming_references,
         "unresolved_dependency_count":unresolved,
         "missing_dependency_metadata_count":missing_dependency_metadata,
