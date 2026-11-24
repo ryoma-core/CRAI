@@ -10,6 +10,7 @@ struct ColliderSpecs(Vec<ColliderSpec>);
 struct ColliderSpec {
     center: Vec3,
     half_extents: Vec3,
+    rotation: Quat,
 }
 
 #[derive(Component)]
@@ -26,12 +27,16 @@ fn parse_specs(args: &[String]) -> Vec<ColliderSpec> {
             let raw = args.get(index + 1).expect("--collider requires six comma-separated numbers");
             let values = raw.split(',').map(|part| part.parse::<f32>()).collect::<Result<Vec<_>, _>>()
                 .expect("invalid collider numeric argument");
-            assert_eq!(values.len(), 6, "collider requires center xyz and half-extents xyz");
+            assert_eq!(values.len(), 10, "collider requires center xyz, half-extents xyz, and Blender quaternion wxyz");
             assert!(values.iter().all(|value| value.is_finite()), "collider values must be finite");
             assert!(values[3..].iter().all(|value| *value > 0.0), "collider half-extents must be positive");
+            let basis = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            let blender_rotation = Quat::from_xyzw(values[7], values[8], values[9], values[6]);
+            let gltf_rotation = basis * blender_rotation * basis.inverse();
             specs.push(ColliderSpec {
-                center: Vec3::new(values[0], values[1], values[2]),
-                half_extents: Vec3::new(values[3], values[4], values[5]),
+                center: Vec3::new(values[0], values[2], -values[1]),
+                half_extents: Vec3::new(values[3], values[5], values[4]),
+                rotation: gltf_rotation,
             });
             index += 2;
         } else {

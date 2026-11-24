@@ -148,6 +148,7 @@ def main():
             "shape": "box",
             "center": [round(float(v), 5) for v in obj.location],
             "half_extents": [round(float(v) * 0.5, 5) for v in obj.dimensions],
+            "rotation_quaternion": [round(float(v), 7) for v in obj.rotation_quaternion],
         })
 
     from asset_qa import write_report

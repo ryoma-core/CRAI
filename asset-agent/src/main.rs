@@ -974,10 +974,13 @@ async fn run_bevy_physics_check(
         if center.len() != 3 || half.len() != 3 {
             return Err(format!("Collision metadata entry {index} must contain three center and half-extent values"));
         }
+        let rotation = entry.get("rotation_quaternion").and_then(Value::as_array)
+            .cloned().unwrap_or_else(|| vec![json!(1.0),json!(0.0),json!(0.0),json!(0.0)]);
+        if rotation.len()!=4 { return Err(format!("Collision metadata entry {index} rotation_quaternion must contain Blender wxyz")); }
         let mut values = Vec::new();
-        for value in center.iter().chain(half.iter()) {
+        for value in center.iter().chain(half.iter()).chain(rotation.iter()) {
             let number = value.as_f64().ok_or("Collision metadata values must be numeric")?;
-            if !number.is_finite() || (values.len() >= 3 && number <= 0.0) {
+            if !number.is_finite() || (values.len() >= 3 && values.len() < 6 && number <= 0.0) {
                 return Err(format!("Collision metadata entry {index} contains invalid or non-positive extents"));
             }
             values.push(number.to_string());
