@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -94,7 +94,11 @@ pub fn build_artifact(
         let data_path = staging.join("index.hnsw.data");
         let graph_hash = sha256_file(&graph_path)?;
         let data_hash = sha256_file(&data_path)?;
+        let (chunk_ids_sha256, chunk_id_offsets_sha256) =
+            write_chunk_id_mapping(&vectors, &staging)?;
         let mut parameters = BTreeMap::new();
+        parameters.insert("chunk_ids_sha256".into(), chunk_ids_sha256);
+        parameters.insert("chunk_id_offsets_sha256".into(), chunk_id_offsets_sha256);
         parameters.insert("hnsw_rs".into(), "0.3.4".into());
         parameters.insert("distance".into(), "cosine".into());
         parameters.insert("m".into(), HNSW_M.to_string());
@@ -157,13 +161,10 @@ pub fn search_batch_after_reload(
     if k == 0 {
         return Err("HNSW top-k must be greater than zero".into());
     }
-    let (vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
-    let mut vectors = vectors;
-    vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
-    if vectors.is_empty() {
-        return Err("Embedding source is empty".into());
-    }
-    let dimensions = vectors[0].embedding.len();
+    // Query-time ANN must not deserialize the multi-gigabyte embedding JSONL.
+    // Inspect it sequentially for provenance, then resolve only the returned
+    // HNSW point IDs through the compact on-disk Chunk ID mapping.
+    let (vector_count, dimensions, source_hash) = inspect_source(embeddings_path, embedding_model_id)?;
     let manifest: AnnArtifactManifest = serde_json::from_slice(
         &fs::read(artifact_path.join("manifest.json"))
             .map_err(|error| format!("ANN manifest read failed: {error}"))?,
@@ -173,7 +174,7 @@ pub fn search_batch_after_reload(
         generation_id,
         embedding_model_id,
         dimensions,
-        vector_count: vectors.len(),
+        vector_count,
         source_embedding_sha256: &source_hash,
     };
     manifest.validate(&expected)?;
@@ -181,6 +182,17 @@ pub fn search_batch_after_reload(
         &artifact_path.join("index.hnsw.graph"),
         &artifact_path.join("index.hnsw.data"),
     )?;
+    let ids_path = artifact_path.join("chunk_ids.jsonl");
+    let offsets_path = artifact_path.join("chunk_id_offsets.bin");
+    let expected_ids_hash = manifest.parameters.get("chunk_ids_sha256")
+        .ok_or("ANN artifact is missing Chunk ID mapping checksum")?;
+    let expected_offsets_hash = manifest.parameters.get("chunk_id_offsets_sha256")
+        .ok_or("ANN artifact is missing Chunk ID offset checksum")?;
+    if sha256_file(&ids_path)? != *expected_ids_hash
+        || sha256_file(&offsets_path)? != *expected_offsets_hash {
+        return Err("ANN Chunk ID mapping checksum mismatch".into());
+    }
+    let offsets = read_chunk_id_offsets(&offsets_path, vector_count)?;
     if query_vectors.iter().any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite())) {
         return Err("Query embedding contains invalid values or wrong dimensions".into());
     }
@@ -188,21 +200,27 @@ pub fn search_batch_after_reload(
     let mut io_owner = HnswIo::new(artifact_path, "index");
     let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
         .map_err(|error| format!("HNSW reload failed: {error}"))?;
-    if hnsw.get_nb_point() != vectors.len() {
+    if hnsw.get_nb_point() != vector_count {
         return Err(format!(
             "Reloaded HNSW point count mismatch: expected {}, got {}",
-            vectors.len(), hnsw.get_nb_point()
+            vector_count, hnsw.get_nb_point()
         ));
     }
+    let mut ids_file = File::open(&ids_path)
+        .map_err(|error| format!("ANN Chunk ID mapping open failed: {error}"))?;
     let mut all = Vec::with_capacity(query_vectors.len());
     for query in query_vectors {
         let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)));
-        let hits = neighbours.into_iter().filter_map(|neighbour| {
-            vectors.get(neighbour.d_id).map(|vector| AnnSearchHit {
-                chunk_id: vector.chunk_id.clone(),
-                distance: neighbour.distance,
-            })
-        }).collect();
+        let mut hits = Vec::with_capacity(neighbours.len());
+        for neighbour in neighbours {
+            if let Some(offset) = offsets.get(neighbour.d_id) {
+                let chunk_id = read_chunk_id_at(&mut ids_file, *offset)?;
+                hits.push(AnnSearchHit {
+                    chunk_id,
+                    distance: neighbour.distance,
+                });
+            }
+        }
         all.push(hits);
     }
     // Explicitly keep the owner in scope until after all HNSW searches finish.
@@ -419,6 +437,62 @@ fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceV
         }
     }
     Ok((vectors, hex::encode(hasher.finalize())))
+}
+
+
+/// Writes a compact point-ID mapping beside the immutable HNSW graph. Vector
+/// IDs are sorted in exactly the same order used for HNSW insertion.
+fn write_chunk_id_mapping(vectors: &[SourceVector], directory: &Path) -> Result<(String, String), String> {
+    let ids_path = directory.join("chunk_ids.jsonl");
+    let offsets_path = directory.join("chunk_id_offsets.bin");
+    let mut ids = OpenOptions::new().write(true).create_new(true).open(&ids_path)
+        .map_err(|error| format!("ANN Chunk ID mapping create failed: {error}"))?;
+    let mut offsets = OpenOptions::new().write(true).create_new(true).open(&offsets_path)
+        .map_err(|error| format!("ANN Chunk ID offsets create failed: {error}"))?;
+    for vector in vectors {
+        let offset = ids.stream_position()
+            .map_err(|error| format!("ANN Chunk ID mapping position failed: {error}"))?;
+        offsets.write_all(&offset.to_le_bytes())
+            .map_err(|error| format!("ANN Chunk ID offset write failed: {error}"))?;
+        serde_json::to_writer(&mut ids, &vector.chunk_id)
+            .map_err(|error| format!("ANN Chunk ID serialization failed: {error}"))?;
+        ids.write_all(b"\\n")
+            .map_err(|error| format!("ANN Chunk ID newline write failed: {error}"))?;
+    }
+    ids.sync_all().map_err(|error| format!("ANN Chunk ID mapping sync failed: {error}"))?;
+    offsets.sync_all().map_err(|error| format!("ANN Chunk ID offsets sync failed: {error}"))?;
+    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?))
+}
+
+fn read_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<Vec<u64>, String> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("ANN Chunk ID offsets metadata failed: {error}"))?;
+    let expected_bytes = (expected_count as u64).checked_mul(8)
+        .ok_or("ANN Chunk ID offsets size overflow")?;
+    if metadata.len() != expected_bytes {
+        return Err(format!("ANN Chunk ID offsets size mismatch: expected {expected_bytes}, got {}", metadata.len()));
+    }
+    let mut file = File::open(path)
+        .map_err(|error| format!("ANN Chunk ID offsets open failed: {error}"))?;
+    let mut offsets = Vec::with_capacity(expected_count);
+    let mut bytes = [0u8; 8];
+    for _ in 0..expected_count {
+        file.read_exact(&mut bytes)
+            .map_err(|error| format!("ANN Chunk ID offset read failed: {error}"))?;
+        offsets.push(u64::from_le_bytes(bytes));
+    }
+    Ok(offsets)
+}
+
+fn read_chunk_id_at(file: &mut File, offset: u64) -> Result<String, String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| format!("ANN Chunk ID seek failed: {error}"))?;
+    let mut line = Vec::new();
+    BufReader::new(file.try_clone().map_err(|error| format!("ANN Chunk ID file clone failed: {error}"))?)
+        .read_until(b'\\n', &mut line)
+        .map_err(|error| format!("ANN Chunk ID read failed: {error}"))?;
+    serde_json::from_slice(&line)
+        .map_err(|error| format!("ANN Chunk ID mapping JSON invalid: {error}"))
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
