@@ -407,7 +407,8 @@ async fn generate_image_to_3d(
         _ => return Err("Reference image must be PNG, JPG, JPEG, or WebP".into()),
     };
     let image = fs::read(&image_path).map_err(|e| format!("Read reference image: {e}"))?;
-    let resolution = job.parameters.get("resolution").and_then(Value::as_u64).unwrap_or(512).clamp(512, 1024);
+    let default_resolution = if expected_model == "stabilityai/stable-fast-3d" { 1024 } else { 512 };
+    let resolution = job.parameters.get("resolution").and_then(Value::as_u64).unwrap_or(default_resolution).clamp(512, 1024);
     let decimation = job.parameters.get("decimation_target").and_then(Value::as_u64).unwrap_or(500_000).clamp(100_000, 1_000_000);
     let remesh = job.parameters.get("remesh_option").and_then(Value::as_str).unwrap_or("none");
     if !matches!(remesh, "none" | "triangle" | "quad") {

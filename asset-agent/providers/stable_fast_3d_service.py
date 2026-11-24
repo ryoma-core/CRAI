@@ -4,10 +4,18 @@
 import io
 import json
 import os
+import sys
 import tempfile
 import threading
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+# The adapter is launched from the upstream Stable Fast 3D repository root.
+# Add that root explicitly because Python sets sys.path[0] to this adapter's directory.
+upstream_root = Path.cwd()
+if (upstream_root / "sf3d").is_dir():
+    sys.path.insert(0, str(upstream_root))
 
 import torch
 from PIL import Image, ImageOps
