@@ -180,14 +180,14 @@ impl Retriever {
         retriever.unmatched_embedding_records = mapping.unmatched;
         retriever.sample_unmatched_embedding_ids = mapping.sample_unmatched.clone();
 
-        if mapping.unmatched > 0 || mapping.matched == 0 {
+        if mapping.total != vector_count || mapping.unmatched > 0 || mapping.matched == 0 {
             // A stale or partially mismatched embedding file must not make the
             // whole Knowledge generation unavailable. Keep lexical retrieval
             // ready and disable only the vector path.
             retriever.vector_index_state = "ann_chunk_mapping_mismatch";
             retriever.vector_index_error = Some(format!(
-                "{} of {} ANN Chunk IDs do not exist in the active Chunk generation; sample={:?}",
-                mapping.unmatched, mapping.total, mapping.sample_unmatched
+                "ANN mapping validation failed: {} mapping rows for {} vectors, {} unknown Chunk IDs; sample={:?}",
+                mapping.total, vector_count, mapping.unmatched, mapping.sample_unmatched
             ));
             eprintln!("ANN disabled for Generation {generation_id}: {}", retriever.vector_index_error.as_deref().unwrap_or("Chunk mapping mismatch"));
             return Ok(retriever);
