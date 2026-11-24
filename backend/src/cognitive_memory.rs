@@ -2,7 +2,7 @@ use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{path::{Component,Path},sync::Arc};
+use std::{path::{Component,Path as FsPath},sync::Arc};
 use uuid::Uuid;
 use crate::AppState;
 
@@ -139,9 +139,10 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
             row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
             row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
         );
-        let score=if terms.is_empty() { 0.0 } else {
+        let base_score=if terms.is_empty() { 0.0 } else {
             experience_relevance_score(&terms,&category,&situation,&decision,&rationale,&outcome,&tags,confidence,age_days)
         };
+        let score=apply_experience_verification_weight(base_score,outcome_class);
         if !terms.is_empty() && score<=0.0 { continue; }
         let item=json!({
             "id":id,"category":category,"situation":situation,"decision":decision,
@@ -198,7 +199,7 @@ fn experience_outcome_class_with_provenance(
     verification_status: &str,
 ) -> &'static str {
     let safe_artifact_path = artifact_path.is_some_and(|value| {
-        let path = Path::new(value);
+        let path = FsPath::new(value);
         !path.as_os_str().is_empty()
             && !path.is_absolute()
             && path.components().all(|component| matches!(component, Component::Normal(_)))
@@ -288,6 +289,29 @@ fn experience_relevance_score(
     score * confidence_weight * recency_weight * outcome_weight
 }
 
+/// Applies the verified-success ranking bonus only after provenance validation.
+/// Free-text success claims retain the conservative base score.
+fn apply_experience_verification_weight(score: f64, outcome_class: &str) -> f64 {
+    if outcome_class == "verified_success" {
+        score * (1.15 / 0.85)
+    } else {
+        score
+    }
+}
+
+#[cfg(test)]
+mod verification_weight_tests {
+    #[test]
+    fn only_provenance_verified_success_receives_reuse_ranking_bonus() {
+        let reported = super::apply_experience_verification_weight(10.0,"reported_success_unverified");
+        let verified = super::apply_experience_verification_weight(10.0,"verified_success");
+        let failed = super::apply_experience_verification_weight(10.0,"failure_or_unresolved");
+        assert_eq!(reported,10.0);
+        assert!(verified>reported);
+        assert_eq!(failed,10.0);
+    }
+}
+
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
 pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
     let mut sections = Vec::<String>::new();
@@ -341,10 +365,11 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                     row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
                     row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
                 );
-                let score = experience_relevance_score(
+                let base_score = experience_relevance_score(
                     &terms, &category, &situation, &decision, &rationale, &outcome,
                     &tags, confidence, age_days
                 );
+                let score = apply_experience_verification_weight(base_score,outcome_class);
                 if score > 0.0 && confidence >= 0.2 {
                     let example = json!({
                         "category":category, "situation":situation, "decision":decision,
