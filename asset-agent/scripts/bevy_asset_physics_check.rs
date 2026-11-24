@@ -1,0 +1,82 @@
+use bevy::{app::ScheduleRunnerPlugin, prelude::*};
+use std::time::{Duration, Instant};
+
+// CRAI_PHYSICS_IMPORTS
+
+#[derive(Resource)]
+struct ColliderSpecs(Vec<ColliderSpec>);
+
+#[derive(Clone)]
+struct ColliderSpec {
+    center: Vec3,
+    half_extents: Vec3,
+}
+
+#[derive(Component)]
+struct CraiPhysicsEntity;
+
+#[derive(Resource)]
+struct Started(Instant);
+
+fn parse_specs(args: &[String]) -> Vec<ColliderSpec> {
+    let mut specs = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        if args[index] == "--collider" {
+            let raw = args.get(index + 1).expect("--collider requires six comma-separated numbers");
+            let values = raw.split(',').map(|part| part.parse::<f32>()).collect::<Result<Vec<_>, _>>()
+                .expect("invalid collider numeric argument");
+            assert_eq!(values.len(), 6, "collider requires center xyz and half-extents xyz");
+            assert!(values.iter().all(|value| value.is_finite()), "collider values must be finite");
+            assert!(values[3..].iter().all(|value| *value > 0.0), "collider half-extents must be positive");
+            specs.push(ColliderSpec {
+                center: Vec3::new(values[0], values[1], values[2]),
+                half_extents: Vec3::new(values[3], values[4], values[5]),
+            });
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+    specs
+}
+
+fn spawn_physics_entities(mut commands: Commands, specs: Res<ColliderSpecs>) {
+    for (index, spec) in specs.0.iter().enumerate() {
+        // CRAI_PHYSICS_ENTITY
+    }
+}
+
+fn verify_physics_entities(
+    query: Query<Entity, With<CraiPhysicsEntity>>,
+    specs: Res<ColliderSpecs>,
+    started: Res<Started>,
+) {
+    let count = query.iter().count();
+    if count == specs.0.len() && count > 0 {
+        println!("CRAI_BEVY_PHYSICS_ENTITIES_OK count={count}");
+        std::process::exit(0);
+    }
+    if started.0.elapsed() > Duration::from_secs(30) {
+        eprintln!("CRAI_BEVY_PHYSICS_ENTITIES_FAILED expected={} actual={count}", specs.0.len());
+        std::process::exit(2);
+    }
+}
+
+fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let specs = parse_specs(&args);
+    assert!(!specs.is_empty(), "physics check requires at least one collision metadata entry");
+    App::new()
+        .insert_resource(ColliderSpecs(specs))
+        .insert_resource(Started(Instant::now()))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin { primary_window: None, ..default() })
+                .set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
+        )
+        // CRAI_PHYSICS_PLUGIN
+        .add_systems(Startup, spawn_physics_entities)
+        .add_systems(Update, verify_physics_entities)
+        .run();
+}
