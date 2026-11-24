@@ -182,13 +182,27 @@ def main():
     render_preview(manifest["output_preview"], generated)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
     bpy.ops.object.select_all(action="DESELECT")
+    export_objects = set(generated)
     for obj in generated:
+        for modifier in obj.modifiers:
+            if modifier.type == "ARMATURE" and modifier.object is not None:
+                export_objects.add(modifier.object)
+        if obj.parent is not None and obj.parent.type == "ARMATURE":
+            export_objects.add(obj.parent)
+    for obj in export_objects:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = generated[0]
     bpy.ops.export_scene.gltf(
         filepath=os.path.abspath(manifest["output_glb"]),
         export_format="GLB",
-        export_apply=True,
+        export_skins=True,
+        export_animations=True,
+        export_animation_mode="NLA_TRACKS",
+        export_anim_slide_to_zero=True,
+        export_reset_pose_bones=True,
+        export_rest_position_armature=True,
+        export_yup=True,
+        export_apply=False,
         export_cameras=False,
         export_lights=False,
     )
