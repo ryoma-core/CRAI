@@ -39,6 +39,7 @@ struct PendingLodProbe {
     camera: Entity,
     stage: usize,
     distances: Vec<f32>,
+    origin: Option<Vec3>,
     started: Instant,
 }
 
@@ -308,7 +309,7 @@ fn verify_scene(
                 GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
                 CraiLodProbeCamera,
             )).id();
-            commands.insert_resource(PendingLodProbe { camera, stage: 0, distances: probe_distances, started: Instant::now() });
+            commands.insert_resource(PendingLodProbe { camera, stage: 0, distances: probe_distances, origin: None, started: Instant::now() });
             println!("CRAI_BEVY_LOD_PROBE_STARTED meshes={} groups={}", lod_names.len(), groups.len());
             return;
         }
@@ -340,7 +341,15 @@ fn verify_lod_runtime(
         std::process::exit(1);
     };
     if probe.stage == 0 {
-        camera_transform.translation = Vec3::new(probe.distances[0], 0.0, 0.0);
+        let Some((_, _, origin, _)) = members.iter().next() else {
+            if probe.started.elapsed() > Duration::from_secs(30) {
+                eprintln!("CRAI_BEVY_LOD_FAILED: no LOD members were registered from GLB node names");
+                std::process::exit(2);
+            }
+            return;
+        };
+        probe.origin = Some(origin.translation());
+        camera_transform.translation = probe.origin.unwrap_or(Vec3::ZERO) + Vec3::new(probe.distances[0], 0.0, 0.0);
         *camera_global = GlobalTransform::from_translation(camera_transform.translation);
         probe.stage = 1;
         probe.started = Instant::now();
@@ -392,7 +401,7 @@ fn verify_lod_runtime(
         println!("CRAI_BEVY_LOD_RUNTIME_OK groups={verified_groups} distances={:?}", probe.distances);
         std::process::exit(0);
     }
-    camera_transform.translation = Vec3::new(probe.distances[probe.stage], 0.0, 0.0);
+    camera_transform.translation = probe.origin.unwrap_or(Vec3::ZERO) + Vec3::new(probe.distances[probe.stage], 0.0, 0.0);
     *camera_global = GlobalTransform::from_translation(camera_transform.translation);
     probe.stage += 1;
     probe.started = Instant::now();
