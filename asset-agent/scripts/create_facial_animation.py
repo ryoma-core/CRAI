@@ -163,7 +163,7 @@ def create_facial_control_rig(mesh, expression_keys):
 
     properties = {}
     for expression, key in expression_keys.items():
-        property_name = "face_" + expression.lower()
+        property_name = "face_" + expression.removeprefix("Face_").lower()
         control[property_name] = 0.0
         fcurve = key.driver_add("value")
         driver = fcurve.driver
@@ -302,6 +302,7 @@ def main():
         "source_blend": relative,
     }
     report["passed"] = report["passed"] and len(facial_actions) == len(selected) and facial_keyframes >= len(selected) * 3
+    report["passed"] = report["passed"] and facial_control_rig["driver_count"] == len(selected)
     if not report["passed"]:
         raise RuntimeError("Facial animation QA failed: expected shape-key actions and keyframes were not produced")
     with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
