@@ -124,8 +124,6 @@ def make_expression_key(mesh, key_name, group_names, expression):
             except (RuntimeError, IndexError):
                 continue
             key.data[vertex.index].co = vertex.co + displacement(vertex.co) * weight
-        key["crai_expression"] = expression
-        key["crai_source_vertex_group"] = group.name
         source = "generated"
     basis = shape_keys.key_blocks.get("Basis") or shape_keys.key_blocks[0]
     max_delta = max(
