@@ -106,7 +106,7 @@ def add_ik_authoring_controls(armature):
     }
     patterns = (
         ("LEG", ("shin", "calf", "lowerleg", "leglower", "leg"), ("foot", "ankle"), ("upleg", "thigh", "upper")),
-        ("ARM", ("forearm", "lowerarm", "armlower"), ("hand", "wrist"), ("upperarm", "arm")),
+        ("ARM", ("forearm", "lowerarm", "armlower"), ("hand", "wrist"), ("upperarm", "uparm")),
     )
     for kind, lower_tokens, end_tokens, excluded in patterns:
         lower_bones = []
