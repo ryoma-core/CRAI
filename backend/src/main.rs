@@ -3259,7 +3259,7 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let distinct_model=matches!((reviewer_model_id,tester_model_id),(Some(left),Some(right)) if left!=right);
     let identities_verified=reviewer.get("identity_verified").and_then(Value::as_bool)==Some(true)
         && tester.get("identity_verified").and_then(Value::as_bool)==Some(true);
-    let primary_hash=std::env::var("CRAI_MODEL_SHA256").unwrap_or_default();
+    let primary_hash=std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256")\n        .or_else(|_|std::env::var("CRAI_MODEL_SHA256")).unwrap_or_default();
     let reviewer_hash=std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default();
     let tester_hash=std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default();
     let fingerprints_verified=agent_execution::is_sha256_fingerprint(&primary_hash)
@@ -4346,7 +4346,7 @@ async fn chat(
             "tester":configured_agent_runtime_model("CRAI_AGENT_TESTER_MODEL",fallback_model)
         });
         payload["crai_agent_runtime_model_sha256"] = json!({
-            "primary":std::env::var("CRAI_MODEL_SHA256").unwrap_or_default(),
+            "primary":std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256")\n                .or_else(|_|std::env::var("CRAI_MODEL_SHA256")).unwrap_or_default(),
             "reviewer":std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default(),
             "tester":std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default(),
             "citation_reviewer":std::env::var("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256")
