@@ -280,6 +280,21 @@ This checks the active manifest and Chunk aggregate and confirms the search API'
 `chunks_file` belongs to the durable active Generation. It does not replace
 repeated kill-at-each-phase tests or Windows filesystem power-loss testing.
 
+## HNSW rebuild and embedding reuse
+
+Embedding generation can reuse previous-generation vectors by stable Chunk ID and
+embedding-model identity. This reduces repeated model inference when most Chunks
+are unchanged. It does **not** incrementally mutate the HNSW graph: the current
+ANN artifact is immutable and bound to one Generation plus the complete
+Embeddings JSONL fingerprint. When a new Generation has a different embedding
+source, CRAI builds a new complete HNSW artifact. Treat HNSW graph construction
+as a full rebuild until a separately versioned segmented/delta-index design is
+implemented and validated.
+
+The current HNSW builder streams Embeddings JSONL records but keeps the HNSW
+construction graph resident in process memory. The raw vector-byte preflight is
+only a lower bound; it is not a hard process-memory limit.
+
 ## Windows HNSW memory capture
 
 Use `measure-hnsw-windows.ps1` during cold artifact load and sustained query
