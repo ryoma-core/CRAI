@@ -391,3 +391,59 @@ build/query behavior on the actual Windows Knowledge volume.
 The latest GitLab pipeline attempt failed with `ci_quota_exceeded` before either job
 started (`started_at = null`). This is an infrastructure quota failure, not a Rust
 compiler or test failure, and it provides no validation result.
+
+## 13. Additional regression coverage added on master
+
+The following regression cases have been added to the Rust test suite:
+
+- Disk BM25 parity against the in-memory BM25 implementation for Korean Bigram,
+  CamelCase, Snake_case, explicit identifiers, repeated terms, result ordering,
+  and floating-point score equality.
+- Lazy Chunk reads across UTF-8 multibyte content, CRLF line endings, and a final
+  JSONL record without a newline. The loader also rejects a record whose ID no
+  longer matches the requested Chunk after an unexpected source-file mutation.
+- Four concurrent full Generation builds against the same source root. Each
+  successful build must publish a unique complete Generation directory and leave
+  no staging directory behind.
+- Existing tests cover BM25 concurrent readers, ANN stale-ID filtering,
+  malformed embedding fallback, Generation activation pointer preservation,
+  abandoned staging recovery, and RRF duplicate handling.
+
+These tests are committed regression coverage, not evidence of successful
+execution. The latest GitLab jobs were rejected before runner startup with
+`ci_quota_exceeded`; no compiler or test process ran.
+
+## 14. Windows HNSW memory measurement
+
+The repository includes `backend/evaluation/measure-hnsw-windows.ps1` to sample
+the CRAI backend process while a real Generation is loaded and HNSW queries run.
+Start the backend and complete one cold query before sampling, then run a warm
+query workload during the capture window.
+
+Example from an elevated or ordinary PowerShell session with access to the
+backend process:
+
+```powershell
+$backend = Get-Process | Where-Object { $_.ProcessName -match 'crai|backend' }
+$backend | Select-Object Id, ProcessName, WorkingSet64, PrivateMemorySize64
+
+.\backend\evaluation\measure-hnsw-windows.ps1 `
+  -ProcessId <BACKEND_PID> `
+  -DurationSeconds 600 `
+  -IntervalSeconds 1 `
+  -OutputPath .\hnsw-memory.csv
+```
+
+The CSV records UTC timestamp, Working Set, Private Bytes, Virtual Bytes, and
+Paged Memory. Compare idle baseline, cold artifact load, warm query, and sustained
+query phases. Working Set is resident memory, while Private Bytes is committed
+private memory; neither alone is a complete measure of memory-mapped file
+residency. For a production acceptance run, also capture Windows Performance
+Monitor counters for the process and system commit, record the Generation ID,
+embedding model, vector count, dimensions, artifact size, and query workload.
+
+Do not treat the raw-vector preflight estimate as a peak-RAM limit. HNSW graph
+overhead, allocator fragmentation, mapped pages, SQLite cache, and other backend
+workloads must be included in the measured peak. Run this on the target Windows
+host with the actual active Generation before enabling large HNSW builds by
+default.
