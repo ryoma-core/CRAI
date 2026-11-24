@@ -301,6 +301,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
+        .route("/api/runtime/agent-matrix", get(agent_runtime_matrix))
         .route("/api/evaluation/datasets", get(list_evaluation_datasets).post(create_evaluation_dataset))
         .route("/api/evaluation/reports", get(list_evaluation_reports))
         .route("/api/evaluation/compare", post(compare_evaluations))
@@ -3193,6 +3194,87 @@ fn runtime_model_metadata(props: &Value) -> Value {
         "format": format,
         "context_size": context_size
     })
+}
+
+
+async fn probe_agent_runtime(
+    client: &Client,
+    role: &str,
+    runtime_url: String,
+    requested_model: String,
+) -> Value {
+    let url = format!("{}/v1/models", runtime_url.trim_end_matches('/'));
+    match client.get(url).timeout(std::time::Duration::from_secs(5)).send().await {
+        Ok(response) if response.status().is_success() => {
+            match response.json::<Value>().await {
+                Ok(body) => {
+                    let models = body.get("data").and_then(Value::as_array)
+                        .map(|items|items.iter().filter_map(|item|item.get("id").and_then(Value::as_str))
+                            .map(str::to_string).collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    let selected = if requested_model.is_empty() {
+                        models.first().cloned()
+                    } else if models.iter().any(|model|model==&requested_model) {
+                        Some(requested_model.clone())
+                    } else { None };
+                    json!({
+                        "role":role,
+                        "runtime_url":runtime_url,
+                        "requested_model":if requested_model.is_empty(){Value::Null}else{json!(requested_model)},
+                        "reported_models":models,
+                        "selected_model":selected,
+                        "status":if selected.is_some(){"ready"}else{"model_mismatch"},
+                        "identity_verified":selected.is_some()
+                    })
+                }
+                Err(error) => json!({"role":role,"runtime_url":runtime_url,"status":"invalid_response","identity_verified":false,"error":error.to_string()})
+            }
+        }
+        Ok(response) => json!({"role":role,"runtime_url":runtime_url,"status":"http_error","identity_verified":false,"http_status":response.status().as_u16()}),
+        Err(error) => json!({"role":role,"runtime_url":runtime_url,"status":"unreachable","identity_verified":false,"error":error.to_string()})
+    }
+}
+
+async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let architect_url=configured_agent_runtime_url("CRAI_AGENT_ARCHITECT_URL",&state.runtime_url);
+    let developer_url=configured_agent_runtime_url("CRAI_AGENT_DEVELOPER_URL",&state.runtime_url);
+    let reviewer_url=configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL",&state.runtime_url);
+    let tester_url=configured_agent_runtime_url("CRAI_AGENT_TESTER_URL",&state.runtime_url);
+    let citation_url=configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL",&reviewer_url);
+    let architect_model=configured_agent_runtime_model("CRAI_AGENT_ARCHITECT_MODEL","");
+    let developer_model=configured_agent_runtime_model("CRAI_AGENT_DEVELOPER_MODEL","");
+    let reviewer_model=configured_agent_runtime_model("CRAI_AGENT_REVIEWER_MODEL","");
+    let tester_model=configured_agent_runtime_model("CRAI_AGENT_TESTER_MODEL","");
+    let citation_model=configured_agent_runtime_model("CRAI_AGENT_CITATION_REVIEWER_MODEL",&reviewer_model);
+    let (architect,developer,reviewer,tester,citation_reviewer)=tokio::join!(
+        probe_agent_runtime(&state.client,"architect",architect_url,architect_model),
+        probe_agent_runtime(&state.client,"developer",developer_url,developer_model),
+        probe_agent_runtime(&state.client,"reviewer",reviewer_url,reviewer_model),
+        probe_agent_runtime(&state.client,"tester",tester_url,tester_model),
+        probe_agent_runtime(&state.client,"citation_reviewer",citation_url,citation_model)
+    );
+    let distinct_runtime=reviewer.get("runtime_url")!=tester.get("runtime_url");
+    let distinct_model=reviewer.get("selected_model")!=tester.get("selected_model")
+        && !reviewer.get("selected_model").unwrap_or(&Value::Null).is_null()
+        && !tester.get("selected_model").unwrap_or(&Value::Null).is_null();
+    let identities_verified=reviewer.get("identity_verified").and_then(Value::as_bool)==Some(true)
+        && tester.get("identity_verified").and_then(Value::as_bool)==Some(true);
+    Json(json!({
+        "roles":{
+            "architect":architect,
+            "developer":developer,
+            "reviewer":reviewer,
+            "tester":tester,
+            "citation_reviewer":citation_reviewer
+        },
+        "reviewer_tester":{
+            "distinct_runtime":distinct_runtime,
+            "distinct_model":distinct_model,
+            "identities_verified":identities_verified,
+            "independent_review_ready":distinct_runtime && distinct_model && identities_verified,
+            "policy":"A role name alone does not establish independence. Reviewer and Tester must resolve to different runtime URLs and different model IDs, with both model identities reported by /v1/models."
+        }
+    }))
 }
 
 // Runtime Status
