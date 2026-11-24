@@ -389,6 +389,27 @@ def main():
     qa_report["animation_clips"] = animation_clips
     qa_report["animation_profile"] = params.get("animation_profile", "baseline")
     qa_report["animation_fps"] = scene.render.fps
+    qa_report["animation_controller"] = {
+        "states": ["Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"],
+        "blend_seconds": {"locomotion": 0.18, "jump": 0.10, "combat": 0.08, "terminal": 0.12},
+        "transitions": [
+            {"from": "Idle", "to": "Walk", "when": "move_speed > 0.1"},
+            {"from": "Walk", "to": "Run", "when": "move_speed >= run_threshold"},
+            {"from": "Run", "to": "Walk", "when": "move_speed < run_threshold"},
+            {"from": "*", "to": "Jump", "when": "grounded == false"},
+            {"from": "Jump", "to": "Idle|Walk|Run", "when": "grounded == true"},
+            {"from": "*", "to": "Attack", "when": "attack_event"},
+            {"from": "*", "to": "Hit", "when": "hit_event"},
+            {"from": "*", "to": "Death", "when": "health <= 0"}
+        ],
+        "root_motion": {"enabled": False, "policy": "in_place"},
+        "runtime_implementation": "metadata_only",
+    }
+    qa_report["pbr_material"] = {
+        "base_color_linear": skin_color,
+        "roughness": skin_roughness,
+        "metallic": skin_metallic,
+    }
     with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
         json.dump(qa_report, handle, ensure_ascii=False, indent=2)
 
