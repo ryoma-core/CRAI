@@ -103,6 +103,28 @@ fn document_id(relative_path: &str) -> String {
 
 /// Decode UTF-8 and BOM-marked UTF-16. Invalid byte sequences fall back to
 /// replacement characters and are counted in PipelineStats for auditability.
+fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len()<4 { return None; }
+    let mut even_zero=0usize;
+    let mut odd_zero=0usize;
+    for (index,byte) in bytes.iter().enumerate() {
+        if *byte==0 {
+            if index%2==0 { even_zero+=1; } else { odd_zero+=1; }
+        }
+    }
+    let even_count=(bytes.len()+1)/2;
+    let odd_count=bytes.len()/2;
+    let even_ratio=even_zero as f64/even_count.max(1) as f64;
+    let odd_ratio=odd_zero as f64/odd_count.max(1) as f64;
+    if odd_ratio>0.25 && even_ratio<0.10 {
+        Some("possible-utf16le-no-bom")
+    } else if even_ratio>0.25 && odd_ratio<0.10 {
+        Some("possible-utf16be-no-bom")
+    } else {
+        None
+    }
+}
+
 fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
     if let Some(payload) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return match std::str::from_utf8(payload) {
@@ -131,6 +153,9 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
             Ok(value) => (value, malformed_length),
             Err(_) => (String::from_utf16_lossy(&units), true),
         };
+    }
+    if bomless_utf16_hint(bytes).is_some() {
+        return (String::from_utf8_lossy(bytes).into_owned(), true);
     }
     match std::str::from_utf8(bytes) {
         Ok(value) => (value.to_owned(), false),
@@ -177,6 +202,8 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
         }
         if invalid.is_none() && payload.len()%2 != 0 { invalid=Some(bytes.len()-1); }
         ("utf-16be-bom", invalid, "invalid_utf16_surrogate_or_odd_byte".to_string())
+    } else if let Some(hint) = bomless_utf16_hint(&bytes) {
+        (hint, None, "alternating_zero_byte_distribution_suggests_missing_utf16_bom".to_string())
     } else {
         match std::str::from_utf8(&bytes) {
             Ok(_) => ("utf-8-no-bom", None, "none".to_string()),
@@ -708,7 +735,7 @@ pub fn build_generation(
                         if lossy {
                             stats.lossy_decoded_files += 1;
                             stats.decode_warnings.push(format!(
-                                "Decoded with replacement characters: {relative}; {}", encoding_failure_diagnostic(&source)
+                                "Decoded with an encoding warning: {relative}; {}", encoding_failure_diagnostic(&source)
                             ));
                         }
                         document
