@@ -6,23 +6,9 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
-    fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+        path::{Path, PathBuf},
     sync::Arc,
 };
-
-#[derive(Debug, Deserialize)]
-struct ChunkRecord {
-    chunk_id: String,
-    document_id: String,
-    source_path: String,
-    extension: String,
-    source_size_bytes: u64,
-    chunk_index: usize,
-    content: String,
-}
 
 #[derive(Debug, Clone)]
 pub struct RetrievedChunk {
@@ -43,9 +29,7 @@ pub struct Retriever {
     ann_model_id: Option<String>,
     ann_vector_count: usize,
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
-    chunks: Vec<RetrievedChunk>,
-    chunk_offsets: Vec<(u64, u64)>,
-    chunk_lookup: HashMap<String, usize>,
+    document_count: usize,
     source_path: Option<PathBuf>,
     vector_index_state: &'static str,
     vector_index_error: Option<String>,
@@ -65,9 +49,7 @@ impl Retriever {
             ann_model_id: None,
             ann_vector_count: 0,
             embedding_provider: None,
-            chunks: Vec::new(),
-            chunk_offsets: Vec::new(),
-            chunk_lookup: HashMap::new(),
+            document_count: 0,
             source_path: None,
             vector_index_state: "provider_unconfigured",
             vector_index_error: None,
@@ -213,79 +195,28 @@ impl Retriever {
     }
 
     pub fn load(&mut self, path: &Path) -> Result<usize, String> {
-        let file = File::open(path)
-            .map_err(|e| format!("Failed to open Chunk file {}: {e}", path.display()))?;
-
-        let mut reader = BufReader::new(file);
-        let mut line = String::new();
-        let mut chunks = Vec::new();
-        let mut offsets = Vec::new();
-        let mut lookup = HashMap::new();
-        let mut line_number = 0usize;
-
-        loop {
-            let start = reader.stream_position()
-                .map_err(|error| format!("Failed to locate Chunk line: {error}"))?;
-            line.clear();
-            let bytes_read = reader.read_line(&mut line)
-                .map_err(|error| format!("Failed to read line {}: {error}", line_number + 1))?;
-            if bytes_read == 0 {
-                break;
-            }
-            line_number += 1;
-
-            if line.trim().is_empty() {
-                continue;
-            }
-
-            let record: ChunkRecord = serde_json::from_str(&line)
-                .map_err(|error| format!("Invalid Chunk JSON at line {line_number}: {error}"))?;
-
-            let chunk_id = normalize_chunk_id(&record.chunk_id);
-            if chunk_id.is_empty() {
-                return Err(format!("Chunk ID is empty after normalization at line {line_number}"));
-            }
-            if lookup.contains_key(&chunk_id) {
-                return Err(format!("Duplicate Chunk ID after whitespace normalization at line {line_number}"));
-            }
-
-            let index = chunks.len();
-            // Lexical indexing is built into a generation-scoped SQLite artifact
-            // after the source scan; no Posting vectors are retained in RAM.
-            lookup.insert(chunk_id.clone(), index);
-            chunks.push(RetrievedChunk {
-                chunk_id,
-                document_id: record.document_id,
-                source_path: record.source_path,
-                extension: record.extension,
-                source_size_bytes: record.source_size_bytes,
-                chunk_index: record.chunk_index,
-                content: String::new(),
-                score: 0.0,
-            });
-            offsets.push((start, bytes_read as u64));
-        }
-
-        let loaded_count = chunks.len();
-        self.chunks = chunks;
-        self.chunk_offsets = offsets;
-        self.chunk_lookup = lookup;
+        // The SQLite index stores Posting lists and source byte ranges. Chunk
+        // metadata and bodies are not duplicated in process memory.
+        let index = DiskBm25Index::build_for_chunks(path)?;
+        let loaded_count = index.document_count();
+        self.document_count = loaded_count;
+        self.index = Some(index);
         self.source_path = Some(path.to_path_buf());
-        self.index = Some(DiskBm25Index::build_for_chunks(path)?);
         Ok(loaded_count)
     }
 
-    fn load_chunk(&self, index: usize) -> Option<RetrievedChunk> {
-        let mut chunk = self.chunks.get(index)?.clone();
-        let path = self.source_path.as_ref()?;
-        let (offset, length) = *self.chunk_offsets.get(index)?;
-        let mut file = File::open(path).ok()?;
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        let mut line = String::with_capacity(length.min(1024 * 1024) as usize);
-        file.take(length).read_to_string(&mut line).ok()?;
-        let record: ChunkRecord = serde_json::from_str(&line).ok()?;
-        chunk.content = record.content;
-        Some(chunk)
+    fn load_chunk(&self, chunk_id: &str) -> Option<RetrievedChunk> {
+        let record = self.index.as_ref()?.load_chunk(chunk_id)?;
+        Some(RetrievedChunk {
+            chunk_id: record.chunk_id,
+            document_id: record.document_id,
+            source_path: record.source_path,
+            extension: record.extension,
+            source_size_bytes: record.source_size_bytes,
+            chunk_index: record.chunk_index,
+            content: record.content,
+            score: 0.0,
+        })
     }
 
     /// Searches several planned queries in one embedding request, then fuses
@@ -353,7 +284,7 @@ impl Retriever {
             .into_iter()
             .filter_map(|result| {
                 let index = self.chunk_lookup.get(&result.document_id)?;
-                let mut chunk = self.load_chunk(*index)?;
+                let mut chunk = self.load_chunk(&hit.chunk_id)?;
                 chunk.score = result.score as f64;
                 Some(chunk)
             })
@@ -468,8 +399,7 @@ impl Retriever {
         fused
             .into_iter()
             .filter_map(|(document_id, score)| {
-                let index = self.chunk_lookup.get(&document_id)?;
-                let mut retrieved = self.load_chunk(*index)?;
+                let mut retrieved = self.load_chunk(&document_id)?;
                 retrieved.score = score;
                 Some(retrieved)
             })

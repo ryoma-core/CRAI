@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
 const K1: f64 = 1.5;
 const B: f64 = 0.75;
 const COVERAGE_WEIGHT: f64 = 2.0;
@@ -19,11 +19,34 @@ const IDENTIFIER_WEIGHT: f64 = 2.0;
 const RARE_TERM_WEIGHT: f64 = 0.35;
 
 #[derive(Debug)]
+#[derive(Debug, Clone)]
+pub struct DiskChunkRecord {
+    pub chunk_id: String,
+    pub document_id: String,
+    pub source_path: String,
+    pub extension: String,
+    pub source_size_bytes: u64,
+    pub chunk_index: usize,
+    pub content: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ChunkSourceRecord {
+    chunk_id: String,
+    document_id: String,
+    source_path: String,
+    extension: String,
+    source_size_bytes: u64,
+    chunk_index: usize,
+    content: String,
+}
+
 pub struct DiskBm25Index {
     connection: Mutex<Connection>,
     document_count: usize,
     average_document_length: f64,
     artifact_path: PathBuf,
+    source_path: PathBuf,
 }
 
 impl DiskBm25Index {
@@ -32,13 +55,13 @@ impl DiskBm25Index {
     /// rebuild never overwrites an index belonging to another source revision.
     pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         let source_hash = sha256_file(chunks_path)?;
-        let file_name = format!("bm25-{source_hash}.sqlite");
+        let file_name = format!("bm25-v2-{source_hash}.sqlite");
         let artifact_path = chunks_path.parent()
             .ok_or("Chunk source has no parent directory")?
             .join(file_name);
 
         if artifact_path.exists() {
-            return Self::open_validated(&artifact_path, &source_hash);
+            return Self::open_validated(&artifact_path, &source_hash, chunks_path);
         }
 
         let parent = artifact_path.parent().ok_or("BM25 artifact has no parent")?;
@@ -58,7 +81,7 @@ impl DiskBm25Index {
                 return Err(format!("BM25 artifact publication failed: {error}"));
             }
         }
-        Self::open_validated(&artifact_path, &source_hash)
+        Self::open_validated(&artifact_path, &source_hash, chunks_path)
     }
 
     fn build_staging(chunks_path: &Path, staging: &Path, source_hash: &str) -> Result<(), String> {
@@ -78,7 +101,9 @@ impl DiskBm25Index {
                document_id TEXT PRIMARY KEY,
                document_order INTEGER NOT NULL,
                document_length INTEGER NOT NULL,
-               normalized_content TEXT NOT NULL
+               normalized_content TEXT NOT NULL,
+               source_offset INTEGER NOT NULL,
+               source_length INTEGER NOT NULL
              );
              CREATE TABLE postings(
                term TEXT NOT NULL,
@@ -100,7 +125,7 @@ impl DiskBm25Index {
         let mut total_documents = 0usize;
         let mut total_length = 0usize;
         let mut insert_document = transaction.prepare(
-            "INSERT INTO documents(document_id,document_order,document_length,normalized_content) VALUES(?1,?2,?3,?4)"
+            "INSERT INTO documents(document_id,document_order,document_length,normalized_content,source_offset,source_length) VALUES(?1,?2,?3,?4,?5,?6)"
         ).map_err(|e| format!("BM25 document statement failed: {e}"))?;
         let mut insert_posting = transaction.prepare(
             "INSERT INTO postings(term,document_id,term_frequency) VALUES(?1,?2,?3)"
@@ -111,26 +136,24 @@ impl DiskBm25Index {
         ).map_err(|e| format!("BM25 term-stat statement failed: {e}"))?;
 
         loop {
+            let source_offset = reader.stream_position()
+                .map_err(|e| format!("BM25 source position failed: {e}"))?;
             line.clear();
-            if reader.read_line(&mut line)
-                .map_err(|e| format!("BM25 source read failed at line {}: {e}", line_number + 1))? == 0 {
-                break;
-            }
+            let bytes_read = if reader.read_line(&mut line)
+                .map_err(|e| format!("BM25 source read failed at line {}: {e}", line_number + 1))?;
+            if bytes_read == 0 { break; }
             line_number += 1;
             if line.trim().is_empty() { continue; }
 
-            let value: serde_json::Value = serde_json::from_str(&line)
+            let record: ChunkSourceRecord = serde_json::from_str(&line)
                 .map_err(|e| format!("BM25 invalid Chunk JSON at line {line_number}: {e}"))?;
-            let id = value.get("chunk_id").and_then(|v| v.as_str())
-                .ok_or_else(|| format!("BM25 Chunk ID missing at line {line_number}"))?
-                .trim().to_string();
-            let content = value.get("content").and_then(|v| v.as_str())
-                .ok_or_else(|| format!("BM25 Chunk content missing at line {line_number}"))?;
+            let id = record.chunk_id.trim().to_string();
+            let content = record.content.as_str();
             let tokens = tokenize(content);
             let mut frequencies = HashMap::<String, usize>::new();
             for token in tokens.iter() { *frequencies.entry(token.clone()).or_default() += 1; }
             let length = tokens.len();
-            insert_document.execute(params![id, total_documents as i64, length as i64, normalize_phrase(content)])
+            insert_document.execute(params![id, total_documents as i64, length as i64, normalize_phrase(content), source_offset as i64, bytes_read as i64])
                 .map_err(|e| format!("BM25 document insert failed at line {line_number}: {e}"))?;
             for (term, frequency) in frequencies {
                 insert_posting.execute(params![term, id, frequency as i64])
@@ -164,7 +187,7 @@ impl DiskBm25Index {
         Ok(())
     }
 
-    fn open_validated(path: &Path, source_hash: &str) -> Result<Self, String> {
+    fn open_validated(path: &Path, source_hash: &str, source_path: &Path) -> Result<Self, String> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("BM25 artifact open failed: {e}"))?;
         connection.pragma_update(None, "query_only", "ON")
@@ -190,11 +213,37 @@ impl DiskBm25Index {
         let total_length = read_meta("total_document_length")?.parse::<usize>()
             .map_err(|e| format!("BM25 total document length invalid: {e}"))?;
         let average_document_length = if document_count == 0 { 0.0 } else { total_length as f64 / document_count as f64 };
-        Ok(Self { connection: Mutex::new(connection), document_count, average_document_length, artifact_path: path.to_path_buf() })
+        Ok(Self { connection: Mutex::new(connection), document_count, average_document_length, artifact_path: path.to_path_buf(), source_path: source_path.to_path_buf() })
     }
 
     pub fn artifact_path(&self) -> &Path { &self.artifact_path }
     pub fn document_count(&self) -> usize { self.document_count }
+
+    /// Resolves only one selected Chunk body from its original JSONL byte range.
+    pub fn load_chunk(&self, chunk_id: &str) -> Option<DiskChunkRecord> {
+        let (offset, length): (i64, i64) = {
+            let connection = self.connection.lock().ok()?;
+            connection.query_row(
+                "SELECT source_offset,source_length FROM documents WHERE document_id=?1",
+                [chunk_id], |row| Ok((row.get(0)?, row.get(1)?))
+            ).ok()?
+        };
+        if offset < 0 || length <= 0 { return None; }
+        let mut file = File::open(&self.source_path).ok()?;
+        file.seek(std::io::SeekFrom::Start(offset as u64)).ok()?;
+        let mut line = String::with_capacity((length as usize).min(1024 * 1024));
+        file.take(length as u64).read_to_string(&mut line).ok()?;
+        let record: ChunkSourceRecord = serde_json::from_str(&line).ok()?;
+        Some(DiskChunkRecord {
+            chunk_id: record.chunk_id.trim().to_string(),
+            document_id: record.document_id,
+            source_path: record.source_path,
+            extension: record.extension,
+            source_size_bytes: record.source_size_bytes,
+            chunk_index: record.chunk_index,
+            content: record.content,
+        })
+    }
 
     pub fn search(&self, query: &str, top_k: usize) -> Vec<SearchResult> {
         if self.document_count == 0 || top_k == 0 || query.trim().is_empty() { return Vec::new(); }
