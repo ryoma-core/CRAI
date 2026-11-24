@@ -2,7 +2,7 @@
 param(
     [string]$BaseUrl = "http://127.0.0.1:8080",
     [string]$Filter = "",
-    [ValidateRange(1, 2000)]
+    [ValidateRange(1, 500)]
     [int]$MaxChunks = 500,
     [ValidateRange(1, 200)]
     [int]$PageSize = 200,
