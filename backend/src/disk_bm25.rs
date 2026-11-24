@@ -76,6 +76,7 @@ impl DiskBm25Index {
             "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE documents(
                document_id TEXT PRIMARY KEY,
+               document_order INTEGER NOT NULL,
                document_length INTEGER NOT NULL,
                normalized_content TEXT NOT NULL
              );
@@ -99,7 +100,7 @@ impl DiskBm25Index {
         let mut total_documents = 0usize;
         let mut total_length = 0usize;
         let mut insert_document = transaction.prepare(
-            "INSERT INTO documents(document_id,document_length,normalized_content) VALUES(?1,?2,?3)"
+            "INSERT INTO documents(document_id,document_order,document_length,normalized_content) VALUES(?1,?2,?3,?4)"
         ).map_err(|e| format!("BM25 document statement failed: {e}"))?;
         let mut insert_posting = transaction.prepare(
             "INSERT INTO postings(term,document_id,term_frequency) VALUES(?1,?2,?3)"
@@ -129,7 +130,7 @@ impl DiskBm25Index {
             let mut frequencies = HashMap::<String, usize>::new();
             for token in tokens.iter() { *frequencies.entry(token.clone()).or_default() += 1; }
             let length = tokens.len();
-            insert_document.execute(params![id, length as i64, normalize_phrase(content)])
+            insert_document.execute(params![id, total_documents as i64, length as i64, normalize_phrase(content)])
                 .map_err(|e| format!("BM25 document insert failed at line {line_number}: {e}"))?;
             for (term, frequency) in frequencies {
                 insert_posting.execute(params![term, id, frequency as i64])
@@ -191,74 +192,100 @@ impl DiskBm25Index {
             if !is_query_stopword(&token) { *query_terms.entry(token).or_default() += 1; }
         }
         if query_terms.is_empty() { return Vec::new(); }
+
         let query_term_count = query_terms.len() as f64;
         let normalized_query = normalize_phrase(query);
-        let explicit_identifiers: HashSet<String> = query_terms.keys()
-            .filter(|term| is_explicit_identifier(term)).cloned().collect();
+        let explicit_identifier_count = query_terms.keys()
+            .filter(|term| is_explicit_identifier(term)).count();
+        let rare_threshold = (self.document_count / 100).max(2) as i64;
         let connection = match self.connection.lock() { Ok(c) => c, Err(_) => return Vec::new() };
-        let mut candidates = HashMap::<String, HashMap<String, usize>>::new();
-        let mut dfs = HashMap::<String, usize>::new();
 
-        for term in query_terms.keys() {
+        // Build a compact VALUES relation for the query terms. SQLite joins
+        // each term against its on-disk Posting list and performs scoring,
+        // sorting and LIMIT on disk. Candidate document IDs are never collected
+        // into a process-sized HashMap.
+        let mut values = Vec::<rusqlite::types::Value>::with_capacity(query_terms.len() * 5 + 16);
+        let mut value_rows = Vec::with_capacity(query_terms.len());
+        for (term, frequency) in &query_terms {
             let df = connection.query_row(
                 "SELECT document_frequency FROM term_stats WHERE term=?1", [term],
                 |row| row.get::<_, i64>(0)
             ).optional().ok().flatten().unwrap_or(0).max(0) as usize;
-            dfs.insert(term.clone(), df);
-            let mut statement = match connection.prepare("SELECT document_id,term_frequency FROM postings WHERE term=?1") {
-                Ok(s) => s, Err(_) => return Vec::new()
-            };
-            let rows = match statement.query_map([term], |row| Ok((row.get::<_,String>(0)?, row.get::<_,i64>(1)?))) {
-                Ok(r) => r, Err(_) => return Vec::new()
-            };
-            for row in rows {
-                if let Ok((id, tf)) = row {
-                    candidates.entry(id).or_default().insert(term.clone(), tf.max(0) as usize);
-                }
-            }
+            let total = self.document_count as f64;
+            let idf = if total > 0.0 {
+                (1.0 + (total - df as f64 + 0.5) / (df as f64 + 0.5)).ln()
+            } else { 0.0 };
+            values.push(rusqlite::types::Value::Text(term.clone()));
+            values.push(rusqlite::types::Value::Integer(*frequency as i64));
+            values.push(rusqlite::types::Value::Real(idf));
+            values.push(rusqlite::types::Value::Integer(if is_explicit_identifier(term) { 1 } else { 0 }));
+            values.push(rusqlite::types::Value::Integer(df as i64));
+            let base = values.len() - 4;
+            value_rows.push(format!("(?{},?{},?{},?{},?{})", base + 1, base + 2, base + 3, base + 4, base + 5));
         }
 
-        let mut results = Vec::with_capacity(candidates.len());
-        for (document_id, frequencies) in candidates {
-            let (document_length, normalized_content): (i64, String) = match connection.query_row(
-                "SELECT document_length,normalized_content FROM documents WHERE document_id=?1",
-                [&document_id], |row| Ok((row.get(0)?,row.get(1)?))
-            ) { Ok(value) => value, Err(_) => continue };
-            let mut score = 0.0;
-            let mut matched_terms = 0usize;
-            let mut matched_identifiers = 0usize;
-            for (term, query_frequency) in &query_terms {
-                let tf = frequencies.get(term).copied().unwrap_or(0);
-                if tf == 0 { continue; }
-                matched_terms += 1;
-                if explicit_identifiers.contains(term) { matched_identifiers += 1; }
-                let df = dfs.get(term).copied().unwrap_or(0) as f64;
-                let idf = (1.0 + (self.document_count as f64 - df + 0.5) / (df + 0.5)).ln();
-                let tf = tf as f64;
-                let ratio = if self.average_document_length > 0.0 { document_length as f64 / self.average_document_length } else { 0.0 };
-                let denominator = tf + K1 * (1.0 - B + B * ratio);
-                let bm25 = if denominator > 0.0 { idf * (tf * (K1 + 1.0)) / denominator } else { 0.0 };
-                let query_weight = 1.0 + ((*query_frequency as f64 - 1.0).min(2.0) * 0.15);
-                score += bm25 * query_weight;
-                if df > 0.0 && (df as usize) <= (self.document_count / 100).max(2) {
-                    score += idf * RARE_TERM_WEIGHT;
-                }
-            }
-            if matched_terms == 0 { continue; }
-            score += (matched_terms as f64 / query_term_count) * COVERAGE_WEIGHT;
-            if !explicit_identifiers.is_empty() {
-                score += (matched_identifiers as f64 / explicit_identifiers.len() as f64) * IDENTIFIER_WEIGHT;
-            }
-            if normalized_query.len() >= 3 && normalized_content.contains(&normalized_query) {
-                score += EXACT_PHRASE_WEIGHT;
-            }
-            if score.is_finite() && score > 0.0 {
-                results.push(SearchResult { document_id, content: String::new(), score });
-            }
-        }
-        results.sort_by(|a,b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        results.truncate(top_k);
-        results
+        let query_sql = format!(
+            "WITH query_terms(term,query_frequency,idf,is_identifier,document_frequency) AS (VALUES {}),
+             scored AS (
+               SELECT d.document_id, d.document_order,
+                 SUM(
+                   q.idf * ((p.term_frequency * ?) /
+                     (p.term_frequency + ? * (1.0 - ? + ? * (d.document_length / ?)))) *
+                     (1.0 + (CASE WHEN q.query_frequency - 1 > 2 THEN 2 ELSE q.query_frequency - 1 END) * 0.15)
+                   + CASE WHEN q.document_frequency <= ? THEN q.idf * ? ELSE 0.0 END
+                 ) AS base_score,
+                 COUNT(*) AS matched_terms,
+                 SUM(q.is_identifier) AS matched_identifiers,
+                 MAX(CASE WHEN ? <> '' AND instr(d.normalized_content, ?) > 0 THEN 1 ELSE 0 END) AS phrase_match
+               FROM postings p
+               JOIN query_terms q ON q.term = p.term
+               JOIN documents d ON d.document_id = p.document_id
+               GROUP BY d.document_id, d.document_order
+             )
+             SELECT document_id,
+               base_score + (matched_terms / ?) * ?
+                 + CASE WHEN ? > 0 THEN (matched_identifiers / ?) * ? ELSE 0.0 END
+                 + phrase_match * ?
+             FROM scored
+             WHERE base_score > 0.0
+             ORDER BY 2 DESC, document_order ASC
+             LIMIT ?",
+            value_rows.join(",")
+        );
+        values.extend([
+            rusqlite::types::Value::Real(K1 + 1.0),
+            rusqlite::types::Value::Real(K1),
+            rusqlite::types::Value::Real(B),
+            rusqlite::types::Value::Real(B),
+            rusqlite::types::Value::Real(self.average_document_length.max(1.0)),
+            rusqlite::types::Value::Integer(rare_threshold),
+            rusqlite::types::Value::Real(RARE_TERM_WEIGHT),
+            rusqlite::types::Value::Text(if normalized_query.len() >= 3 { normalized_query.clone() } else { String::new() }),
+            rusqlite::types::Value::Text(normalized_query),
+            rusqlite::types::Value::Real(query_term_count),
+            rusqlite::types::Value::Real(COVERAGE_WEIGHT),
+            rusqlite::types::Value::Integer(explicit_identifier_count as i64),
+            rusqlite::types::Value::Real(explicit_identifier_count.max(1) as f64),
+            rusqlite::types::Value::Real(IDENTIFIER_WEIGHT),
+            rusqlite::types::Value::Real(EXACT_PHRASE_WEIGHT),
+            rusqlite::types::Value::Integer(top_k.min(i64::MAX as usize) as i64),
+        ]);
+
+        let mut statement = match connection.prepare(&query_sql) {
+            Ok(statement) => statement,
+            Err(error) => { eprintln!("Disk BM25 query preparation failed: {error}"); return Vec::new(); }
+        };
+        let rows = match statement.query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok(SearchResult {
+                document_id: row.get(0)?,
+                content: String::new(),
+                score: row.get(1)?,
+            })
+        }) {
+            Ok(rows) => rows,
+            Err(error) => { eprintln!("Disk BM25 query failed: {error}"); return Vec::new(); }
+        };
+        rows.filter_map(Result::ok).filter(|result| result.score.is_finite() && result.score > 0.0).collect()
     }
 }
 
