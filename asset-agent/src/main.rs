@@ -836,12 +836,12 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let quality_report = job.parameters.get("asset_pipeline_quality_report").cloned().unwrap_or(Value::Null);
     let require_animation = quality_report.pointer("/required_animation_clips")
         .and_then(Value::as_array).is_some_and(|clips| !clips.is_empty());
-    if require_animation && !lockfile.contains("name = \"bevy_animation\"") {
-        return Err("The Blender QA report requires animation clips, but Cargo.lock has no bevy_animation package; enable Bevy animation support first".into());
+    if !lockfile.contains("name = \"bevy_animation\"") {
+        return Err("The Bevy reload harness inspects Gltf animation clips, but Cargo.lock has no bevy_animation package; enable Bevy animation support first".into());
     }
     if cargo_toml.contains("default-features = false")
-        && (!cargo_toml.contains("bevy_gltf") || (require_animation && !cargo_toml.contains("bevy_animation"))) {
-        return Err("Bevy default features are disabled; explicitly enable bevy_gltf and, when required, bevy_animation".into());
+        && (!cargo_toml.contains("bevy_gltf") || !cargo_toml.contains("bevy_animation")) {
+        return Err("Bevy default features are disabled; explicitly enable both bevy_gltf and bevy_animation for the reload harness".into());
     }
 
     let work = safe_job_dir(&root, &job.id)?;
