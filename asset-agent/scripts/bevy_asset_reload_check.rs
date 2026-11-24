@@ -164,6 +164,7 @@ fn verify_scene(
     pending_playback: Option<Res<PendingPlayback>>,
     transforms: Query<&Transform>,
     mut players: Query<(Entity, &mut AnimationPlayer)>,
+    names: Query<(Entity, &Name)>,
 ) {
     if pending_playback.is_some() {
         return;
@@ -258,6 +259,28 @@ fn verify_scene(
                 "CRAI_BEVY_ANIMATION_PLAYBACK_STARTED player={player:?} clips={}",
                 pending.gltf_animation_count
             );
+            return;
+        }
+        if pending.require_lod {
+            let lod_names = entities.iter()
+                .filter_map(|entity| names.get(*entity).ok().map(|(_, name)| name.as_str().to_string()))
+                .filter(|name| name.starts_with("CRAI_LOD"))
+                .collect::<Vec<_>>();
+            let groups = lod_names.iter()
+                .filter_map(|name| name.split_once("__").map(|(_, group)| group.to_string()))
+                .collect::<HashSet<_>>();
+            if lod_names.len() < 2 || groups.is_empty() {
+                eprintln!("CRAI_BEVY_LOD_IMPORT_FAILED: expected at least two named LOD meshes and one group, found {:?}", lod_names);
+                std::process::exit(1);
+            }
+            let camera = commands.spawn((
+                Camera3d::default(),
+                Transform::from_xyz(5.0, 0.0, 0.0),
+                GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+                CraiLodProbeCamera,
+            )).id();
+            commands.insert_resource(PendingLodProbe { camera, stage: 0, started: Instant::now() });
+            println!("CRAI_BEVY_LOD_PROBE_STARTED meshes={} groups={}", lod_names.len(), groups.len());
             return;
         }
         println!(
