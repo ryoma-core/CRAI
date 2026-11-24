@@ -566,6 +566,34 @@ mod tests {
     }
 
     #[test]
+    fn korean_and_exact_identifier_queries_retrieve_expected_chunks() {
+        let root = std::env::temp_dir().join(format!("crai-korean-retrieval-{}",
+            uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        std::fs::write(&chunks_path, concat!(
+            r#"{"chunk_id":"ko-kernel","document_id":"doc-ko","source_path":"Windows/Internals/kernel.md","extension":"md","source_size_bytes":100,"chunk_index":0,"content":"Windows 커널 모드와 사용자 모드 사이의 전환은 시스템 콜을 통해 이루어진다."}"#, "\n",
+            r#"{"chunk_id":"nt-query","document_id":"doc-nt","source_path":"Windows/API/native-api.md","extension":"md","source_size_bytes":100,"chunk_index":0,"content":"NtQuerySystemInformation retrieves system information from the Windows kernel."}"#, "\n",
+            r#"{"chunk_id":"snake-case","document_id":"doc-code","source_path":"Rust/Identifiers.md","extension":"md","source_size_bytes":100,"chunk_index":0,"content":"snake_case_value is a Rust-style identifier used in source code."}"#, "\n"
+        )).unwrap();
+
+        let mut retriever = Retriever::new();
+        retriever.load(&chunks_path).unwrap();
+
+        let korean = retriever.search("커널 모드 사용자 모드 전환", 3);
+        assert_eq!(korean.first().map(|chunk| chunk.chunk_id.as_str()), Some("ko-kernel"));
+        assert!(korean.iter().any(|chunk| chunk.content.contains("시스템 콜")));
+
+        let native_api = retriever.search("NtQuerySystemInformation", 3);
+        assert_eq!(native_api.first().map(|chunk| chunk.chunk_id.as_str()), Some("nt-query"));
+
+        let snake_case = retriever.search("snake_case_value", 3);
+        assert_eq!(snake_case.first().map(|chunk| chunk.chunk_id.as_str()), Some("snake-case"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn windows_queries_keep_cross_domain_knowledge_candidates() {
         let root = std::env::temp_dir().join(format!("crai-cross-domain-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
