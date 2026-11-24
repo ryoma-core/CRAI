@@ -61,7 +61,7 @@ fn verify_load(
         return;
     }
     if let Some(LoadState::Failed(error)) = asset_server.get_load_state(pending.handle.id()) {
-        eprintln!("CRAI_BEvy_RELOAD_FAILED: {error}");
+        eprintln!("CRAI_BEVY_RELOAD_FAILED: {error}");
         std::process::exit(1);
     }
 
@@ -88,7 +88,7 @@ fn verify_load(
             eprintln!("CRAI_BEVY_RELOAD_FAILED: GLB contains no spawnable scene");
             std::process::exit(1);
         };
-        let (animation_graph, animation_node) = if target.require_animation {
+        let (animation_graph, animation_nodes) = if target.require_animation {
             const REQUIRED_CLIPS: [&str; 7] = [
                 "Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death",
             ];
@@ -139,7 +139,7 @@ fn verify_load(
     }
 
     if pending.started.elapsed() > Duration::from_secs(120) {
-        eprintln!("CRAI_BEvy_RELOAD_TIMEOUT: GLB dependency loading timed out");
+        eprintln!("CRAI_BEVY_RELOAD_TIMEOUT: GLB dependency loading timed out");
         std::process::exit(2);
     }
 }
