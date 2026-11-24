@@ -2064,4 +2064,50 @@ mod tests {
         assert_eq!(analysis["summary"]["dependency_blocked_count"], 2);
     }
 
+
+    #[tokio::test]
+    async fn scheduler_lease_epoch_rejects_stale_worker_after_reclaim() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,agent_run_id TEXT
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('d1','p','running','worker-a:old',1,100,'run-1');"
+        ).execute(&db).await.unwrap();
+
+        // Simulate expiry/reclaim: owner and epoch advance atomically.
+        let reclaimed=sqlx::query(
+            "UPDATE agent_task_dispatches
+             SET lease_owner='worker-b:new',lease_epoch=lease_epoch+1,
+                 lease_expires_at_unix=300
+             WHERE id='d1' AND status='running'
+               AND lease_owner='worker-a:old' AND lease_epoch=1
+               AND lease_expires_at_unix<200"
+        ).execute(&db).await.unwrap();
+        assert_eq!(reclaimed.rows_affected(),1);
+
+        // A delayed completion from the previous worker must be fenced out.
+        let stale=sqlx::query(
+            "UPDATE agent_task_dispatches SET status='completed'
+             WHERE id='d1' AND project_id='p' AND status='running'
+               AND lease_owner='worker-a:old' AND lease_epoch=1"
+        ).execute(&db).await.unwrap();
+        assert_eq!(stale.rows_affected(),0);
+
+        let current=sqlx::query(
+            "UPDATE agent_task_dispatches SET status='completed'
+             WHERE id='d1' AND project_id='p' AND status='running'
+               AND lease_owner='worker-b:new' AND lease_epoch=2"
+        ).execute(&db).await.unwrap();
+        assert_eq!(current.rows_affected(),1);
+        let epoch:i64=sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(epoch,2);
+    }
+
 }
