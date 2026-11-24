@@ -206,6 +206,7 @@ def main():
                         bag = strip.channelbag(slot)
                         if bag:
                             facial_keyframes += sum(len(curve.keyframe_points) for curve in bag.fcurves)
+    report["required_animation_clips"] = ["Face_" + name for name in selected]
     report["facial_animation"] = {
         "mesh": mesh.name,
         "expressions": selected,
