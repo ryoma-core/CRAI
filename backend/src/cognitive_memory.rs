@@ -110,6 +110,8 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
         .filter(|term|term.chars().count()>=2).take(16).collect();
     let rows=sqlx::query(
         "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,
+                source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
+                verified_at_unix,verification_status,
                 MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
          FROM cognitive_experiences
          WHERE (? IS NULL OR category=?)
@@ -127,7 +129,16 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
         let tags:String=row.get("tags_json");
         let confidence:f64=row.get("confidence");
         let age_days:f64=row.try_get("age_days").unwrap_or(3650.0);
-        let outcome_class=experience_outcome_class(&outcome);
+        let outcome_class=experience_outcome_class_with_provenance(
+            &outcome,
+            row.try_get::<Option<String>,_>("source_run_id").ok().flatten().as_deref(),
+            row.try_get::<Option<String>,_>("verification_run_id").ok().flatten().as_deref(),
+            row.try_get::<Option<String>,_>("artifact_path").ok().flatten().as_deref(),
+            row.try_get::<String,_>("artifact_sha256").unwrap_or_default().as_str(),
+            row.try_get::<String,_>("verifier_identity").unwrap_or_default().as_str(),
+            row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
+            row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
+        );
         let score=if terms.is_empty() { 0.0 } else {
             experience_relevance_score(&terms,&category,&situation,&decision,&rationale,&outcome,&tags,confidence,age_days)
         };
@@ -135,6 +146,8 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
         let item=json!({
             "id":id,"category":category,"situation":situation,"decision":decision,
             "rationale":rationale,"outcome":outcome,"outcome_class":outcome_class,
+            "verification_status":row.get::<String,_>("verification_status"),
+            "verification_provenance_present":outcome_class=="verified_success",
             "reuse_policy":experience_reuse_policy(outcome_class),
             "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([])),
             "confidence":confidence,"created_at":row.get::<String,_>("created_at"),
@@ -172,6 +185,32 @@ pub async fn delete_experience(
         "deleted":true,
         "policy":"Explicit per-record deletion. No automatic deletion or silent preference inference."
     })))
+}
+
+fn experience_outcome_class_with_provenance(
+    outcome: &str,
+    source_run_id: Option<&str>,
+    verification_run_id: Option<&str>,
+    artifact_path: Option<&str>,
+    artifact_sha256: &str,
+    verifier_identity: &str,
+    verified_at_unix: Option<i64>,
+    verification_status: &str,
+) -> &'static str {
+    let valid_provenance = verification_status == "verified"
+        && source_run_id.is_some_and(|value| !value.trim().is_empty())
+        && verification_run_id.is_some_and(|value| !value.trim().is_empty())
+        && source_run_id != verification_run_id
+        && artifact_path.is_some_and(|value| !value.trim().is_empty())
+        && artifact_sha256.len() == 64
+        && artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !verifier_identity.trim().is_empty()
+        && verified_at_unix.is_some_and(|value| value > 0);
+    if valid_provenance && experience_outcome_class(outcome) == "reported_success_unverified" {
+        "verified_success"
+    } else {
+        experience_outcome_class(outcome)
+    }
 }
 
 fn experience_outcome_class(outcome: &str) -> &'static str {
@@ -270,6 +309,8 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
     if !terms.is_empty() {
         if let Ok(rows) = sqlx::query(
             "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence,
+                    source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
+                    verified_at_unix,verification_status,
                     MAX(0.0, julianday('now') - julianday(created_at)) AS age_days
              FROM cognitive_experiences ORDER BY created_at DESC, id LIMIT 500"
         ).fetch_all(pool).await {
@@ -284,7 +325,16 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 let tags: String = row.get("tags_json");
                 let confidence: f64 = row.get("confidence");
                 let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-                let outcome_class = experience_outcome_class(&outcome);
+                let outcome_class = experience_outcome_class_with_provenance(
+                    &outcome,
+                    row.try_get::<Option<String>,_>("source_run_id").ok().flatten().as_deref(),
+                    row.try_get::<Option<String>,_>("verification_run_id").ok().flatten().as_deref(),
+                    row.try_get::<Option<String>,_>("artifact_path").ok().flatten().as_deref(),
+                    row.try_get::<String,_>("artifact_sha256").unwrap_or_default().as_str(),
+                    row.try_get::<String,_>("verifier_identity").unwrap_or_default().as_str(),
+                    row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
+                    row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
+                );
                 let score = experience_relevance_score(
                     &terms, &category, &situation, &decision, &rationale, &outcome,
                     &tags, confidence, age_days
