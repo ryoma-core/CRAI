@@ -200,9 +200,9 @@ This measures the API evaluation workload, not a pure SQLite query microbenchmar
 Run once after backend startup (cold) and again after warm-up, and record
 Generation ID, source file count, Chunk count, Embedding count, and artifact
 sizes alongside the report. BM25 parity against the legacy in-memory scorer is
-covered by deterministic Rust tests; a multi-million-Chunk parity run still
-requires an actual representative corpus and sufficient memory for the
-reference implementation.
+covered by deterministic Rust tests, including a 10,000-Chunk synthetic parity
+regression; a multi-million-Chunk parity run still requires an actual
+representative corpus and sufficient memory for the reference implementation.
 
 ## Concurrent Query stress
 
