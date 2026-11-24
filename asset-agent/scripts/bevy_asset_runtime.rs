@@ -37,10 +37,10 @@ pub fn register_crai_lod_members(
 }
 
 pub fn update_crai_lod_visibility(
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<(&GlobalTransform, &Camera), With<Camera3d>>,
     mut members: Query<(&CraiLodMember, &GlobalTransform, &mut Visibility)>,
 ) {
-    let Some(camera) = cameras.iter().next() else { return; };
+    let Some((camera, _)) = cameras.iter().find(|(_, camera)| camera.is_active) else { return; };
     let camera_position = camera.translation();
     let mut group_levels: HashMap<String, Vec<(u8, f32, Vec3)>> = HashMap::new();
     for (member, transform, _) in &mut members {
