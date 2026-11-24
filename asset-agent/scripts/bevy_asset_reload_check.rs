@@ -1,12 +1,15 @@
 use bevy::{app::ScheduleRunnerPlugin, gltf::Gltf, prelude::*};
 use bevy::scene::{InstanceId, SceneSpawner};
-use std::time::{Duration, Instant};
+use std::{collections::{HashMap, HashSet}, time::{Duration, Instant}};
+
+mod crai_asset_runtime;
 
 #[derive(Resource)]
 struct TargetAsset {
     path: String,
     require_animation: bool,
     required_animation_names: Vec<String>,
+    require_lod: bool,
 }
 
 #[derive(Resource)]
@@ -22,9 +25,20 @@ struct PendingScene {
     gltf_mesh_count: usize,
     gltf_animation_count: usize,
     require_animation: bool,
+    require_lod: bool,
     animation_graph: Option<Handle<AnimationGraph>>,
     animation_nodes: Option<Vec<AnimationNodeIndex>>,
     animation_clip_names: Vec<String>,
+}
+
+#[derive(Component)]
+struct CraiLodProbeCamera;
+
+#[derive(Resource)]
+struct PendingLodProbe {
+    camera: Entity,
+    stage: usize,
+    started: Instant,
 }
 
 #[derive(Resource)]
@@ -428,10 +442,12 @@ fn main() {
     let asset_path = args.next()
         .expect("Usage: crai_asset_reload_check <asset-relative-path> [--require-animation] [--required-clips a,b,c]");
     let mut require_animation = false;
+    let mut require_lod = false;
     let mut required_animation_names = Vec::new();
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--require-animation" => require_animation = true,
+            "--require-lod" => require_lod = true,
             "--required-clips" => {
                 let raw = args.next().expect("--required-clips requires a comma-separated list");
                 required_animation_names = raw.split(',').filter(|name| !name.is_empty()).map(str::to_string).collect();
@@ -442,7 +458,7 @@ fn main() {
     }
 
     App::new()
-        .insert_resource(TargetAsset { path: asset_path, require_animation, required_animation_names })
+        .insert_resource(TargetAsset { path: asset_path, require_animation, required_animation_names, require_lod })
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -451,6 +467,7 @@ fn main() {
                 })
                 .set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
         )
+        .add_plugins(crai_asset_runtime::CraiAssetRuntimePlugin)
         .add_systems(Startup, begin_load)
         .add_systems(Update, (verify_load, verify_scene, verify_animation_playback, verify_lod_runtime).chain())
         .run();
