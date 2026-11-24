@@ -196,19 +196,14 @@ def main():
     scene.render.fps = int(params.get("animation_fps", scene.render.fps))
     if scene.render.fps < 12 or scene.render.fps > 60:
         raise ValueError("animation_fps must be between 12 and 60")
-    from asset_qa import write_report
+    from asset_qa import action_fcurves, write_report
     report = write_report(manifest["output_qa"], require_rig=False, require_animation=False)
     facial_actions = [action for action in bpy.data.actions if action.name.startswith("CRAI_Face_")]
-    facial_keyframes = sum(len(curve.keyframe_points) for action in facial_actions
-                           for curve in getattr(action, "fcurves", []))
-    if not facial_keyframes and hasattr(key_data, "animation_data"):
-        for action in facial_actions:
-            for layer in getattr(action, "layers", []):
-                for strip in layer.strips:
-                    for slot in action.slots:
-                        bag = strip.channelbag(slot)
-                        if bag:
-                            facial_keyframes += sum(len(curve.keyframe_points) for curve in bag.fcurves)
+    facial_keyframes = sum(
+        len(curve.keyframe_points)
+        for action in facial_actions
+        for curve in action_fcurves(action)
+    )
     report["required_animation_clips"] = ["Face_" + name for name in selected]
     report["facial_animation"] = {
         "mesh": mesh.name,
