@@ -189,6 +189,12 @@ def main():
         for obj in meshes for modifier in obj.modifiers
         if modifier.type == "ARMATURE" and modifier.object is not None
     }
+    rigged_mesh_count = sum(
+        1 for obj in meshes
+        if any(modifier.type == "ARMATURE" and modifier.object is not None for modifier in obj.modifiers)
+    )
+    if rigged_mesh_count not in (0, len(meshes)):
+        raise RuntimeError("Texture atlas cannot join a mixture of rigged and unrigged mesh objects")
     if len(armature_targets) > 1:
         raise RuntimeError("Texture atlas cannot join meshes driven by different armatures; split the request by rig")
     if len(meshes) > 1 and any(obj.data.shape_keys for obj in meshes):
@@ -286,6 +292,16 @@ def main():
     center = sum(bounds, Vector()) / len(bounds)
     render_preview(manifest["output_preview"], center)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(manifest["output_blend"]))
+    bpy.ops.object.select_all(action="DESELECT")
+    export_objects = {target.name: target}
+    for modifier in target.modifiers:
+        if modifier.type == "ARMATURE" and modifier.object is not None:
+            export_objects[modifier.object.name] = modifier.object
+    if target.parent is not None and target.parent.type == "ARMATURE":
+        export_objects[target.parent.name] = target.parent
+    for obj in export_objects.values():
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = target
     bpy.ops.export_scene.gltf(
         filepath=os.path.abspath(manifest["output_glb"]),
         export_format="GLB",
