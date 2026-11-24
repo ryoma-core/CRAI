@@ -1092,10 +1092,14 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         return Err("Cargo.lock does not contain bevy_gltf; enable the project's glTF asset feature first".into());
     }
     let quality_report = job.parameters.get("asset_pipeline_quality_report").cloned().unwrap_or(Value::Null);
-    let require_animation = quality_report.pointer("/required_animation_clips")
-        .and_then(Value::as_array).is_some_and(|clips| !clips.is_empty());
+    let required_animation_names = quality_report.pointer("/required_animation_clips")
+        .and_then(Value::as_array)
+        .map(|clips| clips.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let require_animation = !required_animation_names.is_empty();
+    let require_lod = quality_report.pointer("/lod_pipeline").is_some();
     if !lockfile.contains("name = \"bevy_animation\"") {
-        return Err("The Bevy reload harness inspects Gltf animation clips, but Cargo.lock has no bevy_animation package; enable Bevy animation support first".into());
+        return Err("The Bevy reload harness uses AnimationPlayer and AnimationTransitions; Cargo.lock has no bevy_animation package".into());
     }
     if cargo_toml.contains("default-features = false")
         && (!cargo_toml.contains("bevy_gltf") || !cargo_toml.contains("bevy_animation")) {
@@ -1244,6 +1248,13 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         read_tail(&blender_work.join("blender.stdout.log"),4000),
         read_tail(&blender_work.join("blender.stderr.log"),6000)
     );
+    let mut command_description = format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}");
+    if require_animation {
+        command_description.push_str(&format!(" --require-animation --required-clips {}", required_animation_names.join(",")));
+    }
+    if require_lod {
+        command_description.push_str(" --require-lod");
+    }
     let report = json!({
         "schema_version": 3,
         "job_id": job.id,
@@ -1258,16 +1269,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "glb_validation": glb_validation,
         "blender_log_tail": blender_log,
         "bevy_version": bevy_version,
-        "command": {
-            let mut command = format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}");
-            if require_animation {
-                command.push_str(&format!(" --require-animation --required-clips {}", required_animation_names.join(",")));
-            }
-            if require_lod {
-                command.push_str(" --require-lod");
-            }
-            command
-        },
+        "command": command_description,
         "scene_spawn_summary": scene_spawn_summary,
         "animation_playback_summary": animation_playback_summary,
         "lod_runtime_summary": lod_runtime_summary,
