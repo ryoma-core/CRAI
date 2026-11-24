@@ -205,6 +205,21 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
                 return Err(err(StatusCode::BAD_REQUEST,"animation_fps must be an integer between 12 and 60"));
             }
         }
+        if let Some(color)=params.get("skin_base_color") {
+            let Some(color)=color.as_array() else {
+                return Err(err(StatusCode::BAD_REQUEST,"skin_base_color must be a three-value linear RGB array"));
+            };
+            if color.len()!=3 || color.iter().any(|value| value.as_f64().is_none_or(|channel| !channel.is_finite() || !(0.0..=1.0).contains(&channel))) {
+                return Err(err(StatusCode::BAD_REQUEST,"skin_base_color channels must be finite values between 0 and 1"));
+            }
+        }
+        for key in ["skin_roughness","skin_metallic"] {
+            if let Some(value)=params.get(key) {
+                if value.as_f64().is_none_or(|number| !number.is_finite() || !(0.0..=1.0).contains(&number)) {
+                    return Err(err(StatusCode::BAD_REQUEST,format!("{key} must be between 0 and 1")));
+                }
+            }
+        }
         if let Some(clips)=params.get("animation_clips") {
             let Some(clips)=clips.as_array() else {
                 return Err(err(StatusCode::BAD_REQUEST,"animation_clips must be an array of supported clip names"));
