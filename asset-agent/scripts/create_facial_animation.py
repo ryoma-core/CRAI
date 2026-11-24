@@ -98,33 +98,43 @@ def normalized_group_names(obj):
 def make_expression_key(mesh, key_name, group_names, expression):
     shape_keys = mesh.data.shape_keys
     if shape_keys and key_name in shape_keys.key_blocks:
-        return shape_keys.key_blocks[key_name], "existing"
-    groups = normalized_group_names(mesh)
-    group = next((groups[name] for name in group_names if name in groups), None)
-    if group is None:
-        return None, "missing_group"
-    if shape_keys is None:
-        mesh.shape_key_add(name="Basis", from_mix=False)
-        shape_keys = mesh.data.shape_keys
-    key = mesh.shape_key_add(name=key_name, from_mix=False)
-    vectors = {
-        "Blink_L": lambda co: Vector((0.0, 0.0, -0.025)),
-        "Blink_R": lambda co: Vector((0.0, 0.0, -0.025)),
-        "Smile": lambda co: Vector((0.018 if co.x >= 0 else -0.018, -0.004, 0.012)),
-        "Angry": lambda co: Vector((-0.006 if co.x >= 0 else 0.006, 0.0, -0.012)),
-        "Fear": lambda co: Vector((0.008 if co.x >= 0 else -0.008, 0.0, 0.018)),
-        "Jaw_Open": lambda co: Vector((0.0, -0.012, -0.04)),
-    }
-    displacement = vectors[key_name]
-    for vertex in mesh.data.vertices:
-        try:
-            weight = mesh.vertex_groups[group.index].weight(vertex.index)
-        except (RuntimeError, IndexError):
-            continue
-        key.data[vertex.index].co = vertex.co + displacement(vertex.co) * weight
-    key["crai_expression"] = expression
-    key["crai_source_vertex_group"] = group.name
-    return key, "generated"
+        key = shape_keys.key_blocks[key_name]
+        source = "existing"
+    else:
+        groups = normalized_group_names(mesh)
+        group = next((groups[name] for name in group_names if name in groups), None)
+        if group is None:
+            return None, "missing_group"
+        if shape_keys is None:
+            mesh.shape_key_add(name="Basis", from_mix=False)
+            shape_keys = mesh.data.shape_keys
+        key = mesh.shape_key_add(name=key_name, from_mix=False)
+        vectors = {
+            "Blink_L": lambda co: Vector((0.0, 0.0, -0.025)),
+            "Blink_R": lambda co: Vector((0.0, 0.0, -0.025)),
+            "Smile": lambda co: Vector((0.018 if co.x >= 0 else -0.018, -0.004, 0.012)),
+            "Angry": lambda co: Vector((-0.006 if co.x >= 0 else 0.006, 0.0, -0.012)),
+            "Fear": lambda co: Vector((0.008 if co.x >= 0 else -0.008, 0.0, 0.018)),
+            "Jaw_Open": lambda co: Vector((0.0, -0.012, -0.04)),
+        }
+        displacement = vectors[key_name]
+        for vertex in mesh.data.vertices:
+            try:
+                weight = mesh.vertex_groups[group.index].weight(vertex.index)
+            except (RuntimeError, IndexError):
+                continue
+            key.data[vertex.index].co = vertex.co + displacement(vertex.co) * weight
+        key["crai_expression"] = expression
+        key["crai_source_vertex_group"] = group.name
+        source = "generated"
+    basis = shape_keys.key_blocks.get("Basis") or shape_keys.key_blocks[0]
+    max_delta = max(
+        ((key.data[index].co - basis.data[index].co).length for index in range(len(mesh.data.vertices))),
+        default=0.0,
+    )
+    if max_delta < 1e-5:
+        return None, "zero_deformation"
+    return key, source
 
 
 def main():
