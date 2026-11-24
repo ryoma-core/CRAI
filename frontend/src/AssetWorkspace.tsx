@@ -157,7 +157,7 @@ export default function AssetWorkspace() {
               : jobType === 'humanoid_character'
                 ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim(), animation_profile: animationProfile, animation_fps: Number(animationFps) }
                 : jobType === 'modular_environment'
-                  ? { environment_preset: environmentPreset, width: 8, length: 12, height: 3.5 }
+                  ? { environment_preset: environmentPreset, width: Number(environmentWidth), length: Number(environmentLength), height: Number(environmentHeight) }
                   : jobType === 'image_to_3d'
                   ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 }
                   : jobType === 'cargo_run'
