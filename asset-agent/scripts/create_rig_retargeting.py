@@ -266,7 +266,7 @@ def main():
                     target_rest = target.data.bones[target_name].matrix_local
                     delta = source_rest.inverted_safe() @ source_pose.matrix
                     retargeted_matrix = target_rest @ delta
-                    if root_motion_policy == "in_place" and source_name == root_source_name:
+                    if root_motion_policy in ("in_place", "extract") and source_name == root_source_name:
                         retargeted_matrix.translation -= root_delta
                     target_pose.rotation_mode = "QUATERNION"
                     target_pose.matrix = retargeted_matrix
