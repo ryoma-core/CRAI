@@ -1,0 +1,98 @@
+# Independent Agent Runtime, Semantic Grounding, and Corpus Golden Data
+
+## Independent Reviewer / Tester runtimes
+
+The Agent orchestration already supports role-specific OpenAI-compatible runtimes. Configure separate processes and model identities before expecting parallel independent review:
+
+| Role | Runtime URL | Model ID |
+|---|---|---|
+| Architect | `CRAI_AGENT_ARCHITECT_URL` | `CRAI_AGENT_ARCHITECT_MODEL` |
+| Developer | `CRAI_AGENT_DEVELOPER_URL` | `CRAI_AGENT_DEVELOPER_MODEL` |
+| Reviewer | `CRAI_AGENT_REVIEWER_URL` | `CRAI_AGENT_REVIEWER_MODEL` |
+| Tester | `CRAI_AGENT_TESTER_URL` | `CRAI_AGENT_TESTER_MODEL` |
+
+Each runtime must expose `/v1/models` and `/v1/chat/completions`. Reviewer and Tester are dispatched in parallel only when **both** the runtime URL and the selected model ID differ. Otherwise they are invoked sequentially and must not be described as independent parallel runtimes.
+
+Inspect current configuration and the model IDs actually advertised by each runtime:
+
+```http
+GET /api/runtime/agent-matrix
+```
+
+The response includes `reviewer_tester.independent_review_ready`. It is true only when both endpoints are reachable, both requested model IDs are reported, and both runtime URLs and model IDs differ. The endpoint is diagnostic; it does not start or provision model servers.
+
+## Citation Semantic Verification
+
+Project-grounded chat responses receive a second model review after the final Agent follow-up response. The verifier receives each cited claim and only the retrieved source lines matching its cited path/line references. It returns one of:
+
+- `supported`
+- `partially_supported`
+- `unsupported`
+- `contradicted`
+- `insufficient_evidence`
+
+Configure a dedicated verifier independently when possible:
+
+- `CRAI_AGENT_CITATION_REVIEWER_URL`
+- `CRAI_AGENT_CITATION_REVIEWER_MODEL`
+
+When unset, the verifier falls back to the Reviewer runtime/model. The result is recorded under `crai_project_grounding.semantic_verification`. A failed or malformed review is marked as a warning, never silently treated as a pass.
+
+This is an LLM-based evidence judgement, not a formal proof of entailment. The verifier must remain conservative and cannot establish facts beyond the supplied source lines.
+
+## Corpus-grounded Golden Dataset curation
+
+The ANN query-set starter endpoint remains synthetic and explicitly unreviewed:
+
+```http
+POST /api/evaluation/ann/bootstrap-query-set
+```
+
+For actual corpus curation, first inspect real Chunk IDs and excerpts from the active Generation:
+
+```http
+GET /api/evaluation/ann/corpus-chunks?offset=0&limit=50
+```
+
+Optional `filter` searches source paths and chunk text. The endpoint returns bounded excerpts with the real `chunk_id` and `source_path`.
+
+Create an immutable corpus-backed dataset by submitting curator-written questions and reviewed evidence labels:
+
+```http
+POST /api/evaluation/ann/corpus-datasets
+Content-Type: application/json
+```
+
+Example:
+
+```json
+{
+  "cases": [
+    {
+      "query": "How does the Knowledge Pipeline detect deleted source documents?",
+      "language": "en",
+      "domain": "knowledge_pipeline",
+      "relevant_chunk_ids": ["<real-chunk-id>"],
+      "rationale": "The cited source chunk describes the active and previous manifest comparison."
+    }
+  ]
+}
+```
+
+The API validates every Chunk ID against the active Generation, binds the dataset to that Generation and embedding model, marks curator-supplied cases as `user_observed` and `reviewed`, and publishes a new immutable dataset. It does not fabricate a question or relevance label from the source excerpt. Curators must provide the natural-language query, relevant Chunk IDs, and rationale.
+
+When the active Knowledge Generation changes, the old dataset remains tied to its original Generation and must not be silently reused as current labels.
+
+## HNSW changed / deleted / reordered data
+
+`POST /api/evaluation/ann/build-incremental` attempts append-only graph insertion. If the current embedding source is not an exact base-prefix plus delta-suffix, the endpoint safely builds a new immutable artifact from the full active Generation. It reports `build_mode` as either `append_only_incremental` or `safe_full_rebuild_fallback`. Neither mode switches the default retrieval backend.
+
+## Asset QA rework
+
+A failed approved generation job may create a follow-up job containing the prior QA report and bounded worker diagnostics. The follow-up is created in `awaiting_approval`, with a maximum of two rework attempts. It is never auto-approved or auto-executed. Cancellation does not create a rework job.
+
+## Encoding diagnostics
+
+The Knowledge Pipeline records the source encoding hint, byte offset, invalid sequence metadata, zero-byte count, and a short hex sample around the first failure. UTF-8, UTF-8 BOM, UTF-16LE BOM, and UTF-16BE BOM are distinguished. Legacy code pages are not guessed automatically.
+
+The original problematic file and original runtime logs are still required to determine whether a specific failure is caused by a legacy encoding, a malformed sequence, a wrong file decoding path, or a downstream terminal/log encoding issue.
