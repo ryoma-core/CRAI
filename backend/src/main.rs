@@ -4618,6 +4618,23 @@ async fn run_knowledge_pipeline(
         }
     }
 
+    let ann_artifact_build = if std::env::var("CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE")
+        .ok().is_some_and(|value|matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        if state.embedding_provider.is_some() {
+            match ann_api::build_incremental_artifact(axum::extract::State(state.clone())).await {
+                Ok(Json(report)) => report,
+                Err((status, Json(error))) => {
+                    eprintln!("Knowledge generation activated but ANN artifact build failed: http_status={}, error={}",status.as_u16(),error);
+                    json!({"success":false,"http_status":status.as_u16(),"error":error,"generation_active":true})
+                }
+            }
+        } else {
+            json!({"success":false,"skipped":true,"reason":"embedding provider is not configured"})
+        }
+    } else {
+        json!({"skipped":true,"reason":"CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE is disabled"})
+    };
+
     println!(
         "Knowledge Generation activated: {} ({} chunks, elapsed_secs={:.1})",
         stats.generation_id,
@@ -4631,6 +4648,7 @@ async fn run_knowledge_pipeline(
         "stats": stats,
         "loaded_chunks": loaded_count,
         "embeddings": embedding_stats,
+        "ann_artifact_build": ann_artifact_build,
         "incremental_reuse": {
             "unchanged_files_reused_without_re_extraction": stats.unchanged,
             "modified_files_re_extracted": stats.modified,
