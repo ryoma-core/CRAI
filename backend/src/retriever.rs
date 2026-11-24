@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
-        path::{Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -283,8 +283,7 @@ impl Retriever {
         reciprocal_rank_fusion(&ranked_lists, top_k, 60)
             .into_iter()
             .filter_map(|result| {
-                let index = self.chunk_lookup.get(&result.document_id)?;
-                let mut chunk = self.load_chunk(&hit.chunk_id)?;
+                let mut chunk = self.load_chunk(&result.document_id)?;
                 chunk.score = result.score as f64;
                 Some(chunk)
             })
@@ -312,8 +311,7 @@ impl Retriever {
             Err(error) => { eprintln!("Disk-backed HNSW search failed: {error}"); return Vec::new(); }
         };
         hits.into_iter().filter_map(|hit| {
-            let index = self.chunk_lookup.get(&hit.chunk_id)?;
-            let mut chunk = self.load_chunk(*index)?;
+            let mut chunk = self.load_chunk(&hit.chunk_id)?;
             chunk.score = 1.0 / (1.0 + hit.distance.max(0.0) as f64);
             Some(chunk)
         }).collect()
