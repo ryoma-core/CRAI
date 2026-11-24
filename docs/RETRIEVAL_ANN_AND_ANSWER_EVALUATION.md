@@ -486,3 +486,17 @@ Chunk parity fixture is synthetic and does not replace a real multi-million-Chun
 Corpus comparison. Crash injection, Windows mmap memory sampling, real Golden
 Dataset scoring, and multi-process contention still require execution on the
 target Windows environment using an isolated copy of the user's Knowledge data.
+
+
+## Incremental HNSW artifact build
+
+The append-only incremental builder is exposed separately from the full build endpoint:
+
+- `POST /api/evaluation/ann/build-incremental`
+- `POST /api/evaluation/ann/build` remains the full immutable rebuild path.
+
+The incremental endpoint selects the largest existing artifact for the configured embedding model whose vector count is smaller than the active Generation. It derives the candidate delta from the active Generation's embedding JSONL suffix and delegates prefix, suffix, model, dimension, source fingerprint, and graph point-count checks to the incremental artifact builder.
+
+Incremental publication is allowed only when the current embedding source is exactly the selected base source followed by the delta records. Reordered, edited, or deleted records are not treated as append-only updates. If no candidate passes those checks, the endpoint returns a conflict and instructs the caller to use the full build endpoint. The base artifact remains immutable; the new artifact is published as a separate directory.
+
+This is an explicit opt-in build operation. It does not automatically switch the default retrieval backend or run as part of every Knowledge sync. Recall and peak-memory measurements remain separate evaluation tasks.
