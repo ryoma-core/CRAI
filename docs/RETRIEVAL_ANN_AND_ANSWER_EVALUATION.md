@@ -1,6 +1,6 @@
 # CRAI Retrieval ANN and Answer Evaluation Design
 
-Status: design gate, not an enabled runtime feature.
+Status: implementation integrated on master; compilation, tests, and real-corpus validation remain pending.
 
 This document records the safe implementation boundary for the current multi-million-vector
 Knowledge generation. It does not modify, rebuild, or migrate any existing Generation,
@@ -8,12 +8,24 @@ Embedding JSONL, checkpoint, or active-generation pointer.
 
 ## 1. Current retrieval baseline
 
-The current `VectorIndex` performs exact cosine similarity against every loaded vector.
-A bounded `BinaryHeap` limits result-candidate memory to O(K), but search work remains
-O(N * D), where N is the number of indexed chunks and D is embedding dimensions.
-This is exact search, not ANN.
+The default Knowledge `Retriever` now uses a disk-backed SQLite BM25 index and,
+when a compatible embedding provider is configured, a generation-scoped HNSW artifact.
+BM25 Posting lists, term document frequencies, Chunk byte offsets, and normalized phrase
+content are stored in SQLite. Chunk bodies are read lazily from the original JSONL only
+for selected results. The existing `VectorIndex` remains an exact-search reference in
+the paired ANN evaluator and in bounded project-semantic retrieval; it is no longer the
+default Knowledge vector index.
 
-Do not describe the current implementation as approximate or sub-linear.
+The HNSW query path reloads the immutable artifact through `HnswIo`, retains the I/O
+owner for the graph lifetime, maps point IDs through disk-backed Chunk ID/offset files,
+and fuses BM25 and ANN rankings with RRF. The multi-gigabyte Embeddings JSONL is streamed
+during index construction rather than materialized as a `Vec<SourceVector>`.
+
+**Build-memory limitation:** `Hnsw::new` and incremental inserts still construct the
+HNSW graph in process memory before `file_dump`. Streaming the source JSONL removes the
+second full embedding-vector copy, but does not make HNSW graph construction fully
+disk-backed or prove a bounded peak-RAM ceiling. Real build-memory measurement remains
+mandatory.
 
 ## 2. ANN acceptance requirements
 
@@ -194,18 +206,18 @@ Example request profile:
 
 ## 8. HNSW dependency assessment
 
-The current repository does not include an ANN dependency in `Cargo.toml` or
-`Cargo.lock`. The first HNSW candidate is `hnsw_rs`, which documents HNSW
-construction, search, graph dump/reload, and optional memory-mapped vector data.
-Before integration, CRAI must verify the selected crate version against the
-project's pinned Rust toolchain, offline dependency cache, cosine distance
-semantics, serialization compatibility, and peak build memory. IVF-PQ remains
+The backend now pins `hnsw_rs = 0.3.4` in `backend/Cargo.toml` and uses its
+construction, graph dump/reload, cosine distance, and `HnswIo` loading paths.
+Artifact validation checks the pinned crate version and HNSW parameters. The actual
+project toolchain build and offline dependency-cache compatibility still require a
+successful `cargo check --locked --offline` in the user's environment. IVF-PQ remains
 a separate candidate because it requires deterministic centroid training and
 quantization metadata; it must not be conflated with HNSW.
 
-No ANN index, dependency, or artifact is enabled by this change. Exact search
-remains the only production vector backend. Exact-vs-ANN measurements remain
-unavailable until an isolated ANN prototype can be built and validated.
+The HNSW implementation is now integrated into the default Knowledge Retriever when
+an embedding provider and matching Embeddings JSONL are available. Exact-vs-ANN
+measurements and production recall acceptance remain unavailable until the benchmark
+suite runs successfully on the active real Generation.
 
 
 ## 9. Exact-vs-ANN benchmark evaluator foundation
@@ -223,9 +235,13 @@ IVF-PQ remains unimplemented and separate: it needs deterministic training sampl
 
 ## 10. ANN artifact provenance contract
 
-`backend/src/ann_artifact.rs` defines a versioned manifest contract for a future HNSW artifact. It binds the artifact to backend, Generation ID, Embedding Model ID, dimensions, vector count, source `embeddings.jsonl` SHA-256, and explicit build parameters. Validation rejects any mismatch. `write_new_atomic` creates a new manifest through a unique temporary file and refuses to overwrite an existing manifest. It is a metadata/provenance layer only: no graph payload is built, loaded, or published by this module. The source embeddings and active-generation pointer are never modified.
-
-A complete publisher must stage graph and data files in a separate directory, validate them, write this manifest last, and atomically rename the staging directory into a new immutable artifact location. Replacing an existing valid artifact is deliberately not implemented here.
+`backend/src/ann_artifact.rs` defines the versioned manifest and atomic directory
+publisher. `backend/src/ann_hnsw.rs` now builds the graph/data payloads, streams the
+point-to-Chunk mapping, hashes all payloads, writes the manifest last, validates the
+staged artifact, and atomically renames it into a unique immutable artifact directory.
+Existing artifacts are not overwritten. Cached artifacts are checked against the
+current Embeddings JSONL fingerprint at Generation load; expensive checks are not run
+on every query.
 
 ## 11. Golden Dataset bootstrap when no reviewed dataset exists
 
@@ -324,7 +340,12 @@ a graph detached from its I/O owner.
 
 ## Runtime HNSW evaluation API
 
-The ANN path is explicitly opt-in and does not replace the production Exact/Hybrid retriever.
+The ANN evaluation endpoints remain separate from user-facing search evaluation.
+The default Knowledge Retriever now attempts HNSW initialization automatically when
+an embedding provider is configured and the active Generation has an Embeddings JSONL.
+If ANN artifact validation fails or no usable Chunk IDs map to the Generation, the
+Retriever remains available with BM25-only fallback. Unknown stale Chunk IDs are
+filtered before RRF; valid mapped vectors remain usable.
 
 - `GET /api/evaluation/ann/status`: reports active Generation, provider configuration, source-file presence, and whether a generation-scoped artifact directory exists. This is intentionally a cheap metadata check; it does not scan or hash the embedding corpus.
 - `POST /api/evaluation/ann/bootstrap-query-set`: scans the active Generation's embedding metadata and Chunk IDs, then writes a new immutable 40-query synthetic starter set. All labels begin as unreviewed.
@@ -333,3 +354,38 @@ The ANN path is explicitly opt-in and does not replace the production Exact/Hybr
 - `POST /api/evaluation/ann/run`: embeds each query once, passes the same query vectors to Exact and HNSW, and persists a paired benchmark report.
 
 Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only for human-reviewed cases. HNSW 0.3.4 remains a candidate dependency and requires real-corpus recall regression before adoption; upstream 0.3.5 release notes report a reverse-edge retrieval fix, so the 0.3.4 candidate must not be assumed production-safe. The existing default retriever remains unchanged.
+
+
+## 13. Current implementation status (2026-11-24)
+
+The following implementation has been committed to `master`:
+
+- **Disk-backed BM25:** the existing tokenizer is reused unchanged, including Korean
+  bigrams and technical identifier splitting. Posting lists and document frequencies
+  live in SQLite; query scoring and Top-K selection execute in SQLite. A parity test
+  compares IDs, ordering, and scores against the original in-memory `Bm25Index`.
+- **Chunk lookup:** every Chunk ID and source JSONL byte range is stored separately
+  from lexical documents. This preserves vector lookup for Chunks with no lexical
+  tokens and loads only selected Chunk bodies.
+- **HNSW integration:** the default Retriever uses the HNSW artifact and on-disk
+  point-to-Chunk mapping. Embedding source provenance and pinned HNSW parameters are
+  checked when a Generation is loaded. RRF remains the hybrid fusion strategy.
+- **Generation lifecycle:** Chunk generation is built under a private staging
+  directory, validated, and renamed to an immutable Generation directory. The active
+  pointer is flushed to a unique temporary file and atomically replaced only after the
+  new Retriever loads. Previous Generation directories remain available.
+- **Recovery:** abandoned Generation, ANN, and BM25 staging artifacts older than
+  seven days are cleaned during the next startup/build path. Corrupt BM25 artifacts
+  are quarantined rather than overwritten.
+- **Concurrency:** pipeline builds are serialized by the backend pipeline mutex;
+  active Retriever replacement uses an RwLock, and old Generation files are retained
+  so in-flight readers can finish. SQLite access is currently serialized through one
+  connection mutex per Retriever.
+
+**Not yet proven:** Rust compilation, the added unit tests, full real-corpus BM25 parity,
+HNSW Recall@K, cold/warm query latency, peak RAM during HNSW construction, and concurrent
+build/query behavior on the actual Windows Knowledge volume.
+
+The latest GitLab pipeline attempt failed with `ci_quota_exceeded` before either job
+started (`started_at = null`). This is an infrastructure quota failure, not a Rust
+compiler or test failure, and it provides no validation result.
