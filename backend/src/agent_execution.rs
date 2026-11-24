@@ -2082,6 +2082,19 @@ fn compact_asset_execution(value: &Value) -> Value {
             "scope":report.get("scope")
         })
     });
+    let glb_validation = value.get("glb_validation").map(|report|json!({
+        "valid":report.get("valid"),
+        "container":report.get("container"),
+        "version":report.get("version"),
+        "asset_version":report.get("asset_version"),
+        "byte_length":report.get("byte_length"),
+        "buffer_count":report.get("buffer_count"),
+        "buffer_view_count":report.get("buffer_view_count"),
+        "image_count":report.get("image_count"),
+        "texture_count":report.get("texture_count"),
+        "material_count":report.get("material_count"),
+        "sha256":report.get("sha256")
+    }));
     let verification_report = value.get("verification_report").map(|report|json!({
         "success":report.get("success"),
         "asset_path":report.get("asset_path"),
@@ -2107,6 +2120,7 @@ fn compact_asset_execution(value: &Value) -> Value {
         "timed_out":value.get("timed_out"),
         "cancelled":value.get("cancelled"),
         "quality_report":quality_report,
+        "glb_validation":glb_validation,
         "verification_report":verification_report
     })
 }
@@ -3242,6 +3256,8 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
             || item.pointer("/result/passed").and_then(Value::as_bool)==Some(false)
             || item.pointer("/result/quality_report/passed").and_then(Value::as_bool)==Some(false)
             || item.pointer("/result/asset_execution/quality_report/passed").and_then(Value::as_bool)==Some(false)
+            || item.pointer("/result/glb_validation/valid").and_then(Value::as_bool)==Some(false)
+            || item.pointer("/result/asset_execution/glb_validation/valid").and_then(Value::as_bool)==Some(false)
             || item.pointer("/result/verification_report/success").and_then(Value::as_bool)==Some(false)
             || item.pointer("/result/asset_execution/verification_report/success").and_then(Value::as_bool)==Some(false)
             || matches!(
@@ -3269,6 +3285,8 @@ fn classify_repair_failure(results: &[Value], rejected_patch: bool) -> &'static 
         item.pointer("/result/asset_execution/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/log_tail").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/quality_report/issues").map(Value::to_string).unwrap_or_default().as_str(),
+        item.pointer("/result/glb_validation").map(Value::to_string).unwrap_or_default().as_str(),
+        item.pointer("/result/asset_execution/glb_validation").map(Value::to_string).unwrap_or_default().as_str(),
         item.pointer("/result/asset_execution/verification_report/error").and_then(Value::as_str).unwrap_or_default(),
         item.pointer("/result/asset_execution/verification_report/scene_spawn_summary").and_then(Value::as_str).unwrap_or_default(),
         if item.pointer("/result/timed_out").and_then(Value::as_bool)==Some(true)
@@ -3406,6 +3424,7 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
         evidence_is_after_failure(index)
             && item.pointer("/result/asset_execution/status").and_then(Value::as_str)==Some("succeeded")
             && item.pointer("/result/asset_execution/quality_report/passed").and_then(Value::as_bool)==Some(true)
+            && item.pointer("/result/asset_execution/glb_validation/valid").and_then(Value::as_bool)==Some(true)
             && item.pointer("/result/asset_execution/verification_report/success").and_then(Value::as_bool)==Some(true)
     );
     if controlled_success || toolchain_success || asset_success {
@@ -5603,6 +5622,7 @@ mod tests {
             "status":"succeeded","job_type":"humanoid_character","success":true,
             "blender_version":"4.5.0","output_files":["character.glb"],
             "log_tail":"x".repeat(8000),
+            "glb_validation":{"valid":true,"sha256":"d".repeat(64),"byte_length":4096,"buffer_count":1},
             "quality_report":{
                 "passed":true,"mesh_count":1,"armature_count":1,"weighted_mesh_count":1,
                 "weighted_vertex_count":850,"rigged_vertex_count":1000,
@@ -5613,6 +5633,9 @@ mod tests {
             }
         }));
         assert_eq!(compact["quality_report"]["passed"],true);
+        assert_eq!(compact["glb_validation"]["valid"],true);
+        assert_eq!(compact["glb_validation"]["sha256"],"d".repeat(64));
+        assert_eq!(compact["glb_validation"]["byte_length"],4096);
         assert_eq!(compact["quality_report"]["weighted_mesh_count"],1);
         assert_eq!(compact["quality_report"]["weighted_vertex_count"],850);
         assert_eq!(compact["quality_report"]["rigged_vertex_count"],1000);
@@ -6823,6 +6846,30 @@ mod tests {
         let unavailable = parse_runtime_model_identity(Some("qwen3-8b"), &json!({"data":[]}));
         assert_eq!(unavailable["probe_status"], "unavailable");
         assert_eq!(unavailable["identity_verified"], false);
+    }
+
+    #[test]
+    fn asset_repair_success_requires_blender_glb_and_bevy_evidence() {
+        let missing_glb_evidence = vec![
+            json!({"type":"request_asset_job","status":"failed","error":"initial asset validation failed"}),
+            json!({"result":{"asset_execution":{
+                "status":"succeeded",
+                "quality_report":{"passed":true},
+                "verification_report":{"success":true}
+            }}})
+        ];
+        assert_eq!(repair_outcome(&missing_glb_evidence,"completed"),"unverified");
+
+        let complete_asset_evidence = vec![
+            json!({"type":"request_asset_job","status":"failed","error":"initial asset validation failed"}),
+            json!({"result":{"asset_execution":{
+                "status":"succeeded",
+                "quality_report":{"passed":true},
+                "glb_validation":{"valid":true,"sha256":"d".repeat(64)},
+                "verification_report":{"success":true}
+            }}})
+        ];
+        assert_eq!(repair_outcome(&complete_asset_evidence,"completed"),"verified_success");
     }
 
     #[test]
