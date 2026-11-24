@@ -498,6 +498,7 @@ async fn generate_image_to_3d(
 struct BevyReloadTempFiles {
     example: PathBuf,
     runtime_module: PathBuf,
+    animation_module: PathBuf,
     asset_copy: PathBuf,
     asset_directory: PathBuf,
 }
@@ -505,6 +506,7 @@ impl Drop for BevyReloadTempFiles {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.example);
         let _ = fs::remove_file(&self.runtime_module);
+        let _ = fs::remove_file(&self.animation_module);
         let _ = fs::remove_file(&self.asset_copy);
         let _ = fs::remove_dir(&self.asset_directory);
     }
@@ -1119,11 +1121,13 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     fs::create_dir_all(&asset_directory).map_err(|e| format!("Create Bevy asset directory: {e}"))?;
     let example_path = examples_dir.join(format!("{example_name}.rs"));
     let runtime_module_path = examples_dir.join("crai_asset_runtime.rs");
+    let animation_module_path = examples_dir.join("crai_animation_controller.rs");
     let asset_copy = asset_directory.join(format!("{suffix}.glb"));
     let asset_relative = format!("crai_asset_check/{suffix}.glb");
     let _temporary = BevyReloadTempFiles {
         example: example_path.clone(),
         runtime_module: runtime_module_path.clone(),
+        animation_module: animation_module_path.clone(),
         asset_copy: asset_copy.clone(),
         asset_directory: asset_directory.clone(),
     };
@@ -1132,6 +1136,8 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
     fs::write(&runtime_module_path, include_str!("../scripts/bevy_asset_runtime.rs"))
         .map_err(|e| format!("Write temporary Bevy LOD runtime module: {e}"))?;
+    fs::write(&animation_module_path, include_str!("../scripts/bevy_animation_controller.rs"))
+        .map_err(|e| format!("Write temporary Bevy animation controller module: {e}"))?;
     let runtime_artifact_path = work.join("bevy_asset_runtime.rs");
     fs::write(&runtime_artifact_path, include_str!("../scripts/bevy_asset_runtime.rs"))
         .map_err(|e| format!("Write Bevy LOD runtime artifact: {e}"))?;

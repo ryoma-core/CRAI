@@ -3,6 +3,7 @@ use bevy::scene::{InstanceId, SceneSpawner};
 use std::{collections::{HashMap, HashSet}, time::{Duration, Instant}};
 
 mod crai_asset_runtime;
+mod crai_animation_controller;
 
 #[derive(Resource)]
 struct TargetAsset {
