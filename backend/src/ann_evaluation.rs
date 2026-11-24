@@ -167,8 +167,13 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
             let relevant: HashSet<&str> = query.relevant_ids.iter().map(String::as_str).collect();
             let exact_hits = exact_set.intersection(&relevant).count();
             let ann_hits = ann_set.intersection(&relevant).count();
-            exact_recall_sum += exact_hits as f64 / relevant.len() as f64;
-            ann_recall_sum += ann_hits as f64 / relevant.len() as f64;
+            // Relevance labels are a set: duplicate annotations must not
+            // inflate the denominator and artificially depress Recall@K.
+            let relevant_count = relevant.len();
+            if relevant_count > 0 {
+                exact_recall_sum += exact_hits as f64 / relevant_count as f64;
+                ann_recall_sum += ann_hits as f64 / relevant_count as f64;
+            }
             exact_mrr_sum += reciprocal_rank(&exact, &relevant);
             ann_mrr_sum += reciprocal_rank(&ann, &relevant);
             let ideal_dcg = ideal_binary_dcg(relevant.len(), input.k);
@@ -284,6 +289,21 @@ mod tests {
         assert_eq!(report.ann_mrr_at_k, Some(0.5));
         assert_eq!(report.exact_ndcg_at_k, Some(1.0));
         assert!(report.ann_ndcg_at_k.unwrap() < 1.0);
+    }
+
+    #[test]
+    fn duplicate_relevance_labels_do_not_inflate_recall_denominator() {
+        let report = evaluate(AnnBenchmarkInput {
+            generation_id: "gen-1".into(),
+            k: 2,
+            queries: vec![query("q1", &["a", "b"], &["a"], &["a", "a", "b"])],
+            build_duration_ms: None,
+            resident_memory_bytes: None,
+            artifact_size_bytes: None,
+        }).unwrap();
+
+        assert_eq!(report.exact_retrieval_recall_at_k, Some(1.0));
+        assert_eq!(report.ann_retrieval_recall_at_k, Some(0.5));
     }
 
     #[test]
