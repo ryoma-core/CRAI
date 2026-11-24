@@ -117,9 +117,13 @@ fn verify_scene(
     mut commands: Commands,
     scene_spawner: Res<SceneSpawner>,
     pending: Option<Res<PendingScene>>,
+    pending_playback: Option<Res<PendingPlayback>>,
     transforms: Query<&Transform>,
     mut players: Query<(Entity, &mut AnimationPlayer)>,
 ) {
+    if pending_playback.is_some() {
+        return;
+    }
     let Some(pending) = pending else {
         return;
     };
