@@ -897,6 +897,156 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
     Ok(())
 }
 
+fn detect_physics_backend(cargo_toml: &str, lockfile: &str) -> Option<&'static str> {
+    let rapier = cargo_toml.contains("bevy_rapier3d") && lockfile.contains("name = \"bevy_rapier3d\"");
+    let avian = cargo_toml.contains("avian3d") && lockfile.contains("name = \"avian3d\"");
+    match (rapier, avian) {
+        (true, false) => Some("rapier"),
+        (false, true) => Some("avian"),
+        _ => None,
+    }
+}
+
+struct BevyPhysicsTempFile(PathBuf);
+impl Drop for BevyPhysicsTempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+async fn run_bevy_physics_check(
+    client: &Client,
+    config: &Config,
+    job: &AgentJob,
+    root: &Path,
+    work: &Path,
+    backend: &str,
+    collision_manifest: &[Value],
+) -> Result<Value, String> {
+    if collision_manifest.is_empty() || collision_manifest.len() > 512 {
+        return Err("Physics integration requires between one and 512 collision metadata entries".into());
+    }
+    let suffix = Uuid::new_v4().simple().to_string();
+    let example_name = format!("crai_asset_physics_check_{suffix}");
+    let examples_dir = root.join("examples");
+    fs::create_dir_all(&examples_dir).map_err(|error| format!("Create Bevy examples directory: {error}"))?;
+    let example_path = examples_dir.join(format!("{example_name}.rs"));
+    let _temporary = BevyPhysicsTempFile(example_path.clone());
+    let mut source = include_str!("../scripts/bevy_asset_physics_check.rs").to_string();
+    let (imports, plugin, entity, runtime_source) = match backend {
+        "rapier" => (
+            "use bevy_rapier3d::prelude::{Collider, NoUserData, RapierPhysicsPlugin, RigidBody};",
+            ".add_plugins(RapierPhysicsPlugin::<NoUserData>::default())",
+            "commands.spawn((Name::new(format!(\"CRAI_Collider_{index}\")), RigidBody::Fixed, Collider::cuboid(spec.half_extents.x, spec.half_extents.y, spec.half_extents.z), Transform::from_translation(spec.center), GlobalTransform::default(), CraiPhysicsEntity));",
+            include_str!("../scripts/bevy_asset_runtime_rapier.rs"),
+        ),
+        "avian" => (
+            "use avian3d::prelude::{Collider, PhysicsPlugins, RigidBody};",
+            ".add_plugins(PhysicsPlugins::default())",
+            "commands.spawn((Name::new(format!(\"CRAI_Collider_{index}\")), RigidBody::Static, Collider::cuboid(spec.half_extents.x, spec.half_extents.y, spec.half_extents.z), Transform::from_translation(spec.center), GlobalTransform::default(), CraiPhysicsEntity));",
+            include_str!("../scripts/bevy_asset_runtime_avian.rs"),
+        ),
+        _ => return Err(format!("Unsupported Bevy physics backend: {backend}")),
+    };
+    source = source
+        .replace("// CRAI_PHYSICS_IMPORTS", imports)
+        .replace("// CRAI_PHYSICS_PLUGIN", plugin)
+        .replace("// CRAI_PHYSICS_ENTITY", entity);
+    if source.contains("CRAI_PHYSICS_") {
+        return Err("Physics harness template contains an unresolved adapter placeholder".into());
+    }
+    fs::write(&example_path, source).map_err(|error| format!("Write Bevy physics example: {error}"))?;
+    let runtime_adapter_path = work.join("bevy_asset_runtime_physics.rs");
+    fs::write(&runtime_adapter_path, runtime_source)
+        .map_err(|error| format!("Write Bevy physics runtime adapter: {error}"))?;
+
+    let stdout_path = work.join("bevy-physics.stdout.log");
+    let stderr_path = work.join("bevy-physics.stderr.log");
+    let stdout_file = File::create(&stdout_path).map_err(|error| error.to_string())?;
+    let stderr_file = File::create(&stderr_path).map_err(|error| error.to_string())?;
+    let mut command = AsyncCommand::new("cargo");
+    command.arg("run").arg("--locked").arg("--quiet").arg("--example").arg(example_name.as_str()).arg("--");
+    for (index, entry) in collision_manifest.iter().enumerate() {
+        let center = entry.get("center").and_then(Value::as_array).ok_or("Collision metadata center must be a 3-value array")?;
+        let half = entry.get("half_extents").and_then(Value::as_array).ok_or("Collision metadata half_extents must be a 3-value array")?;
+        if center.len() != 3 || half.len() != 3 {
+            return Err(format!("Collision metadata entry {index} must contain three center and half-extent values"));
+        }
+        let mut values = Vec::new();
+        for value in center.iter().chain(half.iter()) {
+            let number = value.as_f64().ok_or("Collision metadata values must be numeric")?;
+            if !number.is_finite() || (values.len() >= 3 && number <= 0.0) {
+                return Err(format!("Collision metadata entry {index} contains invalid or non-positive extents"));
+            }
+            values.push(number.to_string());
+        }
+        command.arg("--collider").arg(values.join(","));
+    }
+    command.current_dir(root)
+        .env("CARGO_TERM_COLOR", "never")
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|error| format!("Launch Bevy physics entity check: {error}"))?;
+    let cargo_pid = child.id();
+    let started = tokio::time::Instant::now();
+    let mut cancelled = false;
+    let mut timed_out = false;
+    let status = loop {
+        if started.elapsed() >= Duration::from_secs(300) {
+            timed_out = true;
+            terminate_cargo_tree(&mut child, cargo_pid);
+            break child.wait().await.map_err(|error| format!("Wait for timed-out physics check: {error}"))?;
+        }
+        let completed = tokio::select! {
+            result = child.wait() => Some(result),
+            _ = sleep(Duration::from_secs(2)) => None,
+        };
+        if let Some(result) = completed {
+            let status = result.map_err(|error| format!("Wait for Bevy physics check: {error}"))?;
+            terminate_cargo_tree(&mut child, cargo_pid);
+            break status;
+        }
+        if let Ok(response) = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await {
+            if response.status().is_success() {
+                if let Ok(state) = response.json::<Value>().await {
+                    if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                        cancelled = true;
+                        terminate_cargo_tree(&mut child, cargo_pid);
+                        break child.wait().await.map_err(|error| format!("Wait after physics cancellation: {error}"))?;
+                    }
+                }
+            }
+        }
+    };
+    let log = format!("{}{}", read_tail(&stdout_path, 5000), read_tail(&stderr_path, 8000));
+    let summary = log.lines().find(|line| line.starts_with("CRAI_BEVY_PHYSICS_ENTITIES_OK")).map(str::to_string);
+    let success = status.success() && summary.is_some() && !cancelled && !timed_out;
+    let report = json!({
+        "schema_version": 1,
+        "backend": backend,
+        "collision_metadata_count": collision_manifest.len(),
+        "spawned_physics_entity_summary": summary,
+        "success": success,
+        "exit_code": status.code(),
+        "cancelled": cancelled,
+        "timed_out": timed_out,
+        "log_tail": log,
+        "error": if success { Value::Null } else { json!(if cancelled { "cancelled by user" } else if timed_out { "physics entity check timed out" } else { "Bevy physics backend failed to spawn all metadata-derived collider entities" }) }
+    });
+    let report_path = work.join("physics-runtime-report.json");
+    fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)
+        .map_err(|error| format!("Write physics runtime report: {error}"))?;
+    if !cancelled {
+        upload_artifact(client, config, &job.id, &report_path, "physics-runtime-report.json", "application/json").await?;
+        upload_artifact(client, config, &job.id, &runtime_adapter_path, "bevy_asset_runtime_physics.rs", "text/x-rust").await?;
+    }
+    if !success {
+        return Err(report["error"].as_str().unwrap_or("Bevy physics runtime check failed").to_string());
+    }
+    Ok(report)
+}
+
 async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
     let root = PathBuf::from(config.directories.get(&config.asset_project_id)
         .ok_or("No local directory registered for this Asset Project")?)
