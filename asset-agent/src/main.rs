@@ -1131,6 +1131,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
     fs::write(&runtime_module_path, include_str!("../scripts/bevy_asset_runtime.rs"))
         .map_err(|e| format!("Write temporary Bevy LOD runtime module: {e}"))?;
+    let runtime_artifact_path = work.join("bevy_asset_runtime.rs");
+    fs::write(&runtime_artifact_path, include_str!("../scripts/bevy_asset_runtime.rs"))
+        .map_err(|e| format!("Write Bevy LOD runtime artifact: {e}"))?;
 
     let stdout_path = work.join("bevy-reload.stdout.log");
     let stderr_path = work.join("bevy-reload.stderr.log");
@@ -1289,6 +1292,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .map_err(|e| format!("Write Bevy reload report: {e}"))?;
     if !cancelled {
         upload_artifact(client, config, &job.id, &report_path, "bevy-reload-report.json", "application/json").await?;
+        if require_lod {
+            upload_artifact(client, config, &job.id, &runtime_artifact_path, "bevy_asset_runtime.rs", "text/x-rust").await?;
+        }
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     let mut output_files = vec![relative.to_string()];
