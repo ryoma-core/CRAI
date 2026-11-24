@@ -18,6 +18,28 @@ pub struct ExtractedDocument {
     pub sections: Vec<ExtractedSection>,
 }
 
+fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len()<4 { return None; }
+    let mut even_zero=0usize;
+    let mut odd_zero=0usize;
+    for (index,byte) in bytes.iter().enumerate() {
+        if *byte==0 {
+            if index%2==0 { even_zero+=1; } else { odd_zero+=1; }
+        }
+    }
+    let even_count=(bytes.len()+1)/2;
+    let odd_count=bytes.len()/2;
+    let even_ratio=even_zero as f64/even_count.max(1) as f64;
+    let odd_ratio=odd_zero as f64/odd_count.max(1) as f64;
+    if odd_ratio>0.25 && even_ratio<0.10 {
+        Some("possible UTF-16LE without BOM")
+    } else if even_ratio>0.25 && odd_ratio<0.10 {
+        Some("possible UTF-16BE without BOM")
+    } else {
+        None
+    }
+}
+
 pub fn decode_text_source(bytes: &[u8]) -> Result<String, String> {
     if let Some(payload) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return std::str::from_utf8(payload).map(|value|value.to_owned()).map_err(|error|
@@ -54,7 +76,10 @@ pub fn decode_text_source(bytes: &[u8]) -> Result<String, String> {
             format!("invalid {label} surrogate at byte offset {}", invalid+2)
         });
     }
-    std::str::from_utf8(bytes).map(str::to_owned).map_err(|error|
+    if let Some(hint) = bomless_utf16_hint(bytes) {
+        return Err(format!("{hint}; no BOM is present, so the encoding was not guessed or auto-decoded"));
+    }
+    std::str::from_utf8(bytes).map(|value|value.to_owned()).map_err(|error|
         format!("invalid UTF-8 at byte offset {} (error_len={:?}); legacy code page was not guessed",
             error.valid_up_to(), error.error_len())
     )
@@ -373,6 +398,14 @@ mod tests {
         assert_eq!(decode_text_source(&[0xEF,0xBB,0xBF,b'h',b'i']).unwrap(),"hi");
         assert_eq!(decode_text_source(&[0xFF,0xFE,b'h',0,b'i',0]).unwrap(),"hi");
         assert_eq!(decode_text_source(&[0xFE,0xFF,0,b'h',0,b'i']).unwrap(),"hi");
+    }
+
+    #[test]
+    fn refuses_to_silently_treat_bomless_utf16_as_utf8() {
+        let little = decode_text_source(&[b'h',0,b'i',0,b'!',0]).unwrap_err();
+        let big = decode_text_source(&[0,b'h',0,b'i',0,b'!']).unwrap_err();
+        assert!(little.contains("UTF-16LE without BOM"));
+        assert!(big.contains("UTF-16BE without BOM"));
     }
 
     #[test]
