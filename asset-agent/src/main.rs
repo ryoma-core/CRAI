@@ -1109,10 +1109,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
 fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str,String> {
     let kind = parameters.get("blender_job_type").and_then(Value::as_str)
         .unwrap_or("static_prop");
-    if matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring") {
+    if matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") {
         Ok(kind)
     } else {
-        Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, or animation_authoring".into())
+        Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, animation_authoring, rig_retargeting, facial_animation, texture_atlas, or lod_generation".into())
     }
 }
 
@@ -1144,7 +1144,8 @@ async fn report_asset_pipeline_failure(
     log_tail.push_str(&read_tail(&work.join("bevy-reload.stderr.log"),6000));
     let output_files = [
         "asset.glb","preview.png","quality-report.json",
-        "glb-validation.json","bevy-reload-report.json"
+        "glb-validation.json","bevy-reload-report.json","lod-manifest.json",
+        "basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs"
     ].into_iter()
         .filter(|name|work.join(name).is_file())
         .map(|name|format!(".crai/jobs/{}/{}",job.id,name))
@@ -1223,12 +1224,12 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     if is_toolchain_job_type(&job.job_type) {
         return run_toolchain_project_job(client,config,job).await;
     }
-    if job.job_type!="static_prop" && job.job_type!="humanoid_character" && job.job_type!="image_to_3d" && job.job_type!="modular_environment" && job.job_type!="animation_authoring" {return Err(format!("Unsupported job type: {}",job.job_type));}
+    if !matches!(job.job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") {return Err(format!("Unsupported job type: {}",job.job_type));}
     let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
     // A retried job must not inherit successful artifacts from an earlier attempt.
-    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","glb-validation.json"] {
+    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs"] {
         let stale = work.join(filename);
         if stale.exists() {
             fs::remove_file(&stale).map_err(|error|format!("Remove stale asset artifact {filename}: {error}"))?;
@@ -1245,13 +1246,17 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         "image_to_3d"=>("create_image_to_3d.py",include_str!("../scripts/create_image_to_3d.py")),
         "modular_environment"=>("create_modular_environment.py",include_str!("../scripts/create_modular_environment.py")),
         "animation_authoring"=>("create_animation_job.py",include_str!("../scripts/create_animation_job.py")),
+        "rig_retargeting"=>("create_rig_retargeting.py",include_str!("../scripts/create_rig_retargeting.py")),
+        "facial_animation"=>("create_facial_animation.py",include_str!("../scripts/create_facial_animation.py")),
+        "texture_atlas"=>("create_texture_atlas.py",include_str!("../scripts/create_texture_atlas.py")),
+        "lod_generation"=>("create_lod_pipeline.py",include_str!("../scripts/create_lod_pipeline.py")),
         _=>return Err("Unsupported job type".into()),
     };
     let script=work.join(script_name);
     fs::write(&script, script_source).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
-    if job.job_type=="animation_authoring" {
-        fs::write(work.join("create_humanoid_character.py"), include_str!("../scripts/create_humanoid_character.py"))
-            .map_err(|e|format!("Write embedded animation authoring module: {e}"))?;
+    if job.job_type=="lod_generation" {
+        fs::write(work.join("bevy_asset_runtime.rs"), include_str!("../scripts/bevy_asset_runtime.rs"))
+            .map_err(|e|format!("Write embedded Bevy LOD runtime module: {e}"))?;
     }
     fs::write(work.join("asset_qa.py"), include_str!("../scripts/asset_qa.py"))
         .map_err(|e|format!("Write embedded Asset QA module: {e}"))?;
@@ -1321,6 +1326,19 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
             (&output_preview,"preview.png","image/png"),
             (&output_qa,"quality-report.json","application/json"),
         ];
+        for (filename, content_type) in [
+            ("lod-manifest.json","application/json"),
+            ("basecolor.png","image/png"),
+            ("roughness.png","image/png"),
+            ("metallic.png","image/png"),
+            ("normal.png","image/png"),
+            ("bevy_asset_runtime.rs","text/x-rust"),
+        ] {
+            let path = work.join(filename);
+            if path.is_file() {
+                artifacts.push((&path, filename, content_type));
+            }
+        }
         if let Some((_,path)) = glb_validation.as_ref() {
             artifacts.push((path,"glb-validation.json","application/json"));
         }
@@ -1477,7 +1495,7 @@ mod toolchain_policy_tests {
 
     #[test]
     fn blender_bevy_pipeline_accepts_only_supported_generation_stages() {
-        for kind in ["static_prop","humanoid_character","image_to_3d","modular_environment","animation_authoring"] {
+        for kind in ["static_prop","humanoid_character","image_to_3d","modular_environment","animation_authoring","rig_retargeting","facial_animation","texture_atlas","lod_generation"] {
             assert_eq!(
                 super::validated_pipeline_blender_job_type(&serde_json::json!({"blender_job_type":kind})).unwrap(),
                 kind
