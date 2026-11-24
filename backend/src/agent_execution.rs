@@ -3639,22 +3639,23 @@ async fn claim_repair_attempt(
         return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
     }
     let mut tx = pool.begin().await.map_err(|error|error.to_string())?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?"
-    ).bind(project_id).bind(run_id).fetch_one(&mut *tx).await
-        .map_err(|error|error.to_string())?;
-    if count>=3 {
-        tx.rollback().await.map_err(|error|error.to_string())?;
-        return Ok(false);
-    }
     let now=now_unix();
-    let attempt_number=count+1;
     let attempt_id=Uuid::new_v4().to_string();
+
+    // Make the bounded-count check and reservation one SQLite write statement.
+    // A read-then-insert sequence can race when two repair workers start together.
     let inserted=sqlx::query(
         "INSERT INTO agent_run_repair_attempts
          (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
-         SELECT ?,?,?,?,?,?,?
-         WHERE EXISTS(
+         SELECT ?,?,?,(
+             SELECT COUNT(*)+1 FROM agent_run_repair_attempts
+             WHERE project_id=? AND run_id=?
+         ),?,?,?
+         WHERE (
+             SELECT COUNT(*) FROM agent_run_repair_attempts
+             WHERE project_id=? AND run_id=?
+         ) < 3
+         AND EXISTS(
             SELECT 1 FROM agent_runs
             WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL
          )
@@ -3663,13 +3664,21 @@ async fn claim_repair_attempt(
             WHERE project_id=? AND run_id=? AND error_fingerprint=?
          )"
     ).bind(&attempt_id).bind(project_id).bind(run_id)
-        .bind(attempt_number).bind(error_fingerprint).bind(truncate_text(error_summary,1200)).bind(now)
-        .bind(run_id).bind(project_id).bind(project_id).bind(run_id).bind(error_fingerprint)
+        .bind(project_id).bind(run_id)
+        .bind(error_fingerprint).bind(truncate_text(error_summary,1200)).bind(now)
+        .bind(project_id).bind(run_id)
+        .bind(run_id).bind(project_id)
+        .bind(project_id).bind(run_id).bind(error_fingerprint)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if inserted.rows_affected()!=1 {
         tx.rollback().await.map_err(|error|error.to_string())?;
         return Ok(false);
     }
+    let attempt_number: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?"
+    ).bind(project_id).bind(run_id).fetch_one(&mut *tx).await
+        .map_err(|error|error.to_string())?;
+
     let updated=sqlx::query(
         "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL"
@@ -3703,6 +3712,7 @@ async fn claim_repair_attempt(
     tx.commit().await.map_err(|error|error.to_string())?;
     Ok(true)
 }
+
 async fn finalize_agent_run(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -6263,6 +6273,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_run_recovery_survives_database_close_and_process_restart() {
+        let directory=std::env::temp_dir().join(format!("crai-agent-restart-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path=directory.join("user.db");
+        let agent_path=directory.join("agent.db");
+        {
+            let databases=crate::database::initialize_split(
+                user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+            ).await.unwrap();
+            sqlx::query("INSERT INTO projects(id,name) VALUES('restart-project','Restart')")
+                .execute(&databases.agent).await.unwrap();
+            let stale_time=now_unix().saturating_sub(MAX_AGENT_RUN_DURATION_SECONDS+301);
+            sqlx::query(
+                "INSERT INTO agent_runs(id,project_id,status,request_text,actions_json,result_json,started_at_unix,updated_at_unix)
+                 VALUES('restart-run','restart-project','running','restart recovery','[]','[]',?,?)"
+            ).bind(stale_time).bind(stale_time).execute(&databases.agent).await.unwrap();
+            sqlx::query(
+                "INSERT INTO agent_task_dispatches(
+                    id,project_id,task_id,agent_role,status,attempt,lease_owner,lease_epoch,
+                    lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
+                 ) VALUES('restart-dispatch','restart-project','restart-task','Developer','running',2,
+                    'dead-worker',7,9223372036854775807,'restart-run',?,?)"
+            ).bind(stale_time).bind(stale_time).execute(&databases.agent).await.unwrap();
+            sqlx::query(
+                "INSERT INTO agent_run_checkpoints(
+                    id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix
+                 ) VALUES('restart-checkpoint','restart-run','restart-project',1,0,'inspect_project_file','{}','{}',?)"
+            ).bind(stale_time).execute(&databases.agent).await.unwrap();
+            databases.user.close().await;
+            databases.agent.close().await;
+        }
+
+        // Reopening the same persistent SQLite files models a fresh backend process.
+        let restarted=crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        assert_eq!(recover_stale_agent_runs(&restarted.agent,"restart-project").await.unwrap(),1);
+        let run_status:String=sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE id='restart-run'"
+        ).fetch_one(&restarted.agent).await.unwrap();
+        let dispatch:(String,i64,i64)=sqlx::query_as(
+            "SELECT status,lease_epoch,retry_after_unix FROM agent_task_dispatches WHERE id='restart-dispatch'"
+        ).fetch_one(&restarted.agent).await.unwrap();
+        let checkpoints:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_checkpoints WHERE run_id='restart-run'"
+        ).fetch_one(&restarted.agent).await.unwrap();
+        let events:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE project_id='restart-project' AND resource_id='restart-run'
+               AND event_type='agent_run.stale_recovered'"
+        ).fetch_one(&restarted.agent).await.unwrap();
+        assert_eq!(run_status,"failed");
+        assert_eq!(dispatch.0,"failed");
+        assert_eq!(dispatch.1,8,"recovery must fence the dead worker's previous lease epoch");
+        assert!(dispatch.2>now_unix(),"failed dispatch must receive a future retry time");
+        assert_eq!(checkpoints,1,"completed checkpoints must survive process restart");
+        assert_eq!(events,1);
+        assert_eq!(recover_stale_agent_runs(&restarted.agent,"restart-project").await.unwrap(),0);
+        restarted.user.close().await;
+        restarted.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn stale_run_recovery_and_audit_event_commit_atomically() {
         let directory = std::env::temp_dir().join(format!("crai-agent-stale-audit-{}",Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -6835,6 +6909,53 @@ mod tests {
         assert!(!repair_failure_is_actionable("unknown"));
         assert!(has_repairable_failure(&[json!({"type":"request_toolchain_job","status":"timed_out"})]));
         assert!(has_repairable_failure(&[json!({"type":"request_asset_job","result":{"asset_execution":{"status":"timed_out"}}})]));
+    }
+
+    #[tokio::test]
+    async fn concurrent_repair_claims_respect_the_three_attempt_limit() {
+        let directory=std::env::temp_dir().join(format!("crai-repair-race-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let user_path=directory.join("user.db");
+        let agent_path=directory.join("agent.db");
+        let databases=crate::database::initialize_split(
+            user_path.to_str().unwrap(),agent_path.to_str().unwrap(),None
+        ).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('repair-race-project','Repair race')")
+            .execute(&databases.agent).await.unwrap();
+        let now=now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('repair-race-run','repair-race-project','running','concurrent repair',?,?)"
+        ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+
+        let barrier=std::sync::Arc::new(tokio::sync::Barrier::new(8));
+        let mut workers=Vec::new();
+        for index in 0..8 {
+            let pool=databases.agent.clone();
+            let barrier=barrier.clone();
+            workers.push(tokio::spawn(async move {
+                barrier.wait().await;
+                claim_repair_attempt(
+                    &pool,"repair-race-project","repair-race-run",&format!("{index:064x}"),
+                    "concurrent compiler failure","compile_or_type_error",
+                    "compiler_diagnostic_localization","Inspect compiler diagnostics."
+                ).await
+            }));
+        }
+        let mut claimed=0usize;
+        for worker in workers {
+            if worker.await.unwrap().unwrap() { claimed+=1; }
+        }
+        assert_eq!(claimed,3,"concurrent claims must never exceed the per-run repair budget");
+        assert_eq!(repair_attempt_count(&databases.agent,"repair-race-project","repair-race-run").await.unwrap(),3);
+        let strategy_rows:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_repair_strategy_attempts WHERE run_id='repair-race-run'"
+        ).fetch_one(&databases.agent).await.unwrap();
+        assert_eq!(strategy_rows,3);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[tokio::test]
