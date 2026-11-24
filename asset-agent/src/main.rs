@@ -1367,7 +1367,7 @@ async fn report_asset_pipeline_failure(
         "asset.glb","preview.png","quality-report.json",
         "glb-validation.json","bevy-reload-report.json","physics-runtime-report.json",
         "lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png",
-        "bevy_asset_runtime.rs","bevy_asset_runtime_physics.rs"
+        "bevy_asset_runtime.rs","bevy_asset_runtime_physics.rs","bevy_animation_controller.rs"
     ].into_iter()
         .filter(|name|work.join(name).is_file())
         .map(|name|format!(".crai/jobs/{}/{}",job.id,name))
@@ -1451,7 +1451,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
     // A retried job must not inherit successful artifacts from an earlier attempt.
-    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs"] {
+    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs","bevy_animation_controller.rs"] {
         let stale = work.join(filename);
         if stale.exists() {
             fs::remove_file(&stale).map_err(|error|format!("Remove stale asset artifact {filename}: {error}"))?;
@@ -1479,6 +1479,10 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     if job.job_type=="animation_authoring" {
         fs::write(work.join("create_humanoid_character.py"), include_str!("../scripts/create_humanoid_character.py"))
             .map_err(|e|format!("Write embedded humanoid animation helper: {e}"))?;
+    }
+    if matches!(job.job_type.as_str(),"humanoid_character"|"animation_authoring"|"rig_retargeting"|"facial_animation") {
+        fs::write(work.join("bevy_animation_controller.rs"), include_str!("../scripts/bevy_animation_controller.rs"))
+            .map_err(|e|format!("Write embedded Bevy animation controller: {e}"))?;
     }
     if job.job_type=="lod_generation" {
         fs::write(work.join("bevy_asset_runtime.rs"), include_str!("../scripts/bevy_asset_runtime.rs"))
@@ -1559,6 +1563,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
             ("metallic.png","image/png"),
             ("normal.png","image/png"),
             ("bevy_asset_runtime.rs","text/x-rust"),
+            ("bevy_animation_controller.rs","text/x-rust"),
         ] {
             let path = work.join(filename);
             if path.is_file() {
