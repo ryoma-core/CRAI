@@ -984,6 +984,39 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_generation_builds_publish_distinct_complete_directories() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("shared.md", "Concurrent generation build fixture ".repeat(80).as_str());
+
+        let mut workers = Vec::new();
+        for _ in 0..4 {
+            let source = workspace.source.clone();
+            let knowledge = workspace.knowledge.clone();
+            workers.push(std::thread::spawn(move || {
+                build_generation(&source, &knowledge, BuildMode::FullRebuild).unwrap()
+            }));
+        }
+
+        let mut generation_ids = std::collections::HashSet::new();
+        for worker in workers {
+            let stats = worker.join().expect("generation worker panicked");
+            assert!(generation_ids.insert(stats.generation_id.clone()), "generation IDs must be unique");
+            let directory = workspace.knowledge.join("Generations").join(&stats.generation_id);
+            assert!(directory.join("manifest.json").is_file());
+            assert!(directory.join("chunks.jsonl").is_file());
+            let manifest = load_manifest(&directory.join("manifest.json")).unwrap().unwrap();
+            assert_eq!(manifest.generation_id, stats.generation_id);
+            assert_eq!(validate_generation(&directory, &manifest).unwrap(), stats.total_chunks);
+        }
+
+        assert_eq!(generation_ids.len(), 4);
+        let generations = workspace.knowledge.join("Generations");
+        let unfinished = fs::read_dir(&generations).unwrap().filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".staging-generation-"));
+        assert!(!unfinished, "successful concurrent builds must publish and leave no staging directories");
+    }
+
+    #[test]
     fn activation_updates_pointer_and_rejects_invalid_ids() {
         let workspace = TestWorkspace::new();
 
