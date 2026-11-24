@@ -59,6 +59,10 @@ pub fn build_artifact(
     let (vector_count, dimensions, source_hash) = inspect_source(embeddings_path, embedding_model_id)?;
     if vector_count == 0 { return Err("Cannot build HNSW from an empty embedding source".into()); }
     if vector_count > u32::MAX as usize { return Err("HNSW point ID capacity exceeded".into()); }
+    let vector_payload_bytes = check_hnsw_build_vector_budget(vector_count, dimensions)?;
+    eprintln!(
+        "HNSW build preflight: vectors={vector_count}, dimensions={dimensions}, raw_vector_payload_lower_bound_bytes={vector_payload_bytes}; graph overhead is additional"
+    );
 
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
@@ -131,6 +135,30 @@ pub fn build_artifact(
         source_embedding_sha256: source_hash,
         build_duration_ms: started.elapsed().as_millis(),
     })
+}
+
+/// Optional preflight guard for the raw f32 vector payload that HNSW construction
+/// must hold while building. This is a lower bound only; graph overhead is extra.
+/// Set CRAI_MAX_HNSW_BUILD_VECTOR_BYTES to a positive byte limit to reject larger
+/// builds before allocating the HNSW graph. Zero/unset means no configured cap.
+fn check_hnsw_build_vector_budget(vector_count: usize, dimensions: usize) -> Result<u64, String> {
+    let bytes = (vector_count as u128)
+        .checked_mul(dimensions as u128)
+        .and_then(|count| count.checked_mul(std::mem::size_of::<f32>() as u128))
+        .ok_or("HNSW raw vector payload estimate overflow")?;
+    let bytes = u64::try_from(bytes).map_err(|_| "HNSW raw vector payload exceeds u64")?;
+    let configured = std::env::var("CRAI_MAX_HNSW_BUILD_VECTOR_BYTES")
+        .ok()
+        .map(|value| value.trim().parse::<u64>()
+            .map_err(|error| format!("CRAI_MAX_HNSW_BUILD_VECTOR_BYTES is invalid: {error}")))
+        .transpose()?
+        .unwrap_or(0);
+    if configured > 0 && bytes > configured {
+        return Err(format!(
+            "HNSW build rejected by CRAI_MAX_HNSW_BUILD_VECTOR_BYTES: raw vector payload lower bound {bytes} exceeds configured limit {configured}; graph overhead is additional"
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Sequentially streams the source JSONL, writing the point-to-Chunk mapping
@@ -679,6 +707,12 @@ fn safe_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hnsw_build_vector_budget_uses_checked_raw_payload_estimate() {
+        assert_eq!(check_hnsw_build_vector_budget(10, 4).unwrap(), 160);
+        assert!(check_hnsw_build_vector_budget(usize::MAX, usize::MAX).is_err());
+    }
 
     #[test]
     fn recovery_removes_only_staging_artifacts() {
