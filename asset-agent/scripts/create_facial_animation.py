@@ -177,6 +177,16 @@ def main():
         raise RuntimeError("Facial mesh needs existing shape keys or CRAI facial vertex groups: " + json.dumps(missing))
 
     key_data.animation_data_create()
+    for track in list(key_data.animation_data.nla_tracks):
+        generated_track = any(
+            strip.action is not None and strip.action.name.startswith("CRAI_Face_")
+            for strip in track.strips
+        )
+        if generated_track:
+            key_data.animation_data.nla_tracks.remove(track)
+    for action in list(bpy.data.actions):
+        if action.name.startswith("CRAI_Face_") and action.users == 0:
+            bpy.data.actions.remove(action)
     for expression, keys in expression_keys.items():
         action = bpy.data.actions.new("CRAI_Face_" + expression)
         key_data.animation_data.action = action
@@ -187,6 +197,7 @@ def main():
                 key.keyframe_insert(data_path="value", frame=frame, group=key.name)
         track = key_data.animation_data.nla_tracks.new()
         track.name = "Face_" + expression
+        track["crai_generated"] = True
         strip = track.strips.new(track.name, 1, action)
         strip.blend_type = "REPLACE"
         strip.extrapolation = "NOTHING"
