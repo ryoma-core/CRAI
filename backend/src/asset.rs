@@ -147,7 +147,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
-    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="modular_environment" && job_type!="animation_authoring" && job_type!="bevy_reload_check" && job_type!="asset_pipeline_e2e" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
+    if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="modular_environment" && job_type!="animation_authoring" && job_type!="rig_retargeting" && job_type!="facial_animation" && job_type!="texture_atlas" && job_type!="lod_generation" && job_type!="bevy_reload_check" && job_type!="asset_pipeline_e2e" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
     let params=if p.parameters.is_object(){p.parameters}else{json!({})};
     if job_type=="cargo_run" {
         let Some(binary)=params.get("binary").and_then(Value::as_str) else {
@@ -165,7 +165,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     }
     if job_type=="asset_pipeline_e2e" {
         let kind=params.get("blender_job_type").and_then(Value::as_str).unwrap_or("static_prop");
-        if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring") {
+        if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") {
             return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, or animation_authoring"));
         }
         if kind=="image_to_3d" {
@@ -192,8 +192,8 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             }
         }
     }
-    let humanoid_job = job_type=="humanoid_character" || job_type=="animation_authoring" ||
-        (job_type=="asset_pipeline_e2e" && matches!(params.get("blender_job_type").and_then(Value::as_str),Some("humanoid_character"|"animation_authoring")));
+    let humanoid_job = job_type=="humanoid_character" || job_type=="animation_authoring" || job_type=="rig_retargeting" ||
+        (job_type=="asset_pipeline_e2e" && matches!(params.get("blender_job_type").and_then(Value::as_str),Some("humanoid_character"|"animation_authoring"|"rig_retargeting")));
     if humanoid_job {
         if let Some(profile)=params.get("animation_profile").and_then(Value::as_str) {
             if !matches!(profile,"baseline"|"combat") {
@@ -233,7 +233,18 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             }
         }
     }
-    let animation_job = job_type=="animation_authoring" ||
+    let source_blend_job = matches!(job_type,"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") ||
+        (job_type=="asset_pipeline_e2e" && matches!(params.get("blender_job_type").and_then(Value::as_str),Some("animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation")));
+    if source_blend_job {
+        let source=params.get("source_blend").and_then(Value::as_str).unwrap_or("");
+        if source.trim().is_empty() || source.len()>260 || source.contains("..") || source.contains(char::from(92))
+            || source.starts_with("/") || source.contains(":")
+            || !source.to_ascii_lowercase().ends_with(".blend") {
+            return Err(err(StatusCode::BAD_REQUEST,"This Asset Job requires a safe relative source_blend .blend path inside the Asset Project"));
+        }
+    }
+    let animation_job = job_type=="animation_authoring" || job_type=="rig_retargeting" ||
+        (job_type=="asset_pipeline_e2e" && matches!(params.get("blender_job_type").and_then(Value::as_str),Some("animation_authoring"|"rig_retargeting")));
         (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("animation_authoring"));
     if animation_job {
         let source=params.get("source_blend").and_then(Value::as_str).unwrap_or("");
@@ -241,6 +252,61 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             || source.starts_with("/") || source.contains(":")
             || !source.to_ascii_lowercase().ends_with(".blend") {
             return Err(err(StatusCode::BAD_REQUEST,"animation_authoring requires a safe relative source_blend .blend path inside the Asset Project"));
+        }
+    }
+    if job_type=="facial_animation" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("facial_animation")) {
+        if let Some(expressions)=params.get("expressions") {
+            let allowed=["Blink","Smile","Angry","Fear","Jaw_Open"];
+            let Some(expressions)=expressions.as_array() else {
+                return Err(err(StatusCode::BAD_REQUEST,"expressions must be an array of supported facial expression names"));
+            };
+            let mut seen=std::collections::HashSet::new();
+            if expressions.is_empty() || expressions.len()>allowed.len() || expressions.iter().any(|value| {
+                value.as_str().is_none_or(|name| !allowed.contains(&name) || !seen.insert(name))
+            }) {
+                return Err(err(StatusCode::BAD_REQUEST,"expressions must contain unique names from Blink, Smile, Angry, Fear, Jaw_Open"));
+            }
+        }
+    }
+    if job_type=="texture_atlas" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("texture_atlas")) {
+        if let Some(resolution)=params.get("resolution") {
+            if !matches!(resolution.as_u64(),Some(512|1024|2048|4096)) {
+                return Err(err(StatusCode::BAD_REQUEST,"texture atlas resolution must be 512, 1024, 2048, or 4096"));
+            }
+        }
+    }
+    if job_type=="lod_generation" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("lod_generation")) {
+        for (key,default) in [("lod_ratios",vec![1.0,0.5,0.25]),("lod_distances",vec![0.0,15.0,35.0])] {
+            let values=if let Some(raw)=params.get(key) {
+                let Some(array)=raw.as_array() else { return Err(err(StatusCode::BAD_REQUEST,format!("{key} must be a numeric array"))); };
+                let parsed=array.iter().map(Value::as_f64).collect::<Option<Vec<_>>>();
+                let Some(parsed)=parsed else { return Err(err(StatusCode::BAD_REQUEST,format!("{key} must contain only numbers"))); };
+                parsed
+            } else { default };
+            if !(2..=4).contains(&values.len()) || values.iter().any(|value| !value.is_finite()) {
+                return Err(err(StatusCode::BAD_REQUEST,format!("{key} must contain two to four finite values")));
+            }
+            if key=="lod_ratios" && (values[0]!=1.0 || values.iter().any(|value| !(0.0..=1.0).contains(value))) {
+                return Err(err(StatusCode::BAD_REQUEST,"lod_ratios must start at 1.0 and remain in (0, 1]"));
+            }
+            if key=="lod_distances" && (values[0]!=0.0 || values.iter().any(|value| *value<0.0)) {
+                return Err(err(StatusCode::BAD_REQUEST,"lod_distances must start at 0 and be non-negative"));
+            }
+            if values.windows(2).any(|pair| if key=="lod_ratios" { pair[1]>=pair[0] } else { pair[1]<=pair[0] }) {
+                return Err(err(StatusCode::BAD_REQUEST,format!("{key} must be strictly monotonic")));
+            }
+        }
+    }
+    if job_type=="rig_retargeting" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("rig_retargeting")) {
+        if let Some(policy)=params.get("root_motion").and_then(Value::as_str) {
+            if !matches!(policy,"in_place"|"preserve"|"extract") {
+                return Err(err(StatusCode::BAD_REQUEST,"root_motion must be in_place, preserve, or extract"));
+            }
+        }
+        if let Some(mapping)=params.get("bone_map") {
+            if !mapping.is_object() || mapping.as_object().is_some_and(|value| value.len()>256) {
+                return Err(err(StatusCode::BAD_REQUEST,"bone_map must be an object with at most 256 entries"));
+            }
         }
     }
     if job_type=="bevy_reload_check" {
@@ -423,7 +489,7 @@ fn effective_job_result_success(job_type: &str, result: &JobResult) -> bool {
         return false;
     }
     let reworkable = matches!(job_type,
-        "static_prop" | "humanoid_character" | "image_to_3d" | "modular_environment" | "animation_authoring" | "asset_pipeline_e2e"
+        "static_prop" | "humanoid_character" | "image_to_3d" | "modular_environment" | "animation_authoring" | "rig_retargeting" | "facial_animation" | "texture_atlas" | "lod_generation" | "asset_pipeline_e2e"
     );
     if reworkable && result.quality_report.as_ref()
         .and_then(|report| report.get("passed"))
@@ -571,7 +637,7 @@ pub async fn report_job_result(
 
     let mut followup_job:Option<Value>=None;
     let attempt=parameters.get("_crai_rework_attempt").and_then(Value::as_u64).unwrap_or(0);
-    let reworkable=matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"asset_pipeline_e2e");
+    let reworkable=matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation"|"asset_pipeline_e2e");
     if !effective_success && !cancelled && reworkable && attempt<2 {
         if let Some(feedback)=failure_feedback.as_deref().filter(|value|!value.trim().is_empty()) {
             let mut next_parameters=parameters.clone();
