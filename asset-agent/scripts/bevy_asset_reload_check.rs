@@ -300,6 +300,73 @@ fn verify_scene(
     }
 }
 
+fn verify_lod_runtime(
+    mut probe: Option<ResMut<PendingLodProbe>>,
+    mut cameras: Query<(&mut Transform, &mut GlobalTransform), With<CraiLodProbeCamera>>,
+    members: Query<(&crai_asset_runtime::CraiLodMember, &GlobalTransform, &Visibility)>,
+) {
+    let Some(mut probe) = probe else { return; };
+    let Ok((mut camera_transform, mut camera_global)) = cameras.get_mut(probe.camera) else {
+        eprintln!("CRAI_BEVY_LOD_FAILED: probe camera disappeared");
+        std::process::exit(1);
+    };
+    const DISTANCES: [f32; 3] = [5.0, 20.0, 50.0];
+    if probe.stage == 0 {
+        camera_transform.translation = Vec3::new(DISTANCES[0], 0.0, 0.0);
+        *camera_global = GlobalTransform::from_translation(camera_transform.translation);
+        probe.stage = 1;
+        probe.started = Instant::now();
+        return;
+    }
+    let camera_position = camera_global.translation();
+    let mut groups: HashMap<String, Vec<(u8, f32, Vec3, bool)>> = HashMap::new();
+    for (member, transform, visibility) in &members {
+        groups.entry(member.group.clone()).or_default().push((
+            member.level,
+            member.min_distance,
+            transform.translation(),
+            *visibility == Visibility::Visible,
+        ));
+    }
+    if groups.is_empty() {
+        if probe.started.elapsed() > Duration::from_secs(30) {
+            eprintln!("CRAI_BEVY_LOD_FAILED: no LOD members were registered from GLB node names");
+            std::process::exit(2);
+        }
+        return;
+    }
+    let mut verified_groups = 0usize;
+    for (group, entries) in &groups {
+        let origin = entries.first().map(|entry| entry.2).unwrap_or(Vec3::ZERO);
+        let distance = camera_position.distance(origin);
+        let expected = entries.iter()
+            .filter(|(_, threshold, _, _)| distance >= *threshold)
+            .max_by_key(|(level, _, _, _)| *level)
+            .map(|(level, _, _, _)| *level)
+            .unwrap_or(0);
+        let visible = entries.iter().filter(|entry| entry.3).map(|entry| entry.0).collect::<Vec<_>>();
+        if visible != vec![expected] {
+            eprintln!(
+                "CRAI_BEVY_LOD_FAILED: group={group} distance={distance:.2} expected_level={expected} visible_levels={visible:?}"
+            );
+            std::process::exit(1);
+        }
+        verified_groups += 1;
+    }
+    println!(
+        "CRAI_BEVY_LOD_STAGE_OK distance={} groups={verified_groups}",
+        DISTANCES[probe.stage - 1]
+    );
+    if probe.stage >= DISTANCES.len() {
+        println!("CRAI_BEVY_LOD_RUNTIME_OK groups={verified_groups} distances={:?}", DISTANCES);
+        std::process::exit(0);
+    }
+    camera_transform.translation = Vec3::new(DISTANCES[probe.stage], 0.0, 0.0);
+    *camera_global = GlobalTransform::from_translation(camera_transform.translation);
+    probe.stage += 1;
+    probe.started = Instant::now();
+}
+
 fn verify_animation_playback(
     mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
     mut pending: Option<ResMut<PendingPlayback>>,
@@ -385,6 +452,6 @@ fn main() {
                 .set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
         )
         .add_systems(Startup, begin_load)
-        .add_systems(Update, (verify_load, verify_scene, verify_animation_playback).chain())
+        .add_systems(Update, (verify_load, verify_scene, verify_animation_playback, verify_lod_runtime).chain())
         .run();
 }
