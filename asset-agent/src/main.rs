@@ -939,13 +939,13 @@ async fn run_bevy_physics_check(
         "rapier" => (
             "use bevy_rapier3d::prelude::{Collider, NoUserData, RapierPhysicsPlugin, RigidBody};",
             ".add_plugins(RapierPhysicsPlugin::<NoUserData>::default())",
-            "commands.spawn((Name::new(format!(\"CRAI_Collider_{index}\")), RigidBody::Fixed, Collider::cuboid(spec.half_extents.x, spec.half_extents.y, spec.half_extents.z), Transform { translation: spec.center, rotation: spec.rotation, ..default() }, GlobalTransform::default(), CraiPhysicsEntity));",
+            "commands.spawn((Name::new(spec.name.clone()), RigidBody::Fixed, Collider::cuboid(spec.half_extents.x, spec.half_extents.y, spec.half_extents.z), Transform { translation: spec.center, rotation: spec.rotation, ..default() }, GlobalTransform::default(), CraiPhysicsEntity));",
             include_str!("../scripts/bevy_asset_runtime_rapier.rs"),
         ),
         "avian" => (
             "use avian3d::prelude::{Collider, PhysicsPlugins, RigidBody};",
             ".add_plugins(PhysicsPlugins::default())",
-            "commands.spawn((Name::new(format!(\"CRAI_Collider_{index}\")), RigidBody::Static, Collider::cuboid(spec.half_extents.x, spec.half_extents.y, spec.half_extents.z), Transform::from_translation(spec.center), GlobalTransform::default(), CraiPhysicsEntity));",
+            "commands.spawn((Name::new(spec.name.clone()), RigidBody::Static, Collider::cuboid(spec.half_extents.x, spec.half_extents.y, spec.half_extents.z), Transform { translation: spec.center, rotation: spec.rotation, ..default() }, GlobalTransform::default(), CraiPhysicsEntity));",
             include_str!("../scripts/bevy_asset_runtime_avian.rs"),
         ),
         _ => return Err(format!("Unsupported Bevy physics backend: {backend}")),
