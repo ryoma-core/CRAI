@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -40,6 +40,7 @@ pub struct Retriever {
     vector_index: Option<VectorIndex>,
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     chunks: Vec<RetrievedChunk>,
+    chunk_offsets: Vec<(u64, u64)>,
     chunk_lookup: HashMap<String, usize>,
     source_path: Option<PathBuf>,
     vector_index_state: &'static str,
@@ -58,6 +59,7 @@ impl Retriever {
             vector_index: None,
             embedding_provider: None,
             chunks: Vec::new(),
+            chunk_offsets: Vec::new(),
             chunk_lookup: HashMap::new(),
             source_path: None,
             vector_index_state: "provider_unconfigured",
@@ -223,36 +225,45 @@ impl Retriever {
         let file = File::open(path)
             .map_err(|e| format!("Failed to open Chunk file {}: {e}", path.display()))?;
 
-        let reader = BufReader::new(file);
-        let mut documents = Vec::new();
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
         let mut chunks = Vec::new();
+        let mut offsets = Vec::new();
         let mut lookup = HashMap::new();
+        let mut line_number = 0usize;
 
-        for (line_number, line) in reader.lines().enumerate() {
-            let line = line.map_err(|e| format!("Failed to read line {}: {e}", line_number + 1))?;
+        loop {
+            let start = reader.stream_position()
+                .map_err(|error| format!("Failed to locate Chunk line: {error}"))?;
+            line.clear();
+            let bytes_read = reader.read_line(&mut line)
+                .map_err(|error| format!("Failed to read line {}: {error}", line_number + 1))?;
+            if bytes_read == 0 {
+                break;
+            }
+            line_number += 1;
 
             if line.trim().is_empty() {
                 continue;
             }
 
             let record: ChunkRecord = serde_json::from_str(&line)
-                .map_err(|e| format!("Invalid Chunk JSON at line {}: {e}", line_number + 1))?;
+                .map_err(|error| format!("Invalid Chunk JSON at line {line_number}: {error}"))?;
 
             let chunk_id = normalize_chunk_id(&record.chunk_id);
             if chunk_id.is_empty() {
-                return Err(format!("Chunk ID is empty after normalization at line {}", line_number + 1));
+                return Err(format!("Chunk ID is empty after normalization at line {line_number}"));
             }
             if lookup.contains_key(&chunk_id) {
-                return Err(format!("Duplicate Chunk ID after whitespace normalization at line {}", line_number + 1));
+                return Err(format!("Duplicate Chunk ID after whitespace normalization at line {line_number}"));
             }
 
             let index = chunks.len();
-            documents.push(Bm25Document {
+            self.index.add_document_compact(Bm25Document {
                 id: chunk_id.clone(),
-                content: record.content.clone(),
+                content: record.content,
             });
             lookup.insert(chunk_id.clone(), index);
-
             chunks.push(RetrievedChunk {
                 chunk_id,
                 document_id: record.document_id,
@@ -260,17 +271,31 @@ impl Retriever {
                 extension: record.extension,
                 source_size_bytes: record.source_size_bytes,
                 chunk_index: record.chunk_index,
-                content: record.content,
+                content: String::new(),
                 score: 0.0,
             });
+            offsets.push((start, bytes_read as u64));
         }
 
-        let loaded_count = documents.len();
-        self.index.add_documents_compact(documents);
+        let loaded_count = chunks.len();
         self.chunks = chunks;
+        self.chunk_offsets = offsets;
         self.chunk_lookup = lookup;
         self.source_path = Some(path.to_path_buf());
         Ok(loaded_count)
+    }
+
+    fn load_chunk(&self, index: usize) -> Option<RetrievedChunk> {
+        let mut chunk = self.chunks.get(index)?.clone();
+        let path = self.source_path.as_ref()?;
+        let (offset, length) = *self.chunk_offsets.get(index)?;
+        let mut file = File::open(path).ok()?;
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut line = String::with_capacity(length.min(1024 * 1024) as usize);
+        file.take(length).read_to_string(&mut line).ok()?;
+        let record: ChunkRecord = serde_json::from_str(&line).ok()?;
+        chunk.content = record.content;
+        Some(chunk)
     }
 
     /// Searches several planned queries in one embedding request, then fuses
@@ -338,7 +363,7 @@ impl Retriever {
             .into_iter()
             .filter_map(|result| {
                 let index = self.chunk_lookup.get(&result.document_id)?;
-                let mut chunk = self.chunks.get(*index)?.clone();
+                let mut chunk = self.load_chunk(*index)?;
                 chunk.score = result.score as f64;
                 Some(chunk)
             })
@@ -383,7 +408,7 @@ impl Retriever {
             .into_iter()
             .filter_map(|result| {
                 let chunk_index = self.chunk_lookup.get(&result.document_id)?;
-                let mut chunk = self.chunks.get(*chunk_index)?.clone();
+                let mut chunk = self.load_chunk(*chunk_index)?;
                 chunk.score = result.score as f64;
                 Some(chunk)
             })
@@ -475,7 +500,7 @@ impl Retriever {
             .into_iter()
             .filter_map(|(document_id, score)| {
                 let index = self.chunk_lookup.get(&document_id)?;
-                let mut retrieved = self.chunks.get(*index)?.clone();
+                let mut retrieved = self.load_chunk(*index)?;
                 retrieved.score = score;
                 Some(retrieved)
             })

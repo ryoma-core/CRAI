@@ -43,6 +43,7 @@ pub struct Bm25Index {
     document_frequencies: HashMap<String, usize>,
     inverted_index: HashMap<String, Vec<Posting>>,
     average_document_length: f64,
+    total_document_length: usize,
     k1: f64,
     b: f64,
 }
@@ -54,6 +55,7 @@ impl Bm25Index {
             document_frequencies: HashMap::new(),
             inverted_index: HashMap::new(),
             average_document_length: 0.0,
+            total_document_length: 0,
             k1: DEFAULT_K1,
             b: DEFAULT_B,
         }
@@ -79,59 +81,62 @@ impl Bm25Index {
     }
 
     fn add_documents_with_content(&mut self, documents: Vec<Bm25Document>, retain_content: bool) {
+        self.clear();
+        for document in documents {
+            self.add_document_internal(document, retain_content);
+        }
+    }
+
+    /// Adds one document and immediately releases its source text after tokenization.
+    /// This keeps peak memory bounded while a large JSONL corpus is scanned.
+    pub fn add_document_compact(&mut self, document: Bm25Document) {
+        self.add_document_internal(document, false);
+    }
+
+    fn clear(&mut self) {
         self.documents.clear();
         self.document_frequencies.clear();
         self.inverted_index.clear();
         self.average_document_length = 0.0;
+        self.total_document_length = 0;
+    }
 
-        let mut total_length = 0usize;
+    fn add_document_internal(&mut self, document: Bm25Document, retain_content: bool) {
+        let tokens = tokenize(&document.content);
+        if tokens.is_empty() {
+            return;
+        }
 
-        for document in documents {
-            let tokens = tokenize(&document.content);
+        let mut term_frequencies = HashMap::new();
+        for token in &tokens {
+            *term_frequencies.entry(token.clone()).or_insert(0) += 1;
+        }
 
-            if tokens.is_empty() {
-                continue;
-            }
+        let document_length = tokens.len();
+        self.total_document_length += document_length;
+        let document_index = self.documents.len();
 
-            let mut term_frequencies = HashMap::new();
-
-            for token in &tokens {
-                *term_frequencies.entry(token.clone()).or_insert(0) += 1;
-            }
-
-            let document_length = tokens.len();
-            total_length += document_length;
-
-            let document_index = self.documents.len();
-
-            for (term, frequency) in &term_frequencies {
-                *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
-
-                self.inverted_index
-                    .entry(term.clone())
-                    .or_default()
-                    .push(Posting {
-                        document_index,
-                        term_frequency: *frequency,
-                    });
-            }
-
-            let normalized_content = if retain_content {
-                Some(normalize_phrase(&document.content))
-            } else {
-                None
-            };
-            self.documents.push(IndexedDocument {
-                document_id: document.id,
-                content: retain_content.then_some(document.content),
-                document_length,
-                normalized_content,
+        for (term, frequency) in &term_frequencies {
+            *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
+            self.inverted_index.entry(term.clone()).or_default().push(Posting {
+                document_index,
+                term_frequency: *frequency,
             });
         }
 
-        if !self.documents.is_empty() {
-            self.average_document_length = total_length as f64 / self.documents.len() as f64;
-        }
+        let normalized_content = if retain_content {
+            Some(normalize_phrase(&document.content))
+        } else {
+            None
+        };
+        self.documents.push(IndexedDocument {
+            document_id: document.id,
+            content: retain_content.then_some(document.content),
+            document_length,
+            normalized_content,
+        });
+        self.average_document_length =
+            self.total_document_length as f64 / self.documents.len() as f64;
     }
 
     pub fn document_count(&self) -> usize {
