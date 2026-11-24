@@ -57,17 +57,19 @@ fn spawn_physics_entities(mut commands: Commands, specs: Res<ColliderSpecs>) {
 }
 
 fn verify_physics_entities(
-    query: Query<Entity, With<CraiPhysicsEntity>>,
+    query: Query<&Name, With<CraiPhysicsEntity>>,
     specs: Res<ColliderSpecs>,
     started: Res<Started>,
 ) {
-    let count = query.iter().count();
-    if count == specs.0.len() && count > 0 {
+    let actual_names = query.iter().map(|name| name.as_str().to_string()).collect::<std::collections::HashSet<_>>();
+    let expected_names = specs.0.iter().map(|spec| spec.name.clone()).collect::<std::collections::HashSet<_>>();
+    let count = actual_names.len();
+    if count == specs.0.len() && actual_names == expected_names && count > 0 {
         println!("CRAI_BEVY_PHYSICS_ENTITIES_OK count={count}");
         std::process::exit(0);
     }
     if started.0.elapsed() > Duration::from_secs(30) {
-        eprintln!("CRAI_BEVY_PHYSICS_ENTITIES_FAILED expected={} actual={count}", specs.0.len());
+        eprintln!("CRAI_BEVY_PHYSICS_ENTITIES_FAILED expected={} actual={count} names_match={}", specs.0.len(), actual_names == expected_names);
         std::process::exit(2);
     }
 }
