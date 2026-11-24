@@ -3410,6 +3410,15 @@ async fn load_repair_strategy_context(
 }
 
 fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
+    // A successful tool result is not a completed repair while the Agent Run is
+    // failed, awaiting approval, or waiting for user verification. Do not teach
+    // the strategy memory from an intermediate state.
+    match run_status {
+        "failed" => return "unresolved",
+        "awaiting_user_verification" => return "awaiting_user_verification",
+        "completed" => {}
+        _ => return "pending",
+    }
     let last_failure_index = results.iter().rposition(|item| {
         matches!(item.get("status").and_then(Value::as_str),Some("failed"|"rejected"))
             || matches!(item.pointer("/result/status").and_then(Value::as_str),Some("failed"|"timed_out"|"output_limited"))
@@ -3420,8 +3429,8 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
     let controlled_success = results.iter().enumerate().rev().any(|(index,item)|
         evidence_is_after_failure(index)
             && item.get("type").and_then(Value::as_str)==Some("controlled_verification")
-            && (item.get("passed").and_then(Value::as_bool)==Some(true)
-                || item.get("status").and_then(Value::as_str)==Some("succeeded"))
+            && item.get("passed").and_then(Value::as_bool)==Some(true)
+            && item.get("status").and_then(Value::as_str)!=Some("failed")
     );
     let toolchain_success = results.iter().enumerate().rev().any(|(index,item)|
         evidence_is_after_failure(index)
@@ -3439,12 +3448,7 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
     if controlled_success || toolchain_success || asset_success {
         return "verified_success";
     }
-    match run_status {
-        "failed" => "unresolved",
-        "awaiting_user_verification" => "awaiting_user_verification",
-        "completed" => "unverified",
-        _ => "pending"
-    }
+    "unverified"
 }
 
 async fn record_repair_strategy_outcomes(
@@ -6894,8 +6898,15 @@ mod tests {
             json!({"type":"request_toolchain_job","status":"failed","error":"test assertion failed"}),
             json!({"type":"controlled_verification","status":"succeeded","passed":true})
         ];
-        assert_eq!(repair_outcome(&failure_then_success,"awaiting_user_verification"),"verified_success");
-        assert_eq!(repair_outcome(&failure_then_success,"awaiting_approval"),"verified_success");
+        assert_eq!(repair_outcome(&failure_then_success,"awaiting_user_verification"),"awaiting_user_verification");
+        assert_eq!(repair_outcome(&failure_then_success,"awaiting_approval"),"pending");
+        assert_eq!(repair_outcome(&failure_then_success,"completed"),"verified_success");
+        let status_only_controlled = vec![
+            json!({"type":"request_toolchain_job","status":"failed","error":"compile failed"}),
+            json!({"type":"controlled_verification","status":"succeeded"})
+        ];
+        assert_eq!(repair_outcome(&status_only_controlled,"completed"),"unverified");
+        assert_eq!(repair_outcome(&failure_then_success,"failed"),"unresolved");
         assert_eq!(repair_outcome(&[], "awaiting_approval"),"pending");
         assert_eq!(repair_outcome(&[], "awaiting_user_verification"),"awaiting_user_verification");
         assert_eq!(repair_outcome(&[], "completed"),"unverified");
