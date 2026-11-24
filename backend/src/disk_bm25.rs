@@ -274,3 +274,68 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     }
     Ok(hex::encode(hash.finalize()))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bm25::{Bm25Document, Bm25Index};
+    use std::io::Write;
+
+    fn sample_records() -> Vec<(String, String)> {
+        vec![
+            ("ko".into(), "윈도우 커널 모드와 유저 모드 사이의 시스템 콜 전환".into()),
+            ("api".into(), "NtQuerySystemInformation retrieves system information".into()),
+            ("rust".into(), "Rust ownership borrowing lifetime memory safety".into()),
+            ("identifier".into(), "CamelCaseToken and snake_case_value".into()),
+            ("mixed".into(), "Windows 커널 드라이버와 NtQuerySystemInformation".into()),
+        ]
+    }
+
+    #[test]
+    fn disk_bm25_matches_in_memory_scores_and_order() {
+        let root = std::env::temp_dir().join(format!("crai-disk-bm25-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        let mut file = File::create(&source).unwrap();
+        let records = sample_records();
+        for (id, content) in &records {
+            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+        }
+        drop(file);
+
+        let disk = DiskBm25Index::build_for_chunks(&source).unwrap();
+        let mut memory = Bm25Index::new();
+        memory.add_documents(records.iter().map(|(id, content)| Bm25Document {
+            id: id.clone(), content: content.clone()
+        }).collect());
+
+        for query in ["윈도우 커널", "NtQuerySystemInformation", "CamelCaseToken", "snake_case_value", "커널 드라이버"] {
+            let expected = memory.search(query, 5);
+            let actual = disk.search(query, 5);
+            assert_eq!(actual.iter().map(|r| &r.document_id).collect::<Vec<_>>(),
+                       expected.iter().map(|r| &r.document_id).collect::<Vec<_>>(), "query={query}");
+            assert_eq!(actual.len(), expected.len());
+            for (left, right) in actual.iter().zip(expected.iter()) {
+                assert!((left.score - right.score).abs() < 1e-9, "query={query}, id={}", left.document_id);
+            }
+        }
+        drop(disk);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn artifact_is_reused_for_unchanged_source() {
+        let root = std::env::temp_dir().join(format!("crai-disk-bm25-reuse-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"Rust ownership lifetime\"}\n").unwrap();
+        let first = DiskBm25Index::build_for_chunks(&source).unwrap();
+        let path = first.artifact_path().to_path_buf();
+        drop(first);
+        let second = DiskBm25Index::build_for_chunks(&source).unwrap();
+        assert_eq!(second.artifact_path(), path);
+        drop(second);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

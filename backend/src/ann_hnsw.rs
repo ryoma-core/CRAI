@@ -72,11 +72,14 @@ pub fn build_artifact(
         let hnsw = Hnsw::new(HNSW_M, vector_count, HNSW_MAX_LAYER, HNSW_EF_CONSTRUCTION, DistCosine {});
         // Pass two inserts one embedding at a time. The 45GB JSONL is never
         // materialized as Vec<SourceVector>; only HNSW's build graph is resident.
-        let (chunk_ids_sha256, chunk_id_offsets_sha256) =
+        let (chunk_ids_sha256, chunk_id_offsets_sha256, streamed_count) =
             stream_vectors_into_hnsw(embeddings_path, embedding_model_id, dimensions, &staging, |embedding, point_id| {
                 hnsw.insert((embedding, point_id));
                 Ok(())
             })?;
+        if streamed_count != vector_count {
+            return Err(format!("Embedding source changed during HNSW build: inspected {vector_count}, streamed {streamed_count}"));
+        }
         hnsw.file_dump(&staging, "index")
             .map_err(|error| format!("HNSW graph/data dump failed: {error}"))?;
 
@@ -137,8 +140,8 @@ fn stream_vectors_into_hnsw<F>(
     dimensions: usize,
     staging: &Path,
     mut insert: F,
-) -> Result<(String, String), String>
-where F: FnMut(&[f32], usize) -> Result<(), String> {
+) -> Result<(String, String, usize), String>
+where F: FnMut(&Vec<f32>, usize) -> Result<(), String> {
     let file = File::open(embeddings_path)
         .map_err(|error| format!("ANN embedding source open failed: {error}"))?;
     let mut reader = BufReader::new(file);
@@ -171,7 +174,7 @@ where F: FnMut(&[f32], usize) -> Result<(), String> {
     if point_id == 0 { return Err("ANN embedding source is empty".into()); }
     ids.sync_all().map_err(|e| format!("ANN ID mapping sync failed: {e}"))?;
     offsets.sync_all().map_err(|e| format!("ANN ID offsets sync failed: {e}"))?;
-    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?))
+    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?, point_id))
 }
 
 
