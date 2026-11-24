@@ -409,6 +409,11 @@ The following regression cases have been added to the Rust test suite:
   malformed embedding fallback, Generation activation pointer preservation,
   abandoned staging recovery, and RRF duplicate handling.
 
+- ANN mapping validation now counts duplicate Chunk IDs separately and rejects
+  duplicate mappings instead of treating repeated valid IDs as complete coverage.
+- Retriever integration fixtures exercise Korean phrase retrieval, native API
+  identifiers, and Snake_case identifiers through the full disk-backed BM25 path.
+
 These tests are committed regression coverage, not evidence of successful
 execution. The latest GitLab jobs were rejected before runner startup with
 `ci_quota_exceeded`; no compiler or test process ran.

@@ -15,8 +15,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if (Test-Path -LiteralPath $OutputPath) {
-    throw "Output file already exists; choose a new OutputPath: $OutputPath"
+$fullOutputPath = [System.IO.Path]::GetFullPath($OutputPath)
+$outputDirectory = [System.IO.Path]::GetDirectoryName($fullOutputPath)
+if (-not (Test-Path -LiteralPath $outputDirectory)) {
+    New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
+}
+if (Test-Path -LiteralPath $fullOutputPath) {
+    throw "Output file already exists; choose a new OutputPath: $fullOutputPath"
 }
 
 $process = [System.Diagnostics.Process]::GetProcessById($ProcessId)
@@ -24,7 +29,7 @@ $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $firstSample = $true
 
 Write-Host "Sampling PID $ProcessId ($($process.ProcessName)) every $IntervalSeconds second(s) for $DurationSeconds second(s)."
-Write-Host "Output: $((Resolve-Path -LiteralPath (Split-Path -Parent $OutputPath) -ErrorAction SilentlyContinue).Path)$([System.IO.Path]::GetFileName($OutputPath))"
+Write-Host "Output: $fullOutputPath"
 
 while ($stopwatch.Elapsed.TotalSeconds -lt $DurationSeconds) {
     try {
@@ -45,11 +50,11 @@ while ($stopwatch.Elapsed.TotalSeconds -lt $DurationSeconds) {
         }
 
         if ($firstSample) {
-            $sample | Export-Csv -LiteralPath $OutputPath -NoTypeInformation -Encoding utf8
+            $sample | Export-Csv -LiteralPath $fullOutputPath -NoTypeInformation -Encoding utf8
             $firstSample = $false
         }
         else {
-            $sample | Export-Csv -LiteralPath $OutputPath -NoTypeInformation -Encoding utf8 -Append
+            $sample | Export-Csv -LiteralPath $fullOutputPath -NoTypeInformation -Encoding utf8 -Append
         }
     }
     catch {
@@ -62,7 +67,7 @@ while ($stopwatch.Elapsed.TotalSeconds -lt $DurationSeconds) {
 
 $stopwatch.Stop()
 if (-not $firstSample) {
-    $rows = Import-Csv -LiteralPath $OutputPath
+    $rows = Import-Csv -LiteralPath $fullOutputPath
     $maxWorkingSet = ($rows | Measure-Object -Property WorkingSetBytes -Maximum).Maximum
     $maxPrivate = ($rows | Measure-Object -Property PrivateBytes -Maximum).Maximum
     Write-Host "Samples: $($rows.Count)"
