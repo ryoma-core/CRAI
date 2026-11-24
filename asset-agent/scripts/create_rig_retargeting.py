@@ -341,11 +341,15 @@ def main():
                 bpy.context.view_layer.update()
                 root_source_name = next((name for name in mapping if any(token in name.lower() for token in ("root", "hips", "pelvis"))), None)
                 root_delta = Vector((0.0, 0.0, 0.0))
+                root_delta_target = Vector((0.0, 0.0, 0.0))
+                root_delta_world = Vector((0.0, 0.0, 0.0))
                 if root_source_name:
                     root_pose = source.pose.bones[root_source_name].matrix
                     if root_reference is None:
                         root_reference = root_pose.translation.copy()
                     root_delta = root_pose.translation - root_reference
+                    root_delta_world = source.matrix_world.to_3x3() @ root_delta
+                    root_delta_target = target.matrix_world.inverted_safe().to_3x3() @ root_delta_world
                 for source_name, target_name in mapping.items():
                     source_pose = source.pose.bones[source_name]
                     target_pose = target.pose.bones[target_name]
@@ -354,7 +358,7 @@ def main():
                     delta = source_rest.inverted_safe() @ source_pose.matrix
                     retargeted_matrix = target_rest @ delta
                     if root_motion_policy in ("in_place", "extract") and source_name == root_source_name:
-                        retargeted_matrix.translation -= root_delta
+                        retargeted_matrix.translation -= root_delta_target
                     target_pose.rotation_mode = "QUATERNION"
                     target_pose.matrix = retargeted_matrix
                 bpy.context.view_layer.update()
@@ -364,9 +368,9 @@ def main():
                     pose.keyframe_insert(data_path="rotation_quaternion", frame=frame, group=target_name)
                     pose.keyframe_insert(data_path="scale", frame=frame, group=target_name)
                 if root_motion:
-                    root_motion.location = root_delta
+                    root_motion.location = root_delta_world
                     root_motion.keyframe_insert(data_path="location", frame=frame, group="RootMotion")
-                    root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta]})
+                    root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta_world]})
             track = target_data.nla_tracks.new()
             track.name = clip_name
             strip = track.strips.new(clip_name, start, target_action)
