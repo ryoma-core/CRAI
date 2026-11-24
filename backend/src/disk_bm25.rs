@@ -716,11 +716,17 @@ mod tests {
             "content": "NtQuerySystemInformation and snake_case_value"
         }).to_string();
 
+        // Force the second record beyond the 2 MiB boundary so the test
+        // exercises offsets larger than BufReader's internal buffer. The
+        // whitespace-only preamble is validly ignored by the JSONL loader.
+        let mut bytes = vec![b' '; 2 * 1024 * 1024];
+        bytes.extend_from_slice(b"\n");
         // Deliberately mix CRLF and a final line without a newline. Offsets
         // must be measured in bytes, not Unicode scalar values or characters.
-        let mut bytes = first.as_bytes().to_vec();
+        bytes.extend_from_slice(first.as_bytes());
         bytes.extend_from_slice(b"\r\n");
         let second_offset = bytes.len();
+        assert!(second_offset > 2 * 1024 * 1024);
         bytes.extend_from_slice(second.as_bytes());
         fs::write(&source, &bytes).unwrap();
 
