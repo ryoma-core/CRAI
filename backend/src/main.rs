@@ -3539,10 +3539,12 @@ async fn verify_project_claim_semantics(
     let mut review_items = Vec::new();
     for (claim_index, claim) in claims.iter().take(24).enumerate() {
         let citations = claim.get("citations").and_then(Value::as_array)
-            .cloned().unwrap_or_default();
+            .into_iter().flatten().filter_map(Value::as_str)
+            .take(8).map(|value|value.chars().take(512).collect::<String>())
+            .collect::<Vec<_>>();
         if citations.is_empty() { continue; }
         let mut source_lines = Vec::new();
-        for citation in citations.iter().filter_map(Value::as_str) {
+        for citation in &citations {
             let normalized = citation.replace('\\', "/");
             let (path, line_number) = normalized.rsplit_once(':')
                 .and_then(|(path, line)| line.parse::<usize>().ok().map(|n| (path, Some(n))))
@@ -3564,7 +3566,8 @@ async fn verify_project_claim_semantics(
         }
         review_items.push(json!({
             "claim_index": claim_index,
-            "claim": claim.get("claim"),
+            "claim": claim.get("claim").and_then(Value::as_str)
+                .map(|value|value.chars().take(1200).collect::<String>()).unwrap_or_default(),
             "citations": citations,
             "lexical_status": claim.get("status"),
             "source_lines": source_lines
@@ -3599,6 +3602,15 @@ async fn verify_project_claim_semantics(
         reviewer_model = selected.to_string();
     }
     let reviewer_identity_verified = reviewer_identity.get("identity_verified").and_then(Value::as_bool)==Some(true);
+    let primary_runtime = request_payload.pointer("/crai_agent_runtime_urls/architect")
+        .and_then(Value::as_str).unwrap_or(state.runtime_url.as_str());
+    let primary_model = request_payload.pointer("/crai_agent_runtime_models/architect")
+        .and_then(Value::as_str)
+        .or_else(||request_payload.get("model").and_then(Value::as_str))
+        .unwrap_or_default();
+    let independent_url = reviewer_url.as_str() != primary_runtime;
+    let independent_model = reviewer_model.as_str() != primary_model;
+    let reviewer_independent = independent_url && independent_model;
     let prompt = json!({
         "task":"independent_claim_evidence_entailment_review",
         "rules":[
@@ -3633,7 +3645,7 @@ async fn verify_project_claim_semantics(
         "response_format":{"type":"json_object"}
     });
     let url = format!("{}/v1/chat/completions", reviewer_url.trim_end_matches('/'));
-    let review_response = if reviewer_identity_verified {
+    let review_response = if reviewer_identity_verified && reviewer_independent {
         Some(state.client.post(url)
             .timeout(std::time::Duration::from_secs(45))
             .json(&request)
@@ -3646,7 +3658,15 @@ async fn verify_project_claim_semantics(
             "reviewer_model":reviewer_model.clone(),
             "runtime_identity":reviewer_identity.clone()
         })
-    } else { match review_response.expect("verified reviewer request must be dispatched") {
+    } else if !reviewer_independent {
+        json!({
+            "status":"reviewer_not_independent",
+            "reviewer_runtime":reviewer_url.clone(),
+            "reviewer_model":reviewer_model.clone(),
+            "primary_runtime":primary_runtime,
+            "primary_model":primary_model
+        })
+    } else { match review_response.expect("verified independent reviewer request must be dispatched") {
         Ok(http) if http.status().is_success() => {
             match http.json::<Value>().await {
                 Ok(body) => {
@@ -3689,15 +3709,7 @@ async fn verify_project_claim_semantics(
         })
     }};
 
-    let primary_runtime = request_payload.pointer("/crai_agent_runtime_urls/architect")
-        .and_then(Value::as_str).unwrap_or(state.runtime_url.as_str());
-    let primary_model = request_payload.pointer("/crai_agent_runtime_models/architect")
-        .and_then(Value::as_str)
-        .or_else(||request_payload.get("model").and_then(Value::as_str))
-        .unwrap_or_default();
-    let independent_url = reviewer_url.as_str() != primary_runtime;
-    let independent_model = reviewer_model.as_str() != primary_model;
-    audit["independent_from_primary"] = json!(independent_url && independent_model);
+    audit["independent_from_primary"] = json!(reviewer_independent);
     audit["runtime_separation"] = json!({
         "different_runtime_url": independent_url,
         "different_model_id": independent_model,
@@ -3756,7 +3768,7 @@ async fn verify_project_claim_semantics(
     response["crai_project_grounding"]["semantic_verification"] = audit;
     let semantic_status = response.pointer("/crai_project_grounding/semantic_verification/status")
         .and_then(Value::as_str).unwrap_or("unavailable");
-    if matches!(semantic_status,"warnings_found"|"partially_reviewed"|"reviewer_unavailable"|"reviewer_http_error"|"reviewer_model_identity_unverified"|"invalid_reviewer_output"|"invalid_http_response") {
+    if matches!(semantic_status,"warnings_found"|"partially_reviewed"|"reviewer_unavailable"|"reviewer_http_error"|"reviewer_model_identity_unverified"|"reviewer_not_independent"|"invalid_reviewer_output"|"invalid_http_response") {
         response["crai_project_grounding"]["status"] = json!("semantic_verification_warnings");
     }
 }
