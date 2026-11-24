@@ -824,6 +824,56 @@ pub async fn run_query_set_benchmark(
     })
 }
 
+/// Runs the same embedded query vectors against Incremental and Full Rebuild
+/// artifacts for one immutable corpus generation. Both artifacts are independently
+/// validated against the same source embedding fingerprint before comparison.
+pub async fn compare_incremental_with_full_rebuild(
+    incremental_artifact: &Path,
+    full_rebuild_artifact: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    query_set: &crate::ann_dataset::AnnQuerySet,
+    provider: &dyn crate::embedding::EmbeddingProvider,
+) -> Result<crate::ann_evaluation::AnnRebuildComparisonReport, String> {
+    if query_set.generation_id != generation_id {
+        return Err("Query Set Generation ID does not match comparison Generation".into());
+    }
+    if query_set.embedding_model_id != provider.model_id() {
+        return Err("Query Set Embedding Model ID does not match configured provider".into());
+    }
+    if query_set.k == 0 || query_set.cases.is_empty() {
+        return Err("Rebuild comparison requires a non-empty Query Set and k > 0".into());
+    }
+    let query_ids = query_set.cases.iter().map(|case| case.query_id.clone()).collect::<Vec<_>>();
+    let query_texts = query_set.cases.iter().map(|case| case.query.clone()).collect::<Vec<_>>();
+    let query_vectors = provider.embed(&query_texts).await?;
+    if query_vectors.len() != query_texts.len()
+        || query_vectors.iter().any(|vector| vector.len() != query_set.dimensions) {
+        return Err("Query embeddings do not match Query Set count/dimensions".into());
+    }
+    let mut incremental = paired_search_after_reload(
+        incremental_artifact, embeddings_path, generation_id, provider.model_id(),
+        &query_ids, &query_vectors, query_set.k,
+    )?;
+    let mut full_rebuild = paired_search_after_reload(
+        full_rebuild_artifact, embeddings_path, generation_id, provider.model_id(),
+        &query_ids, &query_vectors, query_set.k,
+    )?;
+    for (measurements, case) in [
+        (&mut incremental, query_set.cases.as_slice()),
+        (&mut full_rebuild, query_set.cases.as_slice()),
+    ] {
+        for (measurement, case) in measurements.iter_mut().zip(case.iter()) {
+            if case.label_status == crate::ann_dataset::RelevanceLabelStatus::Reviewed {
+                measurement.relevant_ids = case.relevant_chunk_ids.clone();
+            }
+        }
+    }
+    crate::ann_evaluation::compare_rebuild_measurements(
+        generation_id, query_set.k, incremental, full_rebuild,
+    )
+}
+
 /// Reads source metadata without modifying the embedding artifact.
 pub fn inspect_source(embeddings_path: &Path, expected_model: &str) -> Result<(usize, usize, String), String> {
     // Status/bootstrap inspection is streaming: never retain the complete

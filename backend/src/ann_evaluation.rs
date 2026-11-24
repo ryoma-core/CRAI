@@ -47,6 +47,79 @@ pub struct AnnBenchmarkReport {
     pub measurement_status: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnRebuildQueryComparison {
+    pub query_id: String,
+    pub shared_neighbors_at_k: usize,
+    pub agreement_at_k: f64,
+    pub incremental_ids: Vec<String>,
+    pub full_rebuild_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnRebuildComparisonReport {
+    pub generation_id: String,
+    pub k: usize,
+    pub query_count: usize,
+    pub identical_top_k_query_count: usize,
+    pub mean_neighbor_agreement_at_k: f64,
+    pub incremental_report: AnnBenchmarkReport,
+    pub full_rebuild_report: AnnBenchmarkReport,
+    pub per_query: Vec<AnnRebuildQueryComparison>,
+}
+
+pub fn compare_rebuild_measurements(
+    generation_id: &str,
+    k: usize,
+    incremental: Vec<AnnQueryMeasurement>,
+    full_rebuild: Vec<AnnQueryMeasurement>,
+) -> Result<AnnRebuildComparisonReport, String> {
+    if generation_id.trim().is_empty() || k == 0 || incremental.is_empty()
+        || incremental.len() != full_rebuild.len() {
+        return Err("Rebuild comparison requires one generation, k > 0 and matching non-empty query sets".into());
+    }
+    let mut per_query = Vec::with_capacity(incremental.len());
+    let mut agreement_sum = 0.0;
+    let mut identical = 0usize;
+    for (left, right) in incremental.iter().zip(full_rebuild.iter()) {
+        if left.query_id != right.query_id || left.exact_ids != right.exact_ids
+            || left.relevant_ids != right.relevant_ids {
+            return Err(format!("Rebuild comparison query/corpus mismatch at '{}'", left.query_id));
+        }
+        let left_ids = unique_prefix(&left.ann_ids, k);
+        let right_ids = unique_prefix(&right.ann_ids, k);
+        let left_set: HashSet<&str> = left_ids.iter().copied().collect();
+        let right_set: HashSet<&str> = right_ids.iter().copied().collect();
+        let shared = left_set.intersection(&right_set).count();
+        let denominator = left_set.len().max(right_set.len());
+        let agreement = if denominator == 0 { 0.0 } else { shared as f64 / denominator as f64 };
+        agreement_sum += agreement;
+        if left_ids == right_ids { identical += 1; }
+        per_query.push(AnnRebuildQueryComparison {
+            query_id: left.query_id.clone(),
+            shared_neighbors_at_k: shared,
+            agreement_at_k: agreement,
+            incremental_ids: left_ids.iter().map(|id| (*id).to_string()).collect(),
+            full_rebuild_ids: right_ids.iter().map(|id| (*id).to_string()).collect(),
+        });
+    }
+    let incremental_report = evaluate(AnnBenchmarkInput {
+        generation_id: generation_id.into(), k, queries: incremental,
+        build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+    })?;
+    let full_rebuild_report = evaluate(AnnBenchmarkInput {
+        generation_id: generation_id.into(), k, queries: full_rebuild,
+        build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+    })?;
+    let query_count = per_query.len();
+    Ok(AnnRebuildComparisonReport {
+        generation_id: generation_id.into(), k, query_count,
+        identical_top_k_query_count: identical,
+        mean_neighbor_agreement_at_k: agreement_sum / query_count as f64,
+        incremental_report, full_rebuild_report, per_query,
+    })
+}
+
 pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> {
     if input.generation_id.trim().is_empty() {
         return Err("generation_id cannot be empty".into());
@@ -198,6 +271,20 @@ mod tests {
             build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
         };
         assert!(evaluate(duplicate).is_err());
+    }
+
+
+    #[test]
+    fn rebuild_comparison_requires_same_generation_query_order_and_exact_corpus() {
+        let left = vec![query("q1", &["a","b"], &["a","b"], &["a"])];
+        let right = vec![query("q1", &["a","b"], &["b","a"], &["a"])];
+        let report = compare_rebuild_measurements("gen-1",2,left.clone(),right).unwrap();
+        assert_eq!(report.identical_top_k_query_count,0);
+        assert_eq!(report.mean_neighbor_agreement_at_k,1.0);
+        assert_eq!(report.per_query[0].shared_neighbors_at_k,2);
+
+        let mismatched = vec![query("q1", &["x","y"], &["a","b"], &["a"])];
+        assert!(compare_rebuild_measurements("gen-1",2,left,mismatched).is_err());
     }
 
     #[test]
