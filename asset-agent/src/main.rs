@@ -1209,7 +1209,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .and_then(Value::as_array).cloned().unwrap_or_default();
     let mut physics_runtime_report = None;
     let mut physics_error = None;
-    if !collision_manifest.is_empty() {
+    if !collision_manifest.is_empty() && !cancelled && !timed_out {
         let explicit_backend = job.parameters.get("physics_backend").and_then(Value::as_str);
         let physics_backend = match explicit_backend {
             Some("rapier") if cargo_toml.contains("bevy_rapier3d") && lockfile.contains("name = \"bevy_rapier3d\"") => Some("rapier"),
@@ -1266,16 +1266,16 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "schema_version": 3,
         "job_id": job.id,
         "asset_path": relative,
-        "blender_version": blender_version,
-        "quality_report": quality_report,
+        "blender_version": blender_version.clone(),
+        "quality_report": quality_report.clone(),
         "require_animation": require_animation,
         "required_animation_names": required_animation_names,
         "require_lod": require_lod,
         "physics_runtime": physics_runtime_report.clone(),
         "physics_error": physics_error,
-        "glb_validation": glb_validation,
+        "glb_validation": glb_validation.clone(),
         "blender_log_tail": blender_log,
-        "bevy_version": bevy_version,
+        "bevy_version": bevy_version.clone(),
         "command": command_description,
         "scene_spawn_summary": scene_spawn_summary,
         "animation_playback_summary": animation_playback_summary,
