@@ -1017,6 +1017,52 @@ fn is_toolchain_job_type(job_type: &str) -> bool {
     )
 }
 
+async fn report_asset_pipeline_failure(
+    client: &Client,
+    config: &Config,
+    job: &AgentJob,
+    project_root: &Path,
+    error: String,
+) -> Result<(),String> {
+    let work = safe_job_dir(project_root,&job.id)?;
+    let read_report = |name: &str| {
+        fs::read(work.join(name)).ok()
+            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())
+    };
+    let quality_report = read_report("quality-report.json");
+    let glb_validation = read_report("glb-validation.json");
+    let verification_report = read_report("bevy-reload-report.json");
+    let mut log_tail = read_tail(&work.join("blender.stdout.log"),6000);
+    log_tail.push_str(&read_tail(&work.join("blender.stderr.log"),6000));
+    log_tail.push_str(&read_tail(&work.join("bevy.stdout.log"),4000));
+    log_tail.push_str(&read_tail(&work.join("bevy.stderr.log"),6000));
+    let output_files = [
+        "asset.glb","preview.png","quality-report.json",
+        "glb-validation.json","bevy-reload-report.json"
+    ].into_iter()
+        .filter(|name|work.join(name).is_file())
+        .map(|name|format!(".crai/jobs/{}/{}",job.id,name))
+        .collect::<Vec<_>>();
+    let bevy_version = fs::read_to_string(project_root.join("Cargo.lock"))
+        .ok().and_then(|lockfile|locked_bevy_version(&lockfile));
+    post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
+        "success":false,
+        "output_files":output_files,
+        "blender_version":blender_version(),
+        "bevy_version":bevy_version,
+        "asset_path":format!(".crai/jobs/{}/asset.glb",job.id),
+        "quality_report":quality_report,
+        "glb_validation":glb_validation,
+        "verification_report":verification_report,
+        "timed_out":error.to_lowercase().contains("timeout"),
+        "cancelled":error.to_lowercase().contains("cancelled"),
+        "exit_code":Value::Null,
+        "log_tail":log_tail.chars().take(12000).collect::<String>(),
+        "error":error
+    })).await?;
+    Ok(())
+}
+
 async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
     run_job_internal(client,config,job,true).await
 }
@@ -1030,51 +1076,30 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
             let project_root = PathBuf::from(config.directories.get(&config.asset_project_id)
                 .ok_or("No local directory registered for this Asset Project")?)
                 .canonicalize().map_err(|error|format!("Resolve Asset Project root: {error}"))?;
-            let blender_work = safe_job_dir(&project_root,&job.id)?;
-            let quality_report = fs::read(blender_work.join("quality-report.json")).ok()
-                .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
-            let glb_validation = fs::read(blender_work.join("glb-validation.json")).ok()
-                .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
-            let mut log_tail = read_tail(&blender_work.join("blender.stdout.log"),8000);
-            log_tail.push_str(&read_tail(&blender_work.join("blender.stderr.log"),8000));
-            let output_files = ["asset.glb","preview.png","quality-report.json","glb-validation.json"]
-                .into_iter()
-                .filter(|name|blender_work.join(name).is_file())
-                .map(|name|format!(".crai/jobs/{}/{}",job.id,name))
-                .collect::<Vec<_>>();
-            post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
-                "success":false,
-                "output_files":output_files,
-                "blender_version":blender_version(),
-                "bevy_version":Value::Null,
-                "asset_path":format!(".crai/jobs/{}/asset.glb",job.id),
-                "quality_report":quality_report,
-                "glb_validation":glb_validation,
-                "verification_report":Value::Null,
-                "timed_out":stage_error.contains("timeout"),
-                "cancelled":stage_error.contains("cancelled"),
-                "exit_code":Value::Null,
-                "log_tail":log_tail.chars().take(12000).collect::<String>(),
-                "error":stage_error
-            })).await?;
-            return Ok(());
+            return report_asset_pipeline_failure(client,config,&job,&project_root,stage_error).await;
         }
         let project_root = PathBuf::from(config.directories.get(&config.asset_project_id)
             .ok_or("No local directory registered for this Asset Project")?)
             .canonicalize().map_err(|error|format!("Resolve Asset Project root: {error}"))?;
         let blender_work = safe_job_dir(&project_root,&job.id)?;
         let quality_report = fs::read(blender_work.join("quality-report.json")).ok()
-            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())
-            .ok_or("Blender stage completed without a readable quality-report.json")?;
-        if quality_report.get("passed").and_then(Value::as_bool)!=Some(true) {
-            return Err("Blender stage quality report did not pass; Bevy verification was not started".into());
+            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+        if quality_report.as_ref().and_then(|report|report.get("passed")).and_then(Value::as_bool)!=Some(true) {
+            return report_asset_pipeline_failure(
+                client,config,&job,&project_root,
+                "Blender stage quality report is missing or did not pass; Bevy verification was not started".into()
+            ).await;
         }
         let glb_validation = fs::read(blender_work.join("glb-validation.json")).ok()
-            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())
-            .ok_or("Blender stage completed without a readable glb-validation.json")?;
-        if glb_validation.get("valid").and_then(Value::as_bool)!=Some(true) {
-            return Err("Independent GLB container validation did not pass; Bevy verification was not started".into());
+            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+        if glb_validation.as_ref().and_then(|report|report.get("valid")).and_then(Value::as_bool)!=Some(true) {
+            return report_asset_pipeline_failure(
+                client,config,&job,&project_root,
+                "Independent GLB container validation is missing or did not pass; Bevy verification was not started".into()
+            ).await;
         }
+        let quality_report = quality_report.expect("positive quality report was checked");
+        let glb_validation = glb_validation.expect("positive GLB validation report was checked");
         let mut bevy_job = job.clone();
         bevy_job.job_type = "bevy_reload_check".into();
         bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
@@ -1082,27 +1107,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         bevy_job.parameters["asset_pipeline_quality_report"] = quality_report.clone();
         bevy_job.parameters["asset_pipeline_glb_validation"] = glb_validation.clone();
         if let Err(verification_error) = run_bevy_reload_check(client,config,bevy_job).await {
-            let report_path = blender_work.join("bevy-reload-report.json");
-            let verification_report = fs::read(&report_path).ok()
-                .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
-            let mut log_tail = read_tail(&blender_work.join("bevy.stdout.log"),6000);
-            log_tail.push_str(&read_tail(&blender_work.join("bevy.stderr.log"),6000));
-            post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
-                "success":false,
-                "output_files":[format!(".crai/jobs/{}/asset.glb",job.id)],
-                "blender_version":blender_version(),
-                "bevy_version":locked_bevy_version(&fs::read_to_string(project_root.join("Cargo.lock")).unwrap_or_default()),
-                "asset_path":format!(".crai/jobs/{}/asset.glb",job.id),
-                "quality_report":quality_report,
-                "glb_validation":glb_validation,
-                "verification_report":verification_report,
-                "timed_out":verification_error.contains("timeout"),
-                "cancelled":verification_error.contains("cancelled"),
-                "exit_code":Value::Null,
-                "log_tail":log_tail.chars().take(12000).collect::<String>(),
-                "error":verification_error
-            })).await?;
-            return Ok(());
+            return report_asset_pipeline_failure(client,config,&job,&project_root,verification_error).await;
         }
         return Ok(());
     }
