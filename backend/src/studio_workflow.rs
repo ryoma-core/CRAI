@@ -1029,6 +1029,7 @@ async fn claim_ready_tasks_impl(
                 "project_id":project_for_task.clone(),
                 "crai_task_dispatch_id":dispatch_id.clone(),
                 "crai_task_id":task_id.clone(),
+                "crai_task_lease_owner":lease_owner.clone(),
                 "messages":[{"role":"user","content":user_message}],
                 "temperature":0.2,
                 "max_tokens":24576,

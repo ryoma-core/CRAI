@@ -3972,10 +3972,14 @@ pub async fn process_chat_response(
             let _ = run_tx.rollback().await;
             return Err(api_error(StatusCode::BAD_REQUEST,"Task dispatch requires a task id"));
         };
+        let lease_owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(||api_error(StatusCode::BAD_REQUEST,"Task dispatch requires its lease fencing token"))?;
         let linked = sqlx::query(
             "UPDATE agent_task_dispatches SET status='running',agent_run_id=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND task_id=? AND status='claimed' AND lease_expires_at_unix>=?"
-        ).bind(&run_id).bind(now).bind(dispatch_id).bind(project_id).bind(task_id).bind(now)
+             WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
+               AND lease_owner=? AND lease_expires_at_unix>=?"
+        ).bind(&run_id).bind(now).bind(dispatch_id).bind(project_id).bind(task_id).bind(lease_owner).bind(now)
          .execute(&mut *run_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not bind task dispatch to Agent Run: {error}")))?;
         if linked.rows_affected() != 1 {
@@ -4270,14 +4274,21 @@ pub async fn process_chat_response(
         };
         let mut dispatch_tx = state.agent_db.begin().await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        sqlx::query(
+        let lease_owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(||api_error(StatusCode::CONFLICT,"Task dispatch lost its lease fencing token"))?;
+        let finalized = sqlx::query(
             "UPDATE agent_task_dispatches SET status=?,
              lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
              updated_at_unix=?
-             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'"
-        ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(project_id).bind(&run_id)
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running' AND lease_owner=?"
+        ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(project_id).bind(&run_id).bind(lease_owner)
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if finalized.rows_affected()!=1 {
+            let _ = dispatch_tx.rollback().await;
+            return Err(api_error(StatusCode::CONFLICT,"Task dispatch lease was reassigned; stale Agent Run cannot finalize it"));
+        }
         let task_status = if status == "failed" {
             Some("failed")
         } else if status == "awaiting_user_verification" {
@@ -5320,14 +5331,21 @@ pub(crate) async fn resume_run_impl(
         };
         let mut dispatch_tx = state.agent_db.begin().await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        sqlx::query(
+        let lease_owner = resume_lease_owner.as_deref()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(||api_error(StatusCode::CONFLICT,"Resumed task dispatch has no lease fencing token"))?;
+        let finalized = sqlx::query(
             "UPDATE agent_task_dispatches SET status=?,
              lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
              updated_at_unix=?
-             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'"
-        ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(&project_id).bind(&run_id)
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running' AND lease_owner=?"
+        ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(&project_id).bind(&run_id).bind(lease_owner)
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if finalized.rows_affected()!=1 {
+            let _ = dispatch_tx.rollback().await;
+            return Err(api_error(StatusCode::CONFLICT,"Task dispatch lease was reassigned; stale resumed Agent Run cannot finalize it"));
+        }
         let task_status = if status == "failed" {
             Some("failed")
         } else if status == "awaiting_user_verification" {
@@ -7534,5 +7552,36 @@ mod tests {
         assert!(validate_action(&AgentAction::RequestToolchainJob {
             job_type:"powershell".into(),title:"Unsafe".into(),brief:"Do not run".into()
         }).is_err());
+    }
+
+    #[tokio::test]
+    async fn stale_dispatch_owner_cannot_finalize_reassigned_lease() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, agent_run_id TEXT NOT NULL,
+                status TEXT NOT NULL, lease_owner TEXT NOT NULL
+            )"
+        ).execute(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches VALUES('dispatch-1','project-1','run-1','running','worker-new:token-2')"
+        ).execute(&db).await.unwrap();
+
+        let stale = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='completed'
+             WHERE id='dispatch-1' AND project_id='project-1' AND agent_run_id='run-1'
+               AND status='running' AND lease_owner='worker-old:token-1'"
+        ).execute(&db).await.unwrap();
+        assert_eq!(stale.rows_affected(),0,"a stale Worker must not finalize a reassigned dispatch");
+
+        let current = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='completed'
+             WHERE id='dispatch-1' AND project_id='project-1' AND agent_run_id='run-1'
+               AND status='running' AND lease_owner='worker-new:token-2'"
+        ).execute(&db).await.unwrap();
+        assert_eq!(current.rows_affected(),1,"the current lease owner may finalize the dispatch");
+        db.close().await;
     }
 }
