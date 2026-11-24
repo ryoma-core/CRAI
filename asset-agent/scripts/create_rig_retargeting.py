@@ -179,7 +179,6 @@ def add_ik_authoring_controls(armature, params):
             constraint.chain_count = 2
             constraint.use_tail = True
             constraint.mute = True
-            constraint["crai_authoring_control"] = True
             control["crai_ik_chain_end"] = end.name
             controls.append({
                 "control": control.name,
@@ -416,7 +415,13 @@ def main():
         "ik_constraints_muted_for_glb_export": True,
         "source_blend": relative,
     }
-    target_animation_channels = sum(1 for action in bpy.data.actions if action.name.startswith("CRAI_") and action_has_animation(action))
+    target_actions = [
+        strip.action
+        for track in target_data.nla_tracks
+        for strip in track.strips
+        if strip.action is not None and strip.action.name.startswith("CRAI_Retarget_")
+    ]
+    target_animation_channels = sum(1 for action in target_actions if action_has_animation(action))
     report["retargeting"]["target_animation_action_count"] = target_animation_channels
     report["passed"] = report["passed"] and len(mapping) >= 5 and bool(created) and target_animation_channels >= len(created)
     if not report["passed"]:
