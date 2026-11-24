@@ -166,7 +166,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     if job_type=="asset_pipeline_e2e" {
         let kind=params.get("blender_job_type").and_then(Value::as_str).unwrap_or("static_prop");
         if !matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") {
-            return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, or animation_authoring"));
+            return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, animation_authoring, rig_retargeting, facial_animation, texture_atlas, or lod_generation"));
         }
         if kind=="image_to_3d" {
             let reference=params.get("reference_image").and_then(Value::as_str).unwrap_or("");
@@ -286,7 +286,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             if !(2..=4).contains(&values.len()) || values.iter().any(|value| !value.is_finite()) {
                 return Err(err(StatusCode::BAD_REQUEST,format!("{key} must contain two to four finite values")));
             }
-            if key=="lod_ratios" && (values[0]!=1.0 || values.iter().any(|value| !(0.0..=1.0).contains(value))) {
+            if key=="lod_ratios" && (values[0]!=1.0 || values.iter().any(|value| *value<=0.0 || *value>1.0)) {
                 return Err(err(StatusCode::BAD_REQUEST,"lod_ratios must start at 1.0 and remain in (0, 1]"));
             }
             if key=="lod_distances" && (values[0]!=0.0 || values.iter().any(|value| *value<0.0)) {
@@ -762,6 +762,9 @@ mod job_result_tests {
         assert!(effective_job_result_success("asset_pipeline_e2e",&valid));
         assert!(effective_job_result_success("modular_environment",&valid));
         assert!(effective_job_result_success("animation_authoring",&valid));
+        for kind in ["rig_retargeting","facial_animation","texture_atlas","lod_generation"] {
+            assert!(effective_job_result_success(kind,&valid));
+        }
 
         let missing_quality: JobResult = serde_json::from_value(json!({
             "success":true,"output_files":["asset.glb"]
