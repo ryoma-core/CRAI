@@ -41,6 +41,9 @@ export default function AssetWorkspace() {
   const [gender, setGender] = useState('neutral')
   const [clothingAsset, setClothingAsset] = useState('')
   const [hairAsset, setHairAsset] = useState('')
+  const [animationProfile, setAnimationProfile] = useState('baseline')
+  const [animationFps, setAnimationFps] = useState('24')
+  const [environmentPreset, setEnvironmentPreset] = useState('laboratory')
   const [referenceImage, setReferenceImage] = useState('')
   const [cargoBinary, setCargoBinary] = useState('')
   const [cargoArgs, setCargoArgs] = useState('[]')
@@ -139,14 +142,17 @@ export default function AssetWorkspace() {
             ? {
                 blender_job_type: pipelineBlenderType,
                 ...(pipelineBlenderType === 'static_prop' ? { shape, scale: 1.0 } : {}),
-                ...(pipelineBlenderType === 'humanoid_character' ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim() } : {}),
+                ...(pipelineBlenderType === 'humanoid_character' ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim(), animation_profile: animationProfile, animation_fps: Number(animationFps) } : {}),
+                ...(pipelineBlenderType === 'modular_environment' ? { environment_preset: environmentPreset, width: 8, length: 12, height: 3.5 } : {}),
                 ...(pipelineBlenderType === 'image_to_3d' ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 } : {}),
               }
             : jobType === 'static_prop'
               ? { shape, scale: 1.0 }
               : jobType === 'humanoid_character'
-                ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim() }
-                : jobType === 'image_to_3d'
+                ? { gender, age: 'young', muscle: 'averagemuscle', weight: 'averageweight', height: 'average', proportions: 'average', race: 'universal', clothing_asset: clothingAsset.trim(), hair_asset: hairAsset.trim(), animation_profile: animationProfile, animation_fps: Number(animationFps) }
+                : jobType === 'modular_environment'
+                  ? { environment_preset: environmentPreset, width: 8, length: 12, height: 3.5 }
+                  : jobType === 'image_to_3d'
                   ? { reference_image: referenceImage.trim(), resolution: 512, decimation_target: 500000 }
                   : jobType === 'cargo_run'
                   ? { binary: cargoBinary.trim(), args: (() => { const parsed: unknown = JSON.parse(cargoArgs); if (!Array.isArray(parsed) || !parsed.every((value) => typeof value === 'string')) throw new Error('Cargo Run arguments must be a JSON string array, e.g. ["--help"]'); return parsed })() }
@@ -230,12 +236,14 @@ export default function AssetWorkspace() {
                 <h3>Asset Generation Job</h3>
                 <textarea rows={3} value={briefs[project.id] ?? ''} onChange={(event) => setBriefs((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="예: TEA TIME의 오래된 찻집 나무 상자. 게임용 low-poly prop." />
                 <div className="asset-job-controls">
-                  <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option><option value="asset_pipeline_e2e">Blender → Bevy E2E</option><option value="cargo_test">Cargo Test · Workspace</option><option value="game_e2e">Game E2E · Integration Test</option><option value="cargo_build">Cargo Build · Workspace</option><option value="npm_build">npm Build</option><option value="npm_lint">npm Lint</option><option value="npm_test">npm Test</option><option value="python_test">Python pytest</option><option value="cargo_run">Cargo Run · Binary</option></select></label>
-                  {jobType === 'asset_pipeline_e2e' && <label>Blender generation<select value={pipelineBlenderType} onChange={(event) => setPipelineBlenderType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option></select></label>}
+                  <label>Job type<select value={jobType} onChange={(event) => setJobType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option><option value="modular_environment">Modular Environment Kit</option><option value="asset_pipeline_e2e">Blender → Bevy E2E</option><option value="cargo_test">Cargo Test · Workspace</option><option value="game_e2e">Game E2E · Integration Test</option><option value="cargo_build">Cargo Build · Workspace</option><option value="npm_build">npm Build</option><option value="npm_lint">npm Lint</option><option value="npm_test">npm Test</option><option value="python_test">Python pytest</option><option value="cargo_run">Cargo Run · Binary</option></select></label>
+                  {jobType === 'asset_pipeline_e2e' && <label>Blender generation<select value={pipelineBlenderType} onChange={(event) => setPipelineBlenderType(event.target.value)}><option value="static_prop">Static Prop</option><option value="humanoid_character">MPFB Humanoid</option><option value="image_to_3d">Image to 3D · TRELLIS.2</option><option value="modular_environment">Modular Environment Kit</option></select></label>}
                   {(jobType === 'static_prop' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'static_prop'))
                     ? <label>Prototype shape<select value={shape} onChange={(event) => setShape(event.target.value)}><option value="crate">Crate</option><option value="pillar">Pillar</option><option value="sphere">Orb</option></select></label>
                     : (jobType === 'humanoid_character' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'humanoid_character'))
-                      ? <><label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label><label>MPFB Clothing Asset (optional)<input value={clothingAsset} onChange={(event) => setClothingAsset(event.target.value)} placeholder="jeans/jeans.mhclo" /></label><label>MPFB Hair Asset (optional)<input value={hairAsset} onChange={(event) => setHairAsset(event.target.value)} placeholder="short/short.mhclo" /></label></>
+                      ? <><label>Character gender<select value={gender} onChange={(event) => setGender(event.target.value)}><option value="neutral">Neutral</option><option value="male">Male</option><option value="female">Female</option></select></label><label>Animation profile<select value={animationProfile} onChange={(event) => setAnimationProfile(event.target.value)}><option value="baseline">Baseline · locomotion</option><option value="combat">Combat · combo + directional hit</option></select></label><label>Animation FPS<select value={animationFps} onChange={(event) => setAnimationFps(event.target.value)}><option value="24">24 FPS</option><option value="30">30 FPS</option><option value="60">60 FPS</option></select></label><label>MPFB Clothing Asset (optional)<input value={clothingAsset} onChange={(event) => setClothingAsset(event.target.value)} placeholder="jeans/jeans.mhclo" /></label><label>MPFB Hair Asset (optional)<input value={hairAsset} onChange={(event) => setHairAsset(event.target.value)} placeholder="short/short.mhclo" /></label></>
+                      : (jobType === 'modular_environment' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'modular_environment'))
+                        ? <label>Environment preset<select value={environmentPreset} onChange={(event) => setEnvironmentPreset(event.target.value)}><option value="laboratory">Laboratory</option><option value="corridor">Corridor</option><option value="industrial_room">Industrial Room</option></select></label>
                       : (jobType === 'image_to_3d' || (jobType === 'asset_pipeline_e2e' && pipelineBlenderType === 'image_to_3d'))
                         ? <label>Reference image path<input value={referenceImage} onChange={(event) => setReferenceImage(event.target.value)} placeholder="references/teapot.png" /></label>
                         : jobType === 'cargo_run'
@@ -243,7 +251,7 @@ export default function AssetWorkspace() {
                           : <p className="asset-hint">{jobType === 'cargo_test' ? 'Runs cargo test --locked --workspace.' : jobType === 'game_e2e' ? 'Runs the project-defined crai_e2e Rust integration test target. Add tests/crai_e2e.rs to a workspace member first.' : jobType === 'cargo_build' ? 'Runs cargo build --locked --workspace.' : jobType === 'npm_build' ? 'Runs npm run build with the existing lockfile and installed dependencies.' : jobType === 'npm_lint' ? 'Runs npm run lint.' : jobType === 'npm_test' ? 'Runs npm test.' : jobType === 'python_test' ? 'Runs python -m pytest -q -p no:cacheprovider.' : 'Runs the approved Cargo job.'} Project code and tests execute under the paired Asset Agent account and require explicit approval.</p>}
                   <button className="new-chat-button" onClick={() => void createJob(project)} disabled={busy || !briefs[project.id]?.trim() || !project.agent || (jobType === 'image_to_3d' && !referenceImage.trim()) || (jobType === 'cargo_run' && !cargoBinary.trim())}>작업 계획 생성</button>
                 </div>
-                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 Blender 4.2+와 MPFB Extension이 필요합니다. 설치된 MPFB Asset Library의 .mhclo 경로 조각으로 의상·헤어를 장착할 수 있습니다. Image to 3D는 Linux/WSL TRELLIS.2 서비스와 NVIDIA GPU 24 GiB 이상이 필요합니다. Cargo Test와 Cargo Run은 기존 Cargo.lock을 --locked로 보호하며, 프로젝트 코드를 실행하므로 별도 승인 후 실행합니다.</p>
+                <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 Blender 4.2+와 MPFB Extension이 필요하며 Combat 프로필에서 콤보 공격과 방향별 피격 클립을 생성합니다. Modular Environment는 PBR 실험실·복도·산업실 모듈과 충돌 메타데이터를 생성합니다. 설치된 MPFB Asset Library의 .mhclo 경로 조각으로 의상·헤어를 장착할 수 있습니다. Image to 3D는 Linux/WSL TRELLIS.2 서비스와 NVIDIA GPU 24 GiB 이상이 필요합니다. Cargo Test와 Cargo Run은 기존 Cargo.lock을 --locked로 보호하며, 프로젝트 코드를 실행하므로 별도 승인 후 실행합니다.</p>
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
