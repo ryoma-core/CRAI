@@ -52,6 +52,7 @@ Supported initial jobs:
 
 - `static_prop`: `crate`, `pillar`, `sphere` pipeline smoke-test props.
 - `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It does not yet create final hair/clothing, facial rig, authored animation clips, or a polished art-directed character.
+- `image_to_3d`: supports either the TRELLIS.2-4B provider (24 GiB-class VRAM) or Stable Fast 3D (upstream default approximately 6 GiB VRAM). Set `CRAI_3D_PROVIDER_MODEL` to the matching approved model ID; see [provider setup](./providers/README.md).
 
 ## Safety notes
 

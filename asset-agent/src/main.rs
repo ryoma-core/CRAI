@@ -380,9 +380,14 @@ async fn generate_image_to_3d(
     output_glb: &Path,
 ) -> Result<(), String> {
     let provider = std::env::var("CRAI_3D_PROVIDER_URL")
-        .map_err(|_| "CRAI_3D_PROVIDER_URL is not configured. Start the TRELLIS.2 service and set its URL.".to_string())?;
+        .map_err(|_| "CRAI_3D_PROVIDER_URL is not configured. Start an approved image-to-3D provider and set its URL.".to_string())?;
     let provider = provider.trim().trim_end_matches('/');
     let token = std::env::var("CRAI_3D_PROVIDER_TOKEN").ok();
+    let expected_model = std::env::var("CRAI_3D_PROVIDER_MODEL")
+        .unwrap_or_else(|_| "microsoft/TRELLIS.2-4B".to_string());
+    if !matches!(expected_model.as_str(), "microsoft/TRELLIS.2-4B" | "stabilityai/stable-fast-3d") {
+        return Err("CRAI_3D_PROVIDER_MODEL is not an approved provider model".into());
+    }
     let relative = job.parameters.get("reference_image").and_then(Value::as_str)
         .ok_or("image_to_3d job has no reference_image path")?;
     let root = project_root.canonicalize().map_err(|e| format!("Resolve Asset Project root: {e}"))?;
@@ -404,6 +409,10 @@ async fn generate_image_to_3d(
     let image = fs::read(&image_path).map_err(|e| format!("Read reference image: {e}"))?;
     let resolution = job.parameters.get("resolution").and_then(Value::as_u64).unwrap_or(512).clamp(512, 1024);
     let decimation = job.parameters.get("decimation_target").and_then(Value::as_u64).unwrap_or(500_000).clamp(100_000, 1_000_000);
+    let remesh = job.parameters.get("remesh_option").and_then(Value::as_str).unwrap_or("none");
+    if !matches!(remesh, "none" | "triangle" | "quad") {
+        return Err("remesh_option must be none, triangle, or quad".into());
+    }
 
     let mut health = client.get(format!("{provider}/health"));
     if let Some(token) = token.as_deref() {
@@ -417,14 +426,15 @@ async fn generate_image_to_3d(
     if health_data.get("ready").and_then(Value::as_bool) != Some(true) {
         return Err("3D provider reports that its model is not ready".into());
     }
-    if health_data.get("model").and_then(Value::as_str) != Some("microsoft/TRELLIS.2-4B") {
-        return Err("Configured provider is not the expected microsoft/TRELLIS.2-4B model".into());
+    if health_data.get("model").and_then(Value::as_str) != Some(expected_model.as_str()) {
+        return Err(format!("Configured 3D provider model does not match CRAI_3D_PROVIDER_MODEL={expected_model}"));
     }
 
     let mut request = client.post(format!("{provider}/generate"))
         .header("Content-Type", mime)
         .header("X-CRAI-Resolution", resolution.to_string())
         .header("X-CRAI-Decimation-Target", decimation.to_string())
+        .header("X-CRAI-Remesh", remesh)
         .header("X-CRAI-Request-Id", job.id.as_str())
         .body(image);
     if let Some(token) = token.as_deref() {
@@ -457,8 +467,8 @@ async fn generate_image_to_3d(
     }
     let returned_model = response.headers().get("X-CRAI-Model")
         .and_then(|value| value.to_str().ok()).unwrap_or("");
-    if returned_model != "microsoft/TRELLIS.2-4B" {
-        return Err("3D provider output model identity is missing or unexpected".into());
+    if returned_model != expected_model {
+        return Err("3D provider output model identity is missing or does not match the configured provider".into());
     }
     let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok()).unwrap_or("");
