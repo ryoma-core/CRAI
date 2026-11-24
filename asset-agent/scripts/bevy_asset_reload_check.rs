@@ -32,6 +32,8 @@ struct PendingPlayback {
     animation_nodes: Vec<AnimationNodeIndex>,
     animation_clip_names: Vec<String>,
     current_index: usize,
+    previous_node: Option<AnimationNodeIndex>,
+    transition_checked: bool,
     started: Instant,
 }
 
@@ -203,8 +205,9 @@ fn verify_scene(
             };
             let mut started_player = None;
             for (entity, mut player) in players.iter_mut() {
-                commands.entity(entity).insert(AnimationGraphHandle(graph.clone()));
-                player.play(first_node).repeat();
+                let mut transitions = AnimationTransitions::new();
+                transitions.play(&mut player, first_node, Duration::ZERO).repeat();
+                commands.entity(entity).insert((AnimationGraphHandle(graph.clone()), transitions));
                 started_player = Some(entity);
                 break;
             }
@@ -217,6 +220,8 @@ fn verify_scene(
                 animation_nodes: nodes,
                 animation_clip_names: pending.animation_clip_names.clone(),
                 current_index: 0,
+                previous_node: None,
+                transition_checked: true,
                 started: Instant::now(),
             });
             println!(
@@ -243,34 +248,52 @@ fn verify_scene(
 }
 
 fn verify_animation_playback(
-    mut players: Query<&mut AnimationPlayer>,
+    mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
     mut pending: Option<ResMut<PendingPlayback>>,
 ) {
     let Some(mut pending) = pending else { return; };
-    let Ok(mut player) = players.get_mut(pending.player) else {
-        eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: AnimationPlayer entity disappeared");
+    let Ok((mut player, mut transitions)) = players.get_mut(pending.player) else {
+        eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: AnimationPlayer or AnimationTransitions component disappeared");
         std::process::exit(1);
     };
     let node = pending.animation_nodes[pending.current_index];
+    if let Some(previous) = pending.previous_node {
+        if !pending.transition_checked && pending.started.elapsed() >= Duration::from_millis(60) {
+            let previous_active = player.animation(previous).is_some();
+            let current_active = player.animation(node).is_some();
+            if !previous_active || !current_active {
+                eprintln!("CRAI_BEVY_ANIMATION_BLEND_FAILED: old and new locomotion clips did not overlap during the transition");
+                std::process::exit(1);
+            }
+            pending.transition_checked = true;
+            println!(
+                "CRAI_BEVY_ANIMATION_BLEND_OK from={:?} to={:?} overlap_ms=60",
+                previous, node
+            );
+        }
+    }
     let advanced = player.animation(node).is_some_and(|animation| {
         animation.elapsed() >= 0.5 && animation.seek_time() >= 0.1
     });
-    if advanced {
+    if advanced && pending.transition_checked {
         let clip_name = &pending.animation_clip_names[pending.current_index];
         println!("CRAI_BEVY_ANIMATION_CLIP_PLAYED name={clip_name}");
         let next_index = pending.current_index + 1;
         if next_index >= pending.animation_nodes.len() {
             println!(
-                "CRAI_BEVY_ANIMATION_PLAYBACK_OK clips_verified={} names={:?} player={:?}",
+                "CRAI_BEVY_ANIMATION_STATE_MACHINE_OK clips_verified={} transitions_verified={} names={:?} player={:?}",
                 pending.animation_nodes.len(),
+                pending.animation_nodes.len().saturating_sub(1),
                 pending.animation_clip_names,
                 pending.player
             );
             std::process::exit(0);
         }
-        player.stop_all();
-        player.play(pending.animation_nodes[next_index]).repeat();
+        let next_node = pending.animation_nodes[next_index];
+        transitions.play(&mut player, next_node, Duration::from_millis(250)).repeat();
+        pending.previous_node = Some(node);
         pending.current_index = next_index;
+        pending.transition_checked = false;
         pending.started = Instant::now();
     }
     if pending.started.elapsed() > Duration::from_secs(30) {
