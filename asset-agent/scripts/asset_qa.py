@@ -32,7 +32,7 @@ def inspect_animation_playback(armatures, actions):
     issues = []
     for action in actions:
         clip_name = action.name.removeprefix("CRAI_")
-        if clip_name not in ("Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"):
+        if clip_name not in ("Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death", "Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right"):
             continue
         start, end = action.frame_range
         # Sample quarter points too: cyclic motion may return to rest at midpoint.
@@ -171,7 +171,7 @@ def inspect_animation_playback(armatures, actions):
                     "code": "animation_non_finite_pose",
                     "message": f"Action {action.name} produced a non-finite evaluated pose or skinned mesh vertex."
                 })
-            if clip_name in ("Walk", "Run", "Jump", "Attack", "Hit", "Death") and not pose_changed:
+            if clip_name in ("Walk", "Run", "Jump", "Attack", "Hit", "Death", "Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right") and not pose_changed:
                 issues.append({
                     "severity": "error",
                     "code": "animation_no_pose_motion",
