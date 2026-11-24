@@ -140,6 +140,7 @@ fn verify_load(
             gltf_mesh_count,
             gltf_animation_count,
             require_animation: target.require_animation,
+            require_lod: target.require_lod,
             animation_graph,
             animation_nodes,
             animation_clip_names,
