@@ -162,7 +162,10 @@ def main():
     for expression in selected:
         keys = []
         for key_name in EXPRESSIONS[expression]["keys"]:
-            group_names = EXPRESSIONS[expression]["group_tokens"]
+            group_names = {
+                "Blink_L": ("blink_l", "blink_left"),
+                "Blink_R": ("blink_r", "blink_right"),
+            }.get(key_name, EXPRESSIONS[expression]["group_tokens"])
             key, source = make_expression_key(mesh, key_name, group_names, expression)
             if key is None:
                 missing.append({"expression": expression, "required_key": key_name, "expected_vertex_groups": list(group_names)})
