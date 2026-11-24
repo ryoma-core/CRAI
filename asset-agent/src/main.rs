@@ -1256,7 +1256,16 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "glb_validation": glb_validation,
         "blender_log_tail": blender_log,
         "bevy_version": bevy_version,
-        "command": format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}{}", if require_animation { " --require-animation" } else { "" }),
+        "command": {
+            let mut command = format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}");
+            if require_animation {
+                command.push_str(&format!(" --require-animation --required-clips {}", required_animation_names.join(",")));
+            }
+            if require_lod {
+                command.push_str(" --require-lod");
+            }
+            command
+        },
         "scene_spawn_summary": scene_spawn_summary,
         "animation_playback_summary": animation_playback_summary,
         "lod_runtime_summary": lod_runtime_summary,
@@ -1276,7 +1285,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     let mut output_files = vec![relative.to_string()];
-    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
+    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","bevy_asset_runtime.rs","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
         let path = blender_work.join(filename);
         if path.is_file() {
             if let Ok(relative_path) = path.strip_prefix(&root) {
@@ -1343,8 +1352,9 @@ async fn report_asset_pipeline_failure(
     log_tail.push_str(&read_tail(&work.join("bevy-reload.stderr.log"),6000));
     let output_files = [
         "asset.glb","preview.png","quality-report.json",
-        "glb-validation.json","bevy-reload-report.json","lod-manifest.json",
-        "basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs"
+        "glb-validation.json","bevy-reload-report.json","physics-runtime-report.json",
+        "lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png",
+        "bevy_asset_runtime.rs","bevy_asset_runtime_physics.rs"
     ].into_iter()
         .filter(|name|work.join(name).is_file())
         .map(|name|format!(".crai/jobs/{}/{}",job.id,name))
