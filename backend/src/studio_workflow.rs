@@ -775,6 +775,7 @@ async fn renew_dispatch_lease(
     dispatch_id: &str,
     project_id: &str,
     lease_owner: &str,
+    lease_epoch: i64,
     now: i64,
     renewed_until: i64,
 ) -> Result<bool, sqlx::Error> {
@@ -784,10 +785,11 @@ async fn renew_dispatch_lease(
          WHERE id=? AND project_id=?
            AND status IN ('claimed','running')
            AND lease_owner=?
+           AND lease_epoch=?
            AND lease_expires_at_unix>=?
             AND lease_expires_at_unix<9223372036854775807"
     ).bind(renewed_until).bind(now).bind(dispatch_id)
-     .bind(project_id).bind(lease_owner).bind(now)
+     .bind(project_id).bind(lease_owner).bind(lease_epoch).bind(now)
      .execute(pool).await?;
     Ok(renewed.rows_affected() == 1)
 }
@@ -976,9 +978,9 @@ async fn claim_ready_tasks_impl(
         let dispatch_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO agent_task_dispatches(
-                id,project_id,task_id,agent_role,status,attempt,lease_owner,
+                id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
                 lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
-             ) VALUES(?,?,?,?,'claimed',?,?,?,NULL,?,?)"
+             ) VALUES(?,?,?,?,'claimed',?,1,?,?,NULL,?,?)"
         ).bind(&dispatch_id).bind(&project_id).bind(task_id).bind(role)
          .bind(prior_attempt.saturating_add(1)).bind(&lease_owner).bind(expires)
          .bind(now).bind(now).execute(&mut *tx).await
@@ -998,6 +1000,7 @@ async fn claim_ready_tasks_impl(
             "task_id":task_id,
             "agent_role":role,
             "attempt":prior_attempt+1,
+            "lease_epoch":1,
             "lease_owner":lease_owner,
             "lease_expires_at_unix":expires,
             "work_package":build_work_package(&project_id,&project_name,Some(&task_value))
@@ -1014,6 +1017,7 @@ async fn claim_ready_tasks_impl(
         let dispatch_id = claim["dispatch_id"].as_str().unwrap_or_default().to_string();
         let task_role = claim["agent_role"].as_str().unwrap_or("Developer").to_string();
         let lease_owner = claim["lease_owner"].as_str().unwrap_or_default().to_string();
+        let lease_epoch = claim["lease_epoch"].as_i64().unwrap_or(1);
         let task_title = claim.pointer("/work_package/task/title").and_then(Value::as_str)
             .unwrap_or("Untitled task").to_string();
         let task_intent = claim.pointer("/work_package/intent").cloned().unwrap_or(Value::Null);
@@ -1030,6 +1034,7 @@ async fn claim_ready_tasks_impl(
                 "crai_task_dispatch_id":dispatch_id.clone(),
                 "crai_task_id":task_id.clone(),
                 "crai_task_lease_owner":lease_owner.clone(),
+                "crai_task_lease_epoch":lease_epoch,
                 "messages":[{"role":"user","content":user_message}],
                 "temperature":0.2,
                 "max_tokens":24576,
@@ -1042,6 +1047,7 @@ async fn claim_ready_tasks_impl(
             let heartbeat_dispatch = dispatch_id.clone();
             let heartbeat_project = project_for_task.clone();
             let heartbeat_owner = lease_owner.clone();
+            let heartbeat_epoch = lease_epoch;
             let heartbeat = tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(300)).await;
@@ -1054,6 +1060,7 @@ async fn claim_ready_tasks_impl(
                             &heartbeat_dispatch,
                             &heartbeat_project,
                             &heartbeat_owner,
+                            heartbeat_epoch,
                             now,
                             renewed_until
                         ).await,
@@ -1238,7 +1245,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 let recovery_lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
                 let claimed = sqlx::query(
                     "UPDATE agent_task_dispatches
-                     SET status='claimed',attempt=attempt+1,lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
+                     SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
+                         lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
                      WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
                        AND retry_after_unix<=?
                        AND EXISTS (SELECT 1 FROM agent_project_dag_schedulers

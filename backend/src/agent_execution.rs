@@ -4030,11 +4030,14 @@ pub async fn process_chat_response(
         let lease_owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or_else(||api_error(StatusCode::BAD_REQUEST,"Task dispatch requires its lease fencing token"))?;
+        let lease_epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
+            .filter(|epoch| *epoch >= 1)
+            .ok_or_else(||api_error(StatusCode::BAD_REQUEST,"Task dispatch requires a positive lease epoch"))?;
         let linked = sqlx::query(
             "UPDATE agent_task_dispatches SET status='running',agent_run_id=?,updated_at_unix=?
              WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
-               AND lease_owner=? AND lease_expires_at_unix>=?"
-        ).bind(&run_id).bind(now).bind(dispatch_id).bind(project_id).bind(task_id).bind(lease_owner).bind(now)
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?"
+        ).bind(&run_id).bind(now).bind(dispatch_id).bind(project_id).bind(task_id).bind(lease_owner).bind(lease_epoch).bind(now)
          .execute(&mut *run_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Could not bind task dispatch to Agent Run: {error}")))?;
         if linked.rows_affected() != 1 {
@@ -4333,8 +4336,10 @@ pub async fn process_chat_response(
             "UPDATE agent_task_dispatches SET status=?,
              lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
              updated_at_unix=?
-             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running' AND lease_owner=?"
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
+               AND lease_owner=? AND lease_epoch=?"
         ).bind(dispatch_status).bind(dispatch_status).bind(now_unix()).bind(dispatch_id).bind(project_id).bind(&run_id).bind(lease_owner)
+         .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0))
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         if finalized.rows_affected()!=1 {

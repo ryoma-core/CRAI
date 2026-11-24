@@ -212,6 +212,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             agent_role TEXT NOT NULL CHECK(agent_role IN ('Architect','Developer','Reviewer','Tester')),
             status TEXT NOT NULL CHECK(status IN ('claimed','running','completed','failed','cancelled','expired')),
             attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt >= 1),
+            lease_epoch INTEGER NOT NULL DEFAULT 1 CHECK(lease_epoch >= 1),
             lease_owner TEXT NOT NULL,
             lease_expires_at_unix INTEGER NOT NULL,
             retry_after_unix INTEGER NOT NULL DEFAULT 0,
@@ -917,6 +918,12 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .any(|row| row.get::<String,_>("name") == "retry_after_unix");
     if !has_retry_after {
         sqlx::query("ALTER TABLE agent_task_dispatches ADD COLUMN retry_after_unix INTEGER NOT NULL DEFAULT 0")
+            .execute(pool).await?;
+    }
+    let has_lease_epoch = dispatch_columns.iter()
+        .any(|row| row.get::<String,_>("name") == "lease_epoch");
+    if !has_lease_epoch {
+        sqlx::query("ALTER TABLE agent_task_dispatches ADD COLUMN lease_epoch INTEGER NOT NULL DEFAULT 1 CHECK(lease_epoch >= 1)")
             .execute(pool).await?;
     }
 
