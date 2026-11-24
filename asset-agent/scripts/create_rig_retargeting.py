@@ -329,15 +329,13 @@ def main():
                     root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta]})
             track = target_data.nla_tracks.new()
             track.name = clip_name
-            track["crai_generated"] = True
-            strip = track.strips.new(clip_name, start, target_action)
+                strip = track.strips.new(clip_name, start, target_action)
             strip.blend_type = "REPLACE"
             strip.extrapolation = "NOTHING"
             target_data.action = None
             if root_motion and root_action:
                 root_track = root_motion.animation_data.nla_tracks.new()
                 root_track.name = clip_name
-                root_track["crai_generated"] = True
                 root_strip = root_track.strips.new(clip_name, start, root_action)
                 root_strip.blend_type = "REPLACE"
                 root_strip.extrapolation = "NOTHING"

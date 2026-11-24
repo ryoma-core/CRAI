@@ -31,7 +31,7 @@ def remove_previous_crai_animation(armature):
         if data.action is not None and data.action.name.startswith("CRAI_"):
             data.action = None
         for track in list(data.nla_tracks):
-            generated_track = track.get("crai_generated") or any(
+            generated_track = any(
                 strip.action is not None and strip.action.name.startswith("CRAI_")
                 for strip in track.strips
             )

@@ -197,7 +197,6 @@ def main():
                 key.keyframe_insert(data_path="value", frame=frame, group=key.name)
         track = key_data.animation_data.nla_tracks.new()
         track.name = "Face_" + expression
-        track["crai_generated"] = True
         strip = track.strips.new(track.name, 1, action)
         strip.blend_type = "REPLACE"
         strip.extrapolation = "NOTHING"
@@ -212,7 +211,6 @@ def main():
     facial_actions = [
         strip.action
         for track in key_data.animation_data.nla_tracks
-        if track.get("crai_generated")
         for strip in track.strips
         if strip.action is not None
     ]

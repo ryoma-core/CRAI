@@ -275,7 +275,6 @@ def create_basic_animation_clips(armature, params):
 
         track = animation_data.nla_tracks.new()
         track.name = clip_name
-        track["crai_generated"] = True
         strip = track.strips.new(clip_name, 1, action)
         strip.name = clip_name
         strip.frame_end = frame_samples[-1]
