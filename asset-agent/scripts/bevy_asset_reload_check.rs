@@ -88,9 +88,12 @@ fn verify_load(
             eprintln!("CRAI_BEVY_RELOAD_FAILED: GLB contains no spawnable scene");
             std::process::exit(1);
         };
-        let (animation_graph, animation_nodes) = if target.require_animation {
+        let (animation_graph, animation_nodes, animation_clip_names) = if target.require_animation {
             const REQUIRED_CLIPS: [&str; 7] = [
                 "Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death",
+            ];
+            const OPTIONAL_COMBAT_CLIPS: [&str; 7] = [
+                "Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right",
             ];
             let missing = REQUIRED_CLIPS.iter()
                 .filter(|name| !gltf.named_animations.contains_key(**name))
@@ -98,23 +101,28 @@ fn verify_load(
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
                 eprintln!(
-                    "CRAI_BEVY_ANIMATION_IMPORT_FAILED: missing named clips {:?}; imported={:?}",
+                    "CRAI_BEVY_ANIMATION_IMPORT_FAILED: missing required clips {:?}; imported={:?}",
                     missing, animation_names
                 );
                 std::process::exit(1);
             }
+            let clip_names = REQUIRED_CLIPS.iter()
+                .chain(OPTIONAL_COMBAT_CLIPS.iter())
+                .filter(|name| gltf.named_animations.contains_key(**name))
+                .map(|name| (*name).to_string())
+                .collect::<Vec<_>>();
             let mut graph = AnimationGraph::new();
-            let mut nodes = Vec::with_capacity(REQUIRED_CLIPS.len());
-            for name in REQUIRED_CLIPS {
+            let mut nodes = Vec::with_capacity(clip_names.len());
+            for name in &clip_names {
                 let Some(clip) = gltf.named_animations.get(name).cloned() else {
                     eprintln!("CRAI_BEVY_ANIMATION_PLAYBACK_FAILED: clip {name} has no imported handle");
                     std::process::exit(1);
                 };
                 nodes.push(graph.add_clip(clip, 1.0, graph.root));
             }
-            (Some(animation_graphs.add(graph)), Some(nodes))
+            (Some(animation_graphs.add(graph)), Some(nodes), clip_names)
         } else {
-            (None, None)
+            (None, None, Vec::new())
         };
         let instance = scene_spawner.spawn(scene_handle);
         commands.insert_resource(PendingScene {
@@ -125,12 +133,7 @@ fn verify_load(
             require_animation: target.require_animation,
             animation_graph,
             animation_nodes,
-            animation_clip_names: if target.require_animation {
-                vec!["Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death"]
-                    .into_iter().map(str::to_string).collect()
-            } else {
-                Vec::new()
-            },
+            animation_clip_names,
         });
         if target.require_animation {
             println!("CRAI_BEVY_ANIMATION_CLIPS_IMPORTED names={:?}", animation_names);
