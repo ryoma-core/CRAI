@@ -268,3 +268,57 @@ mod tests {
         assert!(payload["messages"][0]["content"].as_str().unwrap().contains("PROJECT_EVIDENCE"));
     }
 }
+
+
+#[cfg(test)]
+mod prompt_token_measurement_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn reports_raw_tokens_from_the_active_runtime_tokenize_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0_u8; 8192];
+            let _ = stream.read(&mut request).await.unwrap();
+            let body = br#"{"tokens":[11,12,13]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        });
+
+        let payload = json!({"messages":[{"role":"system","content":"prompt"}]});
+        let measured = measure_prompt_tokens(
+            &Client::new(), &format!("http://{address}"), &payload
+        ).await;
+
+        assert_eq!(measured["token_count"], 3);
+        assert_eq!(measured["estimated_content_units"], Value::Null);
+        assert_eq!(measured["exact_runtime_tokenizer"], true);
+        assert_eq!(measured["tokens_with_safety_margin"], 3 + SAFETY_MARGIN_TOKENS);
+        assert!(measured["tokenization_scope"].as_str().unwrap().contains("excludes server-side chat-template framing"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fallback_never_claims_character_estimates_are_exact_tokens() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+
+        let payload = json!({"messages":[{"role":"system","content":"abcd"}]});
+        let measured = measure_prompt_tokens(
+            &Client::new(), &format!("http://{address}"), &payload
+        ).await;
+
+        assert_eq!(measured["token_count"], Value::Null);
+        assert_eq!(measured["estimated_content_units"], 4);
+        assert_eq!(measured["exact_runtime_tokenizer"], false);
+    }
+}
