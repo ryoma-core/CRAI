@@ -42,6 +42,20 @@ impl RuntimeLease {
     }
 }
 
+fn parse_model_status(status: &Value, model_id: &str) -> Result<String, String> {
+    if status.get("failed").and_then(Value::as_bool) == Some(true) {
+        let exit_code = status.get("exit_code").and_then(Value::as_i64);
+        return Err(format!(
+            "llama.cpp model '{}' failed to load (exit code: {:?})",
+            model_id,
+            exit_code
+        ));
+    }
+    status.get("value").and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("Model '{}' status has no value in llama.cpp /models response", model_id))
+}
+
 pub struct RuntimeManager {
     client: Client,
     base_url: String,
@@ -214,17 +228,7 @@ impl RuntimeManager {
         };
         let status = entry.get("status")
             .ok_or_else(|| format!("Model '{}' has no status in llama.cpp /models response", model_id))?;
-        if status.get("failed").and_then(Value::as_bool) == Some(true) {
-            let exit_code = status.get("exit_code").and_then(Value::as_i64);
-            return Err(format!(
-                "llama.cpp model '{}' failed to load (exit code: {:?})",
-                model_id,
-                exit_code
-            ));
-        }
-        status.get("value").and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| format!("Model '{}' status has no value in llama.cpp /models response", model_id))
+        parse_model_status(status, model_id)
     }
 
     async fn model_is_loaded(&self, model_id: &str) -> Result<bool, String> {
@@ -293,7 +297,8 @@ impl RuntimeManager {
 
 #[cfg(test)]
 mod tests {
-    use super::RuntimeProfile;
+    use super::{parse_model_status, RuntimeProfile};
+    use serde_json::json;
 
     #[test]
     fn parses_only_supported_runtime_profiles() {
@@ -306,5 +311,26 @@ mod tests {
     fn exposes_stable_profile_names() {
         assert_eq!(RuntimeProfile::General.as_str(), "general");
         assert_eq!(RuntimeProfile::Asset.as_str(), "asset");
+    }
+
+    #[test]
+    fn parses_nested_router_model_status() {
+        assert_eq!(
+            parse_model_status(&json!({ "value": "loaded" }), "model-a").unwrap(),
+            "loaded"
+        );
+        assert_eq!(
+            parse_model_status(&json!({ "value": "sleeping" }), "model-a").unwrap(),
+            "sleeping"
+        );
+    }
+
+    #[test]
+    fn rejects_failed_router_model_status() {
+        let error = parse_model_status(
+            &json!({ "value": "unloaded", "failed": true, "exit_code": 1 }),
+            "model-a",
+        ).unwrap_err();
+        assert!(error.contains("failed to load"));
     }
 }
