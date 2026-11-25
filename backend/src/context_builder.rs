@@ -86,7 +86,7 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
         .take(3)
         .filter_map(|message| message["content"].as_str())
         .collect::<Vec<_>>()
-        .join("\\n");
+        .join("\n");
     let include_engineering_policy = is_engineering_request(&request_context);
 
     if let Some(system_message) = messages
