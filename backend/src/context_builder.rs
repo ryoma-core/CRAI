@@ -924,6 +924,20 @@ mod prompt_policy_tests {
     }
 
     #[test]
+    fn legacy_baseline_selector_matches_the_previous_three_user_turn_rule() {
+        let general = json!({"messages":[
+            {"role":"user","content":"Give me the latest jazz playlist"}
+        ]});
+        let engineering = json!({"messages":[
+            {"role":"user","content":"What is Rust ownership?"},
+            {"role":"assistant","content":"Ownership explanation"},
+            {"role":"user","content":"Now inspect the code and fix the bug"}
+        ]});
+        assert!(!legacy_policy_should_be_injected(&general));
+        assert!(legacy_policy_should_be_injected(&engineering));
+    }
+
+    #[test]
     fn detailed_engineering_policy_is_not_sent_to_architect_or_general_chat() {
         let (_, architect) = policy_block(PromptPolicyContext {
             intent: TaskIntent::CodeEngineering, role: "Architect", stage: "initial_analysis"
@@ -933,6 +947,8 @@ mod prompt_policy_tests {
         }, Some("Rust: ownership"));
         assert_eq!(architect["detailed_engineering_policy"], false);
         assert_eq!(general["detailed_engineering_policy"], false);
+        assert!(architect["policy_ids"].as_array().unwrap().iter()
+            .any(|id| id == "profile.language-conventions@1"));
     }
 
     #[test]
