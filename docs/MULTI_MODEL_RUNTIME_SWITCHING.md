@@ -165,7 +165,7 @@ For reworkable Blender generation jobs, the Backend now performs visual QA durin
 4. It sends the image to the configured local llama.cpp OpenAI-compatible endpoint and requests structured JSON.
 5. It persists `vision-report.json` as a job artifact with model ID, preview SHA-256, byte size, confidence, findings, and timestamp.
 6. The job succeeds only when Vision returns an explicit empty `visible_issues` set with confidence >= 0.75, and the existing Blender quality, GLB validation, and (for Blender -> Bevy E2E) Bevy verification gates also pass.
-7. A failed or inconclusive Vision report is included in the existing bounded rework feedback. The follow-up job remains `awaiting_approval`; no automatic approval or execution is performed.
+7. A report with visible defects (`needs_rework`) is included in the existing bounded rework feedback. Infrastructure failures (`failed`), missing/invalid previews (`blocked`), and low-confidence or malformed findings (`review_required`) fail closed but do not by themselves trigger wasteful Blender regeneration. A genuine technical QA failure can still trigger rework independently. Any follow-up job remains `awaiting_approval`; no automatic approval or execution is performed.
 
 The report is available from the Asset Workspace as **Download Vision QA Report**. Missing previews, unsupported image bytes, invalid model JSON, unavailable Vision Runtime, or report persistence errors fail closed and do not silently pass visual QA.
 
@@ -176,3 +176,6 @@ Vision QA only evaluates what is visible in a single preview. It cannot establis
 The repository now contains an automated Backend Vision QA path for successful reworkable Blender jobs, persisted report artifacts, combined technical/visual acceptance, and integration with the existing approval-gated rework policy. Unit tests cover Base64 encoding, visible-issue extraction, and fail-closed Vision acceptance. These changes have **not yet been compiled or executed in this environment**.
 
 The remaining gates are real workstation validation: build and test the Backend and Frontend, verify llama.cpp Router API compatibility, run Gemma 3 image inference, measure VRAM including mmproj overhead, execute a Blender Worker job end-to-end, and verify the generated report and approval-gated rework behavior against a real Asset project.
+
+
+Runtime unit coverage also includes a mocked llama.cpp Router that verifies active leases drain before profile switching and that a failed target model load leaves the previous profile active after rollback. These tests are committed but have not been executed here because CI is deliberately skipped while the project quota is exhausted.
