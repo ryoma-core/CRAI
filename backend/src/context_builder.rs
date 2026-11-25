@@ -652,8 +652,19 @@ mod prompt_policy_tests {
         apply_to_payload(&mut payload, "core").unwrap();
         let prompt = payload["messages"][0]["content"].as_str().unwrap();
         assert!(prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
-        assert!(prompt.contains("Never blindly decimate or overwrite the source mesh."));
+        assert!(prompt.contains("Never blindly decimate or overwrite source meshes."));
         assert!(prompt.contains("Measure before adding SIMD"));
+    }
+
+    #[test]
+    fn compressed_policy_retains_critical_correctness_and_asset_constraints() {
+        assert!(AGENT_ENGINEERING_RULES.contains("CPU, memory, I/O, data movement and synchronization"));
+        assert!(AGENT_ENGINEERING_RULES.contains("identity and invalidation"));
+        assert!(AGENT_ENGINEERING_RULES.contains("authorization, integrity validation, transactions and crash recovery"));
+        assert!(AGENT_ENGINEERING_RULES.contains("source polygons separately from evaluated/exported triangle counts"));
+        assert!(AGENT_ENGINEERING_RULES.contains("never automatic decimation"));
+        assert!(AGENT_ENGINEERING_RULES.contains("measured GLB size or VRAM"));
+        assert!(AGENT_ENGINEERING_RULES.contains("label the result unverified"));
     }
 
     #[test]
