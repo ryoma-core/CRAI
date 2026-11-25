@@ -27,6 +27,16 @@ if (-not (Test-Path -LiteralPath $ModelsDirectory -PathType Container)) {
 $resolvedModels = (Resolve-Path -LiteralPath $ModelsDirectory).Path
 $resolvedTextModel = (Resolve-Path -LiteralPath $TextModelPath -ErrorAction Stop).Path
 $resolvedVisionModel = (Resolve-Path -LiteralPath $VisionModelPath -ErrorAction Stop).Path
+$modelsPrefix = $resolvedModels.TrimEnd('\') + '\'
+if (-not $resolvedTextModel.StartsWith($modelsPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Text model must be located under ModelsDirectory: $resolvedTextModel"
+}
+if (-not $resolvedVisionModel.StartsWith($modelsPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Vision model must be located under ModelsDirectory: $resolvedVisionModel"
+}
+if ($resolvedTextModel -eq $resolvedVisionModel) {
+    throw "Text and Vision model paths must be different."
+}
 $relativeTextModel = $resolvedTextModel.Substring($resolvedModels.TrimEnd('\').Length).TrimStart('\')
 $relativeVisionModel = $resolvedVisionModel.Substring($resolvedModels.TrimEnd('\').Length).TrimStart('\')
 $relativeTextModelForward = $relativeTextModel -replace '\\', '/'
