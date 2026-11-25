@@ -60,7 +60,7 @@ An estimate derived from Blender source mesh counts is not actual VRAM usage. Ex
 
 There is no universal triangle limit for every asset. Budgets must be selected by asset role, screen coverage, expected camera distance, animation/deformation needs, material count, target platform and scene density.
 
-Use named profiles such as small prop, background prop, hero prop, modular environment and deforming character only when the project supplies explicit targets. A missing budget means "not configured", not "pass". Do not invent a hard limit and do not automatically fail or decimate an asset solely because a generic threshold was exceeded.
+Use named profiles such as small prop, background prop, hero prop, modular environment and deforming character only when the project supplies explicit targets. Jobs may provide `parameters.geometry_budget` with `max_evaluated_triangles`, `max_evaluated_vertices` and/or `max_material_slots`. A missing budget means "not configured", not "pass". Exceeding a configured budget produces a warning, never automatic decimation or destructive mutation.
 
 When a budget is exceeded:
 1. Report the measured count and the configured target.

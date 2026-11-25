@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from asset_geometry_budget import estimate_geometry_payload
+from asset_geometry_budget import estimate_geometry_payload, evaluate_geometry_budget
 
 
 class GeometryBudgetEstimateTests(unittest.TestCase):
@@ -46,3 +46,30 @@ class GeometryBudgetEstimateTests(unittest.TestCase):
     def test_invalid_index_width_is_rejected(self):
         with self.assertRaises(ValueError):
             estimate_geometry_payload(3, 3, 1, True, index_bytes=8)
+
+
+class GeometryBudgetPolicyTests(unittest.TestCase):
+    def test_missing_budget_is_not_reported_as_a_pass(self):
+        result = evaluate_geometry_budget(100, 50, 2, None)
+        self.assertEqual(result["status"], "not_configured")
+        self.assertEqual(result["warnings"], [])
+
+    def test_exceeding_configured_budget_is_a_warning_not_a_mutation(self):
+        result = evaluate_geometry_budget(
+            evaluated_triangle_count=1200,
+            evaluated_vertex_count=500,
+            material_slot_count=3,
+            budget={"max_evaluated_triangles": 1000, "max_material_slots": 2},
+        )
+        self.assertEqual(result["status"], "over_budget_warning")
+        self.assertEqual([item["metric"] for item in result["warnings"]], [
+            "evaluated_triangles", "material_slots"
+        ])
+
+    def test_unknown_budget_key_is_rejected(self):
+        with self.assertRaises(ValueError):
+            evaluate_geometry_budget(10, 10, 1, {"max_polygons": 100})
+
+    def test_boolean_budget_is_rejected(self):
+        with self.assertRaises(ValueError):
+            evaluate_geometry_budget(10, 10, 1, {"max_evaluated_triangles": True})

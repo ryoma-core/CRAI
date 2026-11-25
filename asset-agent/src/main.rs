@@ -1663,6 +1663,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     // Load the dedicated Windows account's enabled Blender extensions, including
     // the glTF exporter and MPFB for humanoid jobs.
     command.arg("--background").arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
+        .env("CRAI_ASSET_MANIFEST", &manifest)
         .current_dir(&work).stdout(Stdio::from(stdout_file)).stderr(Stdio::from(stderr_file)).kill_on_drop(true);
     let mut child=command.spawn().map_err(|e|format!("Launch Blender: {e}"))?;
     let mut cancelled=false;

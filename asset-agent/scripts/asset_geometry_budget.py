@@ -36,3 +36,67 @@ def estimate_geometry_payload(
             "scope": "source mesh estimate only; excludes exporter vertex splits, tangents, colors, skinning attributes, compression, allocator overhead, staging buffers and GPU residency",
         },
     }
+
+
+def evaluate_geometry_budget(
+    evaluated_triangle_count,
+    evaluated_vertex_count,
+    material_slot_count,
+    budget,
+):
+    """Compare measured scene totals with an optional project-supplied budget.
+
+    Missing budgets are reported as not configured. Exceeding a budget produces
+    warnings; it never mutates or decimates the source geometry.
+    """
+    if budget is None:
+        return {
+            "status": "not_configured",
+            "configured": {},
+            "measured": {
+                "evaluated_triangles": evaluated_triangle_count,
+                "evaluated_vertices": evaluated_vertex_count,
+                "material_slots": material_slot_count,
+            },
+            "warnings": [],
+        }
+    if not isinstance(budget, dict):
+        raise ValueError("geometry_budget must be an object")
+
+    supported = {
+        "max_evaluated_triangles": ("evaluated_triangles", evaluated_triangle_count),
+        "max_evaluated_vertices": ("evaluated_vertices", evaluated_vertex_count),
+        "max_material_slots": ("material_slots", material_slot_count),
+    }
+    unknown = set(budget) - set(supported)
+    if unknown:
+        raise ValueError("Unsupported geometry budget keys: " + ", ".join(sorted(unknown)))
+
+    configured = {}
+    warnings = []
+    for key, (metric, measured) in supported.items():
+        if key not in budget:
+            continue
+        limit = budget[key]
+        if type(limit) is not int or limit <= 0:
+            raise ValueError(key + " must be a positive integer")
+        configured[metric] = limit
+        if measured > limit:
+            warnings.append({
+                "metric": metric,
+                "measured": measured,
+                "limit": limit,
+                "severity": "warning",
+                "message": metric + " exceeds the project-configured budget; review the asset before considering a separate LOD candidate",
+            })
+
+    return {
+        "status": "within_budget" if not warnings else "over_budget_warning",
+        "configured": configured,
+        "measured": {
+            "evaluated_triangles": evaluated_triangle_count,
+            "evaluated_vertices": evaluated_vertex_count,
+            "material_slots": material_slot_count,
+        },
+        "warnings": warnings,
+    }

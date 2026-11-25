@@ -3,7 +3,7 @@ import math
 import os
 import bpy
 from asset_quality_metrics import uv_overlap_metrics, skin_weight_metrics, foot_sliding_metrics
-from asset_geometry_budget import estimate_geometry_payload
+from asset_geometry_budget import estimate_geometry_payload, evaluate_geometry_budget
 
 def action_fcurves(action, slot=None):
     # Blender 5.0 removed Action.fcurves. Blender 4.4/4.5 already has
@@ -245,6 +245,8 @@ def inspect_scene(require_rig=False, require_animation=False):
     armatures = [obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE"]
     triangle_count = 0
     source_triangle_count = 0
+    evaluated_vertex_count_total = 0
+    evaluated_edge_count_total = 0
     evaluated_geometry_payload_total = 0
     uv_meshes = 0
     material_slots = 0
@@ -330,6 +332,8 @@ def inspect_scene(require_rig=False, require_animation=False):
         finally:
             evaluated_obj.to_mesh_clear()
         triangle_count += evaluated_triangle_count
+        evaluated_vertex_count_total += evaluated_vertex_count
+        evaluated_edge_count_total += evaluated_edge_count
         evaluated_geometry_payload_total += evaluated_geometry_payload["estimated_source_payload_bytes"]
         mesh_geometry_reports.append({
             "mesh": obj.name,
@@ -511,6 +515,8 @@ def inspect_scene(require_rig=False, require_animation=False):
         "armature_count": len(armatures),
         "triangle_count": triangle_count,
         "source_triangle_count": source_triangle_count,
+        "evaluated_vertex_count": evaluated_vertex_count_total,
+        "evaluated_edge_count": evaluated_edge_count_total,
         "uv_mesh_count": uv_meshes,
         "non_finite_vertex_count": non_finite_vertex_count,
         "non_finite_object_transform_count": non_finite_object_transform_count,
@@ -551,6 +557,43 @@ def inspect_scene(require_rig=False, require_animation=False):
 
 def write_report(path, require_rig=False, require_animation=False):
     report = inspect_scene(require_rig=require_rig, require_animation=require_animation)
+    manifest_path = os.environ.get("CRAI_ASSET_MANIFEST")
+    if manifest_path:
+        with open(manifest_path, "r", encoding="utf-8") as manifest_handle:
+            manifest = json.load(manifest_handle)
+        parameters = manifest.get("parameters") or {}
+        report["geometry_budget"] = evaluate_geometry_budget(
+            evaluated_triangle_count=report["triangle_count"],
+            evaluated_vertex_count=report["evaluated_vertex_count"],
+            material_slot_count=report["material_slot_count"],
+            budget=parameters.get("geometry_budget"),
+        )
+        policy = (manifest.get("engineering_policy") or {}).get("graphics")
+        report["engineering_policy"] = {
+            "attached": isinstance(policy, str) and bool(policy.strip()),
+            "source": "manifest engineering_policy.graphics",
+        }
+        for warning in report["geometry_budget"]["warnings"]:
+            report["issues"].append({
+                "severity": "warning",
+                "code": "configured_geometry_budget_exceeded",
+                "message": warning["message"],
+                "metric": warning["metric"],
+                "measured": warning["measured"],
+                "limit": warning["limit"],
+            })
+    else:
+        report["geometry_budget"] = {
+            "status": "not_configured",
+            "configured": {},
+            "measured": {
+                "evaluated_triangles": report["triangle_count"],
+                "evaluated_vertices": report["evaluated_vertex_count"],
+                "material_slots": report["material_slot_count"],
+            },
+            "warnings": [],
+        }
+        report["engineering_policy"] = {"attached": False, "source": "manifest unavailable"}
     with open(os.path.abspath(path), "w", encoding="utf-8") as handle:
         json.dump(report, handle, ensure_ascii=False, indent=2)
     if not report["passed"]:
