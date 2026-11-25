@@ -466,7 +466,6 @@ def main():
                 elif len(source_action.slots) == 1:
                     source_data.action_slot = source_action.slots[0]
 
-            target_action = bpy.data.actions.new("CRAI_Retarget_" + clip_name)
             foot_contact_frames = (
                 sample_foot_contact_frames(source, foot_pairs, start, end, fps)
                 if foot_lock_controls and clip_name in ("Walk", "Run") else {}
