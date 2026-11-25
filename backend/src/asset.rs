@@ -100,6 +100,7 @@ async fn run_vision_qa(
 ) -> Value {
     let base_report = |status: &str, passed: bool, reason: &str| json!({
         "schema_version": 1,
+        "policy_version": "vision-qa-v1",
         "status": status,
         "passed": passed,
         "job_id": job_id,
@@ -158,7 +159,12 @@ async fn run_vision_qa(
                     report.get("status").and_then(Value::as_str),
                     Some("passed" | "needs_rework" | "review_required")
                 );
-                if reusable_status && report.get("preview_sha256").and_then(Value::as_str) == Some(preview_sha256.as_str()) {
+                let configured_model = state.runtime_manager
+                    .model_id_for_profile(crate::runtime_manager::RuntimeProfile::Asset);
+                let same_model = report.get("model_id").and_then(Value::as_str) == configured_model;
+                let same_policy = report.get("policy_version").and_then(Value::as_str) == Some("vision-qa-v1");
+                if reusable_status && same_model && same_policy
+                    && report.get("preview_sha256").and_then(Value::as_str) == Some(preview_sha256.as_str()) {
                     return report;
                 }
             }
