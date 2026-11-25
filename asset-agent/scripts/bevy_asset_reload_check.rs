@@ -493,6 +493,9 @@ fn main() {
             _ => {}
         }
     }
+    if require_facial && facial_morph_index.is_none() {
+        panic!("--require-facial requires --facial-morph-index");
+    }
 
     App::new()
         .insert_resource(TargetAsset { path: asset_path, require_animation, required_animation_names, require_lod })
