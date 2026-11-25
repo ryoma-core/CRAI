@@ -33,7 +33,10 @@ if ($tag.object.type -eq "tag") {
     $tagObject = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/tags/$bevyCommitSha"
     $bevyCommitSha = $tagObject.object.sha
 }
-$bevyTree = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/trees/$bevyCommitSha?recursive=1"
+$bevyCommit = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/commits/$bevyCommitSha"
+$bevyTreeSha = $bevyCommit.tree.sha
+if ([string]::IsNullOrWhiteSpace($bevyTreeSha)) { throw "Unable to resolve Bevy tree SHA for commit $bevyCommitSha" }
+$bevyTree = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/trees/$bevyTreeSha?recursive=1"
 if ($bevyTree.truncated) { throw "Bevy source tree was truncated; refusing an incomplete collection." }
 
 $bevyFiles = @()
