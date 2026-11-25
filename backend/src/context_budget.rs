@@ -90,12 +90,16 @@ fn prompt_section_char_counts(payload: &Value) -> Value {
         .filter_map(|message| message.get("content").and_then(Value::as_str))
         .collect::<Vec<_>>().join("\n");
 
+    let coding_profile_end = if system.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]") {
+        Some("[CRAI ENGINEERING POLICY: IMPLEMENTATION]")
+    } else {
+        Some("[REQUEST-SPECIFIC INSTRUCTIONS]")
+    };
     json!({
         "total_system_prompt": system.chars().count(),
         "core_policy": section_chars(&system, "[CRAI CORE POLICY]", Some("[RESPONSE DEFAULTS]")),
         "response_defaults": section_chars(&system, "[RESPONSE DEFAULTS]", Some("[CODING PROFILE]")),
-        "coding_profile": section_chars(&system, "[CODING PROFILE]", Some("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"))
-            .max(section_chars(&system, "[CODING PROFILE]", Some("[REQUEST-SPECIFIC INSTRUCTIONS]"))),
+        "coding_profile": section_chars(&system, "[CODING PROFILE]", coding_profile_end),
         "engineering_policy": section_chars(&system, "[CRAI ENGINEERING POLICY: IMPLEMENTATION]", Some("[REQUEST-SPECIFIC INSTRUCTIONS]")),
         "request_specific_instructions": section_chars(&system, "[REQUEST-SPECIFIC INSTRUCTIONS]", Some("[CRAI RESPONSE PLANNER]")),
         "response_planner": section_chars(&system, "[CRAI RESPONSE PLANNER]", None),
