@@ -325,6 +325,7 @@ function App() {
   >('checking')
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeStatus | null>(null)
   const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null)
+  const [runtimeProfile, setRuntimeProfile] = useState<'general' | 'asset' | null>(null)
   const [backendStatus, setBackendStatus] = useState<
     'connected' | 'disconnected' | 'checking'
   >('checking')
@@ -359,11 +360,15 @@ function App() {
       .catch(() => undefined)
       .then(async () => {
         const current = await apiRequest<RuntimeProfileStatus>(API_BASE + '/runtime/profile', { cache: 'no-store' })
-        if (!current.switching_supported) return
-        await apiRequest(API_BASE + '/runtime/profile', {
+        if (!current.switching_supported) {
+          setRuntimeProfile(null)
+          return
+        }
+        const switched = await apiRequest<{ active_profile: 'general' | 'asset' }>(API_BASE + '/runtime/profile', {
           method: 'POST',
           body: JSON.stringify({ profile: desiredProfile }),
         })
+        setRuntimeProfile(switched.active_profile)
       })
       .catch((err) => {
         setError(err instanceof Error ? 'Runtime 전환 실패: ' + err.message : 'Runtime 전환에 실패했습니다.')
@@ -1709,6 +1714,7 @@ ${fileContext}`
           </div>
 
           <div className="topbar-right">
+            {runtimeProfile && <div className="runtime-profile-label">{runtimeProfile === 'asset' ? 'VISION RUNTIME' : 'TEXT RUNTIME'}</div>}
             <div className="privacy-label">
               <span className="privacy-dot" />
               로컬 · 비공개
