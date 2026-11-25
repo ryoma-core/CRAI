@@ -163,10 +163,8 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
     if detailed_engineering {
         ids.push("domain.engineering-full@1".into());
     }
-    let mut block = format!(
-        "{POLICY_BEGIN}\npolicy_version={PROMPT_POLICY_VERSION}\nintent={}\nrole={}\nstage={}\npolicy_ids={}\n",
-        context.intent.as_str(), context.role, context.stage, ids.join(",")
-    );
+    // Version, role, stage, and policy IDs are audit metadata, not model tokens.
+    let mut block = format!("{POLICY_BEGIN}\n");
     if !domain.is_empty() { block.push_str(&format!("{domain}\n")); }
     block.push_str(&format!("{role}\n{stage}\n"));
     if let Some(profile) = coding_profile.filter(|_| ids.iter().any(|id| id == "profile.language-conventions@1")) {
@@ -1003,7 +1001,7 @@ mod prompt_policy_tests {
         let second = payload["messages"][0]["content"].as_str().unwrap();
         assert_eq!(first_count, 1);
         assert_eq!(second.matches(POLICY_BEGIN).count(), 1);
-        assert!(second.contains("role=Developer"));
+        assert!(!second.contains("policy_ids="));
         assert_eq!(metadata["role"], "Developer");
         assert!(second.contains("[CODING PROFILE]"));
     }
