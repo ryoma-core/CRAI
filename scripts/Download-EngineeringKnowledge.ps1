@@ -145,7 +145,12 @@ if ($IncludeBevy) {
     if (-not (Test-Path -LiteralPath $BevyCollector)) {
         throw "Existing Bevy collector was not found: $BevyCollector"
     }
-    & $BevyCollector -Version $BevyVersion -Destination (Join-Path $SourceRoot "Bevy\$($BevyVersion.TrimStart('v'))")
+    $BevyDestination = Join-Path $SourceRoot "Bevy\$($BevyVersion.TrimStart('v'))"
+    if (Test-Path -LiteralPath $BevyDestination) {
+        Write-Host "Existing Bevy knowledge destination preserved; skipping collector: $BevyDestination" -ForegroundColor Yellow
+    } else {
+        & $BevyCollector -Version $BevyVersion -Destination $BevyDestination
+    }
 }
 
 Write-Host ''
