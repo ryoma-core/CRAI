@@ -99,10 +99,17 @@ fn prompt_section_char_counts(payload: &Value) -> Value {
         .filter_map(|message| message.get("content").and_then(Value::as_str))
         .collect::<Vec<_>>().join("\n");
 
-    let coding_profile_end = if system.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]") {
+    let coding_profile_end = if system.contains("[DETAILED ENGINEERING POLICY]") {
+        Some("[DETAILED ENGINEERING POLICY]")
+    } else if system.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]") {
         Some("[CRAI ENGINEERING POLICY: IMPLEMENTATION]")
     } else {
         Some("[REQUEST-SPECIFIC INSTRUCTIONS]")
+    };
+    let engineering_policy_chars = if system.contains("[DETAILED ENGINEERING POLICY]") {
+        section_chars(&system, "[DETAILED ENGINEERING POLICY]", Some("[CRAI_POLICY:END]"))
+    } else {
+        section_chars(&system, "[CRAI ENGINEERING POLICY: IMPLEMENTATION]", Some("[REQUEST-SPECIFIC INSTRUCTIONS]"))
     };
     json!({
         "total_system_prompt": system.chars().count(),
@@ -110,7 +117,7 @@ fn prompt_section_char_counts(payload: &Value) -> Value {
         "core_policy": section_chars(&system, "[CRAI CORE POLICY]", Some("[RESPONSE DEFAULTS]")),
         "response_defaults": section_chars(&system, "[RESPONSE DEFAULTS]", Some("[CODING PROFILE]")),
         "coding_profile": section_chars(&system, "[CODING PROFILE]", coding_profile_end),
-        "engineering_policy": section_chars(&system, "[CRAI ENGINEERING POLICY: IMPLEMENTATION]", Some("[REQUEST-SPECIFIC INSTRUCTIONS]")),
+        "engineering_policy": engineering_policy_chars,
         "request_specific_instructions": section_chars(&system, "[REQUEST-SPECIFIC INSTRUCTIONS]", Some("[CRAI RESPONSE PLANNER]")),
         "response_planner": section_chars(&system, "[CRAI RESPONSE PLANNER]", None),
         "knowledge_context": section_chars(&system, "[CRAI_CONTEXT:KNOWLEDGE]", Some("[/CRAI_CONTEXT:KNOWLEDGE]")),
