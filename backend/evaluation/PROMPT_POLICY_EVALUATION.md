@@ -47,7 +47,7 @@ Enable `CRAI_PROMPT_POLICY_COMPARE=1` on the candidate Backend to capture the pr
 .\backend\evaluation\run-prompt-policy-regression.ps1 -BaselineBaseUrl http://127.0.0.1:8080 -CandidateBaseUrl http://127.0.0.1:8090 -OutputPath .\prompt-policy-regression-report.json
 ```
 
-The report stores paired answer text, model identity, latency, policy IDs, tokenizer comparison, dataset SHA-256, and answer-change counts. It deliberately does not label changed answers as better or worse. Semantic correctness and task completion require reviewer assessment or a separately validated independent judge. A baseline/candidate model mismatch aborts the run.
+The report stores paired answer text, model identity, latency, policy IDs, tokenizer comparison, dataset SHA-256, and answer-change counts. The paired replay exercises the user-facing assistant route; Agent-role and execution-stage selection are separately covered by the Rust policy regression tests. It deliberately does not label changed answers as better or worse. Semantic correctness and task completion require reviewer assessment or a separately validated independent judge. A baseline/candidate model mismatch aborts the run.
 
 ## Quality regression
 
