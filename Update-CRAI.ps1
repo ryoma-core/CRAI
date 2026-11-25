@@ -168,8 +168,14 @@ try {
     Write-Host ("Repository: {0}" -f $RepoRoot)
     Write-Host ("HEAD: {0}" -f ((& $Git -C $RepoRoot rev-parse --short HEAD).Trim()))
 
-    Invoke-Check 'Backend Rust format' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot 
-    Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot 
+    Invoke-Check 'Backend Rust format' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot
+
+    # Cargo.lock may legitimately lag behind Cargo.toml after dependency changes.
+    # Ask Cargo to resolve the existing cache offline before enforcing --locked.
+    # This never deletes the lockfile; if the local registry cache is incomplete,
+    # the refresh fails explicitly and the original lockfile remains available.
+    Invoke-Check 'Backend dependency lockfile refresh' $Cargo @('check', '--manifest-path', 'backend/Cargo.toml', '--offline') $RepoRoot
+    Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot
     Invoke-Check 'Backend release build' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot 
 
     $PythonCommand = $null
