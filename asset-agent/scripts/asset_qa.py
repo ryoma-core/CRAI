@@ -243,6 +243,10 @@ def inspect_scene(require_rig=False, require_animation=False):
     non_finite_object_transform_count = 0
     degenerate_polygon_count = 0
     texture_images = {}
+    texture_resolutions = []
+    uv_overlap_reports = []
+    topology_reports = []
+    skin_weight_reports = []
     missing_texture_files = []
     for material in bpy.data.materials:
         if not material.use_nodes or material.node_tree is None:
@@ -252,6 +256,13 @@ def inspect_scene(require_rig=False, require_animation=False):
                 continue
             image = node.image
             texture_images[image.name] = image
+            texture_resolutions.append({
+                "image": image.name,
+                "width": int(image.size[0]),
+                "height": int(image.size[1]),
+                "pixels": int(image.size[0]) * int(image.size[1]),
+                "source": image.source,
+            })
             if image.source == "GENERATED":
                 continue
             packed_files = list(getattr(image, "packed_files", []))
@@ -278,6 +289,33 @@ def inspect_scene(require_rig=False, require_animation=False):
             triangle_count += sum(max(1, len(poly.vertices) - 2) for poly in obj.data.polygons)
         if len(obj.data.uv_layers) > 0:
             uv_meshes += 1
+            obj.data.calc_loop_triangles()
+            uv_layer = obj.data.uv_layers.active
+            uv_triangles = [
+                (
+                    tuple((float(uv_layer.data[loop_index].uv.x), float(uv_layer.data[loop_index].uv.y))
+                          for loop_index in triangle.loops),
+                    tuple(int(vertex_index) for vertex_index in triangle.vertices),
+                )
+                for triangle in obj.data.loop_triangles
+            ]
+            uv_metrics = uv_overlap_metrics(uv_triangles)
+            uv_metrics["mesh"] = obj.name
+            uv_overlap_reports.append(uv_metrics)
+        edge_uses = {}
+        for polygon in obj.data.polygons:
+            for edge in polygon.edge_keys:
+                key = tuple(sorted(int(index) for index in edge))
+                edge_uses[key] = edge_uses.get(key, 0) + 1
+        topology_reports.append({
+            "mesh": obj.name,
+            "vertex_count": len(obj.data.vertices),
+            "edge_count": len(obj.data.edges),
+            "polygon_count": len(obj.data.polygons),
+            "boundary_edge_count": sum(1 for count in edge_uses.values() if count == 1),
+            "non_manifold_edge_count": sum(1 for count in edge_uses.values() if count > 2),
+            "loose_edge_count": sum(1 for edge in obj.data.edges if tuple(sorted(edge.vertices)) not in edge_uses),
+        })
         material_slots += sum(1 for slot in obj.material_slots if slot.material is not None)
 
         # A vertex group existing is not proof of skinning: Blender exports can
@@ -302,19 +340,36 @@ def inspect_scene(require_rig=False, require_animation=False):
                 if group.name in deform_bone_names
             }
             deform_group_count += len(deform_group_indices)
-            mesh_weighted_vertices = sum(
-                1 for vertex in obj.data.vertices
-                if any(
-                    assignment.group in deform_group_indices and assignment.weight > 0.0
+            vertex_weights = [
+                [
+                    float(assignment.weight)
                     for assignment in vertex.groups
-                )
-            )
+                    if assignment.group in deform_group_indices
+                ]
+                for vertex in obj.data.vertices
+            ]
+            weight_metrics = skin_weight_metrics(vertex_weights)
+            weight_metrics["mesh"] = obj.name
+            skin_weight_reports.append(weight_metrics)
+            mesh_weighted_vertices = weight_metrics["weighted_vertex_count"]
             weighted_vertex_count += mesh_weighted_vertices
             if mesh_weighted_vertices > 0:
                 weighted_meshes += 1
     if non_finite_vertex_count:
         issues.append({"severity": "error", "code": "non_finite_mesh_vertices",
                        "message": f"{non_finite_vertex_count} mesh vertices contain non-finite coordinates."})
+    if any(item["non_manifold_edge_count"] > 0 for item in topology_reports):
+        issues.append({
+            "severity": "warning",
+            "code": "non_manifold_edges",
+            "message": "One or more meshes contain edges shared by more than two polygons."
+        })
+    if any(item["overlap_area_ratio"] > 0.01 for item in uv_overlap_reports):
+        issues.append({
+            "severity": "warning",
+            "code": "uv_overlap_detected",
+            "message": "One or more UV layouts contain overlapping triangle area above 1% of sampled UV area."
+        })
     if degenerate_polygon_count:
         issues.append({"severity": "warning", "code": "degenerate_polygons",
                        "message": f"{degenerate_polygon_count} polygons have zero or invalid area."})
@@ -381,6 +436,10 @@ def inspect_scene(require_rig=False, require_animation=False):
         "non_finite_object_transform_count": non_finite_object_transform_count,
         "degenerate_polygon_count": degenerate_polygon_count,
         "texture_image_count": len(texture_images),
+        "texture_resolutions": texture_resolutions,
+        "uv_overlap": uv_overlap_reports,
+        "mesh_topology": topology_reports,
+        "skin_weight_quality": skin_weight_reports,
         "missing_texture_files": missing_texture_files,
         "material_slot_count": material_slots,
         "weighted_mesh_count": weighted_meshes,

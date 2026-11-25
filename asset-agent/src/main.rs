@@ -1500,6 +1500,8 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     }
     fs::write(work.join("asset_qa.py"), include_str!("../scripts/asset_qa.py"))
         .map_err(|e|format!("Write embedded Asset QA module: {e}"))?;
+    fs::write(work.join("asset_quality_metrics.py"), include_str!("../scripts/asset_quality_metrics.py"))
+        .map_err(|e|format!("Write embedded Asset Quality Metrics module: {e}"))?;
     let manifest=work.join("manifest.json");
     let output_blend=work.join("asset.blend");
     let output_preview=work.join("preview.png");
