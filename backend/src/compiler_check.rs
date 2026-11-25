@@ -1504,25 +1504,10 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        let allowed = [
-            "PATH",
-            "HOME",
-            "USERPROFILE",
-            "HOMEDRIVE",
-            "HOMEPATH",
-            "CARGO_HOME",
-            "RUSTUP_HOME",
-            "SYSTEMROOT",
-            "WINDIR",
-            "TEMP",
-            "TMP",
-            "CARGO_TERM_COLOR",
-            "CARGO_TERM_PROGRESS_WHEN",
-        ];
         for (key, _) in command.get_envs() {
             let key = key.to_string_lossy();
             assert!(
-                allowed.contains(&key.as_ref()),
+                is_allowed_environment_key(key.as_ref()),
                 "unexpected environment key: {key}"
             );
         }

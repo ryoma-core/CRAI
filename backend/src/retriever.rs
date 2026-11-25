@@ -459,7 +459,6 @@ impl Retriever {
 
         let mut seen = HashSet::new();
         let mut results = Vec::with_capacity(top_k.min(hits.len()));
-        let mut missing_chunks = Vec::new();
         for hit in hits {
             if !seen.insert(hit.chunk_id.clone()) {
                 continue;
@@ -472,15 +471,10 @@ impl Retriever {
                         break;
                     }
                 }
-                None => missing_chunks.push(hit.chunk_id),
+                // Embedding stores may contain stale IDs from an older Generation.
+                // They are excluded from results, while valid neighbors remain usable.
+                None => continue,
             }
-        }
-        if !missing_chunks.is_empty() {
-            return Err(format!(
-                "ANN artifact returned {} chunk ID(s) absent from the active generation; examples: {:?}",
-                missing_chunks.len(),
-                missing_chunks.iter().take(5).collect::<Vec<_>>()
-            ));
         }
         Ok(results)
     }
@@ -751,6 +745,7 @@ mod tests {
             Some("snake-case")
         );
 
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -777,6 +772,7 @@ mod tests {
             .iter()
             .any(|chunk| chunk.chunk_id == "security-kerberos"));
 
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -844,6 +840,7 @@ mod tests {
             ids.contains("vector-only"),
             "vector candidates must participate in planned fusion"
         );
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -896,6 +893,7 @@ mod tests {
         );
         let results = retriever.search("alpha", 2);
         assert!(!results.is_empty());
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -923,6 +921,7 @@ mod tests {
             Some("chunk-current")
         );
 
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -958,6 +957,7 @@ mod tests {
             Some("chunk-current")
         );
 
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -993,6 +993,7 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].chunk_id, "semantic");
 
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

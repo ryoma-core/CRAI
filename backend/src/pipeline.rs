@@ -1551,7 +1551,7 @@ mod content_tests {
         let state = root.join("State");
         fs::create_dir_all(&state).unwrap();
         let lock = state.join("knowledge-build.lock");
-        let missing_pid = u32::MAX;
+        let missing_pid = 2_000_000_000;
         let record = KnowledgeBuildLockRecord {
             pid: missing_pid,
             created_at_unix: now_unix(),

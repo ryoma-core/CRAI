@@ -10763,6 +10763,7 @@ mod tests {
         pool.close().await;
 
         databases.user.close().await;
+        drop(databases);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

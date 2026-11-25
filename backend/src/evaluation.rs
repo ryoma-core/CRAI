@@ -716,6 +716,7 @@ mod tests {
             assert_eq!(report.case_count, 1);
         }
 
+        drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
 
