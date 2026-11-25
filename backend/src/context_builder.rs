@@ -62,7 +62,7 @@ pub struct PromptPolicyContext<'a> {
     pub stage: &'a str,
 }
 
-const PROMPT_POLICY_VERSION: &str = "cr-prompt-policy/1.0.0";
+const PROMPT_POLICY_VERSION: &str = "cr-prompt-policy/1.1.0";
 const POLICY_BEGIN: &str = "[CRAI_POLICY:BEGIN]";
 const POLICY_END: &str = "[CRAI_POLICY:END]";
 
@@ -91,23 +91,28 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
     let role = match context.role {
         "Architect" | "architect" => {
             ids.push("role.architect@1".into());
-            ""
+            ids.push("role.architect-guardrails@1".into());
+            "- Planning and orchestration role: analyze the request, identify required evidence, and emit only bounded documented actions. Never claim that a tool ran or a change was applied unless execution evidence confirms it."
         }
         "Developer" | "developer" => {
             ids.push("role.developer@1".into());
-            ""
+            ids.push("role.developer-guardrails@1".into());
+            "- Implementation role: stay within the approved scope, inspect current code before editing, preserve existing contracts, add focused regression tests, and never self-approve the change."
         }
         "Reviewer" | "reviewer" => {
             ids.push("role.reviewer@1".into());
-            ""
+            ids.push("role.reviewer-guardrails@1".into());
+            "- Independent review role: inspect the actual diff and acceptance criteria rather than trusting implementation claims. Report severity and concrete evidence; do not modify the implementation."
         }
         "Tester" | "tester" => {
             ids.push("role.tester@1".into());
-            ""
+            ids.push("role.tester-guardrails@1".into());
+            "- Verification role: validate acceptance criteria with available tests and build commands. Distinguish executed checks from inferred behavior; compilation alone is not functional proof."
         }
         "Asset Agent" | "asset_agent" => {
             ids.push("role.asset-agent@1".into());
-            ""
+            ids.push("role.asset-agent-guardrails@1".into());
+            "- Asset role: follow the job specification, validate generated files and metadata, and never promote an asset before its required validation succeeds."
         }
         _ => {
             ids.push("role.assistant@1".into());
@@ -117,11 +122,13 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
     let stage = match context.stage {
         "initial_analysis" => {
             ids.push("stage.initial-analysis@1".into());
-            ""
+            ids.push("stage.initial-analysis-guardrails@1".into());
+            "- Initial analysis stage: establish scope, inspect available evidence, and plan the smallest safe action sequence before mutation."
         }
         "tool_feedback" | "resume_tool_feedback" => {
             ids.push("stage.tool-feedback@1".into());
-            ""
+            ids.push("stage.tool-feedback-guardrails@1".into());
+            "- Tool feedback stage: base the next decision on actual tool output, preserve action and time budgets, and request only the next bounded operation supported by evidence."
         }
         "parallel_consultation" => {
             ids.push("stage.independent-consultation@1".into());
@@ -129,7 +136,8 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
         }
         "specialist_reconciliation" => {
             ids.push("stage.reconciliation@1".into());
-            ""
+            ids.push("stage.reconciliation-guardrails@1".into());
+            "- Reconciliation stage: compare specialist findings with primary artifacts, resolve contradictions explicitly, and retain unresolved disagreements as risks."
         }
         "post_change_review" => {
             ids.push("stage.post-change-review@1".into());
@@ -141,11 +149,13 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
         }
         "repair" => {
             ids.push("stage.repair@1".into());
-            ""
+            ids.push("stage.repair-guardrails@1".into());
+            "- Repair stage: make the smallest reversible correction tied to a reproduced failure; preserve the original evidence and verify the repair against the failing case."
         }
         "final_synthesis" => {
             ids.push("stage.final-synthesis@1".into());
-            ""
+            ids.push("stage.final-synthesis-guardrails@1".into());
+            "- Final synthesis stage: report evidence, exact changes, checks actually executed, remaining gaps, and any unverified claims. Do not convert planned work into a completion claim."
         }
         _ => {
             ids.push("stage.response@1".into());
