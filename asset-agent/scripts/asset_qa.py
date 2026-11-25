@@ -44,8 +44,6 @@ def inspect_animation_playback(armatures, actions):
             int(round(start + (end - start) * 0.75)),
             int(round(end))
         })
-        if clip_name in ("Walk", "Run") and end - start <= 6000:
-            sample_frames = list(range(int(math.floor(start)), int(math.ceil(end)) + 1))
         matched_armatures = 0
         for armature in armatures:
             had_animation_data = armature.animation_data is not None
@@ -102,17 +100,6 @@ def inspect_animation_playback(armatures, actions):
                             non_finite_pose = True
                         pose_snapshot[name] = values
                     pose_samples.append(pose_snapshot)
-                    if clip_name in ("Walk", "Run"):
-                        foot_bones = [
-                            bone for bone in armature.pose.bones
-                            if any(token in bone.name.lower() for token in ("foot", "ankle"))
-                        ]
-                        for foot_bone in foot_bones:
-                            world_position = armature.matrix_world @ evaluated_armature.pose.bones[foot_bone.name].matrix.translation
-                            foot_samples.setdefault(foot_bone.name, []).append(
-                                (float(world_position.x), float(world_position.y), float(world_position.z))
-                            )
-
                     mesh_snapshot = {}
                     frame_sampled_vertex_count = 0
                     for mesh_obj in skinned_meshes:
@@ -135,6 +122,22 @@ def inspect_animation_playback(armatures, actions):
                             evaluated_mesh_obj.to_mesh_clear()
                     sampled_vertex_count = max(sampled_vertex_count, frame_sampled_vertex_count)
                     mesh_samples.append(mesh_snapshot)
+
+                if clip_name in ("Walk", "Run") and end - start <= 6000:
+                    foot_bones = [
+                        bone for bone in armature.pose.bones
+                        if any(token in bone.name.lower() for token in ("foot", "ankle"))
+                    ]
+                    for frame in range(int(math.floor(start)), int(math.ceil(end)) + 1):
+                        scene.frame_set(frame)
+                        bpy.context.view_layer.update()
+                        depsgraph = bpy.context.evaluated_depsgraph_get()
+                        evaluated_armature = armature.evaluated_get(depsgraph)
+                        for foot_bone in foot_bones:
+                            world_position = armature.matrix_world @ evaluated_armature.pose.bones[foot_bone.name].matrix.translation
+                            foot_samples.setdefault(foot_bone.name, []).append(
+                                (float(world_position.x), float(world_position.y), float(world_position.z))
+                            )
             finally:
                 animation_data.action = previous_action
                 if hasattr(animation_data, "action_slot"):
