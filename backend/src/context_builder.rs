@@ -89,7 +89,7 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
         .join("\n");
     let include_engineering_policy = is_engineering_request(&request_context);
     let (base_prompt, coding_profile) = permanent_prompt
-        .split_once("\\n[CODING PROFILE]\\n")
+        .split_once("\n[CODING PROFILE]\n")
         .map(|(base, profile)| (base, Some(profile)))
         .unwrap_or((permanent_prompt, None));
     let resolved_prompt = if include_engineering_policy {
@@ -114,7 +114,7 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
             String::new()
         };
         let combined_prompt = format!(
-            "{permanent_prompt}{engineering_policy}\n\n[REQUEST-SPECIFIC INSTRUCTIONS]\n{existing_prompt}"
+            "{resolved_prompt}{engineering_policy}\n\n[REQUEST-SPECIFIC INSTRUCTIONS]\n{existing_prompt}"
         );
 
         system_message["content"] = json!(combined_prompt);
