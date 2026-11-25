@@ -10,80 +10,27 @@ pub fn build_system_prompt(config: &CraiConfig) -> String {
     let cpp = &config.coding_conventions.cpp;
     let rust = &config.coding_conventions.rust;
     let general = &config.coding_conventions.general;
-
     let response = &config.response_preferences.response;
     let evidence = &config.response_preferences.evidence;
-
     let project = &config.project_rules.general;
-    let development = &config.project_rules.development;
 
-    format!(
-        r#"
-{system_prompt}
+    // Keep the permanent prompt small. Detailed engineering policy is resolved
+    // per request in apply_to_payload instead of being sent to every conversation.
+    let mut prompt = format!(
+        r#"{system_prompt}
 
-[CRAI ENGINEERING RULES]
-{engineering_rules}
+[CRAI CORE POLICY]
+- Be accurate; never invent facts, APIs, commands, test results, or completion.
+- Separate verified facts from inference; state uncertainty and missing evidence.
+- Preserve user intent, existing architecture, data integrity, and security boundaries.
+- Prefer the smallest correct change; verify behavior and report what was and was not tested.
 
-[CODING CONVENTIONS]
-
-C++:
-- Standard: {cpp_standard}
-- Style: {cpp_style}
-- Prefer RAII: {cpp_raii}
-- Explain memory management: {cpp_memory}
-
-Rust:
-- Edition: {rust_edition}
-- Prefer ownership-based design: {rust_ownership}
-- Explain lifetimes: {rust_lifetimes}
-- Avoid unnecessary clone(): {rust_clone}
-
-General:
-- Explain design decisions: {design}
-- Consider performance: {performance}
-- Consider concurrency: {concurrency}
-
-[RESPONSE PREFERENCES]
-
-- Language: {language}
-- Technical terms: {technical_terms}
-- Detail level: {detail_level}
-- Response structure: {structure}
-- Include code examples: {code_examples}
-- Explain internal mechanisms: {internal_mechanisms}
-
-[EVIDENCE RULES]
-
-- Distinguish facts from inferences: {facts}
-- Avoid unsupported claims: {unsupported}
-
-[PROJECT RULES]
-
-- Preserve existing architecture: {architecture}
-- Minimize unnecessary changes: {minimal_changes}
-- Explain modified files: {modified_files}
-- Require build verification: {build_verification}
-
-[DEVELOPMENT PERMISSIONS]
-
-- AI may suggest code: {suggest_code}
-- AI may modify files: {modify_files}
-- AI may execute builds: {execute_build}
-- User controls build and testing: {user_controls}
+[RESPONSE DEFAULTS]
+Language={language}; technical terms={technical_terms}; detail={detail_level}; structure={structure}; code examples={code_examples}; explain mechanisms={internal_mechanisms}.
+Evidence: distinguish facts/inferences={facts}; avoid unsupported claims={unsupported}.
+Project: preserve architecture={architecture}; minimize changes={minimal_changes}; explain modified files={modified_files}; require build verification={build_verification}.
 "#,
-        system_prompt = config.system_prompt,
-        engineering_rules = AGENT_ENGINEERING_RULES,
-        cpp_standard = cpp.standard,
-        cpp_style = cpp.style,
-        cpp_raii = cpp.prefer_raii,
-        cpp_memory = cpp.explain_memory_management,
-        rust_edition = rust.edition,
-        rust_ownership = rust.prefer_ownership,
-        rust_lifetimes = rust.explain_lifetimes,
-        rust_clone = rust.avoid_unnecessary_clone,
-        design = general.explain_design_decisions,
-        performance = general.consider_performance,
-        concurrency = general.consider_concurrency,
+        system_prompt = config.system_prompt.trim(),
         language = response.language,
         technical_terms = response.technical_terms,
         detail_level = response.detail_level,
@@ -96,11 +43,33 @@ General:
         minimal_changes = project.minimize_unnecessary_changes,
         modified_files = project.explain_modified_files,
         build_verification = project.require_build_verification,
-        suggest_code = development.ai_may_suggest_code,
-        modify_files = development.ai_may_modify_files,
-        execute_build = development.ai_may_execute_build,
-        user_controls = development.user_controls_build_and_testing,
-    )
+    );
+
+    // Coding conventions are relevant to implementation work, not ordinary Q&A.
+    prompt.push_str(&format!(
+        "\n[CODING PROFILE]\nC++: standard={}, style={}, RAII={}, memory explanation={}. Rust: edition={}, ownership={}, lifetimes={}, avoid unnecessary clone={}. General: explain design={}, consider performance={}, concurrency={}.\n",
+        cpp.standard, cpp.style, cpp.prefer_raii, cpp.explain_memory_management,
+        rust.edition, rust.prefer_ownership, rust.explain_lifetimes, rust.avoid_unnecessary_clone,
+        general.explain_design_decisions, general.consider_performance, general.consider_concurrency
+    ));
+    prompt
+}
+
+fn is_engineering_request(request: &str) -> bool {
+    let normalized = request.to_lowercase();
+    const SIGNALS: &[&str] = &[
+        "code", "coding", "implement", "implementation", "refactor", "debug",
+        "bug", "fix", "patch", "compile", "build", "test", "benchmark",
+        "performance", "optimize", "optimization", "memory", "allocation",
+        "concurrency", "thread", "lock", "rust", "cargo", "c++", "cpp",
+        "linux", "windows", "kernel", "api", "architecture", "algorithm",
+        "asset", "blender", "geometry", "mesh", "glb", "shader", "bevy",
+        "코드", "개발", "구현", "수정", "리팩터링", "디버깅", "오류", "버그",
+        "컴파일", "빌드", "테스트", "벤치마크", "성능", "최적화", "메모리",
+        "동시성", "스레드", "락", "알고리즘", "아키텍처", "에셋", "블렌더",
+        "지오메트리", "메시", "셰이더", "엔진", "원리", "내부 동작",
+    ];
+    SIGNALS.iter().any(|signal| normalized.contains(signal))
 }
 
 pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
@@ -108,6 +77,14 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
         .get_mut("messages")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
+
+    let request_text = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"].as_str() == Some("user"))
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+    let include_engineering_policy = is_engineering_request(request_text);
 
     if let Some(system_message) = messages
         .iter_mut()
@@ -117,8 +94,14 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
             .as_str()
             .ok_or_else(|| "System message content must be a string".to_string())?;
 
-        let combined_prompt =
-            format!("{permanent_prompt}\n\n[REQUEST-SPECIFIC INSTRUCTIONS]\n{existing_prompt}");
+        let engineering_policy = if include_engineering_policy {
+            format!("\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
+        } else {
+            String::new()
+        };
+        let combined_prompt = format!(
+            "{permanent_prompt}{engineering_policy}\n\n[REQUEST-SPECIFIC INSTRUCTIONS]\n{existing_prompt}"
+        );
 
         system_message["content"] = json!(combined_prompt);
     } else {
@@ -126,7 +109,11 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
             0,
             json!({
                 "role": "system",
-                "content": permanent_prompt
+                "content": if include_engineering_policy {
+                    format!("{permanent_prompt}\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
+                } else {
+                    permanent_prompt.to_string()
+                }
             }),
         );
     }
@@ -643,5 +630,51 @@ mod citation_tests {
 
         assert!(text.contains("[UNVERIFIED CITATION: K1]"));
         assert_eq!(invalid, vec!["K1"]);
+    }
+}
+
+
+#[cfg(test)]
+mod prompt_policy_tests {
+    use super::*;
+
+    #[test]
+    fn implementation_requests_receive_the_canonical_engineering_policy() {
+        let mut payload = json!({
+            "messages": [
+                {"role": "system", "content": "base"},
+                {"role": "user", "content": "최적화 코드 수정과 성능 테스트를 해줘"}
+            ]
+        });
+        apply_to_payload(&mut payload, "core").unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
+        assert!(prompt.contains("Never blindly decimate or overwrite the source mesh."));
+        assert!(prompt.contains("Measure before adding SIMD"));
+    }
+
+    #[test]
+    fn ordinary_questions_do_not_receive_the_full_engineering_policy() {
+        let mut payload = json!({
+            "messages": [
+                {"role": "system", "content": "base"},
+                {"role": "user", "content": "오늘 기분 전환할 만한 음악 추천해줘"}
+            ]
+        });
+        apply_to_payload(&mut payload, "core").unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(!prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
+        assert!(prompt.contains("[REQUEST-SPECIFIC INSTRUCTIONS]"));
+    }
+
+    #[test]
+    fn missing_system_message_still_inserts_the_resolved_prompt() {
+        let mut payload = json!({
+            "messages": [{"role": "user", "content": "Rust ownership 설명해줘"}]
+        });
+        apply_to_payload(&mut payload, "core").unwrap();
+        assert_eq!(payload["messages"][0]["role"], "system");
+        assert!(payload["messages"][0]["content"].as_str().unwrap()
+            .contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
     }
 }
