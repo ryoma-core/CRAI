@@ -140,6 +140,25 @@ async fn run_vision_qa(
         return base_report("blocked", false, "preview.png failed size or PNG signature validation.");
     }
 
+    // Reuse a completed report for the same immutable preview hash if a worker
+    // retries its completion callback after the Backend persisted the report.
+    if let Ok(Some(cached)) = sqlx::query(
+        "SELECT storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename='vision-report.json'"
+    ).bind(project_id).bind(job_id).fetch_optional(&state.agent_db).await {
+        let cached_path: String = cached.get("storage_path");
+        if let Ok(bytes) = tokio::fs::read(cached_path).await {
+            if let Ok(report) = serde_json::from_slice::<Value>(&bytes) {
+                let reusable_status = matches!(
+                    report.get("status").and_then(Value::as_str),
+                    Some("passed" | "needs_rework" | "review_required")
+                );
+                if reusable_status && report.get("preview_sha256").and_then(Value::as_str) == Some(preview_sha256.as_str()) {
+                    return report;
+                }
+            }
+        }
+    }
+
     let lease = match state.runtime_manager.lease(crate::runtime_manager::RuntimeProfile::Asset).await {
         Ok(lease) => lease,
         Err(error) => return base_report("failed", false, &format!("Vision Runtime lease failed: {error}")),
@@ -212,14 +231,6 @@ async fn run_vision_qa(
         "policy": "Vision QA is evidence only. Final acceptance also requires the existing technical QA and verification gates.",
         "created_at_unix": now()
     });
-    if let Err(error) = persist_vision_report(state, project_id, job_id, &report).await {
-        return json!({
-            "schema_version": 1, "status":"failed", "passed":false,
-            "job_id":job_id, "asset_project_id":project_id, "model_id":model_id,
-            "reason":format!("Vision inference completed but report persistence failed: {error}"),
-            "created_at_unix":now()
-        });
-    }
     report
 }
 

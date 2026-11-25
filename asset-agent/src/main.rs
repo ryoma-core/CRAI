@@ -1513,7 +1513,7 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     let root=PathBuf::from(root);
     let work=safe_job_dir(&root,&job.id)?;
     // A retried job must not inherit successful artifacts from an earlier attempt.
-    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs","bevy_animation_controller.rs"] {
+    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","vision-report.json","glb-validation.json","lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs","bevy_animation_controller.rs"] {
         let stale = work.join(filename);
         if stale.exists() {
             fs::remove_file(&stale).map_err(|error|format!("Remove stale asset artifact {filename}: {error}"))?;
