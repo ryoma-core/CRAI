@@ -5552,10 +5552,8 @@ pub(crate) async fn resume_run_impl(
         "actions":summarize_agent_actions(&all_actions),
         "results":compact_action_results(&results)
     });
-    if !followup_context_budgets.is_empty() {
-        response["crai_context_budget"] = json!({
-            "agent_followups":followup_context_budgets
-        });
+    for budget in &followup_context_budgets {
+        record_followup_context_budget(&mut response, budget);
     }
     Ok(Json(response))
 }
@@ -5763,6 +5761,24 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn followup_budget_merge_preserves_initial_prompt_policy_metadata() {
+        let mut response = json!({
+            "crai_context_budget": {
+                "prompt_policy": {"policy_version":"cr-prompt-policy/1.0.0","role":"Architect"}
+            }
+        });
+        let followup = json!({
+            "prompt_policy": {"policy_version":"cr-prompt-policy/1.0.0","role":"Reviewer"},
+            "prompt_policy_comparison": {"token_savings":120}
+        });
+        record_followup_context_budget(&mut response, &followup);
+        assert_eq!(response["crai_context_budget"]["prompt_policy"]["role"], "Architect");
+        assert_eq!(response["crai_context_budget"]["agent_followups"][0]["prompt_policy"]["role"], "Reviewer");
+        assert_eq!(response["crai_context_budget"]["agent_followups"][0]["prompt_policy_comparison"]["token_savings"], 120);
+    }
+
+
     use super::*;
 
     #[tokio::test]
