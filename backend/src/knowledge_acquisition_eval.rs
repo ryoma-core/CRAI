@@ -39,9 +39,13 @@ pub fn evaluate_extracted_artifact(
     if cases.len() > 500 {
         return Err("Evidence evaluation is limited to 500 cases".to_string());
     }
-    let sections = artifact.get("sections").and_then(Value::as_array)
+    let sections = artifact
+        .get("sections")
+        .and_then(Value::as_array)
         .ok_or_else(|| "Artifact does not contain extracted sections".to_string())?;
-    let source_sha256 = artifact.get("source_sha256").and_then(Value::as_str)
+    let source_sha256 = artifact
+        .get("source_sha256")
+        .and_then(Value::as_str)
         .ok_or_else(|| "Artifact does not contain source SHA-256 provenance".to_string())?
         .to_string();
 
@@ -55,7 +59,9 @@ pub fn evaluate_extracted_artifact(
             None => EvidenceCaseResult {
                 id: case.id.clone(),
                 section_index: case.section_index,
-                evidence_quote_sha256: hex::encode(sha2::Sha256::digest(case.expected_quote.trim().as_bytes())),
+                evidence_quote_sha256: hex::encode(sha2::Sha256::digest(
+                    case.expected_quote.trim().as_bytes(),
+                )),
                 passed: false,
                 reason: "section_index_not_found".to_string(),
             },
@@ -105,23 +111,27 @@ mod tests {
                 {"text": "The KDC issues ticket-granting tickets."}
             ]
         });
-        let report = evaluate_extracted_artifact(&artifact, &[
-            EvidenceCase {
-                id: "case-1".to_string(),
-                section_index: 0,
-                expected_quote: "uses tickets".to_string(),
-            },
-            EvidenceCase {
-                id: "case-2".to_string(),
-                section_index: 1,
-                expected_quote: "missing quote".to_string(),
-            },
-            EvidenceCase {
-                id: "case-3".to_string(),
-                section_index: 9,
-                expected_quote: "anything".to_string(),
-            },
-        ]).unwrap();
+        let report = evaluate_extracted_artifact(
+            &artifact,
+            &[
+                EvidenceCase {
+                    id: "case-1".to_string(),
+                    section_index: 0,
+                    expected_quote: "uses tickets".to_string(),
+                },
+                EvidenceCase {
+                    id: "case-2".to_string(),
+                    section_index: 1,
+                    expected_quote: "missing quote".to_string(),
+                },
+                EvidenceCase {
+                    id: "case-3".to_string(),
+                    section_index: 9,
+                    expected_quote: "anything".to_string(),
+                },
+            ],
+        )
+        .unwrap();
         assert_eq!(report.passed_cases, 1);
         assert_eq!(report.failed_cases, 2);
         assert!((report.evidence_precision - (1.0 / 3.0)).abs() < f64::EPSILON);
@@ -133,11 +143,15 @@ mod tests {
             "source_sha256": "source-digest",
             "sections": [{"text": "The KDC issues tickets."}]
         });
-        let report = evaluate_extracted_artifact(&artifact, &[EvidenceCase {
-            id: "kdc".to_string(),
-            section_index: 0,
-            expected_quote: "issues tickets".to_string(),
-        }]).unwrap();
+        let report = evaluate_extracted_artifact(
+            &artifact,
+            &[EvidenceCase {
+                id: "kdc".to_string(),
+                section_index: 0,
+                expected_quote: "issues tickets".to_string(),
+            }],
+        )
+        .unwrap();
         assert_eq!(report.cases[0].section_index, 0);
         assert_eq!(
             report.cases[0].evidence_quote_sha256,

@@ -1,7 +1,5 @@
 use crate::{
-    bm25::SearchResult,
-    disk_bm25::DiskBm25Index,
-    embedding::EmbeddingProvider,
+    bm25::SearchResult, disk_bm25::DiskBm25Index, embedding::EmbeddingProvider,
     vector_search::reciprocal_rank_fusion,
 };
 use std::{
@@ -61,7 +59,6 @@ impl Retriever {
         }
     }
 
-
     /// Loads the latest legacy Chunk file and, when available, its optional
     /// sidecar embedding store. The original Chunk JSONL is never modified.
     pub fn load_latest_with_provider(
@@ -117,72 +114,117 @@ impl Retriever {
 
         if !embeddings_path.is_file() {
             retriever.vector_index_state = "embedding_source_missing";
-            retriever.vector_index_error = Some("Embedding JSONL is missing; BM25 remains active".into());
+            retriever.vector_index_error =
+                Some("Embedding JSONL is missing; BM25 remains active".into());
             return Ok(retriever);
         }
-        let generation_dir = chunks_path.parent().ok_or("Chunk generation directory is missing")?;
-        let (generation_id, knowledge_root) = if generation_dir.file_name().and_then(|v| v.to_str()) == Some("Generations") {
-            return Err("Generation directory path is missing its ID component".into());
-        } else if generation_dir.parent().and_then(Path::file_name).and_then(|v| v.to_str()) == Some("Generations") {
-            (
-                generation_dir.file_name().and_then(|name| name.to_str())
-                    .ok_or("Generation ID is invalid")?.to_string(),
-                generation_dir.parent().and_then(Path::parent)
-                    .ok_or("Knowledge root could not be resolved from Generation path")?.to_path_buf()
-            )
-        } else {
-            (
-                chunks_path.file_stem().and_then(|name| name.to_str())
-                    .ok_or("Legacy Chunk filename is invalid")?.to_string(),
-                generation_dir.parent().unwrap_or(generation_dir).to_path_buf()
-            )
-        };
-        let ann_result = (|| -> Result<(
-            PathBuf,
-            usize,
-            crate::disk_bm25::ChunkMappingValidation,
-        ), String> {
-            let artifact_root = if generation_dir.parent().and_then(Path::file_name).and_then(|v| v.to_str()) == Some("Generations") {
-                knowledge_root.join("ANNArtifacts")
+        let generation_dir = chunks_path
+            .parent()
+            .ok_or("Chunk generation directory is missing")?;
+        let (generation_id, knowledge_root) =
+            if generation_dir.file_name().and_then(|v| v.to_str()) == Some("Generations") {
+                return Err("Generation directory path is missing its ID component".into());
+            } else if generation_dir
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|v| v.to_str())
+                == Some("Generations")
+            {
+                (
+                    generation_dir
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or("Generation ID is invalid")?
+                        .to_string(),
+                    generation_dir
+                        .parent()
+                        .and_then(Path::parent)
+                        .ok_or("Knowledge root could not be resolved from Generation path")?
+                        .to_path_buf(),
+                )
             } else {
-                generation_dir.join("ANNArtifacts")
+                (
+                    chunks_path
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .ok_or("Legacy Chunk filename is invalid")?
+                        .to_string(),
+                    generation_dir
+                        .parent()
+                        .unwrap_or(generation_dir)
+                        .to_path_buf(),
+                )
             };
+        let ann_result =
+            (|| -> Result<(PathBuf, usize, crate::disk_bm25::ChunkMappingValidation), String> {
+                let artifact_root = if generation_dir
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|v| v.to_str())
+                    == Some("Generations")
+                {
+                    knowledge_root.join("ANNArtifacts")
+                } else {
+                    generation_dir.join("ANNArtifacts")
+                };
 
-            crate::ann_hnsw::recover_stale_ann_staging(
-                &artifact_root, std::time::Duration::from_secs(7 * 24 * 60 * 60)
-            )?;
-            let existing_artifact = crate::ann_hnsw::find_generation_artifact(
-                &artifact_root, &generation_id, provider.model_id()
-            )?;
-            let (artifact_path, vector_count) = match existing_artifact {
-                Some(path) => match crate::ann_hnsw::validate_artifact_against_source(
-                    &path, embeddings_path, &generation_id, provider.model_id()
-                ) {
-                    Ok(count) => (path, count),
-                    Err(error) => {
-                        eprintln!("Existing ANN artifact is invalid; preserving it and rebuilding: {error}");
+                crate::ann_hnsw::recover_stale_ann_staging(
+                    &artifact_root,
+                    std::time::Duration::from_secs(7 * 24 * 60 * 60),
+                )?;
+                let existing_artifact = crate::ann_hnsw::find_generation_artifact(
+                    &artifact_root,
+                    &generation_id,
+                    provider.model_id(),
+                )?;
+                let (artifact_path, vector_count) = match existing_artifact {
+                    Some(path) => match crate::ann_hnsw::validate_artifact_against_source(
+                        &path,
+                        embeddings_path,
+                        &generation_id,
+                        provider.model_id(),
+                    ) {
+                        Ok(count) => (path, count),
+                        Err(error) => {
+                            eprintln!("Existing ANN artifact is invalid; preserving it and rebuilding: {error}");
+                            let report = crate::ann_hnsw::build_artifact(
+                                embeddings_path,
+                                &artifact_root,
+                                &generation_id,
+                                provider.model_id(),
+                            )?;
+                            let path = PathBuf::from(report.artifact_path);
+                            let count = crate::ann_hnsw::validate_artifact(
+                                &path,
+                                &generation_id,
+                                provider.model_id(),
+                            )?;
+                            (path, count)
+                        }
+                    },
+                    None => {
                         let report = crate::ann_hnsw::build_artifact(
-                            embeddings_path, &artifact_root, &generation_id, provider.model_id()
+                            embeddings_path,
+                            &artifact_root,
+                            &generation_id,
+                            provider.model_id(),
                         )?;
                         let path = PathBuf::from(report.artifact_path);
-                        let count = crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id())?;
+                        let count = crate::ann_hnsw::validate_artifact(
+                            &path,
+                            &generation_id,
+                            provider.model_id(),
+                        )?;
                         (path, count)
                     }
-                },
-                None => {
-                    let report = crate::ann_hnsw::build_artifact(
-                        embeddings_path, &artifact_root, &generation_id, provider.model_id()
-                    )?;
-                    let path = PathBuf::from(report.artifact_path);
-                    let count = crate::ann_hnsw::validate_artifact(&path, &generation_id, provider.model_id())?;
-                    (path, count)
-                }
-            };
-            let mapping = retriever.index.as_ref()
-                .ok_or("Disk BM25 index is unavailable during ANN mapping validation")?
-                .validate_chunk_mapping(&artifact_path.join("chunk_ids.jsonl"))?;
-            Ok((artifact_path, vector_count, mapping))
-        })();
+                };
+                let mapping = retriever
+                    .index
+                    .as_ref()
+                    .ok_or("Disk BM25 index is unavailable during ANN mapping validation")?
+                    .validate_chunk_mapping(&artifact_path.join("chunk_ids.jsonl"))?;
+                Ok((artifact_path, vector_count, mapping))
+            })();
 
         let (artifact_path, vector_count, mapping) = match ann_result {
             Ok(result) => result,
@@ -192,7 +234,9 @@ impl Retriever {
                 // or a fully built Knowledge Generation offline.
                 retriever.vector_index_state = "ann_unavailable";
                 retriever.vector_index_error = Some(error.clone());
-                eprintln!("ANN unavailable for Generation {generation_id}; retaining BM25: {error}");
+                eprintln!(
+                    "ANN unavailable for Generation {generation_id}; retaining BM25: {error}"
+                );
                 return Ok(retriever);
             }
         };
@@ -209,7 +253,13 @@ impl Retriever {
                 "ANN mapping validation failed: {} mapping rows for {} vectors, {} valid Chunk IDs, {} duplicate IDs",
                 mapping.total, vector_count, mapping.matched, mapping.duplicate
             ));
-            eprintln!("ANN disabled for Generation {generation_id}: {}", retriever.vector_index_error.as_deref().unwrap_or("Chunk mapping mismatch"));
+            eprintln!(
+                "ANN disabled for Generation {generation_id}: {}",
+                retriever
+                    .vector_index_error
+                    .as_deref()
+                    .unwrap_or("Chunk mapping mismatch")
+            );
             return Ok(retriever);
         }
 
@@ -221,12 +271,16 @@ impl Retriever {
                 "{} of {} ANN IDs do not exist in this Generation; sample={:?}",
                 mapping.unmatched, mapping.total, mapping.sample_unmatched
             ));
-            eprintln!("ANN loaded with stale Chunk IDs filtered: {}", retriever.vector_index_error.as_deref().unwrap_or_default());
+            eprintln!(
+                "ANN loaded with stale Chunk IDs filtered: {}",
+                retriever.vector_index_error.as_deref().unwrap_or_default()
+            );
         }
         if mapping.total != retriever.document_count() {
             eprintln!(
                 "ANN mapping contains {} vector records for {} Chunk records",
-                mapping.total, retriever.document_count()
+                mapping.total,
+                retriever.document_count()
             );
         }
         retriever.ann_vector_count = vector_count;
@@ -368,7 +422,10 @@ impl Retriever {
             self.ann_generation_id.as_deref(),
             self.ann_model_id.as_deref(),
         ) else {
-            return Err("Vector-only retrieval requires an embedding provider and a loaded ANN artifact".to_string());
+            return Err(
+                "Vector-only retrieval requires an embedding provider and a loaded ANN artifact"
+                    .to_string(),
+            );
         };
 
         if provider.model_id() != model {
@@ -379,9 +436,14 @@ impl Retriever {
             ));
         }
 
-        let vectors = provider.embed(&[query.to_string()]).await
+        let vectors = provider
+            .embed(&[query.to_string()])
+            .await
             .map_err(|error| format!("Query embedding failed: {error}"))?;
-        if vectors.len() != 1 || vectors[0].is_empty() || !vectors[0].iter().all(|value| value.is_finite()) {
+        if vectors.len() != 1
+            || vectors[0].is_empty()
+            || !vectors[0].iter().all(|value| value.is_finite())
+        {
             return Err("Embedding provider returned an invalid vector count, dimension, or non-finite value".to_string());
         }
 
@@ -391,7 +453,8 @@ impl Retriever {
             model,
             &vectors,
             top_k.saturating_mul(4).max(top_k),
-        ).map_err(|error| format!("Disk-backed HNSW search failed: {error}"))?;
+        )
+        .map_err(|error| format!("Disk-backed HNSW search failed: {error}"))?;
         let hits = batches.pop().unwrap_or_default();
 
         let mut seen = HashSet::new();
@@ -471,7 +534,9 @@ impl Retriever {
         // SystemSoftware evidence for cross-domain questions.
         let candidate_k = top_k.saturating_mul(4).max(top_k);
 
-        let bm25_results: Vec<SearchResult> = self.index.as_ref()
+        let bm25_results: Vec<SearchResult> = self
+            .index
+            .as_ref()
             .map(|index| index.search(query, candidate_k))
             .unwrap_or_default();
         let bm25_ids = bm25_results
@@ -480,12 +545,7 @@ impl Retriever {
             .collect::<Vec<_>>();
 
         let vector_ids = if self.vector_index_usable() {
-            if let (
-                Some(query_vector),
-                Some(artifact),
-                Some(generation),
-                Some(model),
-            ) = (
+            if let (Some(query_vector), Some(artifact), Some(generation), Some(model)) = (
                 query_embedding,
                 self.ann_artifact_path.as_ref(),
                 self.ann_generation_id.as_deref(),
@@ -500,10 +560,17 @@ impl Retriever {
                 ) {
                     Ok(mut batches) => {
                         let mut seen = HashSet::new();
-                        batches.pop().unwrap_or_default().into_iter()
+                        batches
+                            .pop()
+                            .unwrap_or_default()
+                            .into_iter()
                             .map(|hit| hit.chunk_id)
                             .filter(|chunk_id| seen.insert(chunk_id.clone()))
-                            .filter(|chunk_id| self.index.as_ref().is_some_and(|index| index.contains_chunk_id(chunk_id)))
+                            .filter(|chunk_id| {
+                                self.index
+                                    .as_ref()
+                                    .is_some_and(|index| index.contains_chunk_id(chunk_id))
+                            })
                             .collect::<Vec<_>>()
                     }
                     Err(error) => {
@@ -602,8 +669,6 @@ impl Retriever {
     }
 }
 
-
-
 impl Default for Retriever {
     fn default() -> Self {
         Self::new()
@@ -621,8 +686,13 @@ mod tests {
     }
 
     impl EmbeddingProvider for RecordingEmbeddingProvider {
-        fn model_id(&self) -> &str { "test-model" }
-        fn embed<'a>(&'a self, texts: &'a [String]) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push(texts.to_vec());
                 Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
@@ -647,8 +717,8 @@ mod tests {
 
     #[test]
     fn korean_and_exact_identifier_queries_retrieve_expected_chunks() {
-        let root = std::env::temp_dir().join(format!("crai-korean-retrieval-{}",
-            uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-korean-retrieval-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let chunks_path = root.join("chunks.jsonl");
         std::fs::write(&chunks_path, concat!(
@@ -661,14 +731,25 @@ mod tests {
         retriever.load(&chunks_path).unwrap();
 
         let korean = retriever.search("커널 모드 사용자 모드 전환", 3);
-        assert_eq!(korean.first().map(|chunk| chunk.chunk_id.as_str()), Some("ko-kernel"));
-        assert!(korean.iter().any(|chunk| chunk.content.contains("시스템 콜")));
+        assert_eq!(
+            korean.first().map(|chunk| chunk.chunk_id.as_str()),
+            Some("ko-kernel")
+        );
+        assert!(korean
+            .iter()
+            .any(|chunk| chunk.content.contains("시스템 콜")));
 
         let native_api = retriever.search("NtQuerySystemInformation", 3);
-        assert_eq!(native_api.first().map(|chunk| chunk.chunk_id.as_str()), Some("nt-query"));
+        assert_eq!(
+            native_api.first().map(|chunk| chunk.chunk_id.as_str()),
+            Some("nt-query")
+        );
 
         let snake_case = retriever.search("snake_case_value", 3);
-        assert_eq!(snake_case.first().map(|chunk| chunk.chunk_id.as_str()), Some("snake-case"));
+        assert_eq!(
+            snake_case.first().map(|chunk| chunk.chunk_id.as_str()),
+            Some("snake-case")
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -692,14 +773,17 @@ mod tests {
         retriever.load(&chunks_path).unwrap();
 
         let results = retriever.search("Windows Kerberos authentication", 2);
-        assert!(results.iter().any(|chunk| chunk.chunk_id == "security-kerberos"));
+        assert!(results
+            .iter()
+            .any(|chunk| chunk.chunk_id == "security-kerberos"));
 
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn planned_queries_are_embedded_as_one_batch_and_reach_both_retrievers() {
-        let root = std::env::temp_dir().join(format!("crai-planned-query-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-planned-query-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let chunks_path = root.join("chunks.jsonl");
         let embeddings_path = root.join("embeddings.jsonl");
@@ -709,21 +793,57 @@ mod tests {
             r#"{"chunk_id":"vector-only","document_id":"doc-v","source_path":"docs/vector.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"semantic evidence with unrelated wording"}"#, "\n"
         )).unwrap();
         let mut store = EmbeddingStore::new("test-model").unwrap();
-        store.upsert([
-            EmbeddingRecord { chunk_id: "lex-alpha".into(), model_id: "test-model".into(), dimensions: 2, embedding: vec![0.0, 1.0] },
-            EmbeddingRecord { chunk_id: "lex-beta".into(), model_id: "test-model".into(), dimensions: 2, embedding: vec![0.0, 1.0] },
-            EmbeddingRecord { chunk_id: "vector-only".into(), model_id: "test-model".into(), dimensions: 2, embedding: vec![1.0, 0.0] },
-        ]).unwrap();
+        store
+            .upsert([
+                EmbeddingRecord {
+                    chunk_id: "lex-alpha".into(),
+                    model_id: "test-model".into(),
+                    dimensions: 2,
+                    embedding: vec![0.0, 1.0],
+                },
+                EmbeddingRecord {
+                    chunk_id: "lex-beta".into(),
+                    model_id: "test-model".into(),
+                    dimensions: 2,
+                    embedding: vec![0.0, 1.0],
+                },
+                EmbeddingRecord {
+                    chunk_id: "vector-only".into(),
+                    model_id: "test-model".into(),
+                    dimensions: 2,
+                    embedding: vec![1.0, 0.0],
+                },
+            ])
+            .unwrap();
         store.save(&embeddings_path).unwrap();
-        let provider = Arc::new(RecordingEmbeddingProvider { calls: std::sync::Mutex::new(Vec::new()) });
-        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider.clone())).unwrap();
+        let provider = Arc::new(RecordingEmbeddingProvider {
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let retriever =
+            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider.clone()))
+                .unwrap();
         let queries = vec!["alpha token".to_string(), "beta token".to_string()];
         let results = retriever.search_hybrid_queries(&queries, 3).await;
-        let ids = results.iter().map(|chunk| chunk.chunk_id.as_str()).collect::<std::collections::HashSet<_>>();
-        assert_eq!(provider.calls.lock().unwrap().as_slice(), &[queries.clone()]);
-        assert!(ids.contains("lex-alpha"), "first planned query must reach BM25");
-        assert!(ids.contains("lex-beta"), "second planned query must reach BM25");
-        assert!(ids.contains("vector-only"), "vector candidates must participate in planned fusion");
+        let ids = results
+            .iter()
+            .map(|chunk| chunk.chunk_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            provider.calls.lock().unwrap().as_slice(),
+            &[queries.clone()]
+        );
+        assert!(
+            ids.contains("lex-alpha"),
+            "first planned query must reach BM25"
+        );
+        assert!(
+            ids.contains("lex-beta"),
+            "second planned query must reach BM25"
+        );
+        assert!(
+            ids.contains("vector-only"),
+            "vector candidates must participate in planned fusion"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -738,33 +858,42 @@ mod tests {
             r#"{"chunk_id":"chunk-b","document_id":"doc-b","source_path":"b.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"beta lexical evidence"}"#, "\n"
         )).unwrap();
         let mut store = EmbeddingStore::new("test-model").unwrap();
-        store.upsert([
-            EmbeddingRecord {
-                chunk_id: "chunk-a".into(),
-                model_id: "test-model".into(),
-                dimensions: 2,
-                embedding: vec![0.0, 1.0],
-            },
-            EmbeddingRecord {
-                chunk_id: "stale-chunk-from-previous-generation".into(),
-                model_id: "test-model".into(),
-                dimensions: 2,
-                embedding: vec![1.0, 0.0],
-            },
-        ]).unwrap();
+        store
+            .upsert([
+                EmbeddingRecord {
+                    chunk_id: "chunk-a".into(),
+                    model_id: "test-model".into(),
+                    dimensions: 2,
+                    embedding: vec![0.0, 1.0],
+                },
+                EmbeddingRecord {
+                    chunk_id: "stale-chunk-from-previous-generation".into(),
+                    model_id: "test-model".into(),
+                    dimensions: 2,
+                    embedding: vec![1.0, 0.0],
+                },
+            ])
+            .unwrap();
         store.save(&embeddings_path).unwrap();
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
-        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        let retriever =
+            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
         assert!(retriever.has_vector_index());
         assert_eq!(retriever.document_count(), 2);
         assert_eq!(retriever.vector_document_count(), 2);
         assert_eq!(retriever.matched_embedding_record_count(), 1);
         assert_eq!(retriever.unmatched_embedding_record_count(), 1);
-        assert_eq!(retriever.vector_index_state(), "ready_with_unmatched_chunks");
+        assert_eq!(
+            retriever.vector_index_state(),
+            "ready_with_unmatched_chunks"
+        );
 
         let vector_results = retriever.search_vector_only("unrelated", 1).await.unwrap();
-        assert_eq!(vector_results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
+        assert_eq!(
+            vector_results.first().map(|chunk| chunk.chunk_id.as_str()),
+            Some("chunk-a")
+        );
         let results = retriever.search("alpha", 2);
         assert!(!results.is_empty());
         std::fs::remove_dir_all(root).unwrap();
@@ -772,7 +901,8 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_embeddings_disable_ann_but_keep_bm25_generation_loadable() {
-        let root = std::env::temp_dir().join(format!("crai-malformed-ann-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-malformed-ann-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let chunks_path = root.join("chunks.jsonl");
         let embeddings_path = root.join("embeddings.jsonl");
@@ -782,12 +912,16 @@ mod tests {
         std::fs::write(&embeddings_path, "{invalid embedding json}\n").unwrap();
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
-        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        let retriever =
+            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
         assert!(!retriever.has_vector_index());
         assert_eq!(retriever.vector_index_state(), "ann_unavailable");
         assert!(retriever.vector_index_error().is_some());
         let results = retriever.search("current lexical", 1);
-        assert_eq!(results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-current"));
+        assert_eq!(
+            results.first().map(|chunk| chunk.chunk_id.as_str()),
+            Some("chunk-current")
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -802,21 +936,27 @@ mod tests {
             r#"{"chunk_id":"chunk-current","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"current lexical evidence"}"#.to_string() + "\n"
         ).unwrap();
         let mut store = EmbeddingStore::new("test-model").unwrap();
-        store.upsert([EmbeddingRecord {
-            chunk_id: "chunk-from-old-generation".into(),
-            model_id: "test-model".into(),
-            dimensions: 2,
-            embedding: vec![1.0, 0.0],
-        }]).unwrap();
+        store
+            .upsert([EmbeddingRecord {
+                chunk_id: "chunk-from-old-generation".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![1.0, 0.0],
+            }])
+            .unwrap();
         store.save(&embeddings_path).unwrap();
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
-        let retriever = Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+        let retriever =
+            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
         assert!(!retriever.has_vector_index());
         assert_eq!(retriever.vector_index_state(), "ann_chunk_mapping_mismatch");
         assert_eq!(retriever.unmatched_embedding_record_count(), 1);
         let results = retriever.search("current lexical", 1);
-        assert_eq!(results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-current"));
+        assert_eq!(
+            results.first().map(|chunk| chunk.chunk_id.as_str()),
+            Some("chunk-current")
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }

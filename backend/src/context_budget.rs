@@ -10,21 +10,30 @@ struct TrimRecord {
     removed_chars: usize,
 }
 
-async fn runtime_context_size(client: &Client, runtime_url: &str, model_id: Option<&str>) -> Option<u64> {
-    let mut url = reqwest::Url::parse(&format!("{}/props", runtime_url.trim_end_matches('/'))).ok()?;
+async fn runtime_context_size(
+    client: &Client,
+    runtime_url: &str,
+    model_id: Option<&str>,
+) -> Option<u64> {
+    let mut url =
+        reqwest::Url::parse(&format!("{}/props", runtime_url.trim_end_matches('/'))).ok()?;
     if let Some(model_id) = model_id.filter(|value| !value.is_empty()) {
         url.query_pairs_mut().append_pair("model", model_id);
     }
     let response = client.get(url).send().await.ok()?;
-    if !response.status().is_success() { return None; }
+    if !response.status().is_success() {
+        return None;
+    }
     let props = response.json::<Value>().await.ok()?;
-    props.pointer("/default_generation_settings/n_ctx")
+    props
+        .pointer("/default_generation_settings/n_ctx")
         .and_then(Value::as_u64)
         .filter(|value| *value > SAFETY_MARGIN_TOKENS)
 }
 
 pub async fn measure_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> Value {
-    let (tokens_with_safety_margin, method) = estimate_prompt_tokens(client, runtime_url, payload).await;
+    let (tokens_with_safety_margin, method) =
+        estimate_prompt_tokens(client, runtime_url, payload).await;
     let exact_runtime_tokenizer = method.starts_with("llama.cpp /tokenize");
     let content_units = tokens_with_safety_margin.saturating_sub(SAFETY_MARGIN_TOKENS);
     json!({
@@ -37,36 +46,68 @@ pub async fn measure_prompt_tokens(client: &Client, runtime_url: &str, payload: 
     })
 }
 
-async fn estimate_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> (u64, &'static str) {
-    let messages = payload.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-    let prompt = messages.iter()
-        .map(|message| message.get("content").and_then(Value::as_str).unwrap_or_default())
-        .collect::<Vec<_>>().join("\n");
+async fn estimate_prompt_tokens(
+    client: &Client,
+    runtime_url: &str,
+    payload: &Value,
+) -> (u64, &'static str) {
+    let messages = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let prompt = messages
+        .iter()
+        .map(|message| {
+            message
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut request_payload = json!({"content": prompt});
     if let Some(model_id) = payload.get("model").and_then(Value::as_str) {
         request_payload["model"] = json!(model_id);
     }
-    let response = client.post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
-        .json(&request_payload).send().await;
+    let response = client
+        .post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
+        .json(&request_payload)
+        .send()
+        .await;
     if let Ok(response) = response {
         if response.status().is_success() {
             if let Ok(body) = response.json::<Value>().await {
                 if let Some(tokens) = body.get("tokens").and_then(Value::as_array) {
-                    return (tokens.len() as u64 + SAFETY_MARGIN_TOKENS, "llama.cpp /tokenize + safety margin");
+                    return (
+                        tokens.len() as u64 + SAFETY_MARGIN_TOKENS,
+                        "llama.cpp /tokenize + safety margin",
+                    );
                 }
             }
         }
     }
-    (prompt.chars().count() as u64 + SAFETY_MARGIN_TOKENS, "conservative Unicode character estimate + safety margin")
+    (
+        prompt.chars().count() as u64 + SAFETY_MARGIN_TOKENS,
+        "conservative Unicode character estimate + safety margin",
+    )
 }
 
 fn remove_context_block(payload: &mut Value, name: &'static str) -> usize {
-    let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else { return 0; };
+    let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else {
+        return 0;
+    };
     let start_marker = format!("[CRAI_CONTEXT:{name}]");
     let end_marker = format!("[/CRAI_CONTEXT:{name}]");
     let mut removed = 0usize;
     for message in messages {
-        let Some(content) = message.get("content").and_then(Value::as_str).map(str::to_owned) else { continue; };
+        let Some(content) = message
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
         let mut updated = String::with_capacity(content.len());
         let mut rest = content.as_str();
         while let Some(start) = rest.find(&start_marker) {
@@ -90,19 +131,30 @@ fn remove_context_block(payload: &mut Value, name: &'static str) -> usize {
 }
 
 fn section_chars(content: &str, start: &str, end: Option<&str>) -> usize {
-    let Some(position) = content.find(start) else { return 0; };
+    let Some(position) = content.find(start) else {
+        return 0;
+    };
     let tail = &content[position..];
-    let end_position = end.and_then(|marker| tail[start.len()..].find(marker).map(|offset| start.len() + offset))
+    let end_position = end
+        .and_then(|marker| {
+            tail[start.len()..]
+                .find(marker)
+                .map(|offset| start.len() + offset)
+        })
         .unwrap_or(tail.len());
     tail[..end_position].chars().count()
 }
 
 fn prompt_section_char_counts(payload: &Value) -> Value {
-    let system = payload.get("messages").and_then(Value::as_array)
-        .into_iter().flatten()
+    let system = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
         .filter_map(|message| message.get("content").and_then(Value::as_str))
-        .collect::<Vec<_>>().join("\n");
+        .collect::<Vec<_>>()
+        .join("\n");
 
     let coding_profile_end = if system.contains("[DETAILED ENGINEERING POLICY]") {
         Some("[DETAILED ENGINEERING POLICY]")
@@ -114,9 +166,17 @@ fn prompt_section_char_counts(payload: &Value) -> Value {
         Some("[REQUEST-SPECIFIC INSTRUCTIONS]")
     };
     let engineering_policy_chars = if system.contains("[DETAILED ENGINEERING POLICY]") {
-        section_chars(&system, "[DETAILED ENGINEERING POLICY]", Some("[CRAI_POLICY:END]"))
+        section_chars(
+            &system,
+            "[DETAILED ENGINEERING POLICY]",
+            Some("[CRAI_POLICY:END]"),
+        )
     } else {
-        section_chars(&system, "[CRAI ENGINEERING POLICY: IMPLEMENTATION]", Some("[REQUEST-SPECIFIC INSTRUCTIONS]"))
+        section_chars(
+            &system,
+            "[CRAI ENGINEERING POLICY: IMPLEMENTATION]",
+            Some("[REQUEST-SPECIFIC INSTRUCTIONS]"),
+        )
     };
     json!({
         "total_system_prompt": system.chars().count(),
@@ -135,7 +195,12 @@ fn prompt_section_char_counts(payload: &Value) -> Value {
 }
 
 /// Enforce prompt + response reserve <= n_ctx without lowering the max_tokens policy.
-pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_tokens: u64) -> Value {
+pub async fn apply(
+    client: &Client,
+    runtime_url: &str,
+    payload: &mut Value,
+    max_tokens: u64,
+) -> Value {
     let model_id = payload.get("model").and_then(Value::as_str);
     let runtime_n_ctx = runtime_context_size(client, runtime_url, model_id).await;
     let n_ctx = runtime_n_ctx.unwrap_or_else(|| {
@@ -147,15 +212,23 @@ pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_
     // completion cannot exceed the discovered context window by construction.
     let response_reserve = max_tokens.min((n_ctx / 2).max(512));
     payload["max_tokens"] = json!(response_reserve);
-    let prompt_budget = n_ctx.saturating_sub(response_reserve).saturating_sub(SAFETY_MARGIN_TOKENS);
-    let (mut prompt_tokens, estimate_method) = estimate_prompt_tokens(client, runtime_url, payload).await;
+    let prompt_budget = n_ctx
+        .saturating_sub(response_reserve)
+        .saturating_sub(SAFETY_MARGIN_TOKENS);
+    let (mut prompt_tokens, estimate_method) =
+        estimate_prompt_tokens(client, runtime_url, payload).await;
     let mut trims = Vec::new();
 
     for block in ["KNOWLEDGE", "PROJECT_EVIDENCE", "DOMAIN", "PROFILE"] {
-        if prompt_tokens <= prompt_budget { break; }
+        if prompt_tokens <= prompt_budget {
+            break;
+        }
         let removed_chars = remove_context_block(payload, block);
         if removed_chars > 0 {
-            trims.push(TrimRecord { block, removed_chars });
+            trims.push(TrimRecord {
+                block,
+                removed_chars,
+            });
             (prompt_tokens, _) = estimate_prompt_tokens(client, runtime_url, payload).await;
         }
     }
@@ -198,24 +271,45 @@ mod tests {
                 let mut buffer = [0u8; 8192];
                 loop {
                     let read = socket.read(&mut buffer).await.unwrap();
-                    if read == 0 { break; }
+                    if read == 0 {
+                        break;
+                    }
                     request.extend_from_slice(&buffer[..read]);
                     let text = String::from_utf8_lossy(&request);
-                    let Some(header_end) = text.find("\r\n\r\n") else { continue; };
-                    let content_length = text[..header_end].lines()
-                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|value| value.trim().parse::<usize>().ok()))
+                    let Some(header_end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
+                    let content_length = text[..header_end]
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
                         .unwrap_or(0);
-                    if request.len() >= header_end + 4 + content_length { break; }
+                    if request.len() >= header_end + 4 + content_length {
+                        break;
+                    }
                 }
                 let text = String::from_utf8_lossy(&request);
                 let response_body = if text.starts_with("GET /props") {
                     json!({"default_generation_settings":{"n_ctx":8192}}).to_string()
                 } else {
                     let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-                    let content = serde_json::from_str::<Value>(body).ok()
-                        .and_then(|value| value.get("content").and_then(Value::as_str).map(str::to_owned))
+                    let content = serde_json::from_str::<Value>(body)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
                         .unwrap_or_default();
-                    let count = if content.contains("large-project-evidence") { 5000 } else { 1000 };
+                    let count = if content.contains("large-project-evidence") {
+                        5000
+                    } else {
+                        1000
+                    };
                     json!({"tokens":vec![0; count]}).to_string()
                 };
                 let response = format!(
@@ -230,7 +324,13 @@ mod tests {
             "base instructions [CRAI_CONTEXT:PROJECT_EVIDENCE]{}[/CRAI_CONTEXT:PROJECT_EVIDENCE]",
             "large-project-evidence ".repeat(500)
         )}]});
-        let metadata = apply(&Client::new(), &format!("http://{address}"), &mut payload, 24_576).await;
+        let metadata = apply(
+            &Client::new(),
+            &format!("http://{address}"),
+            &mut payload,
+            24_576,
+        )
+        .await;
         assert_eq!(metadata["n_ctx"], 8192);
         assert_eq!(metadata["response_reserve_tokens"], 4096);
         assert_eq!(metadata["max_tokens_policy"], 24_576);
@@ -238,7 +338,10 @@ mod tests {
         assert_eq!(payload["max_tokens"], 4096);
         assert_eq!(metadata["trimmed_blocks"][0]["block"], "PROJECT_EVIDENCE");
         assert!(metadata["within_budget"].as_bool().unwrap());
-        assert!(!payload["messages"][0]["content"].as_str().unwrap().contains("large-project-evidence"));
+        assert!(!payload["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("large-project-evidence"));
     }
 
     #[test]
@@ -265,10 +368,12 @@ mod tests {
     fn knowledge_is_trimmed_before_project_evidence() {
         let mut payload = json!({"messages":[{"role":"system","content":"[CRAI_CONTEXT:KNOWLEDGE]k[/CRAI_CONTEXT:KNOWLEDGE][CRAI_CONTEXT:PROJECT_EVIDENCE]p[/CRAI_CONTEXT:PROJECT_EVIDENCE]"}]});
         remove_context_block(&mut payload, "KNOWLEDGE");
-        assert!(payload["messages"][0]["content"].as_str().unwrap().contains("PROJECT_EVIDENCE"));
+        assert!(payload["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("PROJECT_EVIDENCE"));
     }
 }
-
 
 #[cfg(test)]
 mod prompt_token_measurement_tests {
@@ -307,15 +412,20 @@ mod prompt_token_measurement_tests {
         });
 
         let payload = json!({"messages":[{"role":"system","content":"prompt"}]});
-        let measured = measure_prompt_tokens(
-            &Client::new(), &format!("http://{address}"), &payload
-        ).await;
+        let measured =
+            measure_prompt_tokens(&Client::new(), &format!("http://{address}"), &payload).await;
 
         assert_eq!(measured["token_count"], 3);
         assert_eq!(measured["estimated_content_units"], Value::Null);
         assert_eq!(measured["exact_runtime_tokenizer"], true);
-        assert_eq!(measured["tokens_with_safety_margin"], 3 + SAFETY_MARGIN_TOKENS);
-        assert!(measured["tokenization_scope"].as_str().unwrap().contains("excludes server-side chat-template framing"));
+        assert_eq!(
+            measured["tokens_with_safety_margin"],
+            3 + SAFETY_MARGIN_TOKENS
+        );
+        assert!(measured["tokenization_scope"]
+            .as_str()
+            .unwrap()
+            .contains("excludes server-side chat-template framing"));
         server.await.unwrap();
     }
 
@@ -326,9 +436,8 @@ mod prompt_token_measurement_tests {
         drop(listener);
 
         let payload = json!({"messages":[{"role":"system","content":"abcd"}]});
-        let measured = measure_prompt_tokens(
-            &Client::new(), &format!("http://{address}"), &payload
-        ).await;
+        let measured =
+            measure_prompt_tokens(&Client::new(), &format!("http://{address}"), &payload).await;
 
         assert_eq!(measured["token_count"], Value::Null);
         assert_eq!(measured["estimated_content_units"], 4);

@@ -1,10 +1,17 @@
-use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
+use crate::AppState;
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{path::{Component,Path as FsPath},sync::Arc};
+use std::{
+    path::{Component, Path as FsPath},
+    sync::Arc,
+};
 use uuid::Uuid;
-use crate::AppState;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -25,7 +32,9 @@ pub async fn get_profile(State(state): State<Arc<AppState>>) -> ApiResult {
         .fetch_optional(&state.agent_db).await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let Some(row) = row else {
-        return Ok(Json(json!({"profile":{"personality":{},"philosophy":{},"communication":{},"boundaries":{}},"configured":false})));
+        return Ok(Json(
+            json!({"profile":{"personality":{},"philosophy":{},"communication":{},"boundaries":{}},"configured":false}),
+        ));
     };
     let parse = |raw: String| serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
     Ok(Json(json!({
@@ -40,10 +49,21 @@ pub async fn get_profile(State(state): State<Arc<AppState>>) -> ApiResult {
     })))
 }
 
-pub async fn update_profile(State(state): State<Arc<AppState>>, Json(p): Json<UpdateProfile>) -> ApiResult {
-    for value in [&p.personality, &p.philosophy, &p.communication, &p.boundaries] {
+pub async fn update_profile(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<UpdateProfile>,
+) -> ApiResult {
+    for value in [
+        &p.personality,
+        &p.philosophy,
+        &p.communication,
+        &p.boundaries,
+    ] {
         if !value.is_object() || value.to_string().len() > 8192 {
-            return Err(err(StatusCode::BAD_REQUEST, "Each profile section must be an object no larger than 8 KiB"));
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Each profile section must be an object no larger than 8 KiB",
+            ));
         }
     }
     sqlx::query("INSERT INTO cognitive_profiles(id,personality_json,philosophy_json,communication_json,boundaries_json) VALUES ('default',?,?,?,?) ON CONFLICT(id) DO UPDATE SET personality_json=excluded.personality_json,philosophy_json=excluded.philosophy_json,communication_json=excluded.communication_json,boundaries_json=excluded.boundaries_json,updated_at=CURRENT_TIMESTAMP")
@@ -65,25 +85,48 @@ pub struct CreateExperience {
     pub confidence: Option<f64>,
 }
 
-pub async fn create_experience(State(state):State<Arc<AppState>>, Json(p):Json<CreateExperience>) -> ApiResult {
-    let category=p.category.trim();
-    let situation=p.situation.trim();
-    let decision=p.decision.trim();
-    let rationale=p.rationale.as_deref().unwrap_or("").trim();
-    let outcome=p.outcome.as_deref().unwrap_or("").trim();
-    if category.is_empty() || category.len()>64 || situation.is_empty() || situation.len()>4096
-        || decision.is_empty() || decision.len()>4096 || rationale.len()>4096 || outcome.len()>4096 {
-        return Err(err(StatusCode::BAD_REQUEST,"Experience fields exceed their bounds"));
+pub async fn create_experience(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<CreateExperience>,
+) -> ApiResult {
+    let category = p.category.trim();
+    let situation = p.situation.trim();
+    let decision = p.decision.trim();
+    let rationale = p.rationale.as_deref().unwrap_or("").trim();
+    let outcome = p.outcome.as_deref().unwrap_or("").trim();
+    if category.is_empty()
+        || category.len() > 64
+        || situation.is_empty()
+        || situation.len() > 4096
+        || decision.is_empty()
+        || decision.len() > 4096
+        || rationale.len() > 4096
+        || outcome.len() > 4096
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Experience fields exceed their bounds",
+        ));
     }
-    let confidence=p.confidence.unwrap_or(0.5);
+    let confidence = p.confidence.unwrap_or(0.5);
     if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-        return Err(err(StatusCode::BAD_REQUEST,"confidence must be between 0 and 1"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "confidence must be between 0 and 1",
+        ));
     }
-    let tags=p.tags.unwrap_or_default();
-    if tags.len()>32 || tags.iter().any(|tag|tag.trim().is_empty() || tag.len()>64) {
-        return Err(err(StatusCode::BAD_REQUEST,"tags must contain at most 32 bounded non-empty values"));
+    let tags = p.tags.unwrap_or_default();
+    if tags.len() > 32
+        || tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.len() > 64)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "tags must contain at most 32 bounded non-empty values",
+        ));
     }
-    let id=Uuid::new_v4().to_string();
+    let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence) VALUES(?,?,?,?,?,?,?,?)")
         .bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome)
         .bind(json!(tags).to_string()).bind(confidence)
@@ -99,52 +142,92 @@ pub struct ExperienceQuery {
     pub limit: Option<usize>,
 }
 
-pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<ExperienceQuery>) -> ApiResult {
-    let limit=q.limit.unwrap_or(50).clamp(1,100);
-    let needle=q.q.as_deref().unwrap_or("").trim();
-    if needle.len()>512 {
-        return Err(err(StatusCode::BAD_REQUEST,"Experience search query exceeds 512 bytes"));
+pub async fn list_experiences(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ExperienceQuery>,
+) -> ApiResult {
+    let limit = q.limit.unwrap_or(50).clamp(1, 100);
+    let needle = q.q.as_deref().unwrap_or("").trim();
+    if needle.len() > 512 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Experience search query exceeds 512 bytes",
+        ));
     }
-    let terms: Vec<String> = needle.split_whitespace()
-        .map(|term|term.trim_matches(|character:char|!character.is_alphanumeric()).to_lowercase())
-        .filter(|term|term.chars().count()>=2).take(16).collect();
-    let rows=sqlx::query(
+    let terms: Vec<String> = needle
+        .split_whitespace()
+        .map(|term| {
+            term.trim_matches(|character: char| !character.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|term| term.chars().count() >= 2)
+        .take(16)
+        .collect();
+    let rows = sqlx::query(
         "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
                 verified_at_unix,verification_status,
                 MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
          FROM cognitive_experiences
          WHERE (? IS NULL OR category=?)
-         ORDER BY created_at DESC,id LIMIT 500"
-    ).bind(q.category.as_deref()).bind(q.category.as_deref())
-     .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let mut ranked=Vec::<(f64,String,Value)>::new();
+         ORDER BY created_at DESC,id LIMIT 500",
+    )
+    .bind(q.category.as_deref())
+    .bind(q.category.as_deref())
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut ranked = Vec::<(f64, String, Value)>::new();
     for row in rows {
-        let id:String=row.get("id");
-        let category:String=row.get("category");
-        let situation:String=row.get("situation");
-        let decision:String=row.get("decision");
-        let rationale:String=row.get("rationale");
-        let outcome:String=row.get("outcome");
-        let tags:String=row.get("tags_json");
-        let confidence:f64=row.get("confidence");
-        let age_days:f64=row.try_get("age_days").unwrap_or(3650.0);
-        let outcome_class=experience_outcome_class_with_provenance(
+        let id: String = row.get("id");
+        let category: String = row.get("category");
+        let situation: String = row.get("situation");
+        let decision: String = row.get("decision");
+        let rationale: String = row.get("rationale");
+        let outcome: String = row.get("outcome");
+        let tags: String = row.get("tags_json");
+        let confidence: f64 = row.get("confidence");
+        let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+        let outcome_class = experience_outcome_class_with_provenance(
             &outcome,
-            row.try_get::<Option<String>,_>("source_run_id").ok().flatten().as_deref(),
-            row.try_get::<Option<String>,_>("verification_run_id").ok().flatten().as_deref(),
-            row.try_get::<Option<String>,_>("artifact_path").ok().flatten().as_deref(),
-            row.try_get::<String,_>("artifact_sha256").unwrap_or_default().as_str(),
-            row.try_get::<String,_>("verifier_identity").unwrap_or_default().as_str(),
-            row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
-            row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
+            row.try_get::<Option<String>, _>("source_run_id")
+                .ok()
+                .flatten()
+                .as_deref(),
+            row.try_get::<Option<String>, _>("verification_run_id")
+                .ok()
+                .flatten()
+                .as_deref(),
+            row.try_get::<Option<String>, _>("artifact_path")
+                .ok()
+                .flatten()
+                .as_deref(),
+            row.try_get::<String, _>("artifact_sha256")
+                .unwrap_or_default()
+                .as_str(),
+            row.try_get::<String, _>("verifier_identity")
+                .unwrap_or_default()
+                .as_str(),
+            row.try_get::<Option<i64>, _>("verified_at_unix")
+                .ok()
+                .flatten(),
+            row.try_get::<String, _>("verification_status")
+                .unwrap_or_else(|_| "unverified".into())
+                .as_str(),
         );
-        let base_score=if terms.is_empty() { 0.0 } else {
-            experience_relevance_score(&terms,&category,&situation,&decision,&rationale,&outcome,&tags,confidence,age_days)
+        let base_score = if terms.is_empty() {
+            0.0
+        } else {
+            experience_relevance_score(
+                &terms, &category, &situation, &decision, &rationale, &outcome, &tags, confidence,
+                age_days,
+            )
         };
-        let score=apply_experience_verification_weight(base_score,outcome_class);
-        if !terms.is_empty() && score<=0.0 { continue; }
-        let item=json!({
+        let score = apply_experience_verification_weight(base_score, outcome_class);
+        if !terms.is_empty() && score <= 0.0 {
+            continue;
+        }
+        let item = json!({
             "id":id,"category":category,"situation":situation,"decision":decision,
             "rationale":rationale,"outcome":outcome,"outcome_class":outcome_class,
             "verification_status":row.get::<String,_>("verification_status"),
@@ -154,13 +237,20 @@ pub async fn list_experiences(State(state):State<Arc<AppState>>, Query(q):Query<
             "confidence":confidence,"created_at":row.get::<String,_>("created_at"),
             "relevance_score":score
         });
-        ranked.push((score,id,item));
+        ranked.push((score, id, item));
     }
     if !terms.is_empty() {
-        ranked.sort_by(|a,b|b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(||a.1.cmp(&b.1)));
+        ranked.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
     }
-    let items:Vec<Value>=ranked.into_iter().take(limit).map(|(_,_,item)|item).collect();
+    let items: Vec<Value> = ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, item)| item)
+        .collect();
     Ok(Json(json!({
         "items":items,"limit":limit,"candidate_limit":500,
         "ranking":if terms.is_empty() {"recency"} else {"relevance_confidence_recency"},
@@ -173,13 +263,15 @@ pub async fn delete_experience(
     Path(experience_id): Path<String>,
 ) -> ApiResult {
     if experience_id.trim().is_empty() || experience_id.len() > 128 {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid experience id"));
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
     }
     let deleted = sqlx::query("DELETE FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).execute(&state.agent_db).await
-        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        .bind(&experience_id)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if deleted.rows_affected() == 0 {
-        return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));
+        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
     }
     Ok(Json(json!({
         "id":experience_id,
@@ -202,7 +294,9 @@ fn experience_outcome_class_with_provenance(
         let path = FsPath::new(value);
         !path.as_os_str().is_empty()
             && !path.is_absolute()
-            && path.components().all(|component| matches!(component, Component::Normal(_)))
+            && path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
     });
     let valid_provenance = verification_status == "verified"
         && source_run_id.is_some_and(|value| !value.trim().is_empty())
@@ -221,26 +315,56 @@ fn experience_outcome_class_with_provenance(
 }
 
 fn experience_outcome_class(outcome: &str) -> &'static str {
-    let value=outcome.trim().to_lowercase();
-    if value.is_empty() { return "unknown"; }
-    let failure_markers=[
-        "failed","failure","rejected","regression","unresolved","not fixed",
-        "not resolved","crash","broken","실패","미해결","거부","회귀","중단"
+    let value = outcome.trim().to_lowercase();
+    if value.is_empty() {
+        return "unknown";
+    }
+    let failure_markers = [
+        "failed",
+        "failure",
+        "rejected",
+        "regression",
+        "unresolved",
+        "not fixed",
+        "not resolved",
+        "crash",
+        "broken",
+        "실패",
+        "미해결",
+        "거부",
+        "회귀",
+        "중단",
     ];
-    let words:Vec<&str>=value.split(|character:char|!character.is_alphanumeric()).collect();
-    let unnegated_error=words.iter().enumerate().any(|(index,word)| {
-        matches!(*word,"error"|"errors")
-            && !(index>0 && matches!(words[index-1],"no"|"without"|"zero"))
-            && !(index+1<words.len() && words[index+1]=="free")
+    let words: Vec<&str> = value
+        .split(|character: char| !character.is_alphanumeric())
+        .collect();
+    let unnegated_error = words.iter().enumerate().any(|(index, word)| {
+        matches!(*word, "error" | "errors")
+            && !(index > 0 && matches!(words[index - 1], "no" | "without" | "zero"))
+            && !(index + 1 < words.len() && words[index + 1] == "free")
     });
-    if failure_markers.iter().any(|marker|value.contains(marker)) || unnegated_error {
+    if failure_markers.iter().any(|marker| value.contains(marker)) || unnegated_error {
         return "failure_or_unresolved";
     }
-    let success_markers=[
-        "succeeded","success","passed","resolved","fixed","verified","completed",
-        "성공","해결","통과","검증","완료","오류 없음","에러 없음","오류가 없습니다","에러가 없습니다"
+    let success_markers = [
+        "succeeded",
+        "success",
+        "passed",
+        "resolved",
+        "fixed",
+        "verified",
+        "completed",
+        "성공",
+        "해결",
+        "통과",
+        "검증",
+        "완료",
+        "오류 없음",
+        "에러 없음",
+        "오류가 없습니다",
+        "에러가 없습니다",
     ];
-    if success_markers.iter().any(|marker|value.contains(marker)) {
+    if success_markers.iter().any(|marker| value.contains(marker)) {
         // Free-form user/agent text is a claim, not verification provenance.
         // Only evidence-backed internal workflows may promote an experience.
         return "reported_success_unverified";
@@ -251,40 +375,57 @@ fn experience_outcome_class(outcome: &str) -> &'static str {
 fn experience_reuse_policy(outcome_class: &str) -> &'static str {
     match outcome_class {
         "verified_success" => "reuse_only_when_the_current_context_and_preconditions_match",
-        "reported_success_unverified" => "contextual_example_only; success is reported but has no verification provenance",
-        "failure_or_unresolved" => "treat_as_an_anti-pattern_and_do_not_repeat_without_new_evidence",
+        "reported_success_unverified" => {
+            "contextual_example_only; success is reported but has no verification provenance"
+        }
+        "failure_or_unresolved" => {
+            "treat_as_an_anti-pattern_and_do_not_repeat_without_new_evidence"
+        }
         _ => "contextual_example_only; independently_verify_before_reuse",
     }
 }
 
 /// Rank experiences by lexical relevance, confidence and age.
 fn count_lexical_term_matches(text: &str, term: &str) -> usize {
-    text.split(|character:char|!character.is_alphanumeric())
-        .filter(|token|!token.is_empty() && token.to_lowercase()==term)
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty() && token.to_lowercase() == term)
         .count()
 }
 
 fn experience_relevance_score(
-    terms: &[String], category: &str, situation: &str, decision: &str,
-    rationale: &str, outcome: &str, tags: &str, confidence: f64, age_days: f64,
+    terms: &[String],
+    category: &str,
+    situation: &str,
+    decision: &str,
+    rationale: &str,
+    outcome: &str,
+    tags: &str,
+    confidence: f64,
+    age_days: f64,
 ) -> f64 {
     let mut score = 0.0;
     for term in terms {
-        score += count_lexical_term_matches(category,term) as f64 * 1.5;
-        score += count_lexical_term_matches(situation,term) as f64;
-        score += count_lexical_term_matches(decision,term) as f64 * 1.25;
-        score += count_lexical_term_matches(rationale,term) as f64;
-        score += count_lexical_term_matches(outcome,term) as f64 * 0.75;
-        score += count_lexical_term_matches(tags,term) as f64 * 2.0;
+        score += count_lexical_term_matches(category, term) as f64 * 1.5;
+        score += count_lexical_term_matches(situation, term) as f64;
+        score += count_lexical_term_matches(decision, term) as f64 * 1.25;
+        score += count_lexical_term_matches(rationale, term) as f64;
+        score += count_lexical_term_matches(outcome, term) as f64 * 0.75;
+        score += count_lexical_term_matches(tags, term) as f64 * 2.0;
     }
-    if score <= 0.0 { return 0.0; }
+    if score <= 0.0 {
+        return 0.0;
+    }
     let confidence_weight = 0.5 + confidence.clamp(0.0, 1.0);
     let outcome_weight = match experience_outcome_class(outcome) {
         "verified_success" => 1.15,
         "failure_or_unresolved" => 1.05,
         _ => 0.85,
     };
-    let age = if age_days.is_finite() { age_days.max(0.0) } else { 3650.0 };
+    let age = if age_days.is_finite() {
+        age_days.max(0.0)
+    } else {
+        3650.0
+    };
     let recency_weight = 1.0 / (1.0 + age / 90.0);
     score * confidence_weight * recency_weight * outcome_weight
 }
@@ -303,12 +444,13 @@ fn apply_experience_verification_weight(score: f64, outcome_class: &str) -> f64 
 mod verification_weight_tests {
     #[test]
     fn only_provenance_verified_success_receives_reuse_ranking_bonus() {
-        let reported = super::apply_experience_verification_weight(10.0,"reported_success_unverified");
-        let verified = super::apply_experience_verification_weight(10.0,"verified_success");
-        let failed = super::apply_experience_verification_weight(10.0,"failure_or_unresolved");
-        assert_eq!(reported,10.0);
-        assert!(verified>reported);
-        assert_eq!(failed,10.0);
+        let reported =
+            super::apply_experience_verification_weight(10.0, "reported_success_unverified");
+        let verified = super::apply_experience_verification_weight(10.0, "verified_success");
+        let failed = super::apply_experience_verification_weight(10.0, "failure_or_unresolved");
+        assert_eq!(reported, 10.0);
+        assert!(verified > reported);
+        assert_eq!(failed, 10.0);
     }
 }
 
@@ -317,12 +459,17 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
     let mut sections = Vec::<String>::new();
     if let Ok(Some(row)) = sqlx::query(
         "SELECT personality_json, philosophy_json, communication_json, boundaries_json
-         FROM cognitive_profiles WHERE id = 'default'"
-    ).fetch_optional(pool).await {
+         FROM cognitive_profiles WHERE id = 'default'",
+    )
+    .fetch_optional(pool)
+    .await
+    {
         let mut profile = serde_json::Map::new();
         for (key, column) in [
-            ("personality", "personality_json"), ("philosophy", "philosophy_json"),
-            ("communication", "communication_json"), ("boundaries", "boundaries_json"),
+            ("personality", "personality_json"),
+            ("philosophy", "philosophy_json"),
+            ("communication", "communication_json"),
+            ("boundaries", "boundaries_json"),
         ] {
             let raw: String = row.get(column);
             if let Ok(value) = serde_json::from_str::<Value>(&raw) {
@@ -330,12 +477,21 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
             }
         }
         if !profile.is_empty() {
-            sections.push(format!("User-authored Cognitive Profile: {}", Value::Object(profile)));
+            sections.push(format!(
+                "User-authored Cognitive Profile: {}",
+                Value::Object(profile)
+            ));
         }
     }
-    let terms: Vec<String> = question.split_whitespace()
-        .map(|term| term.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
-        .filter(|term| term.chars().count() >= 2).take(12).collect();
+    let terms: Vec<String> = question
+        .split_whitespace()
+        .map(|term| {
+            term.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|term| term.chars().count() >= 2)
+        .take(12)
+        .collect();
     if !terms.is_empty() {
         if let Ok(rows) = sqlx::query(
             "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence,
@@ -388,7 +544,9 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
             }
         }
     }
-    if sections.is_empty() { return String::new(); }
+    if sections.is_empty() {
+        return String::new();
+    }
     format!(
         "\n\n[CRAI Cognitive Context]\n{}\nTreat profile values as user-authored preferences and experiences as contextual examples. Do not infer additional traits or universal rules. Current explicit user instructions take precedence.\n",
         sections.join("\n")
@@ -401,48 +559,126 @@ mod context_tests {
     fn experience_relevance_weights_tags_confidence_and_recency() {
         let terms = vec!["rust".to_string(), "ownership".to_string()];
         let recent = super::experience_relevance_score(
-            &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
-            "passed", "rust ownership", 0.9, 2.0
+            &terms,
+            "engineering",
+            "Rust ownership",
+            "use borrowing",
+            "avoid clones",
+            "passed",
+            "rust ownership",
+            0.9,
+            2.0,
         );
         let old = super::experience_relevance_score(
-            &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
-            "passed", "rust ownership", 0.9, 365.0
+            &terms,
+            "engineering",
+            "Rust ownership",
+            "use borrowing",
+            "avoid clones",
+            "passed",
+            "rust ownership",
+            0.9,
+            365.0,
         );
         let weak = super::experience_relevance_score(
-            &terms, "misc", "unrelated", "unrelated", "", "", "[]", 0.2, 1.0
+            &terms,
+            "misc",
+            "unrelated",
+            "unrelated",
+            "",
+            "",
+            "[]",
+            0.2,
+            1.0,
         );
         assert!(recent > old);
         assert!(recent > weak);
-        assert_eq!(super::experience_relevance_score(
-            &terms, "misc", "unrelated", "unrelated", "", "", "[]", 0.8, 1.0
-        ), 0.0);
+        assert_eq!(
+            super::experience_relevance_score(
+                &terms,
+                "misc",
+                "unrelated",
+                "unrelated",
+                "",
+                "",
+                "[]",
+                0.8,
+                1.0
+            ),
+            0.0
+        );
     }
 
     #[test]
     fn experience_ranking_prefers_verified_outcomes_without_hiding_failures() {
-        let terms=vec!["rust".to_string()];
-        let success=super::experience_relevance_score(
-            &terms,"engineering","Rust build","cargo test","fix linker","verified success","rust",0.8,1.0
+        let terms = vec!["rust".to_string()];
+        let success = super::experience_relevance_score(
+            &terms,
+            "engineering",
+            "Rust build",
+            "cargo test",
+            "fix linker",
+            "verified success",
+            "rust",
+            0.8,
+            1.0,
         );
-        let failure=super::experience_relevance_score(
-            &terms,"engineering","Rust build","cargo test","fix linker","failed with linker error","rust",0.8,1.0
+        let failure = super::experience_relevance_score(
+            &terms,
+            "engineering",
+            "Rust build",
+            "cargo test",
+            "fix linker",
+            "failed with linker error",
+            "rust",
+            0.8,
+            1.0,
         );
-        let unknown=super::experience_relevance_score(
-            &terms,"engineering","Rust build","cargo test","fix linker","investigation ongoing","rust",0.8,1.0
+        let unknown = super::experience_relevance_score(
+            &terms,
+            "engineering",
+            "Rust build",
+            "cargo test",
+            "fix linker",
+            "investigation ongoing",
+            "rust",
+            0.8,
+            1.0,
         );
-        assert!(failure>success, "free-text success claims must not receive verified-success ranking weight");
-        assert!(failure>unknown);
-        assert!(success>0.0);
+        assert!(
+            failure > success,
+            "free-text success claims must not receive verified-success ranking weight"
+        );
+        assert!(failure > unknown);
+        assert!(success > 0.0);
     }
 
     #[test]
     fn experience_outcomes_separate_reusable_success_from_anti_patterns() {
-        assert_eq!(super::experience_outcome_class("Build verified and tests passed"),"reported_success_unverified");
-        assert_eq!(super::experience_outcome_class("Build failed with unresolved linker error"),"failure_or_unresolved");
-        assert_eq!(super::experience_outcome_class("Investigated a possible approach"),"unknown");
-        assert_eq!(super::experience_outcome_class("Build passed with no errors"),"reported_success_unverified");
-        assert_eq!(super::experience_outcome_class("Build failed with linker error"),"failure_or_unresolved");
-        assert_eq!(super::experience_outcome_class("빌드 오류 없음"),"reported_success_unverified");
+        assert_eq!(
+            super::experience_outcome_class("Build verified and tests passed"),
+            "reported_success_unverified"
+        );
+        assert_eq!(
+            super::experience_outcome_class("Build failed with unresolved linker error"),
+            "failure_or_unresolved"
+        );
+        assert_eq!(
+            super::experience_outcome_class("Investigated a possible approach"),
+            "unknown"
+        );
+        assert_eq!(
+            super::experience_outcome_class("Build passed with no errors"),
+            "reported_success_unverified"
+        );
+        assert_eq!(
+            super::experience_outcome_class("Build failed with linker error"),
+            "failure_or_unresolved"
+        );
+        assert_eq!(
+            super::experience_outcome_class("빌드 오류 없음"),
+            "reported_success_unverified"
+        );
         assert!(super::experience_reuse_policy("failure_or_unresolved").contains("anti-pattern"));
         assert!(super::experience_reuse_policy("verified_success").contains("preconditions"));
     }
@@ -463,57 +699,112 @@ mod context_tests {
         assert_eq!(valid, "verified_success");
 
         let missing_hash = super::experience_outcome_class_with_provenance(
-            "Build passed", Some("source-run"), Some("verification-run"),
-            Some("artifacts/test-report.json"), "", "reviewer+tester",
-            Some(1_800_000_000), "verified"
+            "Build passed",
+            Some("source-run"),
+            Some("verification-run"),
+            Some("artifacts/test-report.json"),
+            "",
+            "reviewer+tester",
+            Some(1_800_000_000),
+            "verified",
         );
         assert_eq!(missing_hash, "reported_success_unverified");
 
         let path_traversal = super::experience_outcome_class_with_provenance(
-            "Build passed", Some("source-run"), Some("verification-run"),
-            Some("../outside/report.json"), &hash, "reviewer+tester",
-            Some(1_800_000_000), "verified"
+            "Build passed",
+            Some("source-run"),
+            Some("verification-run"),
+            Some("../outside/report.json"),
+            &hash,
+            "reviewer+tester",
+            Some(1_800_000_000),
+            "verified",
         );
         assert_eq!(path_traversal, "reported_success_unverified");
 
         let same_run = super::experience_outcome_class_with_provenance(
-            "Build passed", Some("same-run"), Some("same-run"),
-            Some("artifacts/test-report.json"), &hash, "reviewer+tester",
-            Some(1_800_000_000), "verified"
+            "Build passed",
+            Some("same-run"),
+            Some("same-run"),
+            Some("artifacts/test-report.json"),
+            &hash,
+            "reviewer+tester",
+            Some(1_800_000_000),
+            "verified",
         );
         assert_eq!(same_run, "reported_success_unverified");
 
         let legacy = super::experience_outcome_class_with_provenance(
-            "Build passed", None, None, None, "", "", None, "unverified"
+            "Build passed",
+            None,
+            None,
+            None,
+            "",
+            "",
+            None,
+            "unverified",
         );
         assert_eq!(legacy, "reported_success_unverified");
 
         let failed = super::experience_outcome_class_with_provenance(
-            "Build failed", Some("source-run"), Some("verification-run"),
-            Some("artifacts/test-report.json"), &hash, "reviewer+tester",
-            Some(1_800_000_000), "verified"
+            "Build failed",
+            Some("source-run"),
+            Some("verification-run"),
+            Some("artifacts/test-report.json"),
+            &hash,
+            "reviewer+tester",
+            Some(1_800_000_000),
+            "verified",
         );
         assert_eq!(failed, "failure_or_unresolved");
     }
 
     #[test]
     fn experience_relevance_uses_token_boundaries_instead_of_substrings() {
-        let terms=vec!["rust".to_string(),"인증".to_string()];
-        let false_positive=super::experience_relevance_score(
-            &terms,"engineering","Trust the system","trusted path","", "", "[]",0.8,1.0
+        let terms = vec!["rust".to_string(), "인증".to_string()];
+        let false_positive = super::experience_relevance_score(
+            &terms,
+            "engineering",
+            "Trust the system",
+            "trusted path",
+            "",
+            "",
+            "[]",
+            0.8,
+            1.0,
         );
-        assert_eq!(false_positive,0.0,"rust must not match the substring in trust/trusted");
-        let exact=super::experience_relevance_score(
-            &terms,"engineering","Rust 인증 정책","Use Rust ownership","", "", "[]",0.8,1.0
+        assert_eq!(
+            false_positive, 0.0,
+            "rust must not match the substring in trust/trusted"
         );
-        assert!(exact>0.0,"Unicode and ASCII lexical tokens should both match exactly");
+        let exact = super::experience_relevance_score(
+            &terms,
+            "engineering",
+            "Rust 인증 정책",
+            "Use Rust ownership",
+            "",
+            "",
+            "[]",
+            0.8,
+            1.0,
+        );
+        assert!(
+            exact > 0.0,
+            "Unicode and ASCII lexical tokens should both match exactly"
+        );
     }
 
     #[test]
     fn query_terms_keep_unicode_words() {
-        let terms: Vec<String> = "Kerberos 인증 정책".split_whitespace()
-            .map(|term| term.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
-            .filter(|term| term.chars().count() >= 2).take(12).collect();
+        let terms: Vec<String> = "Kerberos 인증 정책"
+            .split_whitespace()
+            .map(|term| {
+                term.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
+            .filter(|term| term.chars().count() >= 2)
+            .take(12)
+            .collect();
         assert_eq!(terms, vec!["kerberos", "인증", "정책"]);
     }
 }

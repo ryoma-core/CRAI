@@ -104,21 +104,27 @@ fn document_id(relative_path: &str) -> String {
 /// Decode UTF-8 and BOM-marked UTF-16. Invalid byte sequences fall back to
 /// replacement characters and are counted in PipelineStats for auditability.
 fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len()<4 { return None; }
-    let mut even_zero=0usize;
-    let mut odd_zero=0usize;
-    for (index,byte) in bytes.iter().enumerate() {
-        if *byte==0 {
-            if index%2==0 { even_zero+=1; } else { odd_zero+=1; }
+    if bytes.len() < 4 {
+        return None;
+    }
+    let mut even_zero = 0usize;
+    let mut odd_zero = 0usize;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == 0 {
+            if index % 2 == 0 {
+                even_zero += 1;
+            } else {
+                odd_zero += 1;
+            }
         }
     }
-    let even_count=(bytes.len()+1)/2;
-    let odd_count=bytes.len()/2;
-    let even_ratio=even_zero as f64/even_count.max(1) as f64;
-    let odd_ratio=odd_zero as f64/odd_count.max(1) as f64;
-    if odd_ratio>0.25 && even_ratio<0.10 {
+    let even_count = (bytes.len() + 1) / 2;
+    let odd_count = bytes.len() / 2;
+    let even_ratio = even_zero as f64 / even_count.max(1) as f64;
+    let odd_ratio = odd_zero as f64 / odd_count.max(1) as f64;
+    if odd_ratio > 0.25 && even_ratio < 0.10 {
         Some("possible-utf16le-no-bom")
-    } else if even_ratio>0.25 && odd_ratio<0.10 {
+    } else if even_ratio > 0.25 && odd_ratio < 0.10 {
         Some("possible-utf16be-no-bom")
     } else {
         None
@@ -163,54 +169,98 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
     }
 }
 
-
 fn encoding_failure_diagnostic(path: &Path) -> String {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => return format!("diagnostic_read_failed={error}"),
     };
-    let (encoding, offset, error_kind) = if let Some(payload) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        match std::str::from_utf8(payload) {
-            Ok(_) => ("utf-8-bom", None, "none".to_string()),
-            Err(error) => ("utf-8-bom", Some(error.valid_up_to() + 3), format!("invalid_utf8_error_len={:?}", error.error_len())),
-        }
-    } else if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = payload.chunks_exact(2).map(|part|u16::from_le_bytes([part[0],part[1]])).collect();
-        let mut invalid = None;
-        let mut index = 0usize;
-        while index < units.len() {
-            let unit = units[index];
-            if (0xD800..=0xDBFF).contains(&unit) {
-                if index + 1 >= units.len() || !(0xDC00..=0xDFFF).contains(&units[index+1]) { invalid=Some(2+index*2); break; }
-                index += 2;
-            } else if (0xDC00..=0xDFFF).contains(&unit) { invalid=Some(2+index*2); break; }
-            else { index += 1; }
-        }
-        if invalid.is_none() && payload.len()%2 != 0 { invalid=Some(bytes.len()-1); }
-        ("utf-16le-bom", invalid, "invalid_utf16_surrogate_or_odd_byte".to_string())
-    } else if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = payload.chunks_exact(2).map(|part|u16::from_be_bytes([part[0],part[1]])).collect();
-        let mut invalid = None;
-        let mut index = 0usize;
-        while index < units.len() {
-            let unit = units[index];
-            if (0xD800..=0xDBFF).contains(&unit) {
-                if index + 1 >= units.len() || !(0xDC00..=0xDFFF).contains(&units[index+1]) { invalid=Some(2+index*2); break; }
-                index += 2;
-            } else if (0xDC00..=0xDFFF).contains(&unit) { invalid=Some(2+index*2); break; }
-            else { index += 1; }
-        }
-        if invalid.is_none() && payload.len()%2 != 0 { invalid=Some(bytes.len()-1); }
-        ("utf-16be-bom", invalid, "invalid_utf16_surrogate_or_odd_byte".to_string())
-    } else if let Some(hint) = bomless_utf16_hint(&bytes) {
-        (hint, None, "alternating_zero_byte_distribution_suggests_missing_utf16_bom".to_string())
-    } else {
-        match std::str::from_utf8(&bytes) {
-            Ok(_) => ("utf-8-no-bom", None, "none".to_string()),
-            Err(error) => ("no-bom-unknown-encoding", Some(error.valid_up_to()), format!("invalid_utf8_error_len={:?}", error.error_len())),
-        }
-    };
-    let zero_bytes = bytes.iter().filter(|byte|**byte==0).count();
+    let (encoding, offset, error_kind) =
+        if let Some(payload) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            match std::str::from_utf8(payload) {
+                Ok(_) => ("utf-8-bom", None, "none".to_string()),
+                Err(error) => (
+                    "utf-8-bom",
+                    Some(error.valid_up_to() + 3),
+                    format!("invalid_utf8_error_len={:?}", error.error_len()),
+                ),
+            }
+        } else if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+            let units: Vec<u16> = payload
+                .chunks_exact(2)
+                .map(|part| u16::from_le_bytes([part[0], part[1]]))
+                .collect();
+            let mut invalid = None;
+            let mut index = 0usize;
+            while index < units.len() {
+                let unit = units[index];
+                if (0xD800..=0xDBFF).contains(&unit) {
+                    if index + 1 >= units.len() || !(0xDC00..=0xDFFF).contains(&units[index + 1]) {
+                        invalid = Some(2 + index * 2);
+                        break;
+                    }
+                    index += 2;
+                } else if (0xDC00..=0xDFFF).contains(&unit) {
+                    invalid = Some(2 + index * 2);
+                    break;
+                } else {
+                    index += 1;
+                }
+            }
+            if invalid.is_none() && payload.len() % 2 != 0 {
+                invalid = Some(bytes.len() - 1);
+            }
+            (
+                "utf-16le-bom",
+                invalid,
+                "invalid_utf16_surrogate_or_odd_byte".to_string(),
+            )
+        } else if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+            let units: Vec<u16> = payload
+                .chunks_exact(2)
+                .map(|part| u16::from_be_bytes([part[0], part[1]]))
+                .collect();
+            let mut invalid = None;
+            let mut index = 0usize;
+            while index < units.len() {
+                let unit = units[index];
+                if (0xD800..=0xDBFF).contains(&unit) {
+                    if index + 1 >= units.len() || !(0xDC00..=0xDFFF).contains(&units[index + 1]) {
+                        invalid = Some(2 + index * 2);
+                        break;
+                    }
+                    index += 2;
+                } else if (0xDC00..=0xDFFF).contains(&unit) {
+                    invalid = Some(2 + index * 2);
+                    break;
+                } else {
+                    index += 1;
+                }
+            }
+            if invalid.is_none() && payload.len() % 2 != 0 {
+                invalid = Some(bytes.len() - 1);
+            }
+            (
+                "utf-16be-bom",
+                invalid,
+                "invalid_utf16_surrogate_or_odd_byte".to_string(),
+            )
+        } else if let Some(hint) = bomless_utf16_hint(&bytes) {
+            (
+                hint,
+                None,
+                "alternating_zero_byte_distribution_suggests_missing_utf16_bom".to_string(),
+            )
+        } else {
+            match std::str::from_utf8(&bytes) {
+                Ok(_) => ("utf-8-no-bom", None, "none".to_string()),
+                Err(error) => (
+                    "no-bom-unknown-encoding",
+                    Some(error.valid_up_to()),
+                    format!("invalid_utf8_error_len={:?}", error.error_len()),
+                ),
+            }
+        };
+    let zero_bytes = bytes.iter().filter(|byte| **byte == 0).count();
     format!(
         "encoding_hint={encoding}; byte_offset={}; {error_kind}; zero_byte_count={zero_bytes}; legacy_codepage_not_guessed",
         offset.map(|value|value.to_string()).unwrap_or_else(||"unknown".into())
@@ -394,14 +444,17 @@ fn build_document(
 
     write_document_chunks(&artifact_path, &chunks)?;
 
-    Ok((DocumentManifest {
-        document_id: id,
-        source_path: relative_path.to_string(),
-        sha256: source_hash.to_string(),
-        size_bytes,
-        chunk_count: chunks.len(),
-        artifact,
-    }, lossy_decoded))
+    Ok((
+        DocumentManifest {
+            document_id: id,
+            source_path: relative_path.to_string(),
+            sha256: source_hash.to_string(),
+            size_bytes,
+            chunk_count: chunks.len(),
+            artifact,
+        },
+        lossy_decoded,
+    ))
 }
 
 fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usize, String> {
@@ -422,7 +475,11 @@ fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usi
             }
 
             let chunk: ChunkRecord = serde_json::from_str(&line).map_err(|e| {
-                format!("Invalid chunk in {} line {}: {e}", document.source_path, line_number + 1)
+                format!(
+                    "Invalid chunk in {} line {}: {e}",
+                    document.source_path,
+                    line_number + 1
+                )
             })?;
             let expected_id = format!(
                 "{}:{}:{}",
@@ -434,17 +491,26 @@ fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usi
             if chunk.chunk_id != expected_id {
                 return Err(format!(
                     "Chunk ID integrity mismatch in {} line {}: expected '{}', got '{}'",
-                    document.source_path, line_number + 1, expected_id, chunk.chunk_id
+                    document.source_path,
+                    line_number + 1,
+                    expected_id,
+                    chunk.chunk_id
                 ));
             }
-            if chunk.document_id != document.document_id || chunk.source_path != document.source_path {
+            if chunk.document_id != document.document_id
+                || chunk.source_path != document.source_path
+            {
                 return Err(format!(
                     "Chunk metadata mismatch in {} line {}",
-                    document.source_path, line_number + 1
+                    document.source_path,
+                    line_number + 1
                 ));
             }
             if !seen_chunk_ids.insert(chunk.chunk_id.clone()) {
-                return Err(format!("Duplicate chunk ID in generation: {}", chunk.chunk_id));
+                return Err(format!(
+                    "Duplicate chunk ID in generation: {}",
+                    chunk.chunk_id
+                ));
             }
             count += 1;
         }
@@ -488,7 +554,6 @@ fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), Str
     Ok(())
 }
 
-
 /// Cross-process exclusive lease for the complete Knowledge build/activation
 /// transaction. The OS releases no resources for this create-new lock file, so
 /// the owner PID is checked and a dead owner's file is quarantined on next use.
@@ -530,11 +595,16 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
             created_at_unix: now_unix(),
             token: token.clone(),
         };
-        match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
             Ok(mut file) => {
                 let write_result = (|| {
-                    let bytes = serde_json::to_vec(&record)
-                        .map_err(|error| format!("Knowledge build lock serialization failed: {error}"))?;
+                    let bytes = serde_json::to_vec(&record).map_err(|error| {
+                        format!("Knowledge build lock serialization failed: {error}")
+                    })?;
                     file.write_all(&bytes)
                         .map_err(|error| format!("Knowledge build lock write failed: {error}"))?;
                     file.sync_all()
@@ -546,13 +616,18 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
                     let _ = fs::remove_file(&lock_path);
                     return Err(error);
                 }
-                return Ok(KnowledgeBuildLock { path: lock_path, token });
+                return Ok(KnowledgeBuildLock {
+                    path: lock_path,
+                    token,
+                });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let metadata = fs::metadata(&lock_path)
-                    .map_err(|read_error| format!("Existing Knowledge build lock metadata unavailable: {read_error}"))?;
-                let bytes = fs::read(&lock_path)
-                    .map_err(|read_error| format!("Existing Knowledge build lock read failed: {read_error}"))?;
+                let metadata = fs::metadata(&lock_path).map_err(|read_error| {
+                    format!("Existing Knowledge build lock metadata unavailable: {read_error}")
+                })?;
+                let bytes = fs::read(&lock_path).map_err(|read_error| {
+                    format!("Existing Knowledge build lock read failed: {read_error}")
+                })?;
                 let owner = serde_json::from_slice::<KnowledgeBuildLockRecord>(&bytes).ok();
 
                 let stale = if let Some(owner) = owner.as_ref() {
@@ -561,26 +636,37 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
                     }
                     !knowledge_build_process_is_running(owner.pid)?
                 } else {
-                    metadata.modified().ok()
+                    metadata
+                        .modified()
+                        .ok()
                         .and_then(|modified| modified.elapsed().ok())
                         .map(|age| age >= std::time::Duration::from_secs(30))
                         .unwrap_or(false)
                 };
 
                 if !stale {
-                    let owner_text = owner.map(|record| format!("PID {}", record.pid))
+                    let owner_text = owner
+                        .map(|record| format!("PID {}", record.pid))
                         .unwrap_or_else(|| "unknown owner".into());
                     return Err(format!("Knowledge build is already locked by {owner_text}"));
                 }
 
-                let quarantine = state_dir.join(format!(".knowledge-build-stale-{}.lock", Uuid::new_v4()));
+                let quarantine =
+                    state_dir.join(format!(".knowledge-build-stale-{}.lock", Uuid::new_v4()));
                 match fs::rename(&lock_path, &quarantine) {
                     Ok(()) => {
-                        fs::remove_file(&quarantine)
-                            .map_err(|remove_error| format!("Stale Knowledge build lock cleanup failed: {remove_error}"))?;
+                        fs::remove_file(&quarantine).map_err(|remove_error| {
+                            format!("Stale Knowledge build lock cleanup failed: {remove_error}")
+                        })?;
                     }
-                    Err(rename_error) if rename_error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(rename_error) => return Err(format!("Stale Knowledge build lock quarantine failed: {rename_error}")),
+                    Err(rename_error) if rename_error.kind() == std::io::ErrorKind::NotFound => {
+                        continue
+                    }
+                    Err(rename_error) => {
+                        return Err(format!(
+                            "Stale Knowledge build lock quarantine failed: {rename_error}"
+                        ))
+                    }
                 }
             }
             Err(error) => return Err(format!("Knowledge build lock acquisition failed: {error}")),
@@ -597,13 +683,20 @@ fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
         let output = std::process::Command::new("tasklist")
             .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
             .output()
-            .map_err(|error| format!("Unable to inspect Knowledge build owner PID {pid}: {error}"))?;
+            .map_err(|error| {
+                format!("Unable to inspect Knowledge build owner PID {pid}: {error}")
+            })?;
         if !output.status.success() {
-            return Err(format!("tasklist failed while inspecting Knowledge build owner PID {pid}"));
+            return Err(format!(
+                "tasklist failed while inspecting Knowledge build owner PID {pid}"
+            ));
         }
         let output = String::from_utf8_lossy(&output.stdout);
         return Ok(output.lines().any(|line| {
-            line.split(',').nth(1).map(|value| value.trim().trim_matches('"') == pid.to_string()).unwrap_or(false)
+            line.split(',')
+                .nth(1)
+                .map(|value| value.trim().trim_matches('"') == pid.to_string())
+                .unwrap_or(false)
         }));
     }
 
@@ -643,7 +736,10 @@ pub fn build_generation(
     let generations_root = knowledge_root.join("Generations");
     fs::create_dir_all(&generations_root)
         .map_err(|e| format!("Generations directory creation failed: {e}"))?;
-    recover_stale_generation_staging(&generations_root, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
+    recover_stale_generation_staging(
+        &generations_root,
+        std::time::Duration::from_secs(7 * 24 * 60 * 60),
+    )?;
 
     let generation_id = format!("generation-{}", Uuid::new_v4());
     let generation_dir = generations_root.join(format!(".staging-{generation_id}"));
@@ -735,7 +831,8 @@ pub fn build_generation(
                         if lossy {
                             stats.lossy_decoded_files += 1;
                             stats.decode_warnings.push(format!(
-                                "Decoded with an encoding warning: {relative}; {}", encoding_failure_diagnostic(&source)
+                                "Decoded with an encoding warning: {relative}; {}",
+                                encoding_failure_diagnostic(&source)
                             ));
                         }
                         document
@@ -750,11 +847,12 @@ pub fn build_generation(
                     if lossy {
                         stats.lossy_decoded_files += 1;
                         stats.decode_warnings.push(format!(
-                            "Decoded with an encoding warning: {relative}; {}", encoding_failure_diagnostic(&source)
+                            "Decoded with an encoding warning: {relative}; {}",
+                            encoding_failure_diagnostic(&source)
                         ));
                     }
-                        document
-                    }
+                    document
+                }
             };
 
             manifest.documents.insert(id, document);
@@ -792,7 +890,10 @@ pub fn build_generation(
     match result {
         Ok(stats) => {
             if published_generation_dir.exists() {
-                return Err(format!("Refusing to replace existing Generation: {}", published_generation_dir.display()));
+                return Err(format!(
+                    "Refusing to replace existing Generation: {}",
+                    published_generation_dir.display()
+                ));
             }
             fs::rename(&generation_dir, &published_generation_dir)
                 .map_err(|error| format!("Generation staging publication failed: {error}"))?;
@@ -808,18 +909,35 @@ pub fn recover_stale_generation_staging(
     generations_root: &Path,
     max_age: std::time::Duration,
 ) -> Result<usize, String> {
-    if !generations_root.is_dir() { return Ok(0); }
+    if !generations_root.is_dir() {
+        return Ok(0);
+    }
     let mut recovered = 0usize;
     for entry in fs::read_dir(generations_root)
-        .map_err(|error| format!("Generation recovery scan failed: {error}"))? {
+        .map_err(|error| format!("Generation recovery scan failed: {error}"))?
+    {
         let entry = entry.map_err(|error| format!("Generation recovery entry failed: {error}"))?;
-        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() { continue; }
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue; };
-        if !name.starts_with(".staging-generation-") { continue; }
-        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(".staging-generation-") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
             .map_err(|error| format!("Generation staging timestamp unavailable: {error}"))?;
-        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        if modified.elapsed().unwrap_or_default() < max_age {
+            continue;
+        }
         fs::remove_dir_all(entry.path())
             .map_err(|error| format!("Stale Generation staging cleanup failed: {error}"))?;
         recovered += 1;
@@ -833,18 +951,36 @@ pub fn recover_stale_generation_pointer_temps(
     state_root: &Path,
     max_age: std::time::Duration,
 ) -> Result<usize, String> {
-    if !state_root.is_dir() { return Ok(0); }
+    if !state_root.is_dir() {
+        return Ok(0);
+    }
     let mut recovered = 0usize;
     for entry in fs::read_dir(state_root)
-        .map_err(|error| format!("Generation pointer recovery scan failed: {error}"))? {
-        let entry = entry.map_err(|error| format!("Generation pointer recovery entry failed: {error}"))?;
-        if !entry.file_type().map_err(|error| error.to_string())?.is_file() { continue; }
+        .map_err(|error| format!("Generation pointer recovery scan failed: {error}"))?
+    {
+        let entry =
+            entry.map_err(|error| format!("Generation pointer recovery entry failed: {error}"))?;
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            continue;
+        }
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue; };
-        if !name.starts_with("active-generation-") || !name.ends_with(".tmp") { continue; }
-        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("active-generation-") || !name.ends_with(".tmp") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
             .map_err(|error| format!("Generation pointer temp timestamp unavailable: {error}"))?;
-        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        if modified.elapsed().unwrap_or_default() < max_age {
+            continue;
+        }
         fs::remove_file(entry.path())
             .map_err(|error| format!("Stale Generation pointer temp cleanup failed: {error}"))?;
         recovered += 1;
@@ -883,9 +1019,11 @@ pub fn activate_generation(knowledge_root: &Path, generation_id: &str) -> Result
         .create_new(true)
         .open(&temporary)
         .map_err(|error| format!("Generation pointer staging file create failed: {error}"))?;
-    pointer_file.write_all(generation_id.as_bytes())
+    pointer_file
+        .write_all(generation_id.as_bytes())
         .map_err(|error| format!("Generation pointer write failed: {error}"))?;
-    pointer_file.sync_all()
+    pointer_file
+        .sync_all()
         .map_err(|error| format!("Generation pointer flush failed: {error}"))?;
     drop(pointer_file);
 
@@ -1023,9 +1161,16 @@ mod tests {
         assert_eq!(first.modified, 0);
         assert_eq!(first.unchanged, 0);
         assert_eq!(first.deleted, 0);
-        let published = workspace.knowledge.join("Generations").join(&first.generation_id);
+        let published = workspace
+            .knowledge
+            .join("Generations")
+            .join(&first.generation_id);
         assert!(published.join("chunks.jsonl").is_file());
-        assert!(!workspace.knowledge.join("Generations").join(format!(".staging-{}", first.generation_id)).exists());
+        assert!(!workspace
+            .knowledge
+            .join("Generations")
+            .join(format!(".staging-{}", first.generation_id))
+            .exists());
 
         activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
 
@@ -1105,8 +1250,12 @@ mod tests {
             &workspace.source,
             &workspace.knowledge,
             BuildMode::FullRebuild,
-        ).unwrap();
-        let generation_dir = workspace.knowledge.join("Generations").join(&stats.generation_id);
+        )
+        .unwrap();
+        let generation_dir = workspace
+            .knowledge
+            .join("Generations")
+            .join(&stats.generation_id);
         let manifest = workspace.manifest(&stats.generation_id);
         let document = manifest.documents.values().next().unwrap();
         let artifact = generation_dir.join(&document.artifact);
@@ -1173,8 +1322,14 @@ mod tests {
         fs::write(state.join("active-generation.txt"), "generation-current").unwrap();
         fs::write(state.join("active-generation-abandoned.tmp"), "partial").unwrap();
 
-        assert_eq!(recover_stale_generation_pointer_temps(&state, std::time::Duration::ZERO).unwrap(), 1);
-        assert_eq!(fs::read_to_string(state.join("active-generation.txt")).unwrap(), "generation-current");
+        assert_eq!(
+            recover_stale_generation_pointer_temps(&state, std::time::Duration::ZERO).unwrap(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(state.join("active-generation.txt")).unwrap(),
+            "generation-current"
+        );
         assert!(!state.join("active-generation-abandoned.tmp").exists());
     }
 
@@ -1183,11 +1338,16 @@ mod tests {
         let workspace = TestWorkspace::new();
         let generations = workspace.knowledge.join("Generations");
         fs::create_dir_all(generations.join(".staging-generation-abandoned")).unwrap();
-        fs::write(generations.join(".staging-generation-abandoned/partial.jsonl"), "partial").unwrap();
+        fs::write(
+            generations.join(".staging-generation-abandoned/partial.jsonl"),
+            "partial",
+        )
+        .unwrap();
         fs::create_dir_all(generations.join("generation-active")).unwrap();
         fs::write(generations.join("generation-active/chunks.jsonl"), "active").unwrap();
 
-        let recovered = recover_stale_generation_staging(&generations, std::time::Duration::ZERO).unwrap();
+        let recovered =
+            recover_stale_generation_staging(&generations, std::time::Duration::ZERO).unwrap();
         assert_eq!(recovered, 1);
         assert!(!generations.join(".staging-generation-abandoned").exists());
         assert!(generations.join("generation-active/chunks.jsonl").exists());
@@ -1196,7 +1356,10 @@ mod tests {
     #[test]
     fn concurrent_generation_builds_publish_distinct_complete_directories() {
         let workspace = TestWorkspace::new();
-        workspace.write_source("shared.md", "Concurrent generation build fixture ".repeat(80).as_str());
+        workspace.write_source(
+            "shared.md",
+            "Concurrent generation build fixture ".repeat(80).as_str(),
+        );
 
         let mut workers = Vec::new();
         for _ in 0..4 {
@@ -1210,13 +1373,24 @@ mod tests {
         let mut generation_ids = std::collections::HashSet::new();
         for worker in workers {
             let stats = worker.join().expect("generation worker panicked");
-            assert!(generation_ids.insert(stats.generation_id.clone()), "generation IDs must be unique");
-            let directory = workspace.knowledge.join("Generations").join(&stats.generation_id);
+            assert!(
+                generation_ids.insert(stats.generation_id.clone()),
+                "generation IDs must be unique"
+            );
+            let directory = workspace
+                .knowledge
+                .join("Generations")
+                .join(&stats.generation_id);
             assert!(directory.join("manifest.json").is_file());
             assert!(directory.join("chunks.jsonl").is_file());
-            let manifest = load_manifest(&directory.join("manifest.json")).unwrap().unwrap();
+            let manifest = load_manifest(&directory.join("manifest.json"))
+                .unwrap()
+                .unwrap();
             assert_eq!(manifest.generation_id, stats.generation_id);
-            assert_eq!(validate_generation(&directory, &manifest).unwrap(), stats.total_chunks);
+            assert_eq!(
+                validate_generation(&directory, &manifest).unwrap(),
+                stats.total_chunks
+            );
         }
 
         assert_eq!(generation_ids.len(), 4);
@@ -1230,24 +1404,48 @@ mod tests {
                 generation_id
             }));
         }
-        let activated = activators.into_iter()
+        let activated = activators
+            .into_iter()
             .map(|worker| worker.join().expect("activation worker panicked"))
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(activated, generation_ids);
         let active_pointer = fs::read_to_string(
-            workspace.knowledge.join("State").join("active-generation.txt")
-        ).unwrap();
+            workspace
+                .knowledge
+                .join("State")
+                .join("active-generation.txt"),
+        )
+        .unwrap();
         assert!(generation_ids.contains(&active_pointer));
 
         let generations = workspace.knowledge.join("Generations");
-        let unfinished = fs::read_dir(&generations).unwrap().filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(".staging-generation-"));
-        assert!(!unfinished, "successful concurrent builds must publish and leave no staging directories");
-        let stale_pointer_temp = fs::read_dir(workspace.knowledge.join("State")).unwrap()
+        let unfinished = fs::read_dir(&generations)
+            .unwrap()
             .filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().starts_with("active-generation-")
-                && entry.file_name().to_string_lossy().ends_with(".tmp"));
-        assert!(!stale_pointer_temp, "successful concurrent activation must not leave pointer temps");
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".staging-generation-")
+            });
+        assert!(
+            !unfinished,
+            "successful concurrent builds must publish and leave no staging directories"
+        );
+        let stale_pointer_temp = fs::read_dir(workspace.knowledge.join("State"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("active-generation-")
+                    && entry.file_name().to_string_lossy().ends_with(".tmp")
+            });
+        assert!(
+            !stale_pointer_temp,
+            "successful concurrent activation must not leave pointer temps"
+        );
     }
 
     #[test]
@@ -1278,8 +1476,12 @@ mod tests {
 
         assert!(activate_generation(&workspace.knowledge, "missing-generation").is_err());
         let active_after_failed_activation = fs::read_to_string(
-            workspace.knowledge.join("State").join("active-generation.txt")
-        ).unwrap();
+            workspace
+                .knowledge
+                .join("State")
+                .join("active-generation.txt"),
+        )
+        .unwrap();
         assert_eq!(active_after_failed_activation, generation.generation_id);
     }
 }
@@ -1288,7 +1490,6 @@ mod tests {
 #[cfg(test)]
 mod content_tests {
     use super::*;
-
 
     #[test]
     fn decodes_utf8_bom_and_utf16_bom() {
@@ -1308,10 +1509,16 @@ mod content_tests {
 
     #[test]
     fn flags_bomless_utf16_patterns_without_silently_decoding_them_as_utf8() {
-        let little_endian = [b'h',0,b'i',0,b'!',0];
-        let big_endian = [0,b'h',0,b'i',0,b'!'];
-        assert_eq!(bomless_utf16_hint(&little_endian),Some("possible-utf16le-no-bom"));
-        assert_eq!(bomless_utf16_hint(&big_endian),Some("possible-utf16be-no-bom"));
+        let little_endian = [b'h', 0, b'i', 0, b'!', 0];
+        let big_endian = [0, b'h', 0, b'i', 0, b'!'];
+        assert_eq!(
+            bomless_utf16_hint(&little_endian),
+            Some("possible-utf16le-no-bom")
+        );
+        assert_eq!(
+            bomless_utf16_hint(&big_endian),
+            Some("possible-utf16be-no-bom")
+        );
         let (_, warning) = decode_text_bytes(&little_endian);
         assert!(warning);
     }

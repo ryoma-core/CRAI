@@ -53,7 +53,10 @@ pub fn validate_source_url(input: &str) -> Result<Url, String> {
 
     if let Ok(address) = host_for_ip.parse::<IpAddr>() {
         if is_non_public_address(address) {
-            return Err("Private, loopback, link-local, or reserved IP addresses are not allowed".to_string());
+            return Err(
+                "Private, loopback, link-local, or reserved IP addresses are not allowed"
+                    .to_string(),
+            );
         }
     }
 
@@ -90,7 +93,9 @@ fn is_non_public_address(address: IpAddr) -> bool {
                 || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0db8)
                 || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0002)
                 || (ip.segments()[0] == 0x0064 && ip.segments()[1] == 0xff9b)
-                || ip.to_ipv4_mapped().is_some_and(|mapped| is_non_public_address(IpAddr::V4(mapped)))
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| is_non_public_address(IpAddr::V4(mapped)))
         }
     }
 }
@@ -122,8 +127,14 @@ pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
     if addresses.is_empty() {
         return Err("Source hostname resolved to no addresses".to_string());
     }
-    if addresses.iter().any(|address| is_non_public_address(address.ip())) {
-        return Err("Source hostname resolves to a private, loopback, link-local, or reserved address".to_string());
+    if addresses
+        .iter()
+        .any(|address| is_non_public_address(address.ip()))
+    {
+        return Err(
+            "Source hostname resolves to a private, loopback, link-local, or reserved address"
+                .to_string(),
+        );
     }
 
     // Pin the validated DNS answers into this client to prevent a second,
@@ -139,7 +150,10 @@ pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
 
     let response = client
         .get(url.clone())
-        .header(reqwest::header::USER_AGENT, "CRAI-Knowledge-Acquisition/1.0")
+        .header(
+            reqwest::header::USER_AGENT,
+            "CRAI-Knowledge-Acquisition/1.0",
+        )
         .send()
         .await
         .map_err(|error| format!("Source request failed: {error}"))?;
@@ -147,8 +161,13 @@ pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
     if !response.status().is_success() {
         return Err(format!("Source server returned HTTP {}", response.status()));
     }
-    if response.content_length().is_some_and(|length| length > MAX_SOURCE_BYTES as u64) {
-        return Err(format!("Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"));
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_SOURCE_BYTES as u64)
+    {
+        return Err(format!(
+            "Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"
+        ));
     }
 
     let content_type = response
@@ -165,7 +184,9 @@ pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
         .map_err(|error| format!("Source response body could not be read: {error}"))?
     {
         if bytes.len().saturating_add(chunk.len()) > MAX_SOURCE_BYTES {
-            return Err(format!("Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"));
+            return Err(format!(
+                "Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -193,7 +214,9 @@ pub fn store_original(
         return Err("Source document is empty".to_string());
     }
     if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(format!("Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"));
+        return Err(format!(
+            "Source document exceeds the {MAX_SOURCE_BYTES}-byte limit"
+        ));
     }
 
     let digest = hex::encode(Sha256::digest(bytes));
@@ -226,7 +249,9 @@ pub fn store_original(
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     verify_existing(&target, &digest)
                 }
-                Err(error) => Err(format!("Immutable archive entry could not be published: {error}")),
+                Err(error) => Err(format!(
+                    "Immutable archive entry could not be published: {error}"
+                )),
             }
         })();
         let _ = fs::remove_file(&temporary);
@@ -303,11 +328,16 @@ mod tests {
     fn original_archive_is_content_addressed_and_idempotent() {
         let temp = TempDir::new();
         let source_id = Uuid::new_v4().to_string();
-        let first = store_original(&temp.0, &source_id, b"official document", "text/plain").unwrap();
-        let second = store_original(&temp.0, &source_id, b"official document", "text/plain").unwrap();
+        let first =
+            store_original(&temp.0, &source_id, b"official document", "text/plain").unwrap();
+        let second =
+            store_original(&temp.0, &source_id, b"official document", "text/plain").unwrap();
 
         assert_eq!(first, second);
-        assert_eq!(fs::read(temp.0.join(&first.relative_path)).unwrap(), b"official document");
+        assert_eq!(
+            fs::read(temp.0.join(&first.relative_path)).unwrap(),
+            b"official document"
+        );
     }
 
     #[test]
@@ -324,6 +354,12 @@ mod tests {
     fn original_archive_rejects_invalid_ids_and_oversized_payloads() {
         let temp = TempDir::new();
         assert!(store_original(&temp.0, "../escape", b"data", "text/plain").is_err());
-        assert!(store_original(&temp.0, &Uuid::new_v4().to_string(), &vec![0; MAX_SOURCE_BYTES + 1], "application/octet-stream").is_err());
+        assert!(store_original(
+            &temp.0,
+            &Uuid::new_v4().to_string(),
+            &vec![0; MAX_SOURCE_BYTES + 1],
+            "application/octet-stream"
+        )
+        .is_err());
     }
 }

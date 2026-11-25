@@ -179,7 +179,13 @@ impl<'ast> Visit<'ast> for RustSemanticVisitor {
 
     fn visit_expr_call(&mut self, expression: &'ast syn::ExprCall) {
         if let syn::Expr::Path(path) = expression.func.as_ref() {
-            let target = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect::<Vec<_>>().join("::");
+            let target = path
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect::<Vec<_>>()
+                .join("::");
             if !target.is_empty() {
                 self.dependencies.push(ModuleDependency {
                     source_module: self.current_module(),
@@ -281,21 +287,27 @@ impl<'ast> Visit<'ast> for RustSemanticVisitor {
     }
 }
 
-
 fn cpp_find_identifier(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
-    if matches!(node.kind(), "identifier" | "type_identifier" | "namespace_identifier") {
+    if matches!(
+        node.kind(),
+        "identifier" | "type_identifier" | "namespace_identifier"
+    ) {
         return node.utf8_text(source.as_bytes()).ok().map(str::to_string);
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if let Some(name) = cpp_find_identifier(child, source) { return Some(name); }
+        if let Some(name) = cpp_find_identifier(child, source) {
+            return Some(name);
+        }
     }
     None
 }
 fn cpp_node_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     if let Some(name) = node.child_by_field_name("name") {
         let value = name.utf8_text(source.as_bytes()).ok()?.trim();
-        if !value.is_empty() { return Some(value.to_string()); }
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
     }
     if node.kind() == "function_definition" {
         if let Some(declarator) = node.child_by_field_name("declarator") {
@@ -305,8 +317,13 @@ fn cpp_node_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     None
 }
 
-fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<String>,
-    symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
+fn walk_cpp_ast(
+    node: tree_sitter::Node<'_>,
+    source: &str,
+    scopes: &mut Vec<String>,
+    symbols: &mut Vec<SemanticSymbol>,
+    dependencies: &mut Vec<ModuleDependency>,
+) {
     let kind = node.kind();
     let name = cpp_node_name(node, source);
     let symbol_kind = match kind {
@@ -318,11 +335,25 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
         _ => None,
     };
     if let (Some(name), Some(kind)) = (name.clone(), symbol_kind) {
-        let scope = if scopes.is_empty() { "global".to_string() } else { scopes.join("::") };
-        symbols.push(SemanticSymbol { qualified_name: format!("{scope}::{name}"), name, kind, public: true });
+        let scope = if scopes.is_empty() {
+            "global".to_string()
+        } else {
+            scopes.join("::")
+        };
+        symbols.push(SemanticSymbol {
+            qualified_name: format!("{scope}::{name}"),
+            name,
+            kind,
+            public: true,
+        });
     }
-    if matches!(kind, "namespace_definition" | "function_definition" | "class_specifier" | "struct_specifier") {
-        if let Some(value) = name.as_ref() { scopes.push(value.clone()); }
+    if matches!(
+        kind,
+        "namespace_definition" | "function_definition" | "class_specifier" | "struct_specifier"
+    ) {
+        if let Some(value) = name.as_ref() {
+            scopes.push(value.clone());
+        }
     }
     if kind == "call_expression" {
         if let Some(function) = node.child_by_field_name("function") {
@@ -342,7 +373,12 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
                 dependencies.push(ModuleDependency {
                     source_module: scopes.join("::"),
                     target: target.trim_matches(['<', '>', '"']).to_string(),
-                    dependency_kind: if is_system_include { "system_include" } else { "include" }.to_string(),
+                    dependency_kind: if is_system_include {
+                        "system_include"
+                    } else {
+                        "include"
+                    }
+                    .to_string(),
                 });
             }
         }
@@ -351,28 +387,64 @@ fn walk_cpp_ast(node: tree_sitter::Node<'_>, source: &str, scopes: &mut Vec<Stri
     for child in node.children(&mut cursor) {
         walk_cpp_ast(child, source, scopes, symbols, dependencies);
     }
-    if matches!(kind, "namespace_definition" | "function_definition" | "class_specifier" | "struct_specifier") && name.is_some() { scopes.pop(); }
+    if matches!(
+        kind,
+        "namespace_definition" | "function_definition" | "class_specifier" | "struct_specifier"
+    ) && name.is_some()
+    {
+        scopes.pop();
+    }
 }
 fn analyze_cpp_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
     let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&tree_sitter_cpp::LANGUAGE.into()).map_err(|error| AnalysisError::Parse(error.to_string()))?;
-    let tree = parser.parse(source, None).ok_or_else(|| AnalysisError::Parse("C++ parser returned no syntax tree".to_string()))?;
+    parser
+        .set_language(&tree_sitter_cpp::LANGUAGE.into())
+        .map_err(|error| AnalysisError::Parse(error.to_string()))?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| AnalysisError::Parse("C++ parser returned no syntax tree".to_string()))?;
     if tree.root_node().has_error() {
-        return Err(AnalysisError::Parse("C++ syntax tree contains ERROR or missing nodes".to_string()));
+        return Err(AnalysisError::Parse(
+            "C++ syntax tree contains ERROR or missing nodes".to_string(),
+        ));
     }
     let mut symbols = Vec::new();
     let mut dependencies = Vec::new();
-    walk_cpp_ast(tree.root_node(), source, &mut Vec::new(), &mut symbols, &mut dependencies);
-    symbols.sort_by(|a,b| a.qualified_name.cmp(&b.qualified_name));
-    dependencies.sort_by(|a,b| (&a.source_module,&a.target,&a.dependency_kind).cmp(&(&b.source_module,&b.target,&b.dependency_kind)));
+    walk_cpp_ast(
+        tree.root_node(),
+        source,
+        &mut Vec::new(),
+        &mut symbols,
+        &mut dependencies,
+    );
+    symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    dependencies.sort_by(|a, b| {
+        (&a.source_module, &a.target, &a.dependency_kind).cmp(&(
+            &b.source_module,
+            &b.target,
+            &b.dependency_kind,
+        ))
+    });
     dependencies.dedup();
-    Ok(SemanticAnalysis { path: path.replace('\\', "/"), language: SourceLanguage::Cpp, symbols, dependencies })
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language: SourceLanguage::Cpp,
+        symbols,
+        dependencies,
+    })
 }
 
-
-fn graphics_find_identifier(node:tree_sitter::Node<'_>,source:&str)->Option<String>{
-    if matches!(node.kind(),"identifier"|"type_identifier"){return node.utf8_text(source.as_bytes()).ok().map(str::to_string);}
-    let mut cursor=node.walk();for child in node.children(&mut cursor){if let Some(name)=graphics_find_identifier(child,source){return Some(name);}}None
+fn graphics_find_identifier(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if matches!(node.kind(), "identifier" | "type_identifier") {
+        return node.utf8_text(source.as_bytes()).ok().map(str::to_string);
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if let Some(name) = graphics_find_identifier(child, source) {
+            return Some(name);
+        }
+    }
+    None
 }
 fn walk_graphics_ast(
     node: tree_sitter::Node<'_>,
@@ -438,7 +510,12 @@ fn walk_graphics_ast(
                 dependencies.push(ModuleDependency {
                     source_module: scope.join("::"),
                     target: target.trim_matches(['<', '>', '"']).to_string(),
-                    dependency_kind: if is_system_include { "system_include" } else { "include" }.to_string(),
+                    dependency_kind: if is_system_include {
+                        "system_include"
+                    } else {
+                        "include"
+                    }
+                    .to_string(),
                 });
             }
         }
@@ -453,15 +530,43 @@ fn walk_graphics_ast(
     }
 }
 
-fn analyze_graphics_source(path:&str,source:&str,language:SourceLanguage,grammar:tree_sitter::Language)->Result<SemanticAnalysis,AnalysisError>{
-    let mut parser=tree_sitter::Parser::new();parser.set_language(&grammar).map_err(|e|AnalysisError::Parse(e.to_string()))?;
-    let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("shader parser returned no syntax tree".to_string()))?;
-    if tree.root_node().has_error(){return Err(AnalysisError::Parse("shader syntax tree contains ERROR or missing nodes".to_string()));}
-    let mut symbols=Vec::new();let mut dependencies=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols,&mut dependencies);
-    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));dependencies.sort_by(|a,b|(&a.source_module,&a.target).cmp(&(&b.source_module,&b.target)));dependencies.dedup();
-    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies})
+fn analyze_graphics_source(
+    path: &str,
+    source: &str,
+    language: SourceLanguage,
+    grammar: tree_sitter::Language,
+) -> Result<SemanticAnalysis, AnalysisError> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&grammar)
+        .map_err(|e| AnalysisError::Parse(e.to_string()))?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| AnalysisError::Parse("shader parser returned no syntax tree".to_string()))?;
+    if tree.root_node().has_error() {
+        return Err(AnalysisError::Parse(
+            "shader syntax tree contains ERROR or missing nodes".to_string(),
+        ));
+    }
+    let mut symbols = Vec::new();
+    let mut dependencies = Vec::new();
+    walk_graphics_ast(
+        tree.root_node(),
+        source,
+        &mut Vec::new(),
+        &mut symbols,
+        &mut dependencies,
+    );
+    symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    dependencies.sort_by(|a, b| (&a.source_module, &a.target).cmp(&(&b.source_module, &b.target)));
+    dependencies.dedup();
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language,
+        symbols,
+        dependencies,
+    })
 }
-
 
 fn collect_wgsl_calls(
     block: &naga::Block,
@@ -492,7 +597,9 @@ fn collect_wgsl_calls(
                     collect_wgsl_calls(&case.body, source_function, functions, dependencies);
                 }
             }
-            naga::Statement::Loop { body, continuing, .. } => {
+            naga::Statement::Loop {
+                body, continuing, ..
+            } => {
                 collect_wgsl_calls(body, source_function, functions, dependencies);
                 collect_wgsl_calls(continuing, source_function, functions, dependencies);
             }
@@ -508,7 +615,8 @@ fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, Ana
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     );
-    validator.validate(&module)
+    validator
+        .validate(&module)
         .map_err(|error| AnalysisError::Parse(error.to_string()))?;
     let mut symbols = Vec::new();
     let mut dependencies = Vec::new();
@@ -534,7 +642,12 @@ fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, Ana
         }
     }
     for entry in &module.entry_points {
-        collect_wgsl_calls(&entry.function.body, &entry.name, &module.functions, &mut dependencies);
+        collect_wgsl_calls(
+            &entry.function.body,
+            &entry.name,
+            &module.functions,
+            &mut dependencies,
+        );
         symbols.push(SemanticSymbol {
             name: entry.name.clone(),
             qualified_name: entry.name.clone(),
@@ -552,55 +665,131 @@ fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, Ana
     })
 }
 
-fn walk_markup_ast(node:tree_sitter::Node<'_>,source:&str,language:SourceLanguage,symbols:&mut Vec<SemanticSymbol>){
-    if node.kind()=="block_mapping_pair" {
-        if let Some(key)=node.child_by_field_name("key") {
-            if let Ok(name)=key.utf8_text(source.as_bytes()) {
-                let name=name.trim_matches(['"', '\'']);
-                if !name.is_empty(){symbols.push(SemanticSymbol{name:name.to_string(),qualified_name:name.to_string(),kind:SymbolKind::Constant,public:true});}
+fn walk_markup_ast(
+    node: tree_sitter::Node<'_>,
+    source: &str,
+    language: SourceLanguage,
+    symbols: &mut Vec<SemanticSymbol>,
+) {
+    if node.kind() == "block_mapping_pair" {
+        if let Some(key) = node.child_by_field_name("key") {
+            if let Ok(name) = key.utf8_text(source.as_bytes()) {
+                let name = name.trim_matches(['"', '\'']);
+                if !name.is_empty() {
+                    symbols.push(SemanticSymbol {
+                        name: name.to_string(),
+                        qualified_name: name.to_string(),
+                        kind: SymbolKind::Constant,
+                        public: true,
+                    });
+                }
             }
         }
-    } else if matches!(node.kind(),"Name"|"tag_name") {
-        if let Ok(name)=node.utf8_text(source.as_bytes()) {
-            let name=name.trim();
-            if !name.is_empty(){symbols.push(SemanticSymbol{name:name.to_string(),qualified_name:name.to_string(),kind:SymbolKind::Module,public:true});}
+    } else if matches!(node.kind(), "Name" | "tag_name") {
+        if let Ok(name) = node.utf8_text(source.as_bytes()) {
+            let name = name.trim();
+            if !name.is_empty() {
+                symbols.push(SemanticSymbol {
+                    name: name.to_string(),
+                    qualified_name: name.to_string(),
+                    kind: SymbolKind::Module,
+                    public: true,
+                });
+            }
         }
     }
-    let mut cursor=node.walk();for child in node.children(&mut cursor){walk_markup_ast(child,source,language,symbols);}
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_markup_ast(child, source, language, symbols);
+    }
 }
-fn analyze_markup_source(path:&str,source:&str,language:SourceLanguage,grammar:tree_sitter::Language)->Result<SemanticAnalysis,AnalysisError>{
-    let mut parser=tree_sitter::Parser::new();parser.set_language(&grammar).map_err(|e|AnalysisError::Parse(e.to_string()))?;
-    let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("structured document parser returned no syntax tree".to_string()))?;
-    if tree.root_node().has_error(){return Err(AnalysisError::Parse("structured document contains syntax errors".to_string()));}
-    let mut symbols=Vec::new();walk_markup_ast(tree.root_node(),source,language,&mut symbols);
-    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));symbols.dedup_by(|a,b|a.qualified_name==b.qualified_name);
-    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language,symbols,dependencies:Vec::new()})
+fn analyze_markup_source(
+    path: &str,
+    source: &str,
+    language: SourceLanguage,
+    grammar: tree_sitter::Language,
+) -> Result<SemanticAnalysis, AnalysisError> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&grammar)
+        .map_err(|e| AnalysisError::Parse(e.to_string()))?;
+    let tree = parser.parse(source, None).ok_or_else(|| {
+        AnalysisError::Parse("structured document parser returned no syntax tree".to_string())
+    })?;
+    if tree.root_node().has_error() {
+        return Err(AnalysisError::Parse(
+            "structured document contains syntax errors".to_string(),
+        ));
+    }
+    let mut symbols = Vec::new();
+    walk_markup_ast(tree.root_node(), source, language, &mut symbols);
+    symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    symbols.dedup_by(|a, b| a.qualified_name == b.qualified_name);
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language,
+        symbols,
+        dependencies: Vec::new(),
+    })
 }
 
-fn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<String>, symbols: &mut Vec<SemanticSymbol>, dependencies: &mut Vec<ModuleDependency>) {
-    let kind=node.kind();
-    let name=node.child_by_field_name("name").and_then(|n|n.utf8_text(source.as_bytes()).ok()).map(str::to_string);
-    let symbol_kind=match kind {"function_definition"=>Some(SymbolKind::Function),"class_definition"=>Some(SymbolKind::Struct),_=>None};
-    if let (Some(name),Some(sk))=(name.clone(),symbol_kind) {
-        let q=if scope.is_empty(){name.clone()}else{format!("{}::{name}",scope.join("::"))};
-        symbols.push(SemanticSymbol{name:name.clone(),qualified_name:q,kind:sk,public:!name.starts_with('_')});
+fn walk_python_ast(
+    node: tree_sitter::Node<'_>,
+    source: &str,
+    scope: &mut Vec<String>,
+    symbols: &mut Vec<SemanticSymbol>,
+    dependencies: &mut Vec<ModuleDependency>,
+) {
+    let kind = node.kind();
+    let name = node
+        .child_by_field_name("name")
+        .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+        .map(str::to_string);
+    let symbol_kind = match kind {
+        "function_definition" => Some(SymbolKind::Function),
+        "class_definition" => Some(SymbolKind::Struct),
+        _ => None,
+    };
+    if let (Some(name), Some(sk)) = (name.clone(), symbol_kind) {
+        let q = if scope.is_empty() {
+            name.clone()
+        } else {
+            format!("{}::{name}", scope.join("::"))
+        };
+        symbols.push(SemanticSymbol {
+            name: name.clone(),
+            qualified_name: q,
+            kind: sk,
+            public: !name.starts_with('_'),
+        });
         scope.push(name);
     }
-    if kind=="call" {
-        if let Some(function)=node.child_by_field_name("function") {
-            if let Ok(target)=function.utf8_text(source.as_bytes()) {
-                dependencies.push(ModuleDependency{source_module:scope.join("::"),target:target.trim().to_string(),dependency_kind:"call".to_string()});
+    if kind == "call" {
+        if let Some(function) = node.child_by_field_name("function") {
+            if let Ok(target) = function.utf8_text(source.as_bytes()) {
+                dependencies.push(ModuleDependency {
+                    source_module: scope.join("::"),
+                    target: target.trim().to_string(),
+                    dependency_kind: "call".to_string(),
+                });
             }
         }
     }
-    if kind=="import_statement"||kind=="import_from_statement" {
-        if let Ok(text)=node.utf8_text(source.as_bytes()) {
+    if kind == "import_statement" || kind == "import_from_statement" {
+        if let Ok(text) = node.utf8_text(source.as_bytes()) {
             let trimmed = text.trim();
             let target = if let Some(rest) = trimmed.strip_prefix("from ") {
                 rest.split_whitespace().next().unwrap_or_default()
             } else if let Some(rest) = trimmed.strip_prefix("import ") {
-                rest.split(',').next().unwrap_or_default().split_whitespace().next().unwrap_or_default()
-            } else { "" };
+                rest.split(',')
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+            } else {
+                ""
+            };
             if !target.is_empty() {
                 dependencies.push(ModuleDependency {
                     source_module: scope.join("::"),
@@ -610,45 +799,138 @@ fn walk_python_ast(node: tree_sitter::Node<'_>, source: &str, scope: &mut Vec<St
             }
         }
     }
-    let mut cursor=node.walk(); for child in node.children(&mut cursor){walk_python_ast(child,source,scope,symbols,dependencies);}
-    if symbol_kind.is_some()&&name.is_some(){scope.pop();}
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_python_ast(child, source, scope, symbols, dependencies);
+    }
+    if symbol_kind.is_some() && name.is_some() {
+        scope.pop();
+    }
 }
-fn analyze_python_source(path:&str,source:&str)->Result<SemanticAnalysis,AnalysisError>{
-    let mut parser=tree_sitter::Parser::new();
-    parser.set_language(&tree_sitter_python::LANGUAGE.into()).map_err(|e|AnalysisError::Parse(e.to_string()))?;
-    let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("Python parser returned no syntax tree".to_string()))?;
-    if tree.root_node().has_error(){return Err(AnalysisError::Parse("Python syntax tree contains ERROR or missing nodes".to_string()));}
-    let mut symbols=Vec::new();let mut dependencies=Vec::new();
-    walk_python_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols,&mut dependencies);
-    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));dependencies.sort_by(|a,b|a.target.cmp(&b.target));dependencies.dedup();
-    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::Python,symbols,dependencies})
+fn analyze_python_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .map_err(|e| AnalysisError::Parse(e.to_string()))?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| AnalysisError::Parse("Python parser returned no syntax tree".to_string()))?;
+    if tree.root_node().has_error() {
+        return Err(AnalysisError::Parse(
+            "Python syntax tree contains ERROR or missing nodes".to_string(),
+        ));
+    }
+    let mut symbols = Vec::new();
+    let mut dependencies = Vec::new();
+    walk_python_ast(
+        tree.root_node(),
+        source,
+        &mut Vec::new(),
+        &mut symbols,
+        &mut dependencies,
+    );
+    symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    dependencies.sort_by(|a, b| a.target.cmp(&b.target));
+    dependencies.dedup();
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language: SourceLanguage::Python,
+        symbols,
+        dependencies,
+    })
 }
-fn analyze_json_source(path:&str,source:&str)->Result<SemanticAnalysis,AnalysisError>{
-    let value:serde_json::Value=serde_json::from_str(source).map_err(|e|AnalysisError::Parse(e.to_string()))?;
-    fn visit(v:&serde_json::Value,prefix:&str,out:&mut Vec<SemanticSymbol>){match v{
-        serde_json::Value::Object(map)=>for(k,child)in map{let q=if prefix.is_empty(){k.clone()}else{format!("{prefix}.{k}")};out.push(SemanticSymbol{name:k.clone(),qualified_name:q.clone(),kind:SymbolKind::Constant,public:true});visit(child,&q,out);},
-        serde_json::Value::Array(items)=>for(i,child)in items.iter().enumerate(){visit(child,&format!("{prefix}[{i}]"),out);},_=>{}}}
-    let mut symbols=Vec::new();visit(&value,"",&mut symbols);
-    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::Json,symbols,dependencies:Vec::new()})
+fn analyze_json_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
+    let value: serde_json::Value =
+        serde_json::from_str(source).map_err(|e| AnalysisError::Parse(e.to_string()))?;
+    fn visit(v: &serde_json::Value, prefix: &str, out: &mut Vec<SemanticSymbol>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, child) in map {
+                    let q = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    out.push(SemanticSymbol {
+                        name: k.clone(),
+                        qualified_name: q.clone(),
+                        kind: SymbolKind::Constant,
+                        public: true,
+                    });
+                    visit(child, &q, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, child) in items.iter().enumerate() {
+                    visit(child, &format!("{prefix}[{i}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut symbols = Vec::new();
+    visit(&value, "", &mut symbols);
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language: SourceLanguage::Json,
+        symbols,
+        dependencies: Vec::new(),
+    })
 }
-fn analyze_toml_source(path:&str,source:&str)->Result<SemanticAnalysis,AnalysisError>{
-    let value:toml::Value=toml::from_str(source).map_err(|e|AnalysisError::Parse(e.to_string()))?;
-    fn visit(v:&toml::Value,prefix:&str,out:&mut Vec<SemanticSymbol>){match v{
-        toml::Value::Table(map)=>for(k,child)in map{let q=if prefix.is_empty(){k.clone()}else{format!("{prefix}.{k}")};out.push(SemanticSymbol{name:k.clone(),qualified_name:q.clone(),kind:SymbolKind::Constant,public:true});visit(child,&q,out);},
-        toml::Value::Array(items)=>for(i,child)in items.iter().enumerate(){visit(child,&format!("{prefix}[{i}]"),out);},_=>{}}}
-    let mut symbols=Vec::new();visit(&value,"",&mut symbols);
-    Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::Toml,symbols,dependencies:Vec::new()})
+fn analyze_toml_source(path: &str, source: &str) -> Result<SemanticAnalysis, AnalysisError> {
+    let value: toml::Value =
+        toml::from_str(source).map_err(|e| AnalysisError::Parse(e.to_string()))?;
+    fn visit(v: &toml::Value, prefix: &str, out: &mut Vec<SemanticSymbol>) {
+        match v {
+            toml::Value::Table(map) => {
+                for (k, child) in map {
+                    let q = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    out.push(SemanticSymbol {
+                        name: k.clone(),
+                        qualified_name: q.clone(),
+                        kind: SymbolKind::Constant,
+                        public: true,
+                    });
+                    visit(child, &q, out);
+                }
+            }
+            toml::Value::Array(items) => {
+                for (i, child) in items.iter().enumerate() {
+                    visit(child, &format!("{prefix}[{i}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut symbols = Vec::new();
+    visit(&value, "", &mut symbols);
+    Ok(SemanticAnalysis {
+        path: path.replace('\\', "/"),
+        language: SourceLanguage::Toml,
+        symbols,
+        dependencies: Vec::new(),
+    })
 }
 fn typescript_text(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
-    node.utf8_text(source.as_bytes()).ok().map(str::trim).filter(|value| !value.is_empty()).map(str::to_string)
+    node.utf8_text(source.as_bytes())
+        .ok()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 fn typescript_symbol_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     let name = node.child_by_field_name("name")?;
     matches!(
         name.kind(),
-        "identifier"|"type_identifier"|"property_identifier"|"private_property_identifier"
-    ).then(||typescript_text(name,source)).flatten()
+        "identifier" | "type_identifier" | "property_identifier" | "private_property_identifier"
+    )
+    .then(|| typescript_text(name, source))
+    .flatten()
 }
 
 fn walk_typescript_ast(
@@ -660,8 +942,11 @@ fn walk_typescript_ast(
     dependencies: &mut Vec<ModuleDependency>,
 ) {
     let kind = node.kind();
-    let exported = exported || node.parent().is_some_and(|parent| parent.kind() == "export_statement");
-    let name = typescript_symbol_name(node,source);
+    let exported = exported
+        || node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "export_statement");
+    let name = typescript_symbol_name(node, source);
     let mut declaration_kind = match kind {
         "function_declaration" | "generator_function_declaration" => Some(SymbolKind::Function),
         "class_declaration" | "abstract_class_declaration" => Some(SymbolKind::Class),
@@ -678,17 +963,25 @@ fn walk_typescript_ast(
         let parent = node.parent();
         let declaration = parent.and_then(|value| value.parent());
         let top_level = declaration.is_some_and(|value| {
-            matches!(value.kind(),"program"|"export_statement"|"module"|"internal_module")
+            matches!(
+                value.kind(),
+                "program" | "export_statement" | "module" | "internal_module"
+            )
         });
         let value_is_function = node.child_by_field_name("value").is_some_and(|value| {
-            matches!(value.kind(),"arrow_function"|"function_expression"|"generator_function")
+            matches!(
+                value.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            )
         });
         if top_level || value_is_function {
-            symbol_name = typescript_symbol_name(node,source);
+            symbol_name = typescript_symbol_name(node, source);
             if value_is_function {
                 declaration_kind = Some(SymbolKind::Function);
             } else {
-                let declaration_text = parent.and_then(|value|typescript_text(value,source)).unwrap_or_default();
+                let declaration_text = parent
+                    .and_then(|value| typescript_text(value, source))
+                    .unwrap_or_default();
                 declaration_kind = Some(if declaration_text.starts_with("const") {
                     SymbolKind::Constant
                 } else {
@@ -698,102 +991,121 @@ fn walk_typescript_ast(
         }
     }
 
-    if let (Some(name),Some(symbol_kind)) = (symbol_name.as_ref(),declaration_kind) {
+    if let (Some(name), Some(symbol_kind)) = (symbol_name.as_ref(), declaration_kind) {
         let qualified_name = if scope.is_empty() {
             name.clone()
         } else {
-            format!("{}::{name}",scope.join("::"))
+            format!("{}::{name}", scope.join("::"))
         };
         let has_private_modifier = name.starts_with('#') || {
             let mut cursor = node.walk();
             let has_modifier = node.children(&mut cursor).any(|child| {
                 child.kind() == "accessibility_modifier"
-                    && typescript_text(child,source).is_some_and(|value|value != "public")
+                    && typescript_text(child, source).is_some_and(|value| value != "public")
             });
             has_modifier
         };
         symbols.push(SemanticSymbol {
-            name:name.clone(),
+            name: name.clone(),
             qualified_name,
-            kind:symbol_kind,
-            public:(exported || matches!(symbol_kind,SymbolKind::Method)) && !has_private_modifier,
+            kind: symbol_kind,
+            public: (exported || matches!(symbol_kind, SymbolKind::Method))
+                && !has_private_modifier,
         });
     }
 
     let scoped_declaration = matches!(
         kind,
-        "function_declaration"|"generator_function_declaration"|
-        "class_declaration"|"abstract_class_declaration"|
-        "interface_declaration"|"method_definition"|"method_signature"|
-        "module"|"internal_module"
-    ) || (kind=="variable_declarator" && declaration_kind==Some(SymbolKind::Function));
+        "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "interface_declaration"
+            | "method_definition"
+            | "method_signature"
+            | "module"
+            | "internal_module"
+    ) || (kind == "variable_declarator"
+        && declaration_kind == Some(SymbolKind::Function));
     if scoped_declaration {
         if let Some(name) = symbol_name.as_ref() {
             scope.push(name.clone());
         }
     }
 
-    if kind=="import_statement" || kind=="export_statement" {
-        if let Some(source_node)=node.child_by_field_name("source") {
-            if let Some(target)=typescript_text(source_node,source) {
+    if kind == "import_statement" || kind == "export_statement" {
+        if let Some(source_node) = node.child_by_field_name("source") {
+            if let Some(target) = typescript_text(source_node, source) {
                 dependencies.push(ModuleDependency {
-                    source_module:scope.join("::"),
-                    target:target.trim_matches(|character|character=='\'' || character=='"').to_string(),
-                    dependency_kind:"import".to_string(),
+                    source_module: scope.join("::"),
+                    target: target
+                        .trim_matches(|character| character == '\'' || character == '"')
+                        .to_string(),
+                    dependency_kind: "import".to_string(),
                 });
             }
         }
     }
-    if kind=="call_expression" {
-        if let Some(function)=node.child_by_field_name("function").and_then(|child|typescript_text(child,source)) {
-            if function=="import" || function=="require" {
-                if let Some(target)=node.child_by_field_name("arguments")
-                    .and_then(|arguments|arguments.named_child(0))
-                    .and_then(|argument|typescript_text(argument,source))
+    if kind == "call_expression" {
+        if let Some(function) = node
+            .child_by_field_name("function")
+            .and_then(|child| typescript_text(child, source))
+        {
+            if function == "import" || function == "require" {
+                if let Some(target) = node
+                    .child_by_field_name("arguments")
+                    .and_then(|arguments| arguments.named_child(0))
+                    .and_then(|argument| typescript_text(argument, source))
                 {
                     dependencies.push(ModuleDependency {
-                        source_module:scope.join("::"),
-                        target:target.trim_matches(|character|character=='\'' || character=='"').to_string(),
-                        dependency_kind:"import".to_string(),
+                        source_module: scope.join("::"),
+                        target: target
+                            .trim_matches(|character| character == '\'' || character == '"')
+                            .to_string(),
+                        dependency_kind: "import".to_string(),
                     });
                 }
             } else {
                 dependencies.push(ModuleDependency {
-                    source_module:scope.join("::"),
-                    target:function,
-                    dependency_kind:"call".to_string(),
+                    source_module: scope.join("::"),
+                    target: function,
+                    dependency_kind: "call".to_string(),
                 });
             }
         }
     }
-    if kind=="new_expression" {
-        let constructor=node.child_by_field_name("constructor")
-            .or_else(||node.named_child(0))
-            .and_then(|child|typescript_text(child,source));
-        if let Some(target)=constructor {
+    if kind == "new_expression" {
+        let constructor = node
+            .child_by_field_name("constructor")
+            .or_else(|| node.named_child(0))
+            .and_then(|child| typescript_text(child, source));
+        if let Some(target) = constructor {
             dependencies.push(ModuleDependency {
-                source_module:scope.join("::"),
+                source_module: scope.join("::"),
                 target,
-                dependency_kind:"call".to_string(),
+                dependency_kind: "call".to_string(),
             });
         }
     }
-    if matches!(kind,"jsx_opening_element"|"jsx_self_closing_element") {
-        if let Some(target)=node.child_by_field_name("name").and_then(|child|typescript_text(child,source)) {
+    if matches!(kind, "jsx_opening_element" | "jsx_self_closing_element") {
+        if let Some(target) = node
+            .child_by_field_name("name")
+            .and_then(|child| typescript_text(child, source))
+        {
             if target.chars().next().is_some_and(char::is_uppercase) {
                 dependencies.push(ModuleDependency {
-                    source_module:scope.join("::"),
+                    source_module: scope.join("::"),
                     target,
-                    dependency_kind:"call".to_string(),
+                    dependency_kind: "call".to_string(),
                 });
             }
         }
     }
 
-    let child_exported = exported || kind=="export_statement";
-    let mut cursor=node.walk();
+    let child_exported = exported || kind == "export_statement";
+    let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_typescript_ast(child,source,scope,child_exported,symbols,dependencies);
+        walk_typescript_ast(child, source, scope, child_exported, symbols, dependencies);
     }
     if scoped_declaration && symbol_name.is_some() {
         scope.pop();
@@ -805,28 +1117,46 @@ fn analyze_typescript_source(
     source: &str,
     use_tsx_grammar: bool,
     language: SourceLanguage,
-) -> Result<SemanticAnalysis,AnalysisError> {
+) -> Result<SemanticAnalysis, AnalysisError> {
     let grammar: tree_sitter::Language = if use_tsx_grammar {
         tree_sitter_typescript::LANGUAGE_TSX.into()
     } else {
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
     };
-    let mut parser=tree_sitter::Parser::new();
-    parser.set_language(&grammar).map_err(|error|AnalysisError::Parse(error.to_string()))?;
-    let tree=parser.parse(source,None)
-        .ok_or_else(||AnalysisError::Parse("TypeScript parser returned no syntax tree".to_string()))?;
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&grammar)
+        .map_err(|error| AnalysisError::Parse(error.to_string()))?;
+    let tree = parser.parse(source, None).ok_or_else(|| {
+        AnalysisError::Parse("TypeScript parser returned no syntax tree".to_string())
+    })?;
     if tree.root_node().has_error() {
-        return Err(AnalysisError::Parse("TypeScript/TSX syntax tree contains ERROR or missing nodes".to_string()));
+        return Err(AnalysisError::Parse(
+            "TypeScript/TSX syntax tree contains ERROR or missing nodes".to_string(),
+        ));
     }
-    let mut symbols=Vec::new();
-    let mut dependencies=Vec::new();
-    walk_typescript_ast(tree.root_node(),source,&mut Vec::new(),false,&mut symbols,&mut dependencies);
-    symbols.sort_by(|a,b|a.qualified_name.cmp(&b.qualified_name));
-    symbols.dedup_by(|a,b|a.qualified_name==b.qualified_name && a.kind==b.kind);
-    dependencies.sort_by(|a,b|(&a.source_module,&a.target,&a.dependency_kind).cmp(&(&b.source_module,&b.target,&b.dependency_kind)));
+    let mut symbols = Vec::new();
+    let mut dependencies = Vec::new();
+    walk_typescript_ast(
+        tree.root_node(),
+        source,
+        &mut Vec::new(),
+        false,
+        &mut symbols,
+        &mut dependencies,
+    );
+    symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    symbols.dedup_by(|a, b| a.qualified_name == b.qualified_name && a.kind == b.kind);
+    dependencies.sort_by(|a, b| {
+        (&a.source_module, &a.target, &a.dependency_kind).cmp(&(
+            &b.source_module,
+            &b.target,
+            &b.dependency_kind,
+        ))
+    });
     dependencies.dedup();
     Ok(SemanticAnalysis {
-        path:path.replace('\\',"/"),
+        path: path.replace('\\', "/"),
         language,
         symbols,
         dependencies,
@@ -840,35 +1170,98 @@ pub fn analyze_source(path: &str, source: &[u8]) -> Result<SemanticAnalysis, Ana
         .unwrap_or_default()
         .to_ascii_lowercase();
     let source = std::str::from_utf8(source).map_err(|_| AnalysisError::InvalidUtf8)?;
-    if extension == "wgsl" { return analyze_wgsl_source(path, source); }
-    if matches!(extension.as_str(), "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++") {
+    if extension == "wgsl" {
+        return analyze_wgsl_source(path, source);
+    }
+    if matches!(
+        extension.as_str(),
+        "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++"
+    ) {
         return analyze_cpp_source(path, source);
     }
     if matches!(extension.as_str(), "c" | "h") {
-        let mut parser=tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_c::LANGUAGE.into()).map_err(|e|AnalysisError::Parse(e.to_string()))?;
-        let tree=parser.parse(source,None).ok_or_else(||AnalysisError::Parse("C parser returned no syntax tree".to_string()))?;
-        if tree.root_node().has_error(){return Err(AnalysisError::Parse("C syntax tree contains ERROR or missing nodes".to_string()));}
-        let mut symbols=Vec::new();let mut dependencies=Vec::new();walk_graphics_ast(tree.root_node(),source,&mut Vec::new(),&mut symbols,&mut dependencies);
-        return Ok(SemanticAnalysis{path:path.replace('\\',"/"),language:SourceLanguage::C,symbols,dependencies});
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_c::LANGUAGE.into())
+            .map_err(|e| AnalysisError::Parse(e.to_string()))?;
+        let tree = parser
+            .parse(source, None)
+            .ok_or_else(|| AnalysisError::Parse("C parser returned no syntax tree".to_string()))?;
+        if tree.root_node().has_error() {
+            return Err(AnalysisError::Parse(
+                "C syntax tree contains ERROR or missing nodes".to_string(),
+            ));
+        }
+        let mut symbols = Vec::new();
+        let mut dependencies = Vec::new();
+        walk_graphics_ast(
+            tree.root_node(),
+            source,
+            &mut Vec::new(),
+            &mut symbols,
+            &mut dependencies,
+        );
+        return Ok(SemanticAnalysis {
+            path: path.replace('\\', "/"),
+            language: SourceLanguage::C,
+            symbols,
+            dependencies,
+        });
     }
-    if matches!(extension.as_str(), "hlsl" | "fx") { return analyze_graphics_source(path,source,SourceLanguage::Hlsl,tree_sitter_hlsl::LANGUAGE_HLSL.into()); }
-    if matches!(extension.as_str(), "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp") {
-        return analyze_graphics_source(path,source,SourceLanguage::Glsl,tree_sitter_glsl::LANGUAGE_GLSL.into());
+    if matches!(extension.as_str(), "hlsl" | "fx") {
+        return analyze_graphics_source(
+            path,
+            source,
+            SourceLanguage::Hlsl,
+            tree_sitter_hlsl::LANGUAGE_HLSL.into(),
+        );
     }
-    if matches!(extension.as_str(), "py" | "pyi") { return analyze_python_source(path, source); }
-    if extension == "json" { return analyze_json_source(path, source); }
-    if extension == "toml" { return analyze_toml_source(path, source); }
-    if matches!(extension.as_str(), "yaml" | "yml") { return analyze_markup_source(path,source,SourceLanguage::Yaml,tree_sitter_yaml::LANGUAGE.into()); }
-    if extension == "xml" { return analyze_markup_source(path,source,SourceLanguage::Xml,tree_sitter_xml::LANGUAGE_XML.into()); }
-    if matches!(extension.as_str(),"ts"|"mts"|"cts") {
-        return analyze_typescript_source(path,source,false,SourceLanguage::TypeScript);
+    if matches!(
+        extension.as_str(),
+        "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp"
+    ) {
+        return analyze_graphics_source(
+            path,
+            source,
+            SourceLanguage::Glsl,
+            tree_sitter_glsl::LANGUAGE_GLSL.into(),
+        );
     }
-    if matches!(extension.as_str(),"tsx"|"js"|"jsx"|"mjs"|"cjs") {
-        let language=if matches!(extension.as_str(),"js"|"jsx"|"mjs"|"cjs") {
+    if matches!(extension.as_str(), "py" | "pyi") {
+        return analyze_python_source(path, source);
+    }
+    if extension == "json" {
+        return analyze_json_source(path, source);
+    }
+    if extension == "toml" {
+        return analyze_toml_source(path, source);
+    }
+    if matches!(extension.as_str(), "yaml" | "yml") {
+        return analyze_markup_source(
+            path,
+            source,
+            SourceLanguage::Yaml,
+            tree_sitter_yaml::LANGUAGE.into(),
+        );
+    }
+    if extension == "xml" {
+        return analyze_markup_source(
+            path,
+            source,
+            SourceLanguage::Xml,
+            tree_sitter_xml::LANGUAGE_XML.into(),
+        );
+    }
+    if matches!(extension.as_str(), "ts" | "mts" | "cts") {
+        return analyze_typescript_source(path, source, false, SourceLanguage::TypeScript);
+    }
+    if matches!(extension.as_str(), "tsx" | "js" | "jsx" | "mjs" | "cjs") {
+        let language = if matches!(extension.as_str(), "js" | "jsx" | "mjs" | "cjs") {
             SourceLanguage::JavaScript
-        } else { SourceLanguage::TypeScript };
-        return analyze_typescript_source(path,source,true,language);
+        } else {
+            SourceLanguage::TypeScript
+        };
+        return analyze_typescript_source(path, source, true, language);
     }
     if extension != "rs" {
         return Err(AnalysisError::UnsupportedLanguage);
@@ -964,10 +1357,25 @@ mod tests {
         "#;
         let result = analyze_source("src/audio.cpp", source).expect("valid C++");
         assert_eq!(result.language, SourceLanguage::Cpp);
-        for name in ["audio::Mixer", "audio::Buffer", "audio::State", "audio::Sample", "audio::render"] {
-            assert!(result.symbols.iter().any(|symbol| symbol.qualified_name == name), "missing {name}");
+        for name in [
+            "audio::Mixer",
+            "audio::Buffer",
+            "audio::State",
+            "audio::Sample",
+            "audio::render",
+        ] {
+            assert!(
+                result
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.qualified_name == name),
+                "missing {name}"
+            );
         }
-        assert!(result.dependencies.iter().any(|dependency| dependency.target == "vector"));
+        assert!(result
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.target == "vector"));
     }
 
     #[test]
@@ -986,95 +1394,144 @@ export const App = (props: Props) => <Button label={props.label} />;
 const lazy = () => import("./Lazy");
 const common = require("./common.js");
 "#;
-        let result = analyze_source("src/App.tsx",source.as_bytes()).expect("valid TSX source");
-        assert_eq!(result.language,SourceLanguage::TypeScript);
-        assert_eq!(serde_json::to_value(result.language).unwrap().as_str(),Some("typescript"));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.qualified_name=="Props" && symbol.kind==SymbolKind::Interface && symbol.public
+        let result = analyze_source("src/App.tsx", source.as_bytes()).expect("valid TSX source");
+        assert_eq!(result.language, SourceLanguage::TypeScript);
+        assert_eq!(
+            serde_json::to_value(result.language).unwrap().as_str(),
+            Some("typescript")
+        );
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_name == "Props"
+                && symbol.kind == SymbolKind::Interface
+                && symbol.public));
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_name == "Mode" && symbol.kind == SymbolKind::TypeAlias));
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_name == "Status" && symbol.kind == SymbolKind::Enum));
+        assert!(result.symbols.iter().any(
+            |symbol| symbol.qualified_name == "Controller" && symbol.kind == SymbolKind::Class
         ));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.qualified_name=="Mode" && symbol.kind==SymbolKind::TypeAlias
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_name == "Controller::start"
+                && symbol.kind == SymbolKind::Method
+                && symbol.public));
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_name == "Controller::reset"
+                && symbol.kind == SymbolKind::Method
+                && !symbol.public));
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_name == "App"
+                && symbol.kind == SymbolKind::Function
+                && symbol.public));
+        assert!(result
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.target == "./Button"
+                && dependency.dependency_kind == "import"));
+        assert!(result.dependencies.iter().any(
+            |dependency| dependency.target == "execute" && dependency.dependency_kind == "call"
         ));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.qualified_name=="Status" && symbol.kind==SymbolKind::Enum
+        assert!(result.dependencies.iter().any(
+            |dependency| dependency.target == "Button" && dependency.dependency_kind == "call"
         ));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.qualified_name=="Controller" && symbol.kind==SymbolKind::Class
-        ));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.qualified_name=="Controller::start" && symbol.kind==SymbolKind::Method && symbol.public
-        ));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.qualified_name=="Controller::reset" && symbol.kind==SymbolKind::Method && !symbol.public
-        ));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.qualified_name=="App" && symbol.kind==SymbolKind::Function && symbol.public
-        ));
-        assert!(result.dependencies.iter().any(|dependency|
-            dependency.target=="./Button" && dependency.dependency_kind=="import"
-        ));
-        assert!(result.dependencies.iter().any(|dependency|
-            dependency.target=="execute" && dependency.dependency_kind=="call"
-        ));
-        assert!(result.dependencies.iter().any(|dependency|
-            dependency.target=="Button" && dependency.dependency_kind=="call"
-        ));
-        assert!(result.dependencies.iter().any(|dependency|
-            dependency.target=="./Lazy" && dependency.dependency_kind=="import"
-        ));
-        assert!(result.dependencies.iter().any(|dependency|
-            dependency.target=="./common.js" && dependency.dependency_kind=="import"
-        ));
+        assert!(result
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.target == "./Lazy"
+                && dependency.dependency_kind == "import"));
+        assert!(result
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.target == "./common.js"
+                && dependency.dependency_kind == "import"));
     }
 
     #[test]
     fn parses_javascript_jsx_and_rejects_malformed_typescript() {
         let source = b"import { helper } from './helper.js'; export const View = () => <section>{helper()}</section>;";
-        let result = analyze_source("src/View.jsx",source).expect("valid JSX source");
-        assert_eq!(result.language,SourceLanguage::JavaScript);
-        assert_eq!(serde_json::to_value(result.language).unwrap().as_str(),Some("javascript"));
-        assert!(result.symbols.iter().any(|symbol|
-            symbol.name=="View" && symbol.kind==SymbolKind::Function && symbol.public
-        ));
-        assert!(result.dependencies.iter().any(|dependency|
-            dependency.target=="./helper.js" && dependency.dependency_kind=="import"
-        ));
-        assert!(analyze_source("src/broken.ts",b"export const = ;").is_err());
+        let result = analyze_source("src/View.jsx", source).expect("valid JSX source");
+        assert_eq!(result.language, SourceLanguage::JavaScript);
+        assert_eq!(
+            serde_json::to_value(result.language).unwrap().as_str(),
+            Some("javascript")
+        );
+        assert!(result.symbols.iter().any(|symbol| symbol.name == "View"
+            && symbol.kind == SymbolKind::Function
+            && symbol.public));
+        assert!(result
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.target == "./helper.js"
+                && dependency.dependency_kind == "import"));
+        assert!(analyze_source("src/broken.ts", b"export const = ;").is_err());
     }
 
     #[test]
     fn parses_graphics_shader_and_c_sources() {
-        let shader=analyze_source("shaders/basic.vert",b"void main() { gl_Position = vec4(0.0); }").unwrap();
-        assert_eq!(shader.language,SourceLanguage::Glsl);
-        assert!(shader.symbols.iter().any(|s|s.name=="main"));
-        let c=analyze_source("src/main.c",b"struct Engine { int value; }; int run(void) { return 0; }").unwrap();
-        assert_eq!(c.language,SourceLanguage::C);
-        let hlsl=analyze_source("shaders/basic.hlsl",b"float4 VSMain(float4 position : POSITION) : SV_POSITION { return position; }").unwrap();
-        assert_eq!(hlsl.language,SourceLanguage::Hlsl);
-        assert!(hlsl.symbols.iter().any(|symbol|symbol.name=="VSMain"));
+        let shader = analyze_source(
+            "shaders/basic.vert",
+            b"void main() { gl_Position = vec4(0.0); }",
+        )
+        .unwrap();
+        assert_eq!(shader.language, SourceLanguage::Glsl);
+        assert!(shader.symbols.iter().any(|s| s.name == "main"));
+        let c = analyze_source(
+            "src/main.c",
+            b"struct Engine { int value; }; int run(void) { return 0; }",
+        )
+        .unwrap();
+        assert_eq!(c.language, SourceLanguage::C);
+        let hlsl = analyze_source(
+            "shaders/basic.hlsl",
+            b"float4 VSMain(float4 position : POSITION) : SV_POSITION { return position; }",
+        )
+        .unwrap();
+        assert_eq!(hlsl.language, SourceLanguage::Hlsl);
+        assert!(hlsl.symbols.iter().any(|symbol| symbol.name == "VSMain"));
     }
     #[test]
     fn parses_yaml_and_xml_structure() {
-        let yaml=analyze_source("settings.yaml",b"runtime:\n  model: local\n").unwrap();
-        assert_eq!(yaml.language,SourceLanguage::Yaml);
-        assert!(yaml.symbols.iter().any(|s|s.name=="runtime"));
-        let xml=analyze_source("project.xml",b"<project><name>CRAI</name></project>").unwrap();
-        assert_eq!(xml.language,SourceLanguage::Xml);
-        assert!(analyze_source("broken.xml",b"<project>").is_err());
+        let yaml = analyze_source("settings.yaml", b"runtime:\n  model: local\n").unwrap();
+        assert_eq!(yaml.language, SourceLanguage::Yaml);
+        assert!(yaml.symbols.iter().any(|s| s.name == "runtime"));
+        let xml = analyze_source("project.xml", b"<project><name>CRAI</name></project>").unwrap();
+        assert_eq!(xml.language, SourceLanguage::Xml);
+        assert!(analyze_source("broken.xml", b"<project>").is_err());
     }
     #[test]
     fn parses_python_json_and_toml() {
-        let py = analyze_source("engine.py", b"import pathlib\nclass Engine:\n    def run(self):\n        pass\n").unwrap();
+        let py = analyze_source(
+            "engine.py",
+            b"import pathlib\nclass Engine:\n    def run(self):\n        pass\n",
+        )
+        .unwrap();
         assert_eq!(py.language, SourceLanguage::Python);
         assert!(py.symbols.iter().any(|s| s.qualified_name == "Engine::run"));
         let json = analyze_source("config.json", br#"{"runtime":{"model":"local"}}"#).unwrap();
-        assert!(json.symbols.iter().any(|s| s.qualified_name == "runtime.model"));
+        assert!(json
+            .symbols
+            .iter()
+            .any(|s| s.qualified_name == "runtime.model"));
         let toml = analyze_source("Cargo.toml", b"[package]\nname = \"crai\"\n").unwrap();
-        assert!(toml.symbols.iter().any(|s| s.qualified_name == "package.name"));
+        assert!(toml
+            .symbols
+            .iter()
+            .any(|s| s.qualified_name == "package.name"));
         assert!(analyze_source("broken.json", b"{").is_err());
         assert!(analyze_source("broken.py", b"def (").is_err());
     }
-
 
     #[test]
     fn parses_wgsl_modules_and_entry_points() {
@@ -1087,13 +1544,20 @@ const common = require("./common.js");
         "#;
         let result = analyze_source("shaders/basic.wgsl", source).expect("valid WGSL");
         assert_eq!(result.language, SourceLanguage::Wgsl);
-        assert!(result.symbols.iter().any(|symbol| symbol.name == "VertexInput"));
-        assert!(result.symbols.iter().any(|symbol| symbol.name == "vertex_main"));
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.name == "VertexInput"));
+        assert!(result
+            .symbols
+            .iter()
+            .any(|symbol| symbol.name == "vertex_main"));
         assert!(analyze_source("shaders/broken.wgsl", b"fn broken( {").is_err());
         let calls = analyze_source(
             "shaders/calls.wgsl",
             b"fn helper() {} @compute @workgroup_size(1) fn compute_main() { helper(); }",
-        ).unwrap();
+        )
+        .unwrap();
         assert!(calls.dependencies.iter().any(|dependency| {
             dependency.source_module == "compute_main"
                 && dependency.target == "helper"
@@ -1102,13 +1566,17 @@ const common = require("./common.js");
         assert!(analyze_source(
             "shaders/invalid-types.wgsl",
             b"@compute @workgroup_size(1) fn invalid() { let value: i32 = \"not an integer\"; }"
-        ).is_err());
+        )
+        .is_err());
     }
-
 
     #[test]
     fn distinguishes_system_headers_from_workspace_includes() {
-        let includes = analyze_source("src/main.cpp", b"#include <vector>\n#include \"local.hpp\"\n").unwrap();
+        let includes = analyze_source(
+            "src/main.cpp",
+            b"#include <vector>\n#include \"local.hpp\"\n",
+        )
+        .unwrap();
         assert!(includes.dependencies.iter().any(|dependency| {
             dependency.target == "vector" && dependency.dependency_kind == "system_include"
         }));
@@ -1122,7 +1590,8 @@ const common = require("./common.js");
         let cpp = analyze_source(
             "src/audio.cpp",
             b"namespace audio { void helper() {} void render() { helper(); } }",
-        ).unwrap();
+        )
+        .unwrap();
         assert!(cpp.dependencies.iter().any(|dependency| {
             dependency.source_module == "audio::render"
                 && dependency.target == "helper"
@@ -1132,20 +1601,17 @@ const common = require("./common.js");
         let c = analyze_source(
             "src/main.c",
             b"int helper(void) { return 1; } int run(void) { return helper(); }",
-        ).unwrap();
+        )
+        .unwrap();
         assert!(c.dependencies.iter().any(|dependency| {
             dependency.source_module == "run"
                 && dependency.target == "helper"
                 && dependency.dependency_kind == "call"
         }));
 
-        let python = analyze_source(
-            "src/main.py",
-            b"from package.module import Thing\n",
-        ).unwrap();
+        let python = analyze_source("src/main.py", b"from package.module import Thing\n").unwrap();
         assert!(python.dependencies.iter().any(|dependency| {
-            dependency.target == "package.module"
-                && dependency.dependency_kind == "import"
+            dependency.target == "package.module" && dependency.dependency_kind == "import"
         }));
 
         let rust = analyze_source("src/lib.rs", b"mod audio;").unwrap();
@@ -1169,11 +1635,15 @@ const common = require("./common.js");
             Err(AnalysisError::Parse(_))
         ));
         assert_eq!(
-            analyze_source("src/main.cpp", b"int main() {}").unwrap().language,
+            analyze_source("src/main.cpp", b"int main() {}")
+                .unwrap()
+                .language,
             SourceLanguage::Cpp
         );
         assert_eq!(
-            analyze_source("src/main.py", b"def main(): pass").unwrap().language,
+            analyze_source("src/main.py", b"def main(): pass")
+                .unwrap()
+                .language,
             SourceLanguage::Python
         );
     }

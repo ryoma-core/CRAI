@@ -1,4 +1,6 @@
-use crate::bm25::{is_explicit_identifier, is_query_stopword, normalize_phrase, tokenize, SearchResult};
+use crate::bm25::{
+    is_explicit_identifier, is_query_stopword, normalize_phrase, tokenize, SearchResult,
+};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::{
@@ -76,12 +78,16 @@ impl DiskBm25Index {
     pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         let source_hash = sha256_file(chunks_path)?;
         let file_name = format!("bm25-v3-{source_hash}.sqlite");
-        let artifact_path = chunks_path.parent()
+        let artifact_path = chunks_path
+            .parent()
             .ok_or("Chunk source has no parent directory")?
             .join(file_name);
 
-        let parent = artifact_path.parent().ok_or("BM25 artifact has no parent")?;
-        fs::create_dir_all(parent).map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
+        let parent = artifact_path
+            .parent()
+            .ok_or("BM25 artifact has no parent")?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
         recover_stale_bm25_staging(parent, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
 
         if artifact_path.exists() {
@@ -91,12 +97,16 @@ impl DiskBm25Index {
                     // Keep the failed immutable artifact for diagnosis. Move it
                     // aside so a clean staging build can publish the same
                     // content-addressed path without overwriting the old file.
-                    let quarantine = parent.join(format!(".bm25-corrupt-{}.sqlite", Uuid::new_v4()));
+                    let quarantine =
+                        parent.join(format!(".bm25-corrupt-{}.sqlite", Uuid::new_v4()));
                     fs::rename(&artifact_path, &quarantine)
                         .map_err(|rename_error| format!(
                             "BM25 artifact validation failed ({error}); quarantine failed: {rename_error}"
                         ))?;
-                    eprintln!("Quarantined invalid BM25 artifact at {}: {error}", quarantine.display());
+                    eprintln!(
+                        "Quarantined invalid BM25 artifact at {}: {error}",
+                        quarantine.display()
+                    );
                 }
             }
         }
@@ -115,8 +125,12 @@ impl DiskBm25Index {
         }
         // Hard-link publication is no-clobber and atomic on the same volume.
         match fs::hard_link(&staging, &artifact_path) {
-            Ok(()) => { let _ = fs::remove_file(&staging); }
-            Err(_error) if artifact_path.exists() => { let _ = fs::remove_file(&staging); }
+            Ok(()) => {
+                let _ = fs::remove_file(&staging);
+            }
+            Err(_error) if artifact_path.exists() => {
+                let _ = fs::remove_file(&staging);
+            }
             Err(error) => {
                 let _ = fs::remove_file(&staging);
                 return Err(format!("BM25 artifact publication failed: {error}"));
@@ -128,13 +142,17 @@ impl DiskBm25Index {
     fn build_staging(chunks_path: &Path, staging: &Path, source_hash: &str) -> Result<(), String> {
         let mut connection = Connection::open(staging)
             .map_err(|e| format!("BM25 staging database open failed: {e}"))?;
-        connection.pragma_update(None, "journal_mode", "DELETE")
+        connection
+            .pragma_update(None, "journal_mode", "DELETE")
             .map_err(|e| format!("BM25 journal mode failed: {e}"))?;
-        connection.pragma_update(None, "synchronous", "FULL")
+        connection
+            .pragma_update(None, "synchronous", "FULL")
             .map_err(|e| format!("BM25 synchronous mode failed: {e}"))?;
-        connection.pragma_update(None, "temp_store", "FILE")
+        connection
+            .pragma_update(None, "temp_store", "FILE")
             .map_err(|e| format!("BM25 temp store configuration failed: {e}"))?;
-        connection.pragma_update(None, "cache_size", -8192i64)
+        connection
+            .pragma_update(None, "cache_size", -8192i64)
             .map_err(|e| format!("BM25 cache limit failed: {e}"))?;
         connection.execute_batch(
             "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -157,99 +175,161 @@ impl DiskBm25Index {
              CREATE INDEX postings_document_id_idx ON postings(document_id);"
         ).map_err(|e| format!("BM25 schema creation failed: {e}"))?;
 
-        let transaction = connection.transaction()
+        let transaction = connection
+            .transaction()
             .map_err(|e| format!("BM25 transaction begin failed: {e}"))?;
-        let file = File::open(chunks_path)
-            .map_err(|e| format!("BM25 Chunk source open failed: {e}"))?;
+        let file =
+            File::open(chunks_path).map_err(|e| format!("BM25 Chunk source open failed: {e}"))?;
         let mut reader = BufReader::new(file);
         let mut line = String::new();
         let mut line_number = 0usize;
         let mut total_documents = 0usize;
         let mut total_chunks = 0usize;
         let mut total_length = 0usize;
-        let mut insert_chunk = transaction.prepare(
-            "INSERT INTO chunks(chunk_id,source_offset,source_length) VALUES(?1,?2,?3)"
-        ).map_err(|e| format!("BM25 Chunk metadata statement failed: {e}"))?;
+        let mut insert_chunk = transaction
+            .prepare("INSERT INTO chunks(chunk_id,source_offset,source_length) VALUES(?1,?2,?3)")
+            .map_err(|e| format!("BM25 Chunk metadata statement failed: {e}"))?;
         let mut insert_document = transaction.prepare(
             "INSERT INTO documents(document_id,document_order,document_length,normalized_content,source_offset,source_length) VALUES(?1,?2,?3,?4,?5,?6)"
         ).map_err(|e| format!("BM25 document statement failed: {e}"))?;
-        let mut insert_posting = transaction.prepare(
-            "INSERT INTO postings(term,document_id,term_frequency) VALUES(?1,?2,?3)"
-        ).map_err(|e| format!("BM25 posting statement failed: {e}"))?;
-        let mut insert_term = transaction.prepare(
-            "INSERT INTO term_stats(term,document_frequency) VALUES(?1,1)
-             ON CONFLICT(term) DO UPDATE SET document_frequency=document_frequency+1"
-        ).map_err(|e| format!("BM25 term-stat statement failed: {e}"))?;
+        let mut insert_posting = transaction
+            .prepare("INSERT INTO postings(term,document_id,term_frequency) VALUES(?1,?2,?3)")
+            .map_err(|e| format!("BM25 posting statement failed: {e}"))?;
+        let mut insert_term = transaction
+            .prepare(
+                "INSERT INTO term_stats(term,document_frequency) VALUES(?1,1)
+             ON CONFLICT(term) DO UPDATE SET document_frequency=document_frequency+1",
+            )
+            .map_err(|e| format!("BM25 term-stat statement failed: {e}"))?;
 
         loop {
-            let source_offset = reader.stream_position()
+            let source_offset = reader
+                .stream_position()
                 .map_err(|e| format!("BM25 source position failed: {e}"))?;
             line.clear();
-            let bytes_read = reader.read_line(&mut line)
+            let bytes_read = reader
+                .read_line(&mut line)
                 .map_err(|e| format!("BM25 source read failed at line {}: {e}", line_number + 1))?;
-            if bytes_read == 0 { break; }
+            if bytes_read == 0 {
+                break;
+            }
             line_number += 1;
-            if line.trim().is_empty() { continue; }
+            if line.trim().is_empty() {
+                continue;
+            }
 
             let record: ChunkSourceRecord = serde_json::from_str(&line)
                 .map_err(|e| format!("BM25 invalid Chunk JSON at line {line_number}: {e}"))?;
             let id = record.chunk_id.trim().to_string();
             let content = record.content.as_str();
-            insert_chunk.execute(params![id, source_offset as i64, bytes_read as i64])
-                .map_err(|e| format!("BM25 Chunk metadata insert failed at line {line_number}: {e}"))?;
+            insert_chunk
+                .execute(params![id, source_offset as i64, bytes_read as i64])
+                .map_err(|e| {
+                    format!("BM25 Chunk metadata insert failed at line {line_number}: {e}")
+                })?;
             total_chunks += 1;
             let tokens = tokenize(content);
             // Match Bm25Index::add_document_internal: documents with no tokens
             // are not indexed and must not affect N, average length, or RRF IDs.
-            if tokens.is_empty() { continue; }
+            if tokens.is_empty() {
+                continue;
+            }
             let mut frequencies = HashMap::<String, usize>::new();
-            for token in tokens.iter() { *frequencies.entry(token.clone()).or_default() += 1; }
+            for token in tokens.iter() {
+                *frequencies.entry(token.clone()).or_default() += 1;
+            }
             let length = tokens.len();
-            insert_document.execute(params![id, total_documents as i64, length as i64, normalize_phrase(content), source_offset as i64, bytes_read as i64])
+            insert_document
+                .execute(params![
+                    id,
+                    total_documents as i64,
+                    length as i64,
+                    normalize_phrase(content),
+                    source_offset as i64,
+                    bytes_read as i64
+                ])
                 .map_err(|e| format!("BM25 document insert failed at line {line_number}: {e}"))?;
             for (term, frequency) in frequencies {
-                insert_posting.execute(params![term, id, frequency as i64])
-                    .map_err(|e| format!("BM25 posting insert failed at line {line_number}: {e}"))?;
-                insert_term.execute(params![term])
-                    .map_err(|e| format!("BM25 term-stat insert failed at line {line_number}: {e}"))?;
+                insert_posting
+                    .execute(params![term, id, frequency as i64])
+                    .map_err(|e| {
+                        format!("BM25 posting insert failed at line {line_number}: {e}")
+                    })?;
+                insert_term.execute(params![term]).map_err(|e| {
+                    format!("BM25 term-stat insert failed at line {line_number}: {e}")
+                })?;
             }
             total_documents += 1;
             total_length += length;
             if total_documents % 100_000 == 0 {
-                eprintln!("Disk BM25 build progress: documents={total_documents}, source={}", chunks_path.display());
+                eprintln!(
+                    "Disk BM25 build progress: documents={total_documents}, source={}",
+                    chunks_path.display()
+                );
             }
         }
         drop(insert_chunk);
         drop(insert_document);
         drop(insert_posting);
         drop(insert_term);
-        transaction.execute("INSERT INTO metadata(key,value) VALUES('schema_version',?1)", [SCHEMA_VERSION])
+        transaction
+            .execute(
+                "INSERT INTO metadata(key,value) VALUES('schema_version',?1)",
+                [SCHEMA_VERSION],
+            )
             .map_err(|e| format!("BM25 metadata schema write failed: {e}"))?;
-        transaction.execute("INSERT INTO metadata(key,value) VALUES('source_sha256',?1)", [source_hash])
+        transaction
+            .execute(
+                "INSERT INTO metadata(key,value) VALUES('source_sha256',?1)",
+                [source_hash],
+            )
             .map_err(|e| format!("BM25 metadata fingerprint write failed: {e}"))?;
-        transaction.execute("INSERT INTO metadata(key,value) VALUES('document_count',?1)", [total_documents.to_string()])
+        transaction
+            .execute(
+                "INSERT INTO metadata(key,value) VALUES('document_count',?1)",
+                [total_documents.to_string()],
+            )
             .map_err(|e| format!("BM25 metadata count write failed: {e}"))?;
-        transaction.execute("INSERT INTO metadata(key,value) VALUES('chunk_count',?1)", [total_chunks.to_string()])
+        transaction
+            .execute(
+                "INSERT INTO metadata(key,value) VALUES('chunk_count',?1)",
+                [total_chunks.to_string()],
+            )
             .map_err(|e| format!("BM25 metadata Chunk count write failed: {e}"))?;
-        transaction.execute("INSERT INTO metadata(key,value) VALUES('total_document_length',?1)", [total_length.to_string()])
+        transaction
+            .execute(
+                "INSERT INTO metadata(key,value) VALUES('total_document_length',?1)",
+                [total_length.to_string()],
+            )
             .map_err(|e| format!("BM25 metadata length write failed: {e}"))?;
-        transaction.commit().map_err(|e| format!("BM25 transaction commit failed: {e}"))?;
-        connection.execute_batch("PRAGMA optimize;").map_err(|e| format!("BM25 optimize failed: {e}"))?;
+        transaction
+            .commit()
+            .map_err(|e| format!("BM25 transaction commit failed: {e}"))?;
+        connection
+            .execute_batch("PRAGMA optimize;")
+            .map_err(|e| format!("BM25 optimize failed: {e}"))?;
         drop(connection);
-        let file = OpenOptions::new().read(true).write(true).open(staging)
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(staging)
             .map_err(|e| format!("BM25 staged artifact reopen failed: {e}"))?;
-        file.sync_all().map_err(|e| format!("BM25 staged artifact sync failed: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("BM25 staged artifact sync failed: {e}"))?;
         Ok(())
     }
 
     fn open_query_connection(path: &Path) -> Result<Connection, String> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("BM25 query connection open failed: {e}"))?;
-        connection.pragma_update(None, "temp_store", "FILE")
+        connection
+            .pragma_update(None, "temp_store", "FILE")
             .map_err(|e| format!("BM25 query temp-store configuration failed: {e}"))?;
-        connection.pragma_update(None, "cache_size", -8192i64)
+        connection
+            .pragma_update(None, "cache_size", -8192i64)
             .map_err(|e| format!("BM25 query cache limit failed: {e}"))?;
-        connection.pragma_update(None, "mmap_size", 0i64)
+        connection
+            .pragma_update(None, "mmap_size", 0i64)
             .map_err(|e| format!("BM25 mmap limit failed: {e}"))?;
         Ok(connection)
     }
@@ -267,29 +347,47 @@ impl DiskBm25Index {
 
     fn open_validated(path: &Path, source_hash: &str, source_path: &Path) -> Result<Self, String> {
         let connection = Self::open_query_connection(path)?;
-        let integrity: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))
+        let integrity: String = connection
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
             .map_err(|e| format!("BM25 integrity check failed: {e}"))?;
-        if integrity != "ok" { return Err(format!("BM25 artifact integrity check failed: {integrity}")); }
+        if integrity != "ok" {
+            return Err(format!("BM25 artifact integrity check failed: {integrity}"));
+        }
         let read_meta = |key: &str| -> Result<String, String> {
-            connection.query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| row.get(0))
+            connection
+                .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
+                    row.get(0)
+                })
                 .map_err(|e| format!("BM25 metadata '{key}' unavailable: {e}"))
         };
-        if read_meta("schema_version")? != SCHEMA_VERSION || read_meta("source_sha256")? != source_hash {
+        if read_meta("schema_version")? != SCHEMA_VERSION
+            || read_meta("source_sha256")? != source_hash
+        {
             return Err("BM25 artifact schema or source fingerprint mismatch".into());
         }
-        let document_count = read_meta("document_count")?.parse::<usize>()
+        let document_count = read_meta("document_count")?
+            .parse::<usize>()
             .map_err(|e| format!("BM25 document count invalid: {e}"))?;
-        let total_length = read_meta("total_document_length")?.parse::<usize>()
+        let total_length = read_meta("total_document_length")?
+            .parse::<usize>()
             .map_err(|e| format!("BM25 total document length invalid: {e}"))?;
-        let chunk_count = read_meta("chunk_count")?.parse::<usize>()
+        let chunk_count = read_meta("chunk_count")?
+            .parse::<usize>()
             .map_err(|e| format!("BM25 Chunk count invalid: {e}"))?;
-        let average_document_length = if document_count == 0 { 0.0 } else { total_length as f64 / document_count as f64 };
+        let average_document_length = if document_count == 0 {
+            0.0
+        } else {
+            total_length as f64 / document_count as f64
+        };
         let mut connections = Vec::with_capacity(QUERY_CONNECTION_COUNT);
         connections.push(Mutex::new(connection));
         for _ in 1..QUERY_CONNECTION_COUNT {
             connections.push(Mutex::new(Self::open_query_connection(path)?));
         }
-        eprintln!("Disk BM25 query pool ready: {} read-only SQLite connections", connections.len());
+        eprintln!(
+            "Disk BM25 query pool ready: {} read-only SQLite connections",
+            connections.len()
+        );
         Ok(Self {
             connections,
             next_connection: AtomicUsize::new(0),
@@ -303,31 +401,49 @@ impl DiskBm25Index {
     }
 
     #[cfg(test)]
-    pub fn artifact_path(&self) -> &Path { &self.artifact_path }
+    pub fn artifact_path(&self) -> &Path {
+        &self.artifact_path
+    }
     #[cfg(test)]
-    pub fn document_count(&self) -> usize { self.document_count }
-    pub fn chunk_count(&self) -> usize { self.chunk_count }
+    pub fn document_count(&self) -> usize {
+        self.document_count
+    }
+    pub fn chunk_count(&self) -> usize {
+        self.chunk_count
+    }
 
     pub fn contains_chunk_id(&self, chunk_id: &str) -> bool {
-        let Ok(connection) = self.acquire_connection() else { return false; };
-        connection.query_row(
-            "SELECT 1 FROM chunks WHERE chunk_id=?1 LIMIT 1",
-            [chunk_id], |_| Ok(())
-        ).is_ok()
+        let Ok(connection) = self.acquire_connection() else {
+            return false;
+        };
+        connection
+            .query_row(
+                "SELECT 1 FROM chunks WHERE chunk_id=?1 LIMIT 1",
+                [chunk_id],
+                |_| Ok(()),
+            )
+            .is_ok()
     }
 
     /// Verifies every ANN Chunk ID against the disk-backed BM25 document table.
     /// The temporary mapping table is file-backed, so validation does not retain
     /// millions of IDs in a process-sized HashSet.
-    pub fn validate_chunk_mapping(&self, mapping_path: &Path) -> Result<ChunkMappingValidation, String> {
-        let mut connection = self.connections[0].lock()
+    pub fn validate_chunk_mapping(
+        &self,
+        mapping_path: &Path,
+    ) -> Result<ChunkMappingValidation, String> {
+        let mut connection = self.connections[0]
+            .lock()
             .map_err(|_| "BM25 validation connection lock poisoned".to_string())?;
-        connection.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS ann_mapping_validation(chunk_id TEXT NOT NULL);
-             DELETE FROM temp.ann_mapping_validation;"
-        ).map_err(|e| format!("ANN mapping validation table initialization failed: {e}"))?;
+        connection
+            .execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS ann_mapping_validation(chunk_id TEXT NOT NULL);
+             DELETE FROM temp.ann_mapping_validation;",
+            )
+            .map_err(|e| format!("ANN mapping validation table initialization failed: {e}"))?;
 
-        let transaction = connection.transaction()
+        let transaction = connection
+            .transaction()
             .map_err(|e| format!("ANN mapping validation transaction failed: {e}"))?;
         let file = File::open(mapping_path)
             .map_err(|e| format!("ANN Chunk ID mapping open failed: {e}"))?;
@@ -336,45 +452,67 @@ impl DiskBm25Index {
         let mut line_number = 0usize;
         let mut total = 0usize;
         {
-            let mut insert = transaction.prepare(
-                "INSERT INTO temp.ann_mapping_validation(chunk_id) VALUES(?1)"
-            ).map_err(|e| format!("ANN mapping validation insert preparation failed: {e}"))?;
+            let mut insert = transaction
+                .prepare("INSERT INTO temp.ann_mapping_validation(chunk_id) VALUES(?1)")
+                .map_err(|e| format!("ANN mapping validation insert preparation failed: {e}"))?;
             loop {
                 line.clear();
-                if reader.read_line(&mut line)
-                    .map_err(|e| format!("ANN mapping validation read failed: {e}"))? == 0 { break; }
+                if reader
+                    .read_line(&mut line)
+                    .map_err(|e| format!("ANN mapping validation read failed: {e}"))?
+                    == 0
+                {
+                    break;
+                }
                 line_number += 1;
-                if line.trim().is_empty() { continue; }
-                let chunk_id: String = serde_json::from_str(&line)
-                    .map_err(|e| format!("ANN Chunk ID mapping JSON invalid at line {line_number}: {e}"))?;
-                insert.execute([chunk_id.trim()])
-                    .map_err(|e| format!("ANN Chunk ID mapping insert failed at line {line_number}: {e}"))?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let chunk_id: String = serde_json::from_str(&line).map_err(|e| {
+                    format!("ANN Chunk ID mapping JSON invalid at line {line_number}: {e}")
+                })?;
+                insert.execute([chunk_id.trim()]).map_err(|e| {
+                    format!("ANN Chunk ID mapping insert failed at line {line_number}: {e}")
+                })?;
                 total += 1;
             }
         }
-        transaction.commit()
+        transaction
+            .commit()
             .map_err(|e| format!("ANN mapping validation commit failed: {e}"))?;
 
-        let matched: usize = connection.query_row(
-            "SELECT COUNT(*) FROM temp.ann_mapping_validation a
+        let matched: usize = connection
+            .query_row(
+                "SELECT COUNT(*) FROM temp.ann_mapping_validation a
              INNER JOIN main.chunks c ON c.chunk_id = a.chunk_id",
-            [], |row| row.get::<_, i64>(0)
-        ).map_err(|e| format!("ANN mapping membership query failed: {e}"))?.max(0) as usize;
-        let duplicate: usize = connection.query_row(
-            "SELECT COUNT(*) - COUNT(DISTINCT chunk_id) FROM temp.ann_mapping_validation",
-            [], |row| row.get::<_, i64>(0)
-        ).map_err(|e| format!("ANN mapping duplicate check failed: {e}"))?.max(0) as usize;
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| format!("ANN mapping membership query failed: {e}"))?
+            .max(0) as usize;
+        let duplicate: usize = connection
+            .query_row(
+                "SELECT COUNT(*) - COUNT(DISTINCT chunk_id) FROM temp.ann_mapping_validation",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| format!("ANN mapping duplicate check failed: {e}"))?
+            .max(0) as usize;
         let mut sample_unmatched = Vec::new();
         {
-            let mut statement = connection.prepare(
-                "SELECT DISTINCT a.chunk_id FROM temp.ann_mapping_validation a
+            let mut statement = connection
+                .prepare(
+                    "SELECT DISTINCT a.chunk_id FROM temp.ann_mapping_validation a
                  LEFT JOIN main.chunks c ON c.chunk_id = a.chunk_id
-                 WHERE c.chunk_id IS NULL LIMIT 20"
-            ).map_err(|e| format!("ANN mapping diagnostics query preparation failed: {e}"))?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))
+                 WHERE c.chunk_id IS NULL LIMIT 20",
+                )
+                .map_err(|e| format!("ANN mapping diagnostics query preparation failed: {e}"))?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
                 .map_err(|e| format!("ANN mapping diagnostics query failed: {e}"))?;
             for row in rows {
-                sample_unmatched.push(row.map_err(|e| format!("ANN mapping diagnostic read failed: {e}"))?);
+                sample_unmatched
+                    .push(row.map_err(|e| format!("ANN mapping diagnostic read failed: {e}"))?);
             }
         }
         Ok(ChunkMappingValidation {
@@ -390,12 +528,17 @@ impl DiskBm25Index {
     pub fn load_chunk(&self, chunk_id: &str) -> Option<DiskChunkRecord> {
         let (offset, length): (i64, i64) = {
             let connection = self.acquire_connection().ok()?;
-            connection.query_row(
-                "SELECT source_offset,source_length FROM chunks WHERE chunk_id=?1",
-                [chunk_id], |row| Ok((row.get(0)?, row.get(1)?))
-            ).ok()?
+            connection
+                .query_row(
+                    "SELECT source_offset,source_length FROM chunks WHERE chunk_id=?1",
+                    [chunk_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok()?
         };
-        if offset < 0 || length <= 0 { return None; }
+        if offset < 0 || length <= 0 {
+            return None;
+        }
         let mut file = File::open(&self.source_path).ok()?;
         file.seek(std::io::SeekFrom::Start(offset as u64)).ok()?;
         let mut line = String::with_capacity((length as usize).min(1024 * 1024));
@@ -421,19 +564,33 @@ impl DiskBm25Index {
     }
 
     pub fn search(&self, query: &str, top_k: usize) -> Vec<SearchResult> {
-        if self.document_count == 0 || top_k == 0 || query.trim().is_empty() { return Vec::new(); }
+        if self.document_count == 0 || top_k == 0 || query.trim().is_empty() {
+            return Vec::new();
+        }
         let mut query_terms = HashMap::<String, usize>::new();
         for token in tokenize(query) {
-            if !is_query_stopword(&token) { *query_terms.entry(token).or_default() += 1; }
+            if !is_query_stopword(&token) {
+                *query_terms.entry(token).or_default() += 1;
+            }
         }
-        if query_terms.is_empty() { return Vec::new(); }
+        if query_terms.is_empty() {
+            return Vec::new();
+        }
 
         let query_term_count = query_terms.len() as f64;
         let normalized_query = normalize_phrase(query);
-        let explicit_identifier_count = query_terms.keys()
-            .filter(|term| is_explicit_identifier(term)).count();
+        let explicit_identifier_count = query_terms
+            .keys()
+            .filter(|term| is_explicit_identifier(term))
+            .count();
         let rare_threshold = (self.document_count / 100).max(2) as i64;
-        let connection = match self.acquire_connection() { Ok(c) => c, Err(error) => { eprintln!("{error}"); return Vec::new(); } };
+        let connection = match self.acquire_connection() {
+            Ok(c) => c,
+            Err(error) => {
+                eprintln!("{error}");
+                return Vec::new();
+            }
+        };
 
         // Build a compact VALUES relation for the query terms. SQLite joins
         // each term against its on-disk Posting list and performs scoring,
@@ -442,21 +599,39 @@ impl DiskBm25Index {
         let mut values = Vec::<rusqlite::types::Value>::with_capacity(query_terms.len() * 5 + 16);
         let mut value_rows = Vec::with_capacity(query_terms.len());
         for (term, frequency) in &query_terms {
-            let df = connection.query_row(
-                "SELECT document_frequency FROM term_stats WHERE term=?1", [term],
-                |row| row.get::<_, i64>(0)
-            ).optional().ok().flatten().unwrap_or(0).max(0) as usize;
+            let df = connection
+                .query_row(
+                    "SELECT document_frequency FROM term_stats WHERE term=?1",
+                    [term],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as usize;
             let total = self.document_count as f64;
             let idf = if total > 0.0 {
                 (1.0 + (total - df as f64 + 0.5) / (df as f64 + 0.5)).ln()
-            } else { 0.0 };
+            } else {
+                0.0
+            };
             values.push(rusqlite::types::Value::Text(term.clone()));
             values.push(rusqlite::types::Value::Integer(*frequency as i64));
             values.push(rusqlite::types::Value::Real(idf));
-            values.push(rusqlite::types::Value::Integer(if is_explicit_identifier(term) { 1 } else { 0 }));
+            values.push(rusqlite::types::Value::Integer(
+                if is_explicit_identifier(term) { 1 } else { 0 },
+            ));
             values.push(rusqlite::types::Value::Integer(df as i64));
             let base = values.len() - 5;
-            value_rows.push(format!("(?{},?{},?{},?{},?{})", base + 1, base + 2, base + 3, base + 4, base + 5));
+            value_rows.push(format!(
+                "(?{},?{},?{},?{},?{})",
+                base + 1,
+                base + 2,
+                base + 3,
+                base + 4,
+                base + 5
+            ));
         }
 
         let query_sql = format!(
@@ -495,7 +670,11 @@ impl DiskBm25Index {
             rusqlite::types::Value::Real(self.average_document_length.max(1.0)),
             rusqlite::types::Value::Integer(rare_threshold),
             rusqlite::types::Value::Real(RARE_TERM_WEIGHT),
-            rusqlite::types::Value::Text(if normalized_query.len() >= 3 { normalized_query.clone() } else { String::new() }),
+            rusqlite::types::Value::Text(if normalized_query.len() >= 3 {
+                normalized_query.clone()
+            } else {
+                String::new()
+            }),
             rusqlite::types::Value::Text(normalized_query),
             rusqlite::types::Value::Real(query_term_count),
             rusqlite::types::Value::Real(COVERAGE_WEIGHT),
@@ -508,7 +687,10 @@ impl DiskBm25Index {
 
         let mut statement = match connection.prepare(&query_sql) {
             Ok(statement) => statement,
-            Err(error) => { eprintln!("Disk BM25 query preparation failed: {error}"); return Vec::new(); }
+            Err(error) => {
+                eprintln!("Disk BM25 query preparation failed: {error}");
+                return Vec::new();
+            }
         };
         let rows = match statement.query_map(rusqlite::params_from_iter(values.iter()), |row| {
             Ok(SearchResult {
@@ -517,9 +699,14 @@ impl DiskBm25Index {
             })
         }) {
             Ok(rows) => rows,
-            Err(error) => { eprintln!("Disk BM25 query failed: {error}"); return Vec::new(); }
+            Err(error) => {
+                eprintln!("Disk BM25 query failed: {error}");
+                return Vec::new();
+            }
         };
-        rows.filter_map(Result::ok).filter(|result| result.score.is_finite() && result.score > 0.0).collect()
+        rows.filter_map(Result::ok)
+            .filter(|result| result.score.is_finite() && result.score > 0.0)
+            .collect()
     }
 }
 
@@ -529,18 +716,35 @@ pub fn recover_stale_bm25_staging(
     artifact_root: &Path,
     max_age: std::time::Duration,
 ) -> Result<usize, String> {
-    if !artifact_root.is_dir() { return Ok(0); }
+    if !artifact_root.is_dir() {
+        return Ok(0);
+    }
     let mut recovered = 0usize;
     for entry in fs::read_dir(artifact_root)
-        .map_err(|error| format!("BM25 recovery scan failed: {error}"))? {
+        .map_err(|error| format!("BM25 recovery scan failed: {error}"))?
+    {
         let entry = entry.map_err(|error| format!("BM25 recovery entry failed: {error}"))?;
-        if !entry.file_type().map_err(|error| error.to_string())?.is_file() { continue; }
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            continue;
+        }
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue; };
-        if !name.starts_with(".bm25-") || !name.ends_with(".sqlite.tmp") { continue; }
-        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(".bm25-") || !name.ends_with(".sqlite.tmp") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
             .map_err(|error| format!("BM25 staging timestamp unavailable: {error}"))?;
-        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        if modified.elapsed().unwrap_or_default() < max_age {
+            continue;
+        }
         fs::remove_file(entry.path())
             .map_err(|error| format!("Stale BM25 staging cleanup failed: {error}"))?;
         recovered += 1;
@@ -553,13 +757,16 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
     loop {
-        let count = file.read(&mut buffer).map_err(|e| format!("BM25 source hash failed: {e}"))?;
-        if count == 0 { break; }
+        let count = file
+            .read(&mut buffer)
+            .map_err(|e| format!("BM25 source hash failed: {e}"))?;
+        if count == 0 {
+            break;
+        }
         hash.update(&buffer[..count]);
     }
     Ok(hex::encode(hash.finalize()))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -569,11 +776,26 @@ mod tests {
 
     fn sample_records() -> Vec<(String, String)> {
         vec![
-            ("ko".into(), "윈도우 커널 모드와 유저 모드 사이의 시스템 콜 전환".into()),
-            ("api".into(), "NtQuerySystemInformation retrieves system information".into()),
-            ("rust".into(), "Rust ownership borrowing lifetime memory safety".into()),
-            ("identifier".into(), "CamelCaseToken and snake_case_value".into()),
-            ("mixed".into(), "Windows 커널 드라이버와 NtQuerySystemInformation".into()),
+            (
+                "ko".into(),
+                "윈도우 커널 모드와 유저 모드 사이의 시스템 콜 전환".into(),
+            ),
+            (
+                "api".into(),
+                "NtQuerySystemInformation retrieves system information".into(),
+            ),
+            (
+                "rust".into(),
+                "Rust ownership borrowing lifetime memory safety".into(),
+            ),
+            (
+                "identifier".into(),
+                "CamelCaseToken and snake_case_value".into(),
+            ),
+            (
+                "mixed".into(),
+                "Windows 커널 드라이버와 NtQuerySystemInformation".into(),
+            ),
             ("empty".into(), "  \n\t ".into()),
         ]
     }
@@ -586,15 +808,26 @@ mod tests {
         let mut file = File::create(&source).unwrap();
         let records = sample_records();
         for (id, content) in &records {
-            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"chunk_id": id, "content": content})
+            )
+            .unwrap();
         }
         drop(file);
 
         let disk = DiskBm25Index::build_for_chunks(&source).unwrap();
         let mut memory = Bm25Index::new();
-        memory.add_documents(records.iter().map(|(id, content)| Bm25Document {
-            id: id.clone(), content: content.clone()
-        }).collect());
+        memory.add_documents(
+            records
+                .iter()
+                .map(|(id, content)| Bm25Document {
+                    id: id.clone(),
+                    content: content.clone(),
+                })
+                .collect(),
+        );
 
         assert_eq!(disk.document_count(), memory.document_count());
         assert_eq!(disk.chunk_count(), records.len());
@@ -614,11 +847,18 @@ mod tests {
         ] {
             let expected = memory.search(query, 5);
             let actual = disk.search(query, 5);
-            assert_eq!(actual.iter().map(|r| &r.document_id).collect::<Vec<_>>(),
-                       expected.iter().map(|r| &r.document_id).collect::<Vec<_>>(), "query={query}");
+            assert_eq!(
+                actual.iter().map(|r| &r.document_id).collect::<Vec<_>>(),
+                expected.iter().map(|r| &r.document_id).collect::<Vec<_>>(),
+                "query={query}"
+            );
             assert_eq!(actual.len(), expected.len());
             for (left, right) in actual.iter().zip(expected.iter()) {
-                assert!((left.score - right.score).abs() < 1e-9, "query={query}, id={}", left.document_id);
+                assert!(
+                    (left.score - right.score).abs() < 1e-9,
+                    "query={query}, id={}",
+                    left.document_id
+                );
             }
         }
         drop(disk);
@@ -641,7 +881,12 @@ mod tests {
                 _ => format!("C++ std::vector allocator memory_order_acquire group-{index}"),
             };
             let id = format!("scale-{index:05}");
-            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"chunk_id": id, "content": content})
+            )
+            .unwrap();
             documents.push(Bm25Document { id, content });
         }
         drop(file);
@@ -663,8 +908,14 @@ mod tests {
             let expected = memory.search(query, 25);
             let actual = disk.search(query, 25);
             assert_eq!(
-                actual.iter().map(|result| &result.document_id).collect::<Vec<_>>(),
-                expected.iter().map(|result| &result.document_id).collect::<Vec<_>>(),
+                actual
+                    .iter()
+                    .map(|result| &result.document_id)
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|result| &result.document_id)
+                    .collect::<Vec<_>>(),
                 "10k Chunk parity order mismatch for query={query}"
             );
             assert_eq!(actual.len(), expected.len());
@@ -690,7 +941,10 @@ mod tests {
         fs::write(&staging, "partial").unwrap();
         fs::write(&published, "published").unwrap();
 
-        assert_eq!(recover_stale_bm25_staging(&root, std::time::Duration::ZERO).unwrap(), 1);
+        assert_eq!(
+            recover_stale_bm25_staging(&root, std::time::Duration::ZERO).unwrap(),
+            1
+        );
         assert!(!staging.exists());
         assert!(published.exists());
         fs::remove_dir_all(root).unwrap();
@@ -703,7 +957,12 @@ mod tests {
         let source = root.join("chunks.jsonl");
         let mut file = File::create(&source).unwrap();
         for (id, content) in sample_records() {
-            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"chunk_id": id, "content": content})
+            )
+            .unwrap();
         }
         drop(file);
         let mapping = root.join("chunk_ids.jsonl");
@@ -728,7 +987,12 @@ mod tests {
         let source = root.join("chunks.jsonl");
         let mut file = File::create(&source).unwrap();
         for (id, content) in sample_records() {
-            writeln!(file, "{}", serde_json::json!({"chunk_id": id, "content": content})).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"chunk_id": id, "content": content})
+            )
+            .unwrap();
         }
         drop(file);
         let index = std::sync::Arc::new(DiskBm25Index::build_for_chunks(&source).unwrap());
@@ -744,7 +1008,9 @@ mod tests {
                 }
             }));
         }
-        for worker in workers { worker.join().unwrap(); }
+        for worker in workers {
+            worker.join().unwrap();
+        }
         drop(index);
         fs::remove_dir_all(root).unwrap();
     }
@@ -754,7 +1020,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("crai-bm25-corrupt-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let source = root.join("chunks.jsonl");
-        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"Rust ownership lifetime\"}\n").unwrap();
+        fs::write(
+            &source,
+            "{\"chunk_id\":\"one\",\"content\":\"Rust ownership lifetime\"}\n",
+        )
+        .unwrap();
         let first = DiskBm25Index::build_for_chunks(&source).unwrap();
         let artifact = first.artifact_path().to_path_buf();
         drop(first);
@@ -763,9 +1033,19 @@ mod tests {
         let rebuilt = DiskBm25Index::build_for_chunks(&source).unwrap();
         assert_eq!(rebuilt.document_count(), 1);
         assert!(rebuilt.artifact_path().is_file());
-        let quarantined = fs::read_dir(&root).unwrap().filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(".bm25-corrupt-"));
-        assert!(quarantined, "corrupt immutable artifact must be retained for diagnosis");
+        let quarantined = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".bm25-corrupt-")
+            });
+        assert!(
+            quarantined,
+            "corrupt immutable artifact must be retained for diagnosis"
+        );
 
         drop(rebuilt);
         fs::remove_dir_all(root).unwrap();
@@ -776,7 +1056,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("crai-disk-bm25-reuse-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let source = root.join("chunks.jsonl");
-        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"Rust ownership lifetime\"}\n").unwrap();
+        fs::write(
+            &source,
+            "{\"chunk_id\":\"one\",\"content\":\"Rust ownership lifetime\"}\n",
+        )
+        .unwrap();
         let first = DiskBm25Index::build_for_chunks(&source).unwrap();
         let path = first.artifact_path().to_path_buf();
         drop(first);
@@ -800,7 +1084,8 @@ mod tests {
             "source_size_bytes": 128,
             "chunk_index": 0,
             "content": "한국어 문장과 UTF-8 멀티바이트 오프셋 검증"
-        }).to_string();
+        })
+        .to_string();
         let second = serde_json::json!({
             "chunk_id": "identifier",
             "document_id": "doc-code",
@@ -809,7 +1094,8 @@ mod tests {
             "source_size_bytes": 64,
             "chunk_index": 0,
             "content": "NtQuerySystemInformation and snake_case_value"
-        }).to_string();
+        })
+        .to_string();
 
         // Force the second record beyond the 2 MiB boundary so the test
         // exercises offsets larger than BufReader's internal buffer. The
@@ -826,15 +1112,22 @@ mod tests {
         fs::write(&source, &bytes).unwrap();
 
         let index = DiskBm25Index::build_for_chunks(&source).unwrap();
-        assert_eq!(index.load_chunk("korean").unwrap().content, "한국어 문장과 UTF-8 멀티바이트 오프셋 검증");
-        assert_eq!(index.load_chunk("identifier").unwrap().content, "NtQuerySystemInformation and snake_case_value");
+        assert_eq!(
+            index.load_chunk("korean").unwrap().content,
+            "한국어 문장과 UTF-8 멀티바이트 오프셋 검증"
+        );
+        assert_eq!(
+            index.load_chunk("identifier").unwrap().content,
+            "NtQuerySystemInformation and snake_case_value"
+        );
 
         // Mutating a line in place must not make an old offset silently return
         // a different Chunk under the requested ID.
         let replacement = serde_json::json!({
             "chunk_id": "different-id",
             "content": "replacement"
-        }).to_string();
+        })
+        .to_string();
         let mut changed = bytes;
         changed.truncate(second_offset);
         changed.extend_from_slice(replacement.as_bytes());
@@ -844,5 +1137,4 @@ mod tests {
         drop(index);
         fs::remove_dir_all(root).unwrap();
     }
-
 }

@@ -938,30 +938,46 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .await?;
 
     for (table, columns) in [
-        ("agent_repair_strategy_attempts", &[
-            ("verification_evidence_json", "TEXT NOT NULL DEFAULT '[]'"),
-            ("verification_evidence_sha256", "TEXT NOT NULL DEFAULT ''"),
-        ][..]),
-        ("agent_repair_strategy_memory", &[
-            ("last_verified_run_id", "TEXT"),
-            ("last_verification_evidence_sha256", "TEXT NOT NULL DEFAULT ''"),
-        ][..]),
+        (
+            "agent_repair_strategy_attempts",
+            &[
+                ("verification_evidence_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("verification_evidence_sha256", "TEXT NOT NULL DEFAULT ''"),
+            ][..],
+        ),
+        (
+            "agent_repair_strategy_memory",
+            &[
+                ("last_verified_run_id", "TEXT"),
+                (
+                    "last_verification_evidence_sha256",
+                    "TEXT NOT NULL DEFAULT ''",
+                ),
+            ][..],
+        ),
         // Historical cognitive experiences remain unverified. Provenance is
         // populated only by trusted internal promotion workflows.
-        ("cognitive_experiences", &[
-            ("source_run_id", "TEXT"),
-            ("verification_run_id", "TEXT"),
-            ("artifact_path", "TEXT"),
-            ("artifact_sha256", "TEXT NOT NULL DEFAULT ''"),
-            ("verifier_identity", "TEXT NOT NULL DEFAULT ''"),
-            ("verified_at_unix", "INTEGER"),
-            ("verification_status", "TEXT NOT NULL DEFAULT 'unverified'"),
-        ][..]),
+        (
+            "cognitive_experiences",
+            &[
+                ("source_run_id", "TEXT"),
+                ("verification_run_id", "TEXT"),
+                ("artifact_path", "TEXT"),
+                ("artifact_sha256", "TEXT NOT NULL DEFAULT ''"),
+                ("verifier_identity", "TEXT NOT NULL DEFAULT ''"),
+                ("verified_at_unix", "INTEGER"),
+                ("verification_status", "TEXT NOT NULL DEFAULT 'unverified'"),
+            ][..],
+        ),
     ] {
         let existing = sqlx::query(&format!("PRAGMA table_info({table})"))
-            .fetch_all(pool).await?;
+            .fetch_all(pool)
+            .await?;
         for (column, definition) in columns {
-            if !existing.iter().any(|row| row.get::<String,_>("name") == *column) {
+            if !existing
+                .iter()
+                .any(|row| row.get::<String, _>("name") == *column)
+            {
                 let statement = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
                 sqlx::query(&statement).execute(pool).await?;
             }
@@ -969,52 +985,73 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     }
 
     let asset_job_columns = sqlx::query("PRAGMA table_info(asset_jobs)")
-        .fetch_all(pool).await?;
+        .fetch_all(pool)
+        .await?;
     for (column, definition) in [
-        ("priority", "INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100)"),
+        (
+            "priority",
+            "INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100)",
+        ),
         ("parent_job_id", "TEXT"),
-        ("revision_number", "INTEGER NOT NULL DEFAULT 0 CHECK(revision_number >= 0)"),
+        (
+            "revision_number",
+            "INTEGER NOT NULL DEFAULT 0 CHECK(revision_number >= 0)",
+        ),
     ] {
-        if !asset_job_columns.iter().any(|row| row.get::<String,_>("name") == column) {
+        if !asset_job_columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == column)
+        {
             let statement = format!("ALTER TABLE asset_jobs ADD COLUMN {column} {definition}");
             sqlx::query(&statement).execute(pool).await?;
         }
     }
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue_priority
-         ON asset_jobs(status,priority DESC,created_at_unix ASC)"
-    ).execute(pool).await?;
+         ON asset_jobs(status,priority DESC,created_at_unix ASC)",
+    )
+    .execute(pool)
+    .await?;
 
     let dispatch_columns = sqlx::query("PRAGMA table_info(agent_task_dispatches)")
-        .fetch_all(pool).await?;
-    let has_retry_after = dispatch_columns.iter()
-        .any(|row| row.get::<String,_>("name") == "retry_after_unix");
+        .fetch_all(pool)
+        .await?;
+    let has_retry_after = dispatch_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "retry_after_unix");
     if !has_retry_after {
         sqlx::query("ALTER TABLE agent_task_dispatches ADD COLUMN retry_after_unix INTEGER NOT NULL DEFAULT 0")
             .execute(pool).await?;
     }
-    let has_lease_epoch = dispatch_columns.iter()
-        .any(|row| row.get::<String,_>("name") == "lease_epoch");
+    let has_lease_epoch = dispatch_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "lease_epoch");
     if !has_lease_epoch {
         sqlx::query("ALTER TABLE agent_task_dispatches ADD COLUMN lease_epoch INTEGER NOT NULL DEFAULT 1 CHECK(lease_epoch >= 1)")
             .execute(pool).await?;
     }
 
     let patch_batch_columns = sqlx::query("PRAGMA table_info(project_patch_batches)")
-        .fetch_all(pool).await?;
-    let has_action_key = patch_batch_columns.iter()
-        .any(|row| row.get::<String,_>("name") == "agent_action_key");
-    let has_action_hash = patch_batch_columns.iter()
-        .any(|row| row.get::<String,_>("name") == "agent_action_hash");
-    let has_impact_analysis = patch_batch_columns.iter()
-        .any(|row| row.get::<String,_>("name") == "impact_analysis_json");
+        .fetch_all(pool)
+        .await?;
+    let has_action_key = patch_batch_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "agent_action_key");
+    let has_action_hash = patch_batch_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "agent_action_hash");
+    let has_impact_analysis = patch_batch_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "impact_analysis_json");
     if !has_action_key {
         sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN agent_action_key TEXT")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if !has_action_hash {
         sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN agent_action_hash TEXT")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if !has_impact_analysis {
         sqlx::query("ALTER TABLE project_patch_batches ADD COLUMN impact_analysis_json TEXT NOT NULL DEFAULT '{}'")
@@ -1022,21 +1059,28 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     }
     sqlx::query(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_patch_batches_agent_action_key
-         ON project_patch_batches(project_id,agent_action_key) WHERE agent_action_key IS NOT NULL"
-    ).execute(pool).await?;
+         ON project_patch_batches(project_id,agent_action_key) WHERE agent_action_key IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
 
     let agent_run_columns = sqlx::query("PRAGMA table_info(agent_runs)")
-        .fetch_all(pool).await?;
-    for (column,definition) in [
-        ("request_payload_json","TEXT NOT NULL DEFAULT '{}'"),
-        ("initial_answer","TEXT NOT NULL DEFAULT ''"),
-        ("tool_feedback_text","TEXT NOT NULL DEFAULT ''"),
-        ("final_answer","TEXT NOT NULL DEFAULT ''"),
-        ("repair_attempted","INTEGER NOT NULL DEFAULT 0 CHECK(repair_attempted IN (0,1))"),
-        ("cancel_requested_at_unix","INTEGER"),
+        .fetch_all(pool)
+        .await?;
+    for (column, definition) in [
+        ("request_payload_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("initial_answer", "TEXT NOT NULL DEFAULT ''"),
+        ("tool_feedback_text", "TEXT NOT NULL DEFAULT ''"),
+        ("final_answer", "TEXT NOT NULL DEFAULT ''"),
+        (
+            "repair_attempted",
+            "INTEGER NOT NULL DEFAULT 0 CHECK(repair_attempted IN (0,1))",
+        ),
+        ("cancel_requested_at_unix", "INTEGER"),
     ] {
-        let exists = agent_run_columns.iter()
-            .any(|row| row.get::<String,_>("name") == column);
+        let exists = agent_run_columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == column);
         if !exists {
             let statement = format!("ALTER TABLE agent_runs ADD COLUMN {column} {definition}");
             sqlx::query(&statement).execute(pool).await?;
@@ -1050,35 +1094,45 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
          (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
          SELECT 'legacy-repair-' || id,project_id,id,1,'legacy-single-use',
                 'Migrated from the historical single-use repair marker',updated_at_unix
-         FROM agent_runs WHERE repair_attempted=1"
-    ).execute(pool).await?;
+         FROM agent_runs WHERE repair_attempted=1",
+    )
+    .execute(pool)
+    .await?;
 
     // Backfill historical verification links once before the API starts
     // enforcing one-check-per-run. The migration marker and data writes share
     // a transaction so startup retries cannot observe a partially applied backfill.
     const VERIFICATION_LINK_MIGRATION: i64 = 2026112101;
     let mut migration_tx = pool.begin().await?;
-    let migration_claim = sqlx::query(
-        "INSERT OR IGNORE INTO schema_migrations(version) VALUES(?)"
-    ).bind(VERIFICATION_LINK_MIGRATION).execute(&mut *migration_tx).await?;
+    let migration_claim = sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(?)")
+        .bind(VERIFICATION_LINK_MIGRATION)
+        .execute(&mut *migration_tx)
+        .await?;
     if migration_claim.rows_affected() == 1 {
         let historical_runs = sqlx::query(
             "SELECT id,project_id,result_json,updated_at_unix
-             FROM agent_runs ORDER BY started_at_unix,id"
-        ).fetch_all(&mut *migration_tx).await?;
+             FROM agent_runs ORDER BY started_at_unix,id",
+        )
+        .fetch_all(&mut *migration_tx)
+        .await?;
         for row in historical_runs {
             let run_id: String = row.get("id");
             let project_id: String = row.get("project_id");
             let result_json: String = row.get("result_json");
             let attached_at: i64 = row.get("updated_at_unix");
-            let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&result_json) else {
+            let Ok(serde_json::Value::Array(items)) =
+                serde_json::from_str::<serde_json::Value>(&result_json)
+            else {
                 continue;
             };
             for item in items {
-                if item.get("type").and_then(serde_json::Value::as_str) != Some("controlled_verification") {
+                if item.get("type").and_then(serde_json::Value::as_str)
+                    != Some("controlled_verification")
+                {
                     continue;
                 }
-                let Some(check_id) = item.get("check_id").and_then(serde_json::Value::as_str) else {
+                let Some(check_id) = item.get("check_id").and_then(serde_json::Value::as_str)
+                else {
                     continue;
                 };
                 if check_id.trim().is_empty() || check_id.len() > 128 {
@@ -1086,9 +1140,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
                 }
                 sqlx::query(
                     "INSERT OR IGNORE INTO agent_run_verification_checks
-                     (check_id,project_id,run_id,attached_at_unix) VALUES(?,?,?,?)"
-                ).bind(check_id).bind(&project_id).bind(&run_id).bind(attached_at)
-                    .execute(&mut *migration_tx).await?;
+                     (check_id,project_id,run_id,attached_at_unix) VALUES(?,?,?,?)",
+                )
+                .bind(check_id)
+                .bind(&project_id)
+                .bind(&run_id)
+                .bind(attached_at)
+                .execute(&mut *migration_tx)
+                .await?;
             }
         }
     }
@@ -1139,14 +1198,15 @@ async fn legacy_has_column(
 async fn migrate_agent_execution_data(
     agent_pool: &SqlitePool,
     source_database: &Path,
-) -> Result<(u64,u64), sqlx::Error> {
+) -> Result<(u64, u64), sqlx::Error> {
     if !source_database.is_file() {
-        return Ok((0,0));
+        return Ok((0, 0));
     }
     let mut conn = agent_pool.acquire().await?;
     sqlx::query("ATTACH DATABASE ? AS prior_user")
         .bind(source_database.to_string_lossy().to_string())
-        .execute(&mut *conn).await?;
+        .execute(&mut *conn)
+        .await?;
     let result = async {
         let has_runs: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM prior_user.sqlite_master WHERE type='table' AND name='agent_runs'"
@@ -1174,7 +1234,9 @@ async fn migrate_agent_execution_data(
         } else { 0 };
         Ok((runs,experiences))
     }.await;
-    let detach = sqlx::query("DETACH DATABASE prior_user").execute(&mut *conn).await;
+    let detach = sqlx::query("DETACH DATABASE prior_user")
+        .execute(&mut *conn)
+        .await;
     let migrated = result?;
     detach?;
     Ok(migrated)
@@ -1324,7 +1386,8 @@ pub async fn initialize_split(
         .await?;
     }
 
-    let (migrated_runs,migrated_experiences) = migrate_agent_execution_data(&agent, &user_file).await?;
+    let (migrated_runs, migrated_experiences) =
+        migrate_agent_execution_data(&agent, &user_file).await?;
     if migrated_runs > 0 || migrated_experiences > 0 {
         println!("Migrated Agent execution history: {migrated_runs} runs, {migrated_experiences} experiences");
     }
@@ -1422,7 +1485,10 @@ mod tests {
         let action_key_index: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_project_patch_batches_agent_action_key'"
         ).fetch_one(&databases.agent).await.expect("query patch idempotency index");
-        assert_eq!(action_key_index,1,"Agent DB must enforce unique action idempotency keys");
+        assert_eq!(
+            action_key_index, 1,
+            "Agent DB must enforce unique action idempotency keys"
+        );
 
         let patch_link_agent_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_patch_batches'"
@@ -1430,8 +1496,8 @@ mod tests {
         let patch_link_user_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_patch_batches'"
         ).fetch_one(&databases.user).await.expect("query User Run Patch Batch link table");
-        assert_eq!(patch_link_agent_count,1);
-        assert_eq!(patch_link_user_count,0);
+        assert_eq!(patch_link_agent_count, 1);
+        assert_eq!(patch_link_user_count, 0);
 
         let checkpoint_agent_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_checkpoints'"
@@ -1439,8 +1505,14 @@ mod tests {
         let checkpoint_user_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_checkpoints'"
         ).fetch_one(&databases.user).await.expect("query User Run checkpoint table");
-        assert_eq!(checkpoint_agent_count,1,"Agent DB must own Agent Run checkpoints");
-        assert_eq!(checkpoint_user_count,0,"Agent Run checkpoints must not be created in User DB");
+        assert_eq!(
+            checkpoint_agent_count, 1,
+            "Agent DB must own Agent Run checkpoints"
+        );
+        assert_eq!(
+            checkpoint_user_count, 0,
+            "Agent Run checkpoints must not be created in User DB"
+        );
 
         for table in ["cognitive_profiles", "cognitive_experiences"] {
             let agent_count: i64 = sqlx::query_scalar(
@@ -1597,16 +1669,31 @@ mod tests {
         assert_eq!(root_path, None);
         assert_eq!(manifest, None);
         assert_eq!(message_count, 1);
-        let imported_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='run-1'")
-            .fetch_one(&imported.agent).await.unwrap();
-        let imported_experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='experience-1'")
-            .fetch_one(&imported.agent).await.unwrap();
+        let imported_runs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='run-1'")
+                .fetch_one(&imported.agent)
+                .await
+                .unwrap();
+        let imported_experiences: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='experience-1'")
+                .fetch_one(&imported.agent)
+                .await
+                .unwrap();
         let user_agent_run_tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('agent_runs','agent_experiences')"
         ).fetch_one(&imported.user).await.unwrap();
-        assert_eq!(imported_runs, 1, "legacy Agent Run must migrate into Agent DB");
-        assert_eq!(imported_experiences, 1, "legacy experiences must migrate with their run");
-        assert_eq!(user_agent_run_tables, 0, "Agent execution tables must not be created in User DB");
+        assert_eq!(
+            imported_runs, 1,
+            "legacy Agent Run must migrate into Agent DB"
+        );
+        assert_eq!(
+            imported_experiences, 1,
+            "legacy experiences must migrate with their run"
+        );
+        assert_eq!(
+            user_agent_run_tables, 0,
+            "Agent execution tables must not be created in User DB"
+        );
 
         imported.user.close().await;
         imported.agent.close().await;
@@ -1628,12 +1715,21 @@ mod tests {
             .unwrap();
         assert_eq!(repeated_projects, 1);
         assert_eq!(repeated_messages, 1);
-        let repeated_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='run-1'")
-            .fetch_one(&second.agent).await.unwrap();
-        let repeated_experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='experience-1'")
-            .fetch_one(&second.agent).await.unwrap();
+        let repeated_runs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='run-1'")
+                .fetch_one(&second.agent)
+                .await
+                .unwrap();
+        let repeated_experiences: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='experience-1'")
+                .fetch_one(&second.agent)
+                .await
+                .unwrap();
         assert_eq!(repeated_runs, 1, "Agent Run migration must be idempotent");
-        assert_eq!(repeated_experiences, 1, "Experience migration must be idempotent");
+        assert_eq!(
+            repeated_experiences, 1,
+            "Experience migration must be idempotent"
+        );
 
         let legacy_projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
             .fetch_one(&legacy)
@@ -1679,26 +1775,41 @@ mod tests {
         old_user.close().await;
 
         let old_agent = open_pool(&agent_path).await.expect("open prior Agent DB");
-        initialize_agent_schema(&old_agent).await.expect("initialize Agent schema");
+        initialize_agent_schema(&old_agent)
+            .await
+            .expect("initialize Agent schema");
         sqlx::query("INSERT INTO projects(id,name) VALUES ('prior-project','Prior Project')")
-            .execute(&old_agent).await.expect("seed project in Agent DB");
+            .execute(&old_agent)
+            .await
+            .expect("seed project in Agent DB");
         old_agent.close().await;
 
         let migrated = initialize_split(
             user_path.to_str().unwrap(),
             agent_path.to_str().unwrap(),
             None,
-        ).await.expect("migrate prior split database");
+        )
+        .await
+        .expect("migrate prior split database");
         let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='prior-run'")
-            .fetch_one(&migrated.agent).await.unwrap();
-        let experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='prior-experience'")
-            .fetch_one(&migrated.agent).await.unwrap();
+            .fetch_one(&migrated.agent)
+            .await
+            .unwrap();
+        let experiences: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_experiences WHERE id='prior-experience'",
+        )
+        .fetch_one(&migrated.agent)
+        .await
+        .unwrap();
         let user_run_tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('agent_runs','agent_experiences')"
         ).fetch_one(&migrated.user).await.unwrap();
         assert_eq!(runs, 1);
         assert_eq!(experiences, 1);
-        assert_eq!(user_run_tables, 2, "legacy User DB copies remain untouched as a rollback source");
+        assert_eq!(
+            user_run_tables, 2,
+            "legacy User DB copies remain untouched as a rollback source"
+        );
 
         migrated.user.close().await;
         migrated.agent.close().await;
@@ -1706,13 +1817,25 @@ mod tests {
             user_path.to_str().unwrap(),
             agent_path.to_str().unwrap(),
             None,
-        ).await.expect("reopen migrated databases");
-        let repeated_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='prior-run'")
-            .fetch_one(&reopened.agent).await.unwrap();
-        let repeated_experiences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_experiences WHERE id='prior-experience'")
-            .fetch_one(&reopened.agent).await.unwrap();
+        )
+        .await
+        .expect("reopen migrated databases");
+        let repeated_runs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE id='prior-run'")
+                .fetch_one(&reopened.agent)
+                .await
+                .unwrap();
+        let repeated_experiences: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_experiences WHERE id='prior-experience'",
+        )
+        .fetch_one(&reopened.agent)
+        .await
+        .unwrap();
         assert_eq!(repeated_runs, 1, "prior split migration must be idempotent");
-        assert_eq!(repeated_experiences, 1, "prior experience migration must be idempotent");
+        assert_eq!(
+            repeated_experiences, 1,
+            "prior experience migration must be idempotent"
+        );
         reopened.user.close().await;
         reopened.agent.close().await;
     }
@@ -1747,41 +1870,72 @@ mod tests {
                 '[{"type":"controlled_verification","check_id":"legacy-check-id"}]',100,200);
             "#
         ).execute(&agent).await.expect("create prior Agent schema");
-        initialize_agent_schema(&agent).await.expect("upgrade Agent schema");
+        initialize_agent_schema(&agent)
+            .await
+            .expect("upgrade Agent schema");
 
-        for column in ["agent_action_key","agent_action_hash"] {
+        for column in ["agent_action_key", "agent_action_hash"] {
             let exists: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM pragma_table_info('project_patch_batches') WHERE name=?"
-            ).bind(column).fetch_one(&agent).await.unwrap();
-            assert_eq!(exists,1,"missing migrated Patch Batch column {column}");
+                "SELECT COUNT(*) FROM pragma_table_info('project_patch_batches') WHERE name=?",
+            )
+            .bind(column)
+            .fetch_one(&agent)
+            .await
+            .unwrap();
+            assert_eq!(exists, 1, "missing migrated Patch Batch column {column}");
         }
         let index_exists: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_project_patch_batches_agent_action_key'"
         ).fetch_one(&agent).await.unwrap();
-        assert_eq!(index_exists,1);
-        for column in ["request_payload_json","initial_answer","tool_feedback_text","final_answer","repair_attempted","cancel_requested_at_unix"] {
+        assert_eq!(index_exists, 1);
+        for column in [
+            "request_payload_json",
+            "initial_answer",
+            "tool_feedback_text",
+            "final_answer",
+            "repair_attempted",
+            "cancel_requested_at_unix",
+        ] {
             let exists: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM pragma_table_info('agent_runs') WHERE name=?"
-            ).bind(column).fetch_one(&agent).await.unwrap();
-            assert_eq!(exists,1,"missing migrated Agent Run column {column}");
+                "SELECT COUNT(*) FROM pragma_table_info('agent_runs') WHERE name=?",
+            )
+            .bind(column)
+            .fetch_one(&agent)
+            .await
+            .unwrap();
+            assert_eq!(exists, 1, "missing migrated Agent Run column {column}");
         }
         let round_table: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_rounds'"
-        ).fetch_one(&agent).await.unwrap();
-        assert_eq!(round_table,1);
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_rounds'",
+        )
+        .fetch_one(&agent)
+        .await
+        .unwrap();
+        assert_eq!(round_table, 1);
         let verification_links: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_verification_checks'"
         ).fetch_one(&agent).await.unwrap();
-        assert_eq!(verification_links,1);
+        assert_eq!(verification_links, 1);
         let legacy_link: Option<String> = sqlx::query_scalar(
-            "SELECT run_id FROM agent_run_verification_checks WHERE check_id='legacy-check-id'"
-        ).fetch_optional(&agent).await.unwrap();
-        assert_eq!(legacy_link.as_deref(),Some("legacy-check-run"));
-        initialize_agent_schema(&agent).await.expect("repeat Agent schema initialization");
+            "SELECT run_id FROM agent_run_verification_checks WHERE check_id='legacy-check-id'",
+        )
+        .fetch_optional(&agent)
+        .await
+        .unwrap();
+        assert_eq!(legacy_link.as_deref(), Some("legacy-check-run"));
+        initialize_agent_schema(&agent)
+            .await
+            .expect("repeat Agent schema initialization");
         let legacy_link_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM agent_run_verification_checks WHERE check_id='legacy-check-id'"
-        ).fetch_one(&agent).await.unwrap();
-        assert_eq!(legacy_link_count,1,"verification-link migration must be idempotent");
+            "SELECT COUNT(*) FROM agent_run_verification_checks WHERE check_id='legacy-check-id'",
+        )
+        .fetch_one(&agent)
+        .await
+        .unwrap();
+        assert_eq!(
+            legacy_link_count, 1,
+            "verification-link migration must be idempotent"
+        );
         agent.close().await;
     }
 
@@ -1810,8 +1964,14 @@ mod tests {
         .fetch_one(&databases.user)
         .await
         .expect("query User audit schema");
-        assert_eq!(agent_table_count, 1, "Agent DB must provision the audit table");
-        assert_eq!(user_table_count, 0, "audit history must not leak into User DB");
+        assert_eq!(
+            agent_table_count, 1,
+            "Agent DB must provision the audit table"
+        );
+        assert_eq!(
+            user_table_count, 0,
+            "audit history must not leak into User DB"
+        );
 
         sqlx::query("INSERT INTO projects (id, name) VALUES ('audit-project', 'Audit Project')")
             .execute(&databases.agent)
@@ -1851,6 +2011,4 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
     }
-
-
 }

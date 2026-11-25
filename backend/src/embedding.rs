@@ -551,7 +551,10 @@ mod tests {
 
     #[test]
     fn store_load_rejects_duplicate_chunk_ids_instead_of_silently_overwriting() {
-        let root = std::env::temp_dir().join(format!("crai-duplicate-embeddings-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "crai-duplicate-embeddings-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("embeddings.jsonl");
         let first = record("chunk-a", "test-model", &[0.1, 0.2]);

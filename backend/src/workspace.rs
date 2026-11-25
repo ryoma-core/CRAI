@@ -1,3 +1,4 @@
+use crate::patch_engine::{self, PatchProposal};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -8,7 +9,6 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
-use crate::patch_engine::{self, PatchProposal};
 
 use crate::agent_control;
 use crate::AppState;
@@ -23,19 +23,15 @@ pub struct ProjectFileReadQuery {
 fn valid_relative_file_path(path: &str) -> bool {
     use std::path::Component;
 
-    if path.trim().is_empty()
-        || path.contains('\\')
-        || path.as_bytes().get(1) == Some(&b':')
-    {
+    if path.trim().is_empty() || path.contains('\\') || path.as_bytes().get(1) == Some(&b':') {
         return false;
     }
 
     let candidate = std::path::Path::new(path);
-    candidate.components().all(|component| {
-        matches!(component, Component::Normal(_))
-    })
+    candidate
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
 }
-
 
 #[derive(Deserialize)]
 pub struct CreatePatchProposal {
@@ -43,26 +39,48 @@ pub struct CreatePatchProposal {
     proposed_content: String,
 }
 
-async fn project_patch_file(root: &str, relative: &str) -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
+async fn project_patch_file(
+    root: &str,
+    relative: &str,
+) -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
     if !patch_engine::valid_patch_path(relative) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Patch path must be normalized and project-relative"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Patch path must be normalized and project-relative",
+        ));
     }
-    let root = tokio::fs::canonicalize(root).await
+    let root = tokio::fs::canonicalize(root)
+        .await
         .map_err(|_| api_error(StatusCode::CONFLICT, "Project directory is unavailable"))?;
-    let file = tokio::fs::canonicalize(root.join(relative)).await
+    let file = tokio::fs::canonicalize(root.join(relative))
+        .await
         .map_err(|_| api_error(StatusCode::NOT_FOUND, "Patch target file not found"))?;
     if !file.starts_with(&root) {
-        return Err(api_error(StatusCode::FORBIDDEN, "Patch target resolves outside project root"));
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Patch target resolves outside project root",
+        ));
     }
-    let resolved_relative = file.strip_prefix(&root)
-        .map_err(|_| api_error(StatusCode::FORBIDDEN, "Patch target resolves outside project root"))?;
+    let resolved_relative = file.strip_prefix(&root).map_err(|_| {
+        api_error(
+            StatusCode::FORBIDDEN,
+            "Patch target resolves outside project root",
+        )
+    })?;
     if crate::agent_execution::sensitive_project_path(&resolved_relative.to_string_lossy()) {
-        return Err(api_error(StatusCode::FORBIDDEN, "Patch target resolves to a sensitive credential file"));
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Patch target resolves to a sensitive credential file",
+        ));
     }
-    let metadata = tokio::fs::metadata(&file).await
+    let metadata = tokio::fs::metadata(&file)
+        .await
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     if !metadata.is_file() || metadata.len() > patch_engine::MAX_PATCH_BYTES as u64 {
-        return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch target must be a regular file no larger than 1 MiB"));
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Patch target must be a regular file no larger than 1 MiB",
+        ));
     }
     Ok(file)
 }
@@ -72,20 +90,29 @@ pub async fn create_patch_proposal(
     Path(project_id): Path<String>,
     Json(payload): Json<CreatePatchProposal>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", &payload.path).await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", &payload.path)
+        .await?;
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(&project_id).fetch_optional(&state.agent_db).await
+        .bind(&project_id)
+        .fetch_optional(&state.agent_db)
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
     let root: Option<String> = row.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let file = project_patch_file(&root, &payload.path).await?;
-    let current = tokio::fs::read(&file).await
+    let current = tokio::fs::read(&file)
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let proposal = patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
-        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    let proposal =
+        patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
+            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     let id = Uuid::new_v4().to_string();
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
         .bind(&id).bind(&project_id).bind(&proposal.path).bind(&proposal.expected_sha256)
@@ -95,12 +122,16 @@ pub async fn create_patch_proposal(
     agent_control::record_event_in_transaction(&mut tx, &project_id, "patch.proposed", Some(&id),
         json!({"path":proposal.path,"expected_sha256":proposal.expected_sha256,"proposed_sha256":proposal.proposed_sha256}))
         .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let audit_recorded = true;
-    Ok(Json(json!({"id": id, "project_id": project_id, "path": proposal.path,
+    Ok(Json(
+        json!({"id": id, "project_id": project_id, "path": proposal.path,
         "status": "proposed", "expected_sha256": proposal.expected_sha256,
         "proposed_sha256": proposal.proposed_sha256, "unified_diff": proposal.unified_diff,
-        "applied": false, "audit_recorded": audit_recorded})))
+        "applied": false, "audit_recorded": audit_recorded}),
+    ))
 }
 
 pub async fn get_patch_proposal(
@@ -137,14 +168,21 @@ pub async fn get_patch_events(
         .fetch_all(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let events: Vec<Value> = rows.into_iter().map(|row| json!({
-        "event": row.get::<String, _>("event_type"),
-        "from_status": row.get::<Option<String>, _>("from_status"),
-        "to_status": row.get::<String, _>("to_status"),
-        "actor": row.get::<String, _>("actor"),
-        "created_at": row.get::<String, _>("created_at")
-    })).collect();
-    Ok(Json(json!({"project_id": project_id, "patch_id": patch_id, "events": events})))
+    let events: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "event": row.get::<String, _>("event_type"),
+                "from_status": row.get::<Option<String>, _>("from_status"),
+                "to_status": row.get::<String, _>("to_status"),
+                "actor": row.get::<String, _>("actor"),
+                "created_at": row.get::<String, _>("created_at")
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({"project_id": project_id, "patch_id": patch_id, "events": events}),
+    ))
 }
 
 pub async fn approve_patch_proposal(
@@ -154,18 +192,29 @@ pub async fn approve_patch_proposal(
     let path: Option<String> = sqlx::query_scalar("SELECT path FROM project_patch_proposals WHERE id=? AND project_id=? AND status='proposed'")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let path = path.ok_or_else(|| api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"))?;
+    let path = path.ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or not in proposed state",
+        )
+    })?;
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
     // Approval and its audit event are one durable operation. Never expose an
     // approved patch when the corresponding audit record could not be committed.
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
         .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
         tx.rollback().await.ok();
-        return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or not in proposed state"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or not in proposed state",
+        ));
     }
     agent_control::record_event_in_transaction(
         &mut *tx,
@@ -173,12 +222,20 @@ pub async fn approve_patch_proposal(
         "patch.approved",
         Some(&patch_id),
         json!({}),
-    ).await.map_err(|error| {
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist patch approval audit event: {error}"))
+    )
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not persist patch approval audit event: {error}"),
+        )
     })?;
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"id": patch_id, "status": "approved", "applied": false, "audit_recorded": true})))
+    Ok(Json(
+        json!({"id": patch_id, "status": "approved", "applied": false, "audit_recorded": true}),
+    ))
 }
 
 pub async fn reject_patch_proposal(
@@ -187,40 +244,63 @@ pub async fn reject_patch_proposal(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let path: Option<String> = sqlx::query_scalar(
         "SELECT path FROM project_patch_proposals
-         WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
-    ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let path = path.ok_or_else(|| api_error(
-        StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"
-    ))?;
+         WHERE id=? AND project_id=? AND status IN ('proposed','approved')",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let path = path.ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or cannot be rejected",
+        )
+    })?;
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
 
     // Rejection, linked run transitions, learning record, and audit event must
     // commit together. A failed audit write must leave the proposal unchanged.
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let result = sqlx::query(
         "UPDATE project_patch_proposals SET status='rejected',updated_at=CURRENT_TIMESTAMP
-         WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
-    ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+         WHERE id=? AND project_id=? AND status IN ('proposed','approved')",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() == 0 {
         tx.rollback().await.ok();
-        return Err(api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or cannot be rejected",
+        ));
     }
 
-    let batch_ids = sqlx::query(
-        "SELECT batch_id FROM project_patch_batch_items WHERE proposal_id=?"
-    ).bind(&patch_id).fetch_all(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let mut rejected_experiences = Vec::<(String,String,String)>::new();
+    let batch_ids =
+        sqlx::query("SELECT batch_id FROM project_patch_batch_items WHERE proposal_id=?")
+            .bind(&patch_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut rejected_experiences = Vec::<(String, String, String)>::new();
     for row in batch_ids {
         let batch_id: String = row.get("batch_id");
         sqlx::query(
             "UPDATE project_patch_batches SET status='rejected',updated_at=CURRENT_TIMESTAMP
-             WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
-        ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+             WHERE id=? AND project_id=? AND status IN ('proposed','approved')",
+        )
+        .bind(&batch_id)
+        .bind(&project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         sqlx::query(
             "UPDATE agent_runs
              SET status=CASE
@@ -250,23 +330,35 @@ pub async fn reject_patch_proposal(
             "SELECT l.run_id,b.title
              FROM agent_run_patch_batches l
              JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-             WHERE l.project_id=? AND l.batch_id=?"
-        ).bind(&project_id).bind(&batch_id).fetch_all(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+             WHERE l.project_id=? AND l.batch_id=?",
+        )
+        .bind(&project_id)
+        .bind(&batch_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let paths = sqlx::query(
             "SELECT p.path FROM project_patch_batch_items i
              JOIN project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=? ORDER BY i.ordinal"
-        ).bind(&batch_id).fetch_all(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .into_iter().map(|row| row.get::<String,_>("path")).collect::<Vec<_>>();
+             WHERE i.batch_id=? ORDER BY i.ordinal",
+        )
+        .bind(&batch_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .into_iter()
+        .map(|row| row.get::<String, _>("path"))
+        .collect::<Vec<_>>();
         for linked in linked_runs {
             let linked_run_id: String = linked.get("run_id");
             let batch_title: String = linked.get("title");
             let experience_id = format!("{linked_run_id}:patch-rejected:{batch_id}");
-            let path_summary = paths.iter().take(20)
+            let path_summary = paths
+                .iter()
+                .take(20)
                 .map(|value| value.chars().take(160).collect::<String>())
-                .collect::<Vec<_>>().join(", ");
+                .collect::<Vec<_>>()
+                .join(", ");
             let summary = format!(
                 "Patch Batch '{batch_title}' was rejected by the user for files [{path_summary}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content."
             );
@@ -288,19 +380,32 @@ pub async fn reject_patch_proposal(
     }
 
     agent_control::record_event_in_transaction(
-        &mut *tx, &project_id, "patch.rejected", Some(&patch_id), json!({})
-    ).await.map_err(|error| api_error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Could not persist patch rejection audit event: {error}")
-    ))?;
-    tx.commit().await
+        &mut *tx,
+        &project_id,
+        "patch.rejected",
+        Some(&patch_id),
+        json!({}),
+    )
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not persist patch rejection audit event: {error}"),
+        )
+    })?;
+    tx.commit()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    Ok(Json(json!({"id": patch_id, "status": "rejected", "audit_recorded": true})))
+    Ok(Json(
+        json!({"id": patch_id, "status": "rejected", "audit_recorded": true}),
+    ))
 }
 
 async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent"))?;
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent")
+    })?;
     let nonce = Uuid::new_v4();
     let temp = parent.join(format!(".crai-patch-{nonce}.tmp"));
     let backup = parent.join(format!(".crai-patch-{nonce}.bak"));
@@ -357,9 +462,15 @@ async fn acquire_patch_lock(
 ) -> Result<bool, (StatusCode, Json<Value>)> {
     // Never expire locks implicitly: a slow but live patch operation must not be
     // overlapped by another writer. Recovery is an explicit, hash-checked action.
-    insert_patch_lock(&state.agent_db, project_id, patch_id, operation, expected_status)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
+    insert_patch_lock(
+        &state.agent_db,
+        project_id,
+        patch_id,
+        operation,
+        expected_status,
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 async fn release_patch_lock(state: &AppState, patch_id: &str) {
@@ -378,14 +489,23 @@ pub async fn apply_patch_proposal(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
     let status: String = row.get("status");
-    if status != "approved" { return Err(api_error(StatusCode::CONFLICT, "Patch must be explicitly approved before apply")); }
+    if status != "approved" {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch must be explicitly approved before apply",
+        ));
+    }
     let root: Option<String> = row.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let path: String = row.get("path");
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
     let file = project_patch_file(&root, &path).await?;
     if !acquire_patch_lock(&state, &project_id, &patch_id, "apply", "approved").await? {
-        return Err(api_error(StatusCode::CONFLICT, "Patch is already being processed or is no longer approved"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch is already being processed or is no longer approved",
+        ));
     }
     let current = match tokio::fs::read(&file).await {
         Ok(current) => current,
@@ -398,8 +518,14 @@ pub async fn apply_patch_proposal(
     let proposed_sha256: String = row.get("proposed_sha256");
     let original_content: String = row.get("original_content");
     let proposed_content: String = row.get("proposed_content");
-    let proposal = PatchProposal { path, expected_sha256, proposed_sha256: proposed_sha256.clone(),
-        original_content: original_content.clone(), proposed_content: proposed_content.clone(), unified_diff: String::new() };
+    let proposal = PatchProposal {
+        path,
+        expected_sha256,
+        proposed_sha256: proposed_sha256.clone(),
+        original_content: original_content.clone(),
+        proposed_content: proposed_content.clone(),
+        unified_diff: String::new(),
+    };
     let bytes = match patch_engine::approved_patch_bytes(&proposal, &current, true) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -410,7 +536,10 @@ pub async fn apply_patch_proposal(
     let actual_hash = patch_engine::sha256_hex(&bytes);
     if actual_hash != proposed_sha256 {
         release_patch_lock(&state, &patch_id).await;
-        return Err(api_error(StatusCode::CONFLICT, "Stored proposal hash does not match proposed content"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Stored proposal hash does not match proposed content",
+        ));
     }
     if let Err(error) = atomic_replace(&file, &bytes).await {
         release_patch_lock(&state, &patch_id).await;
@@ -431,9 +560,14 @@ pub async fn apply_patch_proposal(
         Ok(())
     }.await;
     if let Err(error) = transaction_result {
-        let restored = restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes()).await.unwrap_or(false);
+        let restored =
+            restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes())
+                .await
+                .unwrap_or(false);
         let message = if restored {
-            format!("Patch state or audit commit failed; original file content was restored: {error}")
+            format!(
+                "Patch state or audit commit failed; original file content was restored: {error}"
+            )
         } else {
             format!("Patch state or audit commit failed and automatic restore was refused: {error}")
         };
@@ -441,7 +575,9 @@ pub async fn apply_patch_proposal(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
     }
     release_patch_lock(&state, &patch_id).await;
-    Ok(Json(json!({"id": patch_id, "status": "applied", "sha256": actual_hash, "audit_recorded":true})))
+    Ok(Json(
+        json!({"id": patch_id, "status": "applied", "sha256": actual_hash, "audit_recorded":true}),
+    ))
 }
 
 pub async fn rollback_patch_proposal(
@@ -453,14 +589,23 @@ pub async fn rollback_patch_proposal(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
     let status: String = row.get("status");
-    if status != "applied" { return Err(api_error(StatusCode::CONFLICT, "Only applied patches can be rolled back")); }
+    if status != "applied" {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Only applied patches can be rolled back",
+        ));
+    }
     let root: Option<String> = row.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let path: String = row.get("path");
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
     let file = project_patch_file(&root, &path).await?;
     if !acquire_patch_lock(&state, &project_id, &patch_id, "rollback", "applied").await? {
-        return Err(api_error(StatusCode::CONFLICT, "Patch is already being processed or is no longer applied"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch is already being processed or is no longer applied",
+        ));
     }
     let current = match tokio::fs::read(&file).await {
         Ok(current) => current,
@@ -472,7 +617,10 @@ pub async fn rollback_patch_proposal(
     let applied_hash: Option<String> = row.get("applied_sha256");
     if applied_hash.as_deref() != Some(patch_engine::sha256_hex(&current).as_str()) {
         release_patch_lock(&state, &patch_id).await;
-        return Err(api_error(StatusCode::CONFLICT, "File changed after patch apply; rollback refused"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "File changed after patch apply; rollback refused",
+        ));
     }
     let original: String = row.get("original_content");
     let proposed: String = row.get("proposed_content");
@@ -480,9 +628,13 @@ pub async fn rollback_patch_proposal(
     let proposed_hash: String = row.get("proposed_sha256");
     if patch_engine::sha256_hex(original.as_bytes()) != expected_hash
         || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash
-        || applied_hash.as_deref() != Some(proposed_hash.as_str()) {
+        || applied_hash.as_deref() != Some(proposed_hash.as_str())
+    {
         release_patch_lock(&state, &patch_id).await;
-        return Err(api_error(StatusCode::CONFLICT, "Stored patch content hash mismatch; rollback refused"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Stored patch content hash mismatch; rollback refused",
+        ));
     }
     let restored_hash = patch_engine::sha256_hex(original.as_bytes());
     if let Err(error) = atomic_replace(&file, original.as_bytes()).await {
@@ -504,7 +656,9 @@ pub async fn rollback_patch_proposal(
         Ok(())
     }.await;
     if let Err(error) = transaction_result {
-        let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes()).await.unwrap_or(false);
+        let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes())
+            .await
+            .unwrap_or(false);
         let message = if restored {
             format!("Patch state or audit commit failed; proposed content was restored: {error}")
         } else {
@@ -514,7 +668,9 @@ pub async fn rollback_patch_proposal(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
     }
     release_patch_lock(&state, &patch_id).await;
-    Ok(Json(json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash, "audit_recorded":true})))
+    Ok(Json(
+        json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash, "audit_recorded":true}),
+    ))
 }
 
 pub async fn read_project_file(
@@ -542,7 +698,10 @@ pub async fn read_project_file(
 
     let root_path: Option<String> = row.get("root_path");
     let Some(root_path) = root_path else {
-        return Err(api_error(StatusCode::CONFLICT, "Project directory is not connected"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project directory is not connected",
+        ));
     };
 
     let canonical_root = tokio::fs::canonicalize(&root_path)
@@ -564,7 +723,10 @@ pub async fn read_project_file(
         .await
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     if !metadata.is_file() {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Requested path is not a file"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Requested path is not a file",
+        ));
     }
     if metadata.len() > MAX_PROJECT_FILE_READ_BYTES {
         return Err(api_error(
@@ -582,8 +744,12 @@ pub async fn read_project_file(
             "Project file grew beyond the 1 MiB read limit",
         ));
     }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Project file is not valid UTF-8 text"))?;
+    let content = String::from_utf8(bytes).map_err(|_| {
+        api_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Project file is not valid UTF-8 text",
+        )
+    })?;
 
     Ok(Json(json!({
         "project_id": project_id,
@@ -627,8 +793,7 @@ fn project_conversation_is_archived(project_id: Option<&str>, requested: Option<
     requested.unwrap_or(false) || project_id.is_some()
 }
 
-const RESTORE_ARCHIVE_SQL: &str =
-    "UPDATE conversations
+const RESTORE_ARCHIVE_SQL: &str = "UPDATE conversations
      SET is_archived = 0, updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND is_archived = 1 AND project_id IS NULL";
 
@@ -832,7 +997,10 @@ pub async fn create_project_task(
 
     let id = Uuid::new_v4().to_string();
     let details = payload.details.map(|value| value.to_string());
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query(
         "INSERT INTO project_tasks (id, project_id, title, details_json)
@@ -845,9 +1013,18 @@ pub async fn create_project_task(
     .execute(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    agent_control::record_event_in_transaction(&mut tx, &project_id, "task.created", Some(&id), json!({"title":title}))
-        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    agent_control::record_event_in_transaction(
+        &mut tx,
+        &project_id,
+        "task.created",
+        Some(&id),
+        json!({"title":title}),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let audit_recorded = true;
 
     Ok(Json(json!({
@@ -901,7 +1078,10 @@ pub async fn update_project_task(
     if !valid_task_transition(&current_status, &payload.status) {
         return Err(api_error(
             StatusCode::CONFLICT,
-            format!("Invalid task transition: {current_status} -> {}", payload.status),
+            format!(
+                "Invalid task transition: {current_status} -> {}",
+                payload.status
+            ),
         ));
     }
 
@@ -923,7 +1103,10 @@ pub async fn update_project_task(
         }
     }
 
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let updated = sqlx::query(
         "UPDATE project_tasks
@@ -939,13 +1122,18 @@ pub async fn update_project_task(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if updated.rows_affected() != 1 {
-        return Err(api_error(StatusCode::CONFLICT, "Project task changed concurrently; reload before retrying"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project task changed concurrently; reload before retrying",
+        ));
     }
     agent_control::record_event_in_transaction(&mut tx, &project_id, "task.status_changed", Some(&task_id), json!({
         "from":current_status,"to":payload.status,
         "verification_evidence_supplied":payload.verification_evidence.as_ref().is_some_and(|value|!value.trim().is_empty())
     })).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let audit_recorded = true;
 
     // A DAG wave advances only after the user explicitly verifies a task (or
@@ -957,7 +1145,9 @@ pub async fn update_project_task(
             State(state.clone()),
             Path(project_id.clone()),
             Json(json!({"max_parallelism":3,"worker_id":"crai-auto-dag-worker"})),
-        ).await {
+        )
+        .await
+        {
             Ok(Json(result)) => result,
             Err((status, Json(error))) => json!({
                 "status":"dispatch_error",
@@ -1156,13 +1346,12 @@ pub async fn create_project(
         .execute(&mut *tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let project_timestamps = sqlx::query(
-        "SELECT created_at, updated_at FROM projects WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let project_timestamps =
+        sqlx::query("SELECT created_at, updated_at FROM projects WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let created_at: String = project_timestamps.get("created_at");
     let updated_at: String = project_timestamps.get("updated_at");
 
@@ -1206,13 +1395,12 @@ pub async fn create_project(
         // The archive INSERT outcome may be ambiguous. Reconcile the User DB
         // first and do not remove the Agent DB project while an owned archive
         // row may still exist. This preserves referential ownership on failure.
-        let cleanup_result = sqlx::query(
-            "DELETE FROM conversations WHERE id = ? AND project_id = ?",
-        )
-        .bind(&conversation_id)
-        .bind(&id)
-        .execute(&state.user_db)
-        .await;
+        let cleanup_result =
+            sqlx::query("DELETE FROM conversations WHERE id = ? AND project_id = ?")
+                .bind(&conversation_id)
+                .bind(&id)
+                .execute(&state.user_db)
+                .await;
 
         let remaining = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM conversations WHERE id = ? AND project_id = ?",
@@ -1318,7 +1506,12 @@ pub async fn connect_project(
     Json(payload): Json<ConnectProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
-        .map_err(|_| api_error(StatusCode::CONFLICT,"Project connection cannot change while Compiler Check is running"))?;
+        .map_err(|_| {
+            api_error(
+                StatusCode::CONFLICT,
+                "Project connection cannot change while Compiler Check is running",
+            )
+        })?;
     agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
     let input = payload.root_path.trim();
 
@@ -1491,7 +1684,12 @@ pub async fn delete_project(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
-        .map_err(|_| api_error(StatusCode::CONFLICT,"Project deletion is blocked while Compiler Check is running"))?;
+        .map_err(|_| {
+            api_error(
+                StatusCode::CONFLICT,
+                "Project deletion is blocked while Compiler Check is running",
+            )
+        })?;
     // Project deletion is an owner-level lifecycle operation, not an Agent write
     // capability. A missing workspace.write grant must never strand a project.
     // Serialize lifecycle changes with conversation saves. Acquire lifecycle
@@ -1528,7 +1726,10 @@ pub async fn delete_project(
     // Check active file mutations and delete the project in one Agent DB
     // transaction. This prevents a patch apply/rollback from acquiring a lock
     // between the check and the cascading project delete.
-    let mut agent_tx = state.agent_db.begin().await
+    let mut agent_tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let active_patch_locks = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM project_patch_locks WHERE project_id = ?",
@@ -1624,14 +1825,13 @@ pub async fn delete_project(
 
     // Blob garbage collection is post-commit maintenance. It must never turn a
     // confirmed project deletion into a failed DELETE response.
-    let reclaimed_blobs =
-        match crate::snapshot::collect_orphaned_blobs(&state.agent_db).await {
-            Ok(count) => count,
-            Err(error) => {
-                cleanup_warnings.push(format!("Snapshot Blob cleanup deferred: {error}"));
-                0
-            }
-        };
+    let reclaimed_blobs = match crate::snapshot::collect_orphaned_blobs(&state.agent_db).await {
+        Ok(count) => count,
+        Err(error) => {
+            cleanup_warnings.push(format!("Snapshot Blob cleanup deferred: {error}"));
+            0
+        }
+    };
     let cleanup_warning = if cleanup_warnings.is_empty() {
         None
     } else {
@@ -1694,7 +1894,8 @@ pub async fn save_conversation(
 
     // Project conversations are always archive-owned, even if an older or
     // malformed client omits is_archived or explicitly sends false.
-    let is_archived = project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
+    let is_archived =
+        project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
 
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM conversations WHERE id = ?")
         .bind(&id)
@@ -1703,13 +1904,12 @@ pub async fn save_conversation(
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     if exists > 0 {
-        let existing_project_id: Option<String> = sqlx::query_scalar(
-            "SELECT project_id FROM conversations WHERE id = ?",
-        )
-        .bind(&id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let existing_project_id: Option<String> =
+            sqlx::query_scalar("SELECT project_id FROM conversations WHERE id = ?")
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         if existing_project_id != payload.project_id {
             return Err(api_error(
                 StatusCode::CONFLICT,
@@ -1938,10 +2138,10 @@ pub async fn restore_archive(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let result = sqlx::query(RESTORE_ARCHIVE_SQL)
-    .bind(&id)
-    .execute(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .bind(&id)
+        .execute(&state.user_db)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(
@@ -1988,21 +2188,20 @@ mod tests {
     use super::project_patch_file;
 
     use super::{
-        atomic_replace, batch_apply_preflight_all_match, batch_apply_preflight_matches,
-        batch_rollback_preflight_matches, insert_patch_lock, project_conversation_is_archived,
-        rejected_patch_fingerprint_matches, BatchApplyPreflight,
-        restore_file_if_hash_matches, valid_relative_file_path,
-        valid_task_status, valid_task_title, valid_task_transition, allowed_task_transitions,
-        valid_verification_evidence, should_dispatch_next_dag_wave, RESTORE_ARCHIVE_SQL, Uuid,
+        allowed_task_transitions, atomic_replace, batch_apply_preflight_all_match,
+        batch_apply_preflight_matches, batch_rollback_preflight_matches, insert_patch_lock,
+        project_conversation_is_archived, rejected_patch_fingerprint_matches,
+        restore_file_if_hash_matches, should_dispatch_next_dag_wave, valid_relative_file_path,
+        valid_task_status, valid_task_title, valid_task_transition, valid_verification_evidence,
+        BatchApplyPreflight, Uuid, RESTORE_ARCHIVE_SQL,
     };
-
 
     #[test]
     fn failed_task_can_be_requeued_for_a_bounded_scheduler_retry() {
-        assert!(!valid_task_transition("failed","planned"));
-        assert!(valid_task_transition("failed","in_progress"));
-        assert!(!valid_task_transition("completed","planned"));
-        assert!(!valid_task_transition("cancelled","planned"));
+        assert!(!valid_task_transition("failed", "planned"));
+        assert!(valid_task_transition("failed", "in_progress"));
+        assert!(!valid_task_transition("completed", "planned"));
+        assert!(!valid_task_transition("cancelled", "planned"));
     }
 
     #[test]
@@ -2018,73 +2217,94 @@ mod tests {
     #[test]
     fn rejected_patch_fingerprint_blocks_identical_or_subset_retries_only() {
         let mut rejected = std::collections::BTreeSet::new();
-        rejected.insert(("src/a.rs".into(),"a".repeat(64),"b".repeat(64)));
-        rejected.insert(("src/b.rs".into(),"c".repeat(64),"d".repeat(64)));
-        let identical = vec![("src/a.rs".into(),"a".repeat(64),"b".repeat(64))];
-        assert!(rejected_patch_fingerprint_matches(&identical,&rejected));
-        let changed = vec![("src/a.rs".into(),"a".repeat(64),"e".repeat(64))];
-        assert!(!rejected_patch_fingerprint_matches(&changed,&rejected));
+        rejected.insert(("src/a.rs".into(), "a".repeat(64), "b".repeat(64)));
+        rejected.insert(("src/b.rs".into(), "c".repeat(64), "d".repeat(64)));
+        let identical = vec![("src/a.rs".into(), "a".repeat(64), "b".repeat(64))];
+        assert!(rejected_patch_fingerprint_matches(&identical, &rejected));
+        let changed = vec![("src/a.rs".into(), "a".repeat(64), "e".repeat(64))];
+        assert!(!rejected_patch_fingerprint_matches(&changed, &rejected));
         let mixed = vec![
-            ("src/a.rs".into(),"a".repeat(64),"b".repeat(64)),
-            ("src/new.rs".into(),"f".repeat(64),"g".repeat(64))
+            ("src/a.rs".into(), "a".repeat(64), "b".repeat(64)),
+            ("src/new.rs".into(), "f".repeat(64), "g".repeat(64)),
         ];
-        assert!(!rejected_patch_fingerprint_matches(&mixed,&rejected));
+        assert!(!rejected_patch_fingerprint_matches(&mixed, &rejected));
     }
 
     #[test]
     fn patch_batch_idempotency_hash_is_stable_and_payload_sensitive() {
         let first = vec![super::CreatePatchBatchItem {
-            path:"src/lib.rs".into(),expected_sha256:Some("a".repeat(64)),
-            proposed_content:Some("fn one() {}".into()),edits:None
+            path: "src/lib.rs".into(),
+            expected_sha256: Some("a".repeat(64)),
+            proposed_content: Some("fn one() {}".into()),
+            edits: None,
         }];
         let same = first.clone();
         let changed = vec![super::CreatePatchBatchItem {
-            path:"src/lib.rs".into(),expected_sha256:Some("a".repeat(64)),
-            proposed_content:Some("fn two() {}".into()),edits:None
+            path: "src/lib.rs".into(),
+            expected_sha256: Some("a".repeat(64)),
+            proposed_content: Some("fn two() {}".into()),
+            edits: None,
         }];
-        let first_hash = super::patch_batch_idempotency_hash("patch",None,&first).unwrap();
-        assert_eq!(first_hash,super::patch_batch_idempotency_hash("patch",None,&same).unwrap());
-        assert_ne!(first_hash,super::patch_batch_idempotency_hash("patch",None,&changed).unwrap());
+        let first_hash = super::patch_batch_idempotency_hash("patch", None, &first).unwrap();
+        assert_eq!(
+            first_hash,
+            super::patch_batch_idempotency_hash("patch", None, &same).unwrap()
+        );
+        assert_ne!(
+            first_hash,
+            super::patch_batch_idempotency_hash("patch", None, &changed).unwrap()
+        );
     }
 
     #[test]
     fn exact_text_edits_require_unique_matches_and_preserve_unmodified_content() {
         let current = "fn old() {\n    keep();\n}\n";
         let edits = vec![super::CreatePatchBatchEdit {
-            expected_text:"old".into(),replacement:"new".into()
+            expected_text: "old".into(),
+            replacement: "new".into(),
         }];
-        assert_eq!(super::apply_exact_text_edits(current,&edits).unwrap(),"fn new() {\n    keep();\n}\n");
+        assert_eq!(
+            super::apply_exact_text_edits(current, &edits).unwrap(),
+            "fn new() {\n    keep();\n}\n"
+        );
 
         let ambiguous = vec![super::CreatePatchBatchEdit {
-            expected_text:"keep".into(),replacement:"changed".into()
+            expected_text: "keep".into(),
+            replacement: "changed".into(),
         }];
-        assert!(super::apply_exact_text_edits("keep(); keep();",&ambiguous).is_err());
+        assert!(super::apply_exact_text_edits("keep(); keep();", &ambiguous).is_err());
         let overlapping = vec![super::CreatePatchBatchEdit {
-            expected_text:"aa".into(),replacement:"b".into()
+            expected_text: "aa".into(),
+            replacement: "b".into(),
         }];
-        assert!(super::apply_exact_text_edits("aaa",&overlapping).is_err());
+        assert!(super::apply_exact_text_edits("aaa", &overlapping).is_err());
 
         let missing = vec![super::CreatePatchBatchEdit {
-            expected_text:"missing".into(),replacement:"changed".into()
+            expected_text: "missing".into(),
+            replacement: "changed".into(),
         }];
-        assert!(super::apply_exact_text_edits(current,&missing).is_err());
+        assert!(super::apply_exact_text_edits(current, &missing).is_err());
     }
 
     #[tokio::test]
     async fn atomic_patch_replace_and_hash_guard_restore_files() {
         let directory = std::env::temp_dir().join(format!("crai-patch-test-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(&directory).await.expect("create test directory");
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .expect("create test directory");
         let path = directory.join("target.rs");
-        tokio::fs::write(&path, b"original").await.expect("write original file");
+        tokio::fs::write(&path, b"original")
+            .await
+            .expect("write original file");
 
-        atomic_replace(&path, b"proposed").await.expect("atomic replacement");
+        atomic_replace(&path, b"proposed")
+            .await
+            .expect("atomic replacement");
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"proposed");
 
-        let refused = restore_file_if_hash_matches(
-            &path,
-            "not-the-current-hash",
-            b"original",
-        ).await.expect("hash mismatch should be a safe refusal");
+        let refused = restore_file_if_hash_matches(&path, "not-the-current-hash", b"original")
+            .await
+            .expect("hash mismatch should be a safe refusal");
         assert!(!refused);
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"proposed");
 
@@ -2095,7 +2315,9 @@ mod tests {
         assert!(restored);
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"original");
 
-        tokio::fs::remove_dir_all(&directory).await.expect("remove test directory");
+        tokio::fs::remove_dir_all(&directory)
+            .await
+            .expect("remove test directory");
     }
 
     #[cfg(unix)]
@@ -2109,19 +2331,25 @@ mod tests {
         tokio::fs::write(&outside, b"outside").await.unwrap();
         symlink(&outside, root.join("escape.txt")).unwrap();
         let result = project_patch_file(root.to_str().unwrap(), "escape.txt").await;
-        assert!(result.is_err(), "a symlink resolving outside the project must be rejected");
+        assert!(
+            result.is_err(),
+            "a symlink resolving outside the project must be rejected"
+        );
         assert_eq!(tokio::fs::read(&outside).await.unwrap(), b"outside");
         tokio::fs::remove_dir_all(&directory).await.unwrap();
     }
 
     #[tokio::test]
     async fn batch_apply_preflight_is_all_or_none_when_later_file_is_stale() {
-        let directory = std::env::temp_dir().join(format!("crai-batch-preflight-{}", Uuid::new_v4()));
+        let directory =
+            std::env::temp_dir().join(format!("crai-batch-preflight-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(&directory).await.unwrap();
         let first = directory.join("first.rs");
         let second = directory.join("second.rs");
         tokio::fs::write(&first, b"first-original").await.unwrap();
-        tokio::fs::write(&second, b"second-modified-externally").await.unwrap();
+        tokio::fs::write(&second, b"second-modified-externally")
+            .await
+            .unwrap();
 
         let first_current = tokio::fs::read(&first).await.unwrap();
         let second_current = tokio::fs::read(&second).await.unwrap();
@@ -2153,7 +2381,10 @@ mod tests {
             b"first-original",
             "no file may be written before every preflight succeeds",
         );
-        assert_eq!(tokio::fs::read(&second).await.unwrap(), b"second-modified-externally");
+        assert_eq!(
+            tokio::fs::read(&second).await.unwrap(),
+            b"second-modified-externally"
+        );
         tokio::fs::remove_dir_all(&directory).await.unwrap();
     }
 
@@ -2222,7 +2453,10 @@ mod tests {
             .into_iter()
             .filter(|value| *value)
             .count();
-        assert_eq!(acquired, 1, "the unique proposal lock must have exactly one winner");
+        assert_eq!(
+            acquired, 1,
+            "the unique proposal lock must have exactly one winner"
+        );
         pool.close().await;
         let _ = tokio::fs::remove_file(path).await;
     }
@@ -2233,8 +2467,14 @@ mod tests {
         assert!(!project_conversation_is_archived(None, Some(false)));
         assert!(project_conversation_is_archived(None, Some(true)));
         assert!(project_conversation_is_archived(Some("project-1"), None));
-        assert!(project_conversation_is_archived(Some("project-1"), Some(false)));
-        assert!(project_conversation_is_archived(Some("project-1"), Some(true)));
+        assert!(project_conversation_is_archived(
+            Some("project-1"),
+            Some(false)
+        ));
+        assert!(project_conversation_is_archived(
+            Some("project-1"),
+            Some(true)
+        ));
     }
 
     #[tokio::test]
@@ -2249,12 +2489,23 @@ mod tests {
         sqlx::query("INSERT INTO conversations (id, project_id, is_archived) VALUES ('personal', NULL, 1), ('project', 'project-1', 1)")
             .execute(&pool).await.expect("insert archive fixtures");
 
-        let personal = sqlx::query(RESTORE_ARCHIVE_SQL).bind("personal").execute(&pool).await.unwrap();
-        let project = sqlx::query(RESTORE_ARCHIVE_SQL).bind("project").execute(&pool).await.unwrap();
+        let personal = sqlx::query(RESTORE_ARCHIVE_SQL)
+            .bind("personal")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let project = sqlx::query(RESTORE_ARCHIVE_SQL)
+            .bind("project")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(personal.rows_affected(), 1);
         assert_eq!(project.rows_affected(), 0);
-        let project_archived: i64 = sqlx::query_scalar("SELECT is_archived FROM conversations WHERE id = 'project'")
-            .fetch_one(&pool).await.unwrap();
+        let project_archived: i64 =
+            sqlx::query_scalar("SELECT is_archived FROM conversations WHERE id = 'project'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(project_archived, 1);
         pool.close().await;
     }
@@ -2294,17 +2545,30 @@ mod tests {
     fn task_transitions_follow_backend_allowlist_including_failed_retry() {
         let cases: &[(&str, &[&str])] = &[
             ("planned", &["in_progress", "blocked", "cancelled"]),
-            ("in_progress", &["blocked", "failed", "implemented", "cancelled"]),
+            (
+                "in_progress",
+                &["blocked", "failed", "implemented", "cancelled"],
+            ),
             ("blocked", &["in_progress", "cancelled"]),
             ("failed", &["in_progress", "cancelled"]),
-            ("implemented", &["awaiting_user_verification", "in_progress", "blocked"]),
-            ("awaiting_user_verification", &["verified", "implemented", "blocked"]),
+            (
+                "implemented",
+                &["awaiting_user_verification", "in_progress", "blocked"],
+            ),
+            (
+                "awaiting_user_verification",
+                &["verified", "implemented", "blocked"],
+            ),
             ("verified", &["completed", "implemented"]),
             ("completed", &[]),
             ("cancelled", &[]),
         ];
         for (current, expected) in cases {
-            assert_eq!(allowed_task_transitions(current), *expected, "current status: {current}");
+            assert_eq!(
+                allowed_task_transitions(current),
+                *expected,
+                "current status: {current}"
+            );
             for next in *expected {
                 assert!(valid_task_transition(current, next), "{current} -> {next}");
             }
@@ -2343,7 +2607,6 @@ mod tests {
     }
 }
 
-
 #[derive(Deserialize)]
 pub struct TaskScheduleRequest {
     pub priority: Option<i64>,
@@ -2359,28 +2622,45 @@ pub async fn schedule_project_task(
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let priority = payload.priority.unwrap_or(3);
     if !(1..=5).contains(&priority) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "priority must be between 1 (highest) and 5 (lowest)"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "priority must be between 1 (highest) and 5 (lowest)",
+        ));
     }
     let dependencies = payload.depends_on.unwrap_or_default();
     if dependencies.len() > 100 || dependencies.iter().any(|id| id == &task_id) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on must contain at most 100 task IDs and cannot include itself"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "depends_on must contain at most 100 task IDs and cannot include itself",
+        ));
     }
     let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
     if unique.len() != dependencies.len() {
-        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on contains duplicate task IDs"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "depends_on contains duplicate task IDs",
+        ));
     }
 
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let rows = sqlx::query("SELECT id, status, details_json FROM project_tasks WHERE project_id = ?")
-        .bind(&project_id).fetch_all(&mut *tx).await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let rows =
+        sqlx::query("SELECT id, status, details_json FROM project_tasks WHERE project_id = ?")
+            .bind(&project_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut tasks = std::collections::BTreeMap::<String, (String, Value)>::new();
     for row in rows {
         let id: String = row.get("id");
         let status: String = row.get("status");
         let details: Option<String> = row.get("details_json");
-        let value = details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).unwrap_or_else(|| json!({}));
+        let value = details
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_else(|| json!({}));
         tasks.insert(id, (status, value));
     }
     let Some((_, current_details)) = tasks.get(&task_id) else {
@@ -2388,15 +2668,26 @@ pub async fn schedule_project_task(
     };
     for dependency in &dependencies {
         if !tasks.contains_key(dependency) {
-            return Err(api_error(StatusCode::BAD_REQUEST, format!("Dependency task {dependency} does not exist in this project")));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Dependency task {dependency} does not exist in this project"),
+            ));
         }
     }
 
     // Validate the proposed graph with an iterative reachability walk before persisting.
     let mut graph = std::collections::BTreeMap::<String, Vec<String>>::new();
     for (id, (_, details)) in &tasks {
-        let deps = details.get("depends_on").and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        let deps = details
+            .get("depends_on")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
         graph.insert(id.clone(), deps);
     }
@@ -2410,23 +2701,35 @@ pub async fn schedule_project_task(
             visited.insert(node);
             continue;
         }
-        if visited.contains(&node) { continue; }
+        if visited.contains(&node) {
+            continue;
+        }
         if !visiting.insert(node.clone()) {
-            return Err(api_error(StatusCode::CONFLICT, "Task dependency cycle detected"));
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Task dependency cycle detected",
+            ));
         }
         stack.push((node.clone(), true));
         if let Some(next) = graph.get(&node) {
             for child in next.iter().rev() {
                 if visiting.contains(child) {
-                    return Err(api_error(StatusCode::CONFLICT, "Task dependency cycle detected"));
+                    return Err(api_error(
+                        StatusCode::CONFLICT,
+                        "Task dependency cycle detected",
+                    ));
                 }
-                if !visited.contains(child) { stack.push((child.clone(), false)); }
+                if !visited.contains(child) {
+                    stack.push((child.clone(), false));
+                }
             }
         }
     }
 
     let mut details = current_details.clone();
-    if !details.is_object() { details = json!({"user_details": details}); }
+    if !details.is_object() {
+        details = json!({"user_details": details});
+    }
     if let Some(object) = details.as_object_mut() {
         object.insert("priority".to_string(), json!(priority));
         object.insert("depends_on".to_string(), json!(dependencies));
@@ -2435,12 +2738,22 @@ pub async fn schedule_project_task(
         .bind(details.to_string()).bind(&task_id).bind(&project_id)
         .execute(&mut *tx).await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    agent_control::record_event_in_transaction(&mut tx, &project_id, "task.scheduled", Some(&task_id),
-        json!({"priority":priority,"depends_on":dependencies}))
-        .await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    tx.commit().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    agent_control::record_event_in_transaction(
+        &mut tx,
+        &project_id,
+        "task.scheduled",
+        Some(&task_id),
+        json!({"priority":priority,"depends_on":dependencies}),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let audit_recorded = true;
-    Ok(Json(json!({"project_id":project_id,"task_id":task_id,"priority":priority,"depends_on":dependencies,"audit_recorded":audit_recorded})))
+    Ok(Json(
+        json!({"project_id":project_id,"task_id":task_id,"priority":priority,"depends_on":dependencies,"audit_recorded":audit_recorded}),
+    ))
 }
 
 pub async fn list_ready_project_tasks(
@@ -2448,9 +2761,13 @@ pub async fn list_ready_project_tasks(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query("SELECT id, title, status, details_json FROM project_tasks WHERE project_id = ?")
-        .bind(&project_id).fetch_all(&state.agent_db).await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let rows = sqlx::query(
+        "SELECT id, title, status, details_json FROM project_tasks WHERE project_id = ?",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut states = std::collections::BTreeMap::<String, String>::new();
     let mut tasks = Vec::new();
     for row in rows {
@@ -2458,30 +2775,54 @@ pub async fn list_ready_project_tasks(
         let title: String = row.get("title");
         let status: String = row.get("status");
         let raw: Option<String> = row.get("details_json");
-        let details = raw.and_then(|value| serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(|| json!({}));
+        let details = raw
+            .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+            .unwrap_or_else(|| json!({}));
         states.insert(id.clone(), status.clone());
         tasks.push((id, title, status, details));
     }
     let mut ready = Vec::new();
     for (id, title, status, details) in tasks {
-        if status != "planned" && status != "in_progress" { continue; }
-        let dependencies: Vec<String> = details.get("depends_on").and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        if status != "planned" && status != "in_progress" {
+            continue;
+        }
+        let dependencies: Vec<String> = details
+            .get("depends_on")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
-        let blocked_by: Vec<String> = dependencies.iter().filter(|dependency| {
-            states.get(*dependency).is_none_or(|value| value != "completed" && value != "verified")
-        }).cloned().collect();
+        let blocked_by: Vec<String> = dependencies
+            .iter()
+            .filter(|dependency| {
+                states
+                    .get(*dependency)
+                    .is_none_or(|value| value != "completed" && value != "verified")
+            })
+            .cloned()
+            .collect();
         if blocked_by.is_empty() {
             ready.push(json!({"id":id,"title":title,"status":status,
                 "priority":details.get("priority").and_then(Value::as_i64).unwrap_or(3),
                 "depends_on":dependencies}));
         }
     }
-    ready.sort_by(|a,b| a["priority"].as_i64().unwrap_or(3).cmp(&b["priority"].as_i64().unwrap_or(3))
-        .then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
-    Ok(Json(json!({"project_id":project_id,"ready_tasks":ready,"ready_count":ready.len()})))
+    ready.sort_by(|a, b| {
+        a["priority"]
+            .as_i64()
+            .unwrap_or(3)
+            .cmp(&b["priority"].as_i64().unwrap_or(3))
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+    Ok(Json(
+        json!({"project_id":project_id,"ready_tasks":ready,"ready_count":ready.len()}),
+    ))
 }
-
 
 #[derive(Deserialize)]
 pub struct RecoverPatchLockRequest {
@@ -2500,9 +2841,12 @@ pub async fn inspect_patch_recovery(
          FROM project_patch_locks l
          JOIN project_patch_proposals p ON p.id = l.proposal_id AND p.project_id = l.project_id
          JOIN projects pr ON pr.id = l.project_id
-         WHERE l.project_id = ? ORDER BY l.created_at"
-    ).bind(&project_id).fetch_all(&state.agent_db).await
-      .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+         WHERE l.project_id = ? ORDER BY l.created_at",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut items = Vec::new();
     for row in rows {
         let patch_id: String = row.get("proposal_id");
@@ -2518,23 +2862,31 @@ pub async fn inspect_patch_recovery(
                 Ok(file) => match tokio::fs::read(file).await {
                     Ok(bytes) => {
                         let hash = patch_engine::sha256_hex(&bytes);
-                        if hash == expected { "original" }
-                        else if hash == proposed { "proposed" }
-                        else { "diverged" }
+                        if hash == expected {
+                            "original"
+                        } else if hash == proposed {
+                            "proposed"
+                        } else {
+                            "diverged"
+                        }
                     }
                     Err(_) => "unreadable",
                 },
                 Err(_) => "unavailable",
             }
-        } else { "project_disconnected" };
+        } else {
+            "project_disconnected"
+        };
         items.push(json!({
             "patch_id":patch_id,"operation":operation,"created_at":created_at,
             "proposal_status":status,"file_state":file_state,
             "recovery_action_required":true
         }));
     }
-    Ok(Json(json!({"project_id":project_id,"active_or_stale_locks":items,
-        "note":"Inspection is read-only. A lock is never cleared automatically."})))
+    Ok(Json(
+        json!({"project_id":project_id,"active_or_stale_locks":items,
+        "note":"Inspection is read-only. A lock is never cleared automatically."}),
+    ))
 }
 
 pub async fn recover_patch_lock(
@@ -2543,7 +2895,10 @@ pub async fn recover_patch_lock(
     Json(payload): Json<RecoverPatchLockRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !payload.confirm_process_stopped {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Explicit confirmation that the lock owner has stopped is required"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Explicit confirmation that the lock owner has stopped is required",
+        ));
     }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let row = sqlx::query(
@@ -2552,23 +2907,34 @@ pub async fn recover_patch_lock(
          FROM project_patch_locks l
          JOIN project_patch_proposals p ON p.id = l.proposal_id AND p.project_id = l.project_id
          JOIN projects pr ON pr.id = l.project_id
-         WHERE l.proposal_id = ? AND l.project_id = ?"
-    ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-      .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-      .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch lock not found"))?;
+         WHERE l.proposal_id = ? AND l.project_id = ?",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch lock not found"))?;
     let created_at: String = row.get("created_at");
-    let stale: i64 = sqlx::query_scalar(
-        "SELECT CASE WHEN ? < datetime('now', '-5 minutes') THEN 1 ELSE 0 END"
-    ).bind(&created_at).fetch_one(&state.agent_db).await
-      .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let stale: i64 =
+        sqlx::query_scalar("SELECT CASE WHEN ? < datetime('now', '-5 minutes') THEN 1 ELSE 0 END")
+            .bind(&created_at)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if stale == 0 {
-        return Err(api_error(StatusCode::CONFLICT, "Patch lock is newer than five minutes; recovery is refused"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch lock is newer than five minutes; recovery is refused",
+        ));
     }
     let root: Option<String> = row.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is disconnected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is disconnected"))?;
     let path: String = row.get("path");
     let file = project_patch_file(&root, &path).await?;
-    let bytes = tokio::fs::read(&file).await
+    let bytes = tokio::fs::read(&file)
+        .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let actual_hash = patch_engine::sha256_hex(&bytes);
     let expected: String = row.get("expected_sha256");
@@ -2585,7 +2951,10 @@ pub async fn recover_patch_lock(
         return Err(api_error(StatusCode::CONFLICT, "File content diverged from both stored original and proposed hashes; manual recovery required"));
     };
 
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if outcome == "reconciled_applied" {
         let update = sqlx::query(
@@ -2595,22 +2964,41 @@ pub async fn recover_patch_lock(
          .execute(&mut *tx).await
          .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         if update.rows_affected() != 1 {
-            return Err(api_error(StatusCode::CONFLICT, "Proposal state changed during recovery"));
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Proposal state changed during recovery",
+            ));
         }
     }
-    let deleted = sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ? AND project_id = ?")
-        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let deleted =
+        sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ? AND project_id = ?")
+            .bind(&patch_id)
+            .bind(&project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if deleted.rows_affected() != 1 {
-        return Err(api_error(StatusCode::CONFLICT, "Patch lock changed during recovery"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch lock changed during recovery",
+        ));
     }
     agent_control::record_event_in_transaction(
-        &mut tx, &project_id, "patch_lock.recovered", Some(&patch_id),
-        json!({"recovery":outcome,"file_sha256":actual_hash,"path":path})
-    ).await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    tx.commit().await.map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"recovery":outcome,
-        "file_sha256":actual_hash,"status":"recovered","audit_recorded":true})))
+        &mut tx,
+        &project_id,
+        "patch_lock.recovered",
+        Some(&patch_id),
+        json!({"recovery":outcome,"file_sha256":actual_hash,"path":path}),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"project_id":project_id,"patch_id":patch_id,"recovery":outcome,
+        "file_sha256":actual_hash,"status":"recovered","audit_recorded":true}),
+    ))
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -2631,24 +3019,37 @@ pub struct CreatePatchBatchEdit {
     pub replacement: String,
 }
 
-fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Result<String,String> {
+fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Result<String, String> {
     if edits.is_empty() || edits.len() > 50 {
         return Err("A text-edit patch requires 1-50 exact replacements".into());
     }
     let mut proposed = current.to_string();
     for (index, edit) in edits.iter().enumerate() {
-        if edit.expected_text.is_empty() || edit.expected_text.len() > 64 * 1024
+        if edit.expected_text.is_empty()
+            || edit.expected_text.len() > 64 * 1024
             || edit.replacement.len() > 64 * 1024
         {
-            return Err(format!("Text edit {} has an empty or oversized match/replacement", index + 1));
+            return Err(format!(
+                "Text edit {} has an empty or oversized match/replacement",
+                index + 1
+            ));
         }
         let Some(start) = proposed.find(&edit.expected_text) else {
-            return Err(format!("Text edit {} could not find its exact expected_text", index + 1));
+            return Err(format!(
+                "Text edit {} could not find its exact expected_text",
+                index + 1
+            ));
         };
-        let next_character = proposed[start..].chars().next()
-            .map(char::len_utf8).unwrap_or(1);
+        let next_character = proposed[start..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(1);
         if proposed[start + next_character..].contains(&edit.expected_text) {
-            return Err(format!("Text edit {} is ambiguous because expected_text occurs more than once", index + 1));
+            return Err(format!(
+                "Text edit {} is ambiguous because expected_text occurs more than once",
+                index + 1
+            ));
         }
         proposed.replace_range(start..start + edit.expected_text.len(), &edit.replacement);
         if proposed.len() > patch_engine::MAX_PATCH_BYTES {
@@ -2659,18 +3060,19 @@ fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Resu
 }
 
 fn rejected_patch_fingerprint_matches(
-    current: &[(String,String,String)],
-    rejected: &std::collections::BTreeSet<(String,String,String)>,
+    current: &[(String, String, String)],
+    rejected: &std::collections::BTreeSet<(String, String, String)>,
 ) -> bool {
-    !current.is_empty() && current.iter().all(|entry|rejected.contains(entry))
+    !current.is_empty() && current.iter().all(|entry| rejected.contains(entry))
 }
 
 fn patch_batch_idempotency_hash(
     title: &str,
     task_id: Option<&str>,
     files: &[CreatePatchBatchItem],
-) -> Result<String,String> {
-    let canonical = serde_json::to_vec(&(title,task_id,files)).map_err(|error| error.to_string())?;
+) -> Result<String, String> {
+    let canonical =
+        serde_json::to_vec(&(title, task_id, files)).map_err(|error| error.to_string())?;
     Ok(patch_engine::sha256_hex(&canonical))
 }
 
@@ -2679,16 +3081,21 @@ async fn existing_agent_patch_batch_response(
     project_id: &str,
     key: &str,
     expected_hash: &str,
-) -> Result<Option<Value>,(StatusCode,Json<Value>)> {
+) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
     let existing = sqlx::query(
         "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
          FROM project_patch_batches WHERE project_id=? AND agent_action_key=?"
     ).bind(project_id).bind(key).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let Some(existing) = existing else { return Ok(None); };
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
     let stored_hash: Option<String> = existing.get("agent_action_hash");
     if stored_hash.as_deref() != Some(expected_hash) {
-        return Err(api_error(StatusCode::CONFLICT, "Agent action idempotency key was already used with a different patch payload"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Agent action idempotency key was already used with a different patch payload",
+        ));
     }
     let existing_id: String = existing.get("id");
     let existing_status: String = existing.get("status");
@@ -2696,17 +3103,25 @@ async fn existing_agent_patch_batch_response(
         "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.unified_diff,p.status
          FROM project_patch_batch_items i
          JOIN project_patch_proposals p ON p.id=i.proposal_id
-         WHERE i.batch_id=? ORDER BY i.ordinal"
-    ).bind(&existing_id).fetch_all(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let files: Vec<Value> = existing_files.into_iter().map(|row| json!({
-        "patch_id":row.get::<String,_>("id"),
-        "path":row.get::<String,_>("path"),
-        "expected_sha256":row.get::<String,_>("expected_sha256"),
-        "proposed_sha256":row.get::<String,_>("proposed_sha256"),
-        "unified_diff":row.get::<String,_>("unified_diff"),
-        "status":row.get::<String,_>("status")
-    })).collect();
+         WHERE i.batch_id=? ORDER BY i.ordinal",
+    )
+    .bind(&existing_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let files: Vec<Value> = existing_files
+        .into_iter()
+        .map(|row| {
+            json!({
+                "patch_id":row.get::<String,_>("id"),
+                "path":row.get::<String,_>("path"),
+                "expected_sha256":row.get::<String,_>("expected_sha256"),
+                "proposed_sha256":row.get::<String,_>("proposed_sha256"),
+                "unified_diff":row.get::<String,_>("unified_diff"),
+                "status":row.get::<String,_>("status")
+            })
+        })
+        .collect();
     Ok(Some(json!({
         "batch_id":existing_id,"project_id":project_id,
         "task_id":existing.get::<Option<String>,_>("task_id"),
@@ -2742,25 +3157,45 @@ pub async fn create_patch_batch(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let title = payload.title.trim();
-    if title.is_empty() || title.chars().count() > 160
-        || payload.files.is_empty() || payload.files.len() > 20
+    if title.is_empty()
+        || title.chars().count() > 160
+        || payload.files.is_empty()
+        || payload.files.len() > 20
     {
-        return Err(api_error(StatusCode::BAD_REQUEST, "A title and 1-20 patch files are required"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "A title and 1-20 patch files are required",
+        ));
     }
     if let Some(key) = payload.agent_action_key.as_deref() {
-        if key.is_empty() || key.len() > 256
-            || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
+        if key.is_empty()
+            || key.len() > 256
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
         {
-            return Err(api_error(StatusCode::BAD_REQUEST, "agent_action_key contains invalid characters or length"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "agent_action_key contains invalid characters or length",
+            ));
         }
     }
     let idempotency_hash = if payload.agent_action_key.is_some() {
-        Some(patch_batch_idempotency_hash(title, payload.task_id.as_deref(), &payload.files)
-            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?)
-    } else { None };
+        Some(
+            patch_batch_idempotency_hash(title, payload.task_id.as_deref(), &payload.files)
+                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?,
+        )
+    } else {
+        None
+    };
 
-    if let (Some(key),Some(expected_hash)) = (payload.agent_action_key.as_deref(), idempotency_hash.as_deref()) {
-        if let Some(existing) = existing_agent_patch_batch_response(&state, &project_id, key, expected_hash).await? {
+    if let (Some(key), Some(expected_hash)) = (
+        payload.agent_action_key.as_deref(),
+        idempotency_hash.as_deref(),
+    ) {
+        if let Some(existing) =
+            existing_agent_patch_batch_response(&state, &project_id, key, expected_hash).await?
+        {
             return Ok(Json(existing));
         }
     }
@@ -2769,62 +3204,107 @@ pub async fn create_patch_batch(
     let mut input_bytes = 0usize;
     for item in &payload.files {
         if !patch_engine::valid_patch_path(&item.path) || !seen.insert(item.path.clone()) {
-            return Err(api_error(StatusCode::BAD_REQUEST, "Patch paths must be normalized, unique project-relative paths"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Patch paths must be normalized, unique project-relative paths",
+            ));
         }
         if item.proposed_content.is_some() == item.edits.is_some() {
-            return Err(api_error(StatusCode::BAD_REQUEST, "Each patch file must contain exactly one of proposed_content or edits"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Each patch file must contain exactly one of proposed_content or edits",
+            ));
         }
         if let Some(content) = item.proposed_content.as_ref() {
             if content.len() > patch_engine::MAX_PATCH_BYTES {
-                return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "A proposed file exceeds the 1 MiB limit"));
+                return Err(api_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "A proposed file exceeds the 1 MiB limit",
+                ));
             }
             input_bytes = input_bytes.saturating_add(content.len());
         }
         if let Some(edits) = item.edits.as_ref() {
             if edits.is_empty() || edits.len() > 50 {
-                return Err(api_error(StatusCode::BAD_REQUEST, "A text-edit patch requires 1-50 exact replacements"));
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "A text-edit patch requires 1-50 exact replacements",
+                ));
             }
             for edit in edits {
-                if edit.expected_text.is_empty() || edit.expected_text.len() > 64 * 1024
+                if edit.expected_text.is_empty()
+                    || edit.expected_text.len() > 64 * 1024
                     || edit.replacement.len() > 64 * 1024
                 {
-                    return Err(api_error(StatusCode::BAD_REQUEST, "Text edit match/replacement exceeds the 64 KiB limit"));
+                    return Err(api_error(
+                        StatusCode::BAD_REQUEST,
+                        "Text edit match/replacement exceeds the 64 KiB limit",
+                    ));
                 }
-                input_bytes = input_bytes.saturating_add(edit.expected_text.len()).saturating_add(edit.replacement.len());
+                input_bytes = input_bytes
+                    .saturating_add(edit.expected_text.len())
+                    .saturating_add(edit.replacement.len());
             }
         }
         if input_bytes > 5 * 1024 * 1024 {
-            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch input exceeds the 5 MiB total limit"));
+            return Err(api_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Patch batch input exceeds the 5 MiB total limit",
+            ));
         }
     }
 
     let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(&project_id).fetch_optional(&state.agent_db).await
+        .bind(&project_id)
+        .fetch_optional(&state.agent_db)
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
     let root: Option<String> = project.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
 
     if let Some(task_id) = payload.task_id.as_deref() {
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_tasks WHERE id = ? AND project_id = ?")
-            .bind(task_id).bind(&project_id).fetch_one(&state.agent_db).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_tasks WHERE id = ? AND project_id = ?",
+        )
+        .bind(task_id)
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if exists == 0 {
-            return Err(api_error(StatusCode::BAD_REQUEST, "task_id must reference a task in this project"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "task_id must reference a task in this project",
+            ));
         }
     }
 
-    let changed_paths=payload.files.iter().map(|item|item.path.clone()).collect::<Vec<_>>();
-    let impact_analysis=crate::workspace_intelligence::analyze_patch_batch_impact(
-        &state.agent_db,&project_id,&changed_paths
-    ).await.unwrap_or_else(|error|json!({
-        "status":"unavailable","reason":format!("Impact analysis failed: {error}"),
-        "requires_manual_review":true
-    }));
+    let changed_paths = payload
+        .files
+        .iter()
+        .map(|item| item.path.clone())
+        .collect::<Vec<_>>();
+    let impact_analysis = crate::workspace_intelligence::analyze_patch_batch_impact(
+        &state.agent_db,
+        &project_id,
+        &changed_paths,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        json!({
+            "status":"unavailable","reason":format!("Impact analysis failed: {error}"),
+            "requires_manual_review":true
+        })
+    });
 
     let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let inserted = sqlx::query("INSERT OR IGNORE INTO project_patch_batches (id, project_id, task_id, title, status, file_count, total_bytes, agent_action_key, agent_action_hash) VALUES (?, ?, ?, ?, 'proposed', ?, ?, ?, ?)")
         .bind(&batch_id).bind(&project_id).bind(&payload.task_id).bind(title)
@@ -2833,48 +3313,77 @@ pub async fn create_patch_batch(
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if inserted.rows_affected() == 0 {
-        tx.rollback().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if let (Some(key),Some(expected_hash)) = (payload.agent_action_key.as_deref(), idempotency_hash.as_deref()) {
-            if let Some(existing) = existing_agent_patch_batch_response(&state, &project_id, key, expected_hash).await? {
+        tx.rollback()
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if let (Some(key), Some(expected_hash)) = (
+            payload.agent_action_key.as_deref(),
+            idempotency_hash.as_deref(),
+        ) {
+            if let Some(existing) =
+                existing_agent_patch_batch_response(&state, &project_id, key, expected_hash).await?
+            {
                 return Ok(Json(existing));
             }
         }
-        return Err(api_error(StatusCode::CONFLICT, "Patch Batch insert was ignored without a matching idempotent action"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch Batch insert was ignored without a matching idempotent action",
+        ));
     }
 
     let mut previews = Vec::new();
-    let mut current_fingerprint: Vec<(String,String,String)> = Vec::new();
+    let mut current_fingerprint: Vec<(String, String, String)> = Vec::new();
     for (ordinal, item) in payload.files.iter().enumerate() {
         let file = project_patch_file(&root, &item.path).await?;
-        let current = tokio::fs::read(&file).await
+        let current = tokio::fs::read(&file)
+            .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if let Some(expected_sha256) = item.expected_sha256.as_deref() {
             let actual_sha256 = patch_engine::sha256_hex(&current);
             if !expected_sha256.eq_ignore_ascii_case(&actual_sha256) {
-                return Err(api_error(StatusCode::CONFLICT, format!(
-                    "Patch target changed after inspection: {} (expected {}, current {})",
-                    item.path, expected_sha256, actual_sha256
-                )));
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Patch target changed after inspection: {} (expected {}, current {})",
+                        item.path, expected_sha256, actual_sha256
+                    ),
+                ));
             }
         }
         let proposed_content = match (&item.proposed_content, &item.edits) {
             (Some(content), None) => content.clone(),
             (None, Some(edits)) => {
-                let current_text = std::str::from_utf8(&current)
-                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "Text edits cannot target a binary or non-UTF-8 file"))?;
+                let current_text = std::str::from_utf8(&current).map_err(|_| {
+                    api_error(
+                        StatusCode::BAD_REQUEST,
+                        "Text edits cannot target a binary or non-UTF-8 file",
+                    )
+                })?;
                 apply_exact_text_edits(current_text, edits)
                     .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?
             }
-            _ => return Err(api_error(StatusCode::BAD_REQUEST, "Each patch file must contain exactly one patch representation")),
+            _ => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Each patch file must contain exactly one patch representation",
+                ))
+            }
         };
         total_bytes = total_bytes.saturating_add(proposed_content.len());
         if total_bytes > 5 * 1024 * 1024 {
-            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch proposed content exceeds the 5 MiB total limit"));
+            return Err(api_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Patch batch proposed content exceeds the 5 MiB total limit",
+            ));
         }
-        let proposal = patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
-            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        let proposal =
+            patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
+                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
         current_fingerprint.push((
-            proposal.path.clone(),proposal.expected_sha256.clone(),proposal.proposed_sha256.clone()
+            proposal.path.clone(),
+            proposal.expected_sha256.clone(),
+            proposal.proposed_sha256.clone(),
         ));
         let patch_id = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
@@ -2895,24 +3404,35 @@ pub async fn create_patch_batch(
         }));
     }
     if let Some(action_key) = payload.agent_action_key.as_deref() {
-        if let Some((run_id,_)) = action_key.split_once(':') {
+        if let Some((run_id, _)) = action_key.split_once(':') {
             let previous_rows = sqlx::query(
                 "SELECT p.path,p.expected_sha256,p.proposed_sha256
                  FROM agent_run_patch_batches l
                  JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
                  JOIN project_patch_batch_items i ON i.batch_id=b.id
                  JOIN project_patch_proposals p ON p.id=i.proposal_id AND p.project_id=l.project_id
-                 WHERE l.run_id=? AND l.project_id=? AND b.status='rejected'"
-            ).bind(run_id).bind(&project_id).fetch_all(&mut *tx).await
-                .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-            let rejected_fingerprints: std::collections::BTreeSet<(String,String,String)> =
-                previous_rows.into_iter().map(|row|(
-                    row.get::<String,_>("path"),
-                    row.get::<String,_>("expected_sha256"),
-                    row.get::<String,_>("proposed_sha256")
-                )).collect();
-            if rejected_patch_fingerprint_matches(&current_fingerprint,&rejected_fingerprints) {
-                tx.rollback().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+                 WHERE l.run_id=? AND l.project_id=? AND b.status='rejected'",
+            )
+            .bind(run_id)
+            .bind(&project_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            let rejected_fingerprints: std::collections::BTreeSet<(String, String, String)> =
+                previous_rows
+                    .into_iter()
+                    .map(|row| {
+                        (
+                            row.get::<String, _>("path"),
+                            row.get::<String, _>("expected_sha256"),
+                            row.get::<String, _>("proposed_sha256"),
+                        )
+                    })
+                    .collect();
+            if rejected_patch_fingerprint_matches(&current_fingerprint, &rejected_fingerprints) {
+                tx.rollback()
+                    .await
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
                 return Err(api_error(
                     StatusCode::CONFLICT,
                     "This Agent Run already proposed and had these exact file changes rejected. Inspect the rejection and propose materially different content."
@@ -2925,10 +3445,18 @@ pub async fn create_patch_batch(
         .bind(total_bytes as i64).bind(impact_analysis.to_string()).bind(&batch_id).bind(&project_id)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    agent_control::record_event_in_transaction(&mut tx, &project_id, "patch_batch.proposed", Some(&batch_id),
-        json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes}))
-        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    agent_control::record_event_in_transaction(
+        &mut tx,
+        &project_id,
+        "patch_batch.proposed",
+        Some(&batch_id),
+        json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes}),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let audit_recorded = true;
     Ok(Json(json!({
         "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
@@ -2961,7 +3489,9 @@ pub async fn list_patch_batches(
         "rollback_status": row.get::<Option<String>, _>("rollback_status"),
         "impact_analysis": serde_json::from_str::<Value>(&row.get::<String,_>("impact_analysis_json")).unwrap_or(json!({}))
     })).collect();
-    Ok(Json(json!({"project_id":project_id,"batches":batches,"count":batches.len()})))
+    Ok(Json(
+        json!({"project_id":project_id,"batches":batches,"count":batches.len()}),
+    ))
 }
 
 pub async fn get_patch_batch(
@@ -2976,15 +3506,20 @@ pub async fn get_patch_batch(
     let rows = sqlx::query("SELECT p.id, p.path, p.expected_sha256, p.proposed_sha256, p.status, p.unified_diff, i.ordinal FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id = i.proposal_id WHERE i.batch_id = ? ORDER BY i.ordinal")
         .bind(&batch_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let files: Vec<Value> = rows.into_iter().map(|item| json!({
-        "patch_id": item.get::<String, _>("id"),
-        "path": item.get::<String, _>("path"),
-        "expected_sha256": item.get::<String, _>("expected_sha256"),
-        "proposed_sha256": item.get::<String, _>("proposed_sha256"),
-        "status": item.get::<String, _>("status"),
-        "unified_diff": item.get::<String, _>("unified_diff"),
-        "ordinal": item.get::<i64, _>("ordinal")
-    })).collect();
+    let files: Vec<Value> = rows
+        .into_iter()
+        .map(|item| {
+            json!({
+                "patch_id": item.get::<String, _>("id"),
+                "path": item.get::<String, _>("path"),
+                "expected_sha256": item.get::<String, _>("expected_sha256"),
+                "proposed_sha256": item.get::<String, _>("proposed_sha256"),
+                "status": item.get::<String, _>("status"),
+                "unified_diff": item.get::<String, _>("unified_diff"),
+                "ordinal": item.get::<i64, _>("ordinal")
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "batch_id": row.get::<String, _>("id"), "project_id": project_id,
         "task_id": row.get::<Option<String>, _>("task_id"),
@@ -3009,113 +3544,197 @@ pub async fn rollback_patch_batch(
         "SELECT b.status, p.root_path, r.status AS rollback_status
          FROM project_patch_batches b JOIN projects p ON p.id=b.project_id
          LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id
-         WHERE b.id=? AND b.project_id=?"
-    ).bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
-    let status:String=batch.get("status");
-    let rollback_status:Option<String>=batch.get("rollback_status");
-    if status!="applied" || rollback_status.is_some() {
-        return Err(api_error(StatusCode::CONFLICT,"Only an applied batch that has not already been rolled back can be restored"));
+         WHERE b.id=? AND b.project_id=?",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let status: String = batch.get("status");
+    let rollback_status: Option<String> = batch.get("rollback_status");
+    if status != "applied" || rollback_status.is_some() {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Only an applied batch that has not already been rolled back can be restored",
+        ));
     }
-    let root:Option<String>=batch.get("root_path");
-    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
+    let root: Option<String> = batch.get("root_path");
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let rows=sqlx::query(
         "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,p.original_content,p.proposed_content,p.status
          FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
          WHERE i.batch_id=? ORDER BY i.ordinal"
     ).bind(&batch_id).fetch_all(&state.agent_db).await
      .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if rows.is_empty() || rows.len()>20 {
-        return Err(api_error(StatusCode::CONFLICT,"Patch batch has an invalid file count"));
+    if rows.is_empty() || rows.len() > 20 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch batch has an invalid file count",
+        ));
     }
     struct RollbackFile {
-        id:String, path:String, file:std::path::PathBuf,
-        applied_hash:String, original:String, proposed:String, original_hash:String,
+        id: String,
+        path: String,
+        file: std::path::PathBuf,
+        applied_hash: String,
+        original: String,
+        proposed: String,
+        original_hash: String,
     }
-    let mut files=Vec::<RollbackFile>::new();
-    let mut locked=Vec::<String>::new();
+    let mut files = Vec::<RollbackFile>::new();
+    let mut locked = Vec::<String>::new();
     for row in rows {
-        let id:String=row.get("id");
-        let patch_status:String=row.get("status");
-        if patch_status!="applied" {
-            for held in &locked { release_patch_lock(&state,held).await; }
-            return Err(api_error(StatusCode::CONFLICT,"Every patch in the batch must still be applied"));
+        let id: String = row.get("id");
+        let patch_status: String = row.get("status");
+        if patch_status != "applied" {
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Every patch in the batch must still be applied",
+            ));
         }
-        let lock=match acquire_patch_lock(&state,&project_id,&id,"rollback","applied").await {
-            Ok(value)=>value,
-            Err(error)=>{for held in &locked{release_patch_lock(&state,held).await;}return Err(error);}
+        let lock = match acquire_patch_lock(&state, &project_id, &id, "rollback", "applied").await {
+            Ok(value) => value,
+            Err(error) => {
+                for held in &locked {
+                    release_patch_lock(&state, held).await;
+                }
+                return Err(error);
+            }
         };
         if !lock {
-            for held in &locked{release_patch_lock(&state,held).await;}
-            return Err(api_error(StatusCode::CONFLICT,"A file patch is already being processed"));
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "A file patch is already being processed",
+            ));
         }
         locked.push(id.clone());
-        let path:String=row.get("path");
-        let file=match project_patch_file(&root,&path).await {
-            Ok(file)=>file,
-            Err(error)=>{for held in &locked{release_patch_lock(&state,held).await;}return Err(error);}
+        let path: String = row.get("path");
+        let file = match project_patch_file(&root, &path).await {
+            Ok(file) => file,
+            Err(error) => {
+                for held in &locked {
+                    release_patch_lock(&state, held).await;
+                }
+                return Err(error);
+            }
         };
-        let current=match tokio::fs::read(&file).await {
-            Ok(bytes)=>bytes,
-            Err(error)=>{for held in &locked{release_patch_lock(&state,held).await;}return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));}
+        let current = match tokio::fs::read(&file).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                for held in &locked {
+                    release_patch_lock(&state, held).await;
+                }
+                return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+            }
         };
-        let applied_hash:Option<String>=row.get("applied_sha256");
-        let Some(applied_hash)=applied_hash else {
-            for held in &locked{release_patch_lock(&state,held).await;}
-            return Err(api_error(StatusCode::CONFLICT,format!("Applied hash is missing for {path}")));
+        let applied_hash: Option<String> = row.get("applied_sha256");
+        let Some(applied_hash) = applied_hash else {
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                format!("Applied hash is missing for {path}"),
+            ));
         };
-        let expected_hash:String=row.get("expected_sha256");
-        let proposed_hash:String=row.get("proposed_sha256");
-        let original:String=row.get("original_content");
-        let proposed:String=row.get("proposed_content");
-        if !batch_rollback_preflight_matches(&current, &applied_hash, &original, &expected_hash, &proposed, &proposed_hash) {
-            for held in &locked{release_patch_lock(&state,held).await;}
-            return Err(api_error(StatusCode::CONFLICT,format!("File or stored patch hash mismatch; rollback refused: {path}")));
+        let expected_hash: String = row.get("expected_sha256");
+        let proposed_hash: String = row.get("proposed_sha256");
+        let original: String = row.get("original_content");
+        let proposed: String = row.get("proposed_content");
+        if !batch_rollback_preflight_matches(
+            &current,
+            &applied_hash,
+            &original,
+            &expected_hash,
+            &proposed,
+            &proposed_hash,
+        ) {
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                format!("File or stored patch hash mismatch; rollback refused: {path}"),
+            ));
         }
         files.push(RollbackFile {
-            id, path, file, applied_hash, original_hash:patch_engine::sha256_hex(original.as_bytes()),
-            original, proposed,
+            id,
+            path,
+            file,
+            applied_hash,
+            original_hash: patch_engine::sha256_hex(original.as_bytes()),
+            original,
+            proposed,
         });
     }
 
-    let mut restored=Vec::<usize>::new();
+    let mut restored = Vec::<usize>::new();
     for index in 0..files.len() {
-        if let Err(error)=atomic_replace(&files[index].file,files[index].original.as_bytes()).await {
-            let mut compensation_errors=Vec::new();
+        if let Err(error) =
+            atomic_replace(&files[index].file, files[index].original.as_bytes()).await
+        {
+            let mut compensation_errors = Vec::new();
             for restored_index in restored.iter().rev() {
-                let item=&files[*restored_index];
+                let item = &files[*restored_index];
                 match tokio::fs::read(&item.file).await {
-                    Ok(current) if patch_engine::sha256_hex(&current)==item.original_hash => {
-                        if let Err(restore_error)=atomic_replace(&item.file,item.proposed.as_bytes()).await {
-                            compensation_errors.push(format!("{}: {}",item.path,restore_error));
+                    Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
+                        if let Err(restore_error) =
+                            atomic_replace(&item.file, item.proposed.as_bytes()).await
+                        {
+                            compensation_errors.push(format!("{}: {}", item.path, restore_error));
                         }
                     }
-                    _=>compensation_errors.push(format!("{}: content changed; compensation refused",item.path)),
+                    _ => compensation_errors.push(format!(
+                        "{}: content changed; compensation refused",
+                        item.path
+                    )),
                 }
             }
-            for held in &locked{release_patch_lock(&state,held).await;}
-            let suffix=if compensation_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",compensation_errors.join(", "))};
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Batch rollback failed at {}: {}{}",files[index].path,error,suffix)));
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            let suffix = if compensation_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; compensation issues: {}", compensation_errors.join(", "))
+            };
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "Batch rollback failed at {}: {}{}",
+                    files[index].path, error, suffix
+                ),
+            ));
         }
         restored.push(index);
     }
 
-    let mut tx=match state.agent_db.begin().await {
-        Ok(tx)=>tx,
-        Err(error)=>{
-            for item in files.iter().rev(){
-                if let Ok(current)=tokio::fs::read(&item.file).await {
-                    if patch_engine::sha256_hex(&current)==item.original_hash {
-                        let _=atomic_replace(&item.file,item.proposed.as_bytes()).await;
+    let mut tx = match state.agent_db.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            for item in files.iter().rev() {
+                if let Ok(current) = tokio::fs::read(&item.file).await {
+                    if patch_engine::sha256_hex(&current) == item.original_hash {
+                        let _ = atomic_replace(&item.file, item.proposed.as_bytes()).await;
                     }
                 }
             }
-            for held in &locked{release_patch_lock(&state,held).await;}
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
         }
     };
-    let mut db_error:Option<String>=None;
+    let mut db_error: Option<String> = None;
     for item in &files {
         match sqlx::query("UPDATE project_patch_proposals SET status='rolled_back',updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=? AND status='applied' AND applied_sha256=?")
             .bind(&item.id).bind(&project_id).bind(&item.applied_hash).execute(&mut *tx).await {
@@ -3125,7 +3744,11 @@ pub async fn rollback_patch_batch(
         }
     }
     if db_error.is_none() {
-        let files_json=json!(files.iter().map(|item|json!({"path":item.path,"restored_sha256":item.original_hash})).collect::<Vec<_>>()).to_string();
+        let files_json = json!(files
+            .iter()
+            .map(|item| json!({"path":item.path,"restored_sha256":item.original_hash}))
+            .collect::<Vec<_>>())
+        .to_string();
         if let Err(error)=sqlx::query("INSERT INTO project_patch_batch_rollbacks(batch_id,project_id,status,files_json) VALUES(?,?,'rolled_back',?)")
             .bind(&batch_id).bind(&project_id).bind(files_json).execute(&mut *tx).await {
             db_error=Some(error.to_string());
@@ -3137,41 +3760,73 @@ pub async fn rollback_patch_batch(
             db_error=Some(format!("Patch batch rollback audit recording failed: {error}"));
         }
     }
-    if let Some(error)=db_error {
+    if let Some(error) = db_error {
         tx.rollback().await.ok();
-        let mut compensation_errors=Vec::new();
+        let mut compensation_errors = Vec::new();
         for item in files.iter().rev() {
             match tokio::fs::read(&item.file).await {
-                Ok(current) if patch_engine::sha256_hex(&current)==item.original_hash => {
-                    if let Err(restore_error)=atomic_replace(&item.file,item.proposed.as_bytes()).await {
-                        compensation_errors.push(format!("{}: {}",item.path,restore_error));
+                Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
+                    if let Err(restore_error) =
+                        atomic_replace(&item.file, item.proposed.as_bytes()).await
+                    {
+                        compensation_errors.push(format!("{}: {}", item.path, restore_error));
                     }
                 }
-                _=>compensation_errors.push(format!("{}: content changed; compensation refused",item.path)),
+                _ => compensation_errors.push(format!(
+                    "{}: content changed; compensation refused",
+                    item.path
+                )),
             }
         }
-        for held in &locked{release_patch_lock(&state,held).await;}
-        let suffix=if compensation_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",compensation_errors.join(", "))};
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("{error}{suffix}")));
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
+        let suffix = if compensation_errors.is_empty() {
+            String::new()
+        } else {
+            format!("; compensation issues: {}", compensation_errors.join(", "))
+        };
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{error}{suffix}"),
+        ));
     }
-    if let Err(error)=tx.commit().await {
-        let mut compensation_errors=Vec::new();
+    if let Err(error) = tx.commit().await {
+        let mut compensation_errors = Vec::new();
         for item in files.iter().rev() {
             match tokio::fs::read(&item.file).await {
-                Ok(current) if patch_engine::sha256_hex(&current)==item.original_hash => {
-                    if let Err(restore_error)=atomic_replace(&item.file,item.proposed.as_bytes()).await {
-                        compensation_errors.push(format!("{}: {}",item.path,restore_error));
+                Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
+                    if let Err(restore_error) =
+                        atomic_replace(&item.file, item.proposed.as_bytes()).await
+                    {
+                        compensation_errors.push(format!("{}: {}", item.path, restore_error));
                     }
                 }
-                _=>compensation_errors.push(format!("{}: content changed; compensation refused",item.path)),
+                _ => compensation_errors.push(format!(
+                    "{}: content changed; compensation refused",
+                    item.path
+                )),
             }
         }
-        for held in &locked{release_patch_lock(&state,held).await;}
-        let suffix=if compensation_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",compensation_errors.join(", "))};
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Rollback state commit failed: {error}{suffix}")));
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
+        let suffix = if compensation_errors.is_empty() {
+            String::new()
+        } else {
+            format!("; compensation issues: {}", compensation_errors.join(", "))
+        };
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Rollback state commit failed: {error}{suffix}"),
+        ));
     }
-    for held in &locked{release_patch_lock(&state,held).await;}
-    Ok(Json(json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":true})))
+    for held in &locked {
+        release_patch_lock(&state, held).await;
+    }
+    Ok(Json(
+        json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":true}),
+    ))
 }
 
 pub async fn approve_patch_batch(
@@ -3179,28 +3834,45 @@ pub async fn approve_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query("SELECT status, file_count FROM project_patch_batches WHERE id = ? AND project_id = ?")
-        .bind(&batch_id).bind(&project_id).fetch_optional(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let row = sqlx::query(
+        "SELECT status, file_count FROM project_patch_batches WHERE id = ? AND project_id = ?",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
     let status: String = row.get("status");
     let expected_count: i64 = row.get("file_count");
     if status != "proposed" {
-        return Err(api_error(StatusCode::CONFLICT, "Only proposed batches can be approved"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Only proposed batches can be approved",
+        ));
     }
     let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT proposal_id FROM project_patch_batch_items WHERE batch_id = ?) AND status = 'proposed'")
         .bind(&batch_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if result.rows_affected() as i64 != expected_count {
-        return Err(api_error(StatusCode::CONFLICT, "Batch contains a missing or non-proposed file patch"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Batch contains a missing or non-proposed file patch",
+        ));
     }
     let batch_update = sqlx::query("UPDATE project_patch_batches SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
         .bind(&batch_id).bind(&project_id).execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if batch_update.rows_affected() != 1 {
-        return Err(api_error(StatusCode::CONFLICT, "Patch batch changed before approval could be committed"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch batch changed before approval could be committed",
+        ));
     }
     agent_control::record_event_in_transaction(
         &mut *tx,
@@ -3208,12 +3880,20 @@ pub async fn approve_patch_batch(
         "patch_batch.approved",
         Some(&batch_id),
         json!({"file_count":expected_count}),
-    ).await.map_err(|error| api_error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Could not persist patch batch approval audit event: {error}")
-    ))?;
-    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false, "audit_recorded":true})))
+    )
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not persist patch batch approval audit event: {error}"),
+        )
+    })?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false, "audit_recorded":true}),
+    ))
 }
 
 /// Applies every approved file in a batch as one supervised operation.
@@ -3231,20 +3911,33 @@ pub async fn apply_patch_batch(
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
     let status: String = batch.get("status");
     if status != "approved" {
-        return Err(api_error(StatusCode::CONFLICT, "Patch batch must be explicitly approved before apply"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch batch must be explicitly approved before apply",
+        ));
     }
     let root: Option<String> = batch.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let rows = sqlx::query("SELECT p.id, p.path, p.expected_sha256, p.proposed_sha256, p.original_content, p.proposed_content, p.status FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id = i.proposal_id WHERE i.batch_id = ? ORDER BY i.ordinal")
         .bind(&batch_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if rows.is_empty() || rows.len() > 20 {
-        return Err(api_error(StatusCode::CONFLICT, "Patch batch has an invalid file count"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch batch has an invalid file count",
+        ));
     }
 
     struct PreparedPatch {
-        id: String, path: String, file: std::path::PathBuf,
-        expected: String, proposed_hash: String, original: String, proposed: String, current: Vec<u8>,
+        id: String,
+        path: String,
+        file: std::path::PathBuf,
+        expected: String,
+        proposed_hash: String,
+        original: String,
+        proposed: String,
+        current: Vec<u8>,
     }
     let mut prepared = Vec::new();
     let mut locked: Vec<String> = Vec::new();
@@ -3252,36 +3945,66 @@ pub async fn apply_patch_batch(
         let id: String = row.get("id");
         let patch_status: String = row.get("status");
         if patch_status != "approved" {
-            for held in &locked { release_patch_lock(&state, held).await; }
-            return Err(api_error(StatusCode::CONFLICT, "Every file patch in the batch must be approved"));
-        }
-        let lock_acquired = match acquire_patch_lock(&state, &project_id, &id, "apply", "approved").await {
-            Ok(acquired) => acquired,
-            Err(error) => {
-                for held in &locked { release_patch_lock(&state, held).await; }
-                return Err(error);
+            for held in &locked {
+                release_patch_lock(&state, held).await;
             }
-        };
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Every file patch in the batch must be approved",
+            ));
+        }
+        let lock_acquired =
+            match acquire_patch_lock(&state, &project_id, &id, "apply", "approved").await {
+                Ok(acquired) => acquired,
+                Err(error) => {
+                    for held in &locked {
+                        release_patch_lock(&state, held).await;
+                    }
+                    return Err(error);
+                }
+            };
         if !lock_acquired {
-            for held in &locked { release_patch_lock(&state, held).await; }
-            return Err(api_error(StatusCode::CONFLICT, "A file patch is already being processed"));
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "A file patch is already being processed",
+            ));
         }
         locked.push(id.clone());
         let path: String = row.get("path");
         let file = match project_patch_file(&root, &path).await {
             Ok(file) => file,
-            Err(error) => { for held in &locked { release_patch_lock(&state, held).await; } return Err(error); }
+            Err(error) => {
+                for held in &locked {
+                    release_patch_lock(&state, held).await;
+                }
+                return Err(error);
+            }
         };
         let current = match tokio::fs::read(&file).await {
             Ok(bytes) => bytes,
-            Err(error) => { for held in &locked { release_patch_lock(&state, held).await; } return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error)); }
+            Err(error) => {
+                for held in &locked {
+                    release_patch_lock(&state, held).await;
+                }
+                return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+            }
         };
         let expected: String = row.get("expected_sha256");
         let proposed_hash: String = row.get("proposed_sha256");
         let original: String = row.get("original_content");
         let proposed: String = row.get("proposed_content");
         prepared.push(PreparedPatch {
-            id, path, file, expected, proposed_hash, original, proposed, current,
+            id,
+            path,
+            file,
+            expected,
+            proposed_hash,
+            original,
+            proposed,
+            current,
         });
     }
 
@@ -3296,28 +4019,49 @@ pub async fn apply_patch_batch(
         })
         .collect();
     if !batch_apply_preflight_all_match(&preflight) {
-        for held in &locked { release_patch_lock(&state, held).await; }
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
         return Err(api_error(StatusCode::CONFLICT, "One or more batch files changed or failed stored hash validation; no files were written"));
     }
 
     let mut applied: Vec<usize> = Vec::new();
     for index in 0..prepared.len() {
-        if let Err(error) = atomic_replace(&prepared[index].file, prepared[index].proposed.as_bytes()).await {
+        if let Err(error) =
+            atomic_replace(&prepared[index].file, prepared[index].proposed.as_bytes()).await
+        {
             let mut rollback_errors = Vec::new();
             for applied_index in applied.iter().rev() {
                 let patch = &prepared[*applied_index];
                 match tokio::fs::read(&patch.file).await {
                     Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
-                        if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                        if let Err(restore_error) =
+                            atomic_replace(&patch.file, patch.original.as_bytes()).await
+                        {
                             rollback_errors.push(format!("{}: {}", patch.path, restore_error));
                         }
                     }
-                    _ => rollback_errors.push(format!("{}: changed concurrently; restore refused", patch.path)),
+                    _ => rollback_errors.push(format!(
+                        "{}: changed concurrently; restore refused",
+                        patch.path
+                    )),
                 }
             }
-            for held in &locked { release_patch_lock(&state, held).await; }
-            let detail = if rollback_errors.is_empty() { String::new() } else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Batch write failed at {}: {}{}", prepared[index].path, error, detail)));
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            let detail = if rollback_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; rollback issues: {}", rollback_errors.join(", "))
+            };
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "Batch write failed at {}: {}{}",
+                    prepared[index].path, error, detail
+                ),
+            ));
         }
         applied.push(index);
     }
@@ -3332,7 +4076,9 @@ pub async fn apply_patch_batch(
                     }
                 }
             }
-            for held in &locked { release_patch_lock(&state, held).await; }
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
             return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
         }
     };
@@ -3343,8 +4089,17 @@ pub async fn apply_patch_batch(
             .execute(&mut *tx).await;
         match result {
             Ok(result) if result.rows_affected() == 1 => {}
-            Ok(_) => { db_error = Some(format!("Patch state changed during batch apply: {}", patch.path)); break; }
-            Err(error) => { db_error = Some(error.to_string()); break; }
+            Ok(_) => {
+                db_error = Some(format!(
+                    "Patch state changed during batch apply: {}",
+                    patch.path
+                ));
+                break;
+            }
+            Err(error) => {
+                db_error = Some(error.to_string());
+                break;
+            }
         }
     }
     if db_error.is_none() {
@@ -3378,7 +4133,9 @@ pub async fn apply_patch_batch(
              ) AND status IN ('awaiting_approval','failed','completed')"
         ).bind(&project_id).bind(&project_id).bind(&batch_id)
             .execute(&mut *tx).await;
-        if let Err(error) = update_linked_runs { db_error = Some(error.to_string()); }
+        if let Err(error) = update_linked_runs {
+            db_error = Some(error.to_string());
+        }
     }
     if db_error.is_none() {
         if let Err(error) = agent_control::record_event_in_transaction(
@@ -3394,34 +4151,60 @@ pub async fn apply_patch_batch(
         for patch in prepared.iter().rev() {
             match tokio::fs::read(&patch.file).await {
                 Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
-                    if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                    if let Err(restore_error) =
+                        atomic_replace(&patch.file, patch.original.as_bytes()).await
+                    {
                         rollback_errors.push(format!("{}: {}", patch.path, restore_error));
                     }
                 }
-                _ => rollback_errors.push(format!("{}: content changed; restore refused", patch.path)),
+                _ => rollback_errors
+                    .push(format!("{}: content changed; restore refused", patch.path)),
             }
         }
-        for held in &locked { release_patch_lock(&state, held).await; }
-        let suffix = if rollback_errors.is_empty() { String::new() } else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{error}{suffix}")));
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
+        let suffix = if rollback_errors.is_empty() {
+            String::new()
+        } else {
+            format!("; rollback issues: {}", rollback_errors.join(", "))
+        };
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{error}{suffix}"),
+        ));
     }
     if let Err(error) = tx.commit().await {
         let mut rollback_errors = Vec::new();
         for patch in prepared.iter().rev() {
             match tokio::fs::read(&patch.file).await {
                 Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
-                    if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                    if let Err(restore_error) =
+                        atomic_replace(&patch.file, patch.original.as_bytes()).await
+                    {
                         rollback_errors.push(format!("{}: {}", patch.path, restore_error));
                     }
                 }
-                _ => rollback_errors.push(format!("{}: content changed; restore refused", patch.path)),
+                _ => rollback_errors
+                    .push(format!("{}: content changed; restore refused", patch.path)),
             }
         }
-        for held in &locked { release_patch_lock(&state, held).await; }
-        let suffix = if rollback_errors.is_empty() { String::new() } else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Batch status commit failed: {error}{suffix}")));
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
+        let suffix = if rollback_errors.is_empty() {
+            String::new()
+        } else {
+            format!("; rollback issues: {}", rollback_errors.join(", "))
+        };
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Batch status commit failed: {error}{suffix}"),
+        ));
     }
-    for held in &locked { release_patch_lock(&state, held).await; }
+    for held in &locked {
+        release_patch_lock(&state, held).await;
+    }
     Ok(Json(json!({
         "batch_id": batch_id, "status": "applied", "file_count": prepared.len(), "audit_recorded": true,
         "files": prepared.iter().map(|patch| json!({"patch_id":patch.id,"path":patch.path,"sha256":patch.proposed_hash})).collect::<Vec<_>>(),

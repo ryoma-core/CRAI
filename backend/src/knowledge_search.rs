@@ -33,7 +33,9 @@ pub struct SearxngProvider {
 
 impl SearxngProvider {
     pub fn new(endpoint: impl Into<String>) -> Self {
-        Self { endpoint: endpoint.into() }
+        Self {
+            endpoint: endpoint.into(),
+        }
     }
 }
 
@@ -72,17 +74,21 @@ pub async fn search_searxng(
     query: &str,
     limit: usize,
 ) -> Result<Vec<SearchCandidate>, String> {
-    let mut url = Url::parse(endpoint)
-        .map_err(|error| format!("Search endpoint URL is invalid: {error}"))?;
+    let mut url =
+        Url::parse(endpoint).map_err(|error| format!("Search endpoint URL is invalid: {error}"))?;
     if url.scheme() != "https"
         && !(url.scheme() == "http"
             && url.host_str().is_some_and(|host| {
                 host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
             }))
     {
-        return Err("Search endpoint must use HTTPS (HTTP is allowed only for localhost)".to_string());
+        return Err(
+            "Search endpoint must use HTTPS (HTTP is allowed only for localhost)".to_string(),
+        );
     }
-    url.query_pairs_mut().append_pair("q", query).append_pair("format", "json");
+    url.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("format", "json");
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -91,17 +97,28 @@ pub async fn search_searxng(
         .connect_timeout(Duration::from_secs(5))
         .build()
         .map_err(|error| format!("Search client could not be initialized: {error}"))?;
-    let response = client.get(url).send().await
+    let response = client
+        .get(url)
+        .send()
+        .await
         .map_err(|error| format!("Search provider request failed: {error}"))?;
     if !response.status().is_success() {
-        return Err(format!("Search provider returned HTTP {}", response.status()));
+        return Err(format!(
+            "Search provider returned HTTP {}",
+            response.status()
+        ));
     }
-    if response.content_length().is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64)
+    {
         return Err("Search provider response exceeds the 2 MiB limit".to_string());
     }
     let mut response = response;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await
+    while let Some(chunk) = response
+        .chunk()
+        .await
         .map_err(|error| format!("Search provider response could not be read: {error}"))?
     {
         if bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_RESPONSE_BYTES {
@@ -116,7 +133,9 @@ pub async fn search_searxng(
     let mut seen = std::collections::HashSet::new();
     for result in payload.results {
         let Some(raw_url) = result.url else { continue };
-        let Ok(mut parsed) = Url::parse(&raw_url) else { continue };
+        let Ok(mut parsed) = Url::parse(&raw_url) else {
+            continue;
+        };
         if parsed.scheme() != "https" || parsed.host_str().is_none() {
             continue;
         }
@@ -150,16 +169,30 @@ pub async fn search_searxng(
 
 fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
     let official_domains = [
-        "learn.microsoft.com", "docs.microsoft.com", "learn.microsoft.com",
-        "doc.rust-lang.org", "docs.rs", "kernel.org", "man7.org",
-        "docs.python.org", "developer.mozilla.org", "docs.oracle.com",
-        "docs.aws.amazon.com", "cloud.google.com", "kubernetes.io",
-        "go.dev", "pkg.go.dev", "docs.github.com", "git-scm.com",
-        "learn.microsoft.com", "support.apple.com",
+        "learn.microsoft.com",
+        "docs.microsoft.com",
+        "learn.microsoft.com",
+        "doc.rust-lang.org",
+        "docs.rs",
+        "kernel.org",
+        "man7.org",
+        "docs.python.org",
+        "developer.mozilla.org",
+        "docs.oracle.com",
+        "docs.aws.amazon.com",
+        "cloud.google.com",
+        "kubernetes.io",
+        "go.dev",
+        "pkg.go.dev",
+        "docs.github.com",
+        "git-scm.com",
+        "learn.microsoft.com",
+        "support.apple.com",
     ];
-    let official_score = if official_domains.iter().any(|official| {
-        domain == *official || domain.ends_with(&format!(".{official}"))
-    }) {
+    let official_score = if official_domains
+        .iter()
+        .any(|official| domain == *official || domain.ends_with(&format!(".{official}")))
+    {
         100
     } else if domain.starts_with("docs.")
         || domain.starts_with("learn.")
@@ -178,11 +211,14 @@ fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64
         .collect::<std::collections::HashSet<_>>();
     let title_lower = title.to_lowercase();
     let snippet_lower = snippet.to_lowercase();
-    let term_score: i64 = query_terms.iter().map(|term| {
-        let title_hits = title_lower.matches(term).count() as i64;
-        let snippet_hits = snippet_lower.matches(term).count() as i64;
-        title_hits * 8 + snippet_hits * 2
-    }).sum();
+    let term_score: i64 = query_terms
+        .iter()
+        .map(|term| {
+            let title_hits = title_lower.matches(term).count() as i64;
+            let snippet_hits = snippet_lower.matches(term).count() as i64;
+            title_hits * 8 + snippet_hits * 2
+        })
+        .sum();
     domain_score + term_score
 }
 
@@ -192,13 +228,26 @@ mod tests {
 
     #[test]
     fn candidate_scoring_rewards_query_matches() {
-        assert!(candidate_score("Kerberos ticket", "example.com", "Kerberos", "ticket handling")
-            > candidate_score("Kerberos ticket", "example.com", "Unrelated", "generic documentation"));
+        assert!(
+            candidate_score(
+                "Kerberos ticket",
+                "example.com",
+                "Kerberos",
+                "ticket handling"
+            ) > candidate_score(
+                "Kerberos ticket",
+                "example.com",
+                "Unrelated",
+                "generic documentation"
+            )
+        );
     }
 
     #[test]
     fn candidate_scoring_prefers_documentation_subdomains() {
-        assert!(candidate_score("API", "docs.example.com", "Reference", "API details")
-            > candidate_score("API", "example.com", "Reference", "API details"));
+        assert!(
+            candidate_score("API", "docs.example.com", "Reference", "API details")
+                > candidate_score("API", "example.com", "Reference", "API details")
+        );
     }
 }

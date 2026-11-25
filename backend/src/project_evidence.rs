@@ -43,7 +43,9 @@ fn query_terms(question: &str) -> Vec<String> {
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
     let normalized = question.to_lowercase();
-    for raw in normalized.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '/' || c == '-' || c == '.')) {
+    for raw in normalized
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '/' || c == '-' || c == '.'))
+    {
         let term = raw.trim_matches(|c: char| c == '/' || c == '.' || c == '-');
         if term.chars().count() < 2 || !term.chars().any(char::is_alphanumeric) {
             continue;
@@ -79,17 +81,54 @@ fn is_source_file(path: &Path) -> bool {
     match path.extension().and_then(|value| value.to_str()) {
         Some(extension) => matches!(
             extension.to_ascii_lowercase().as_str(),
-            "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "hh" | "cxx"
-                | "cs" | "go" | "py" | "js" | "jsx" | "ts" | "tsx"
-                | "java" | "kt" | "swift" | "m" | "mm" | "php"
-                | "rb" | "scala" | "ex" | "exs" | "erl" | "hrl"
-                | "vue" | "svelte" | "html" | "css" | "scss"
-                | "toml" | "yaml" | "yml" | "json" | "xml"
-                | "proto" | "graphql" | "sql" | "sh" | "ps1"
-                | "cmake" | "md"
+            "rs" | "c"
+                | "h"
+                | "cc"
+                | "cpp"
+                | "hpp"
+                | "hh"
+                | "cxx"
+                | "cs"
+                | "go"
+                | "py"
+                | "js"
+                | "jsx"
+                | "ts"
+                | "tsx"
+                | "java"
+                | "kt"
+                | "swift"
+                | "m"
+                | "mm"
+                | "php"
+                | "rb"
+                | "scala"
+                | "ex"
+                | "exs"
+                | "erl"
+                | "hrl"
+                | "vue"
+                | "svelte"
+                | "html"
+                | "css"
+                | "scss"
+                | "toml"
+                | "yaml"
+                | "yml"
+                | "json"
+                | "xml"
+                | "proto"
+                | "graphql"
+                | "sql"
+                | "sh"
+                | "ps1"
+                | "cmake"
+                | "md"
         ),
         None => matches!(
-            path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or(""),
             "Dockerfile" | "Makefile" | "Justfile" | "Procfile"
         ),
     }
@@ -98,13 +137,22 @@ fn is_source_file(path: &Path) -> bool {
 fn requested_file_path(question: &str) -> Option<String> {
     question
         .split_whitespace()
-        .map(|part| part.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | ';')
-        }))
+        .map(|part| {
+            part.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | ';'
+                )
+            })
+        })
         .map(|part| part.trim_start_matches("./").replace('\\', "/"))
         .find(|part| {
             part.contains('/')
-                && part.rsplit('/').next().map(|name| name.contains('.')).unwrap_or(false)
+                && part
+                    .rsplit('/')
+                    .next()
+                    .map(|name| name.contains('.'))
+                    .unwrap_or(false)
                 && !part.starts_with('/')
         })
 }
@@ -167,8 +215,17 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         .filter_entry(|entry| {
             !matches!(
                 entry.file_name().to_str().unwrap_or(""),
-                ".git" | ".crai" | "target" | "node_modules" | "dist" | "build"
-                    | ".venv" | "venv" | ".next" | ".turbo" | "vendor"
+                ".git"
+                    | ".crai"
+                    | "target"
+                    | "node_modules"
+                    | "dist"
+                    | "build"
+                    | ".venv"
+                    | "venv"
+                    | ".next"
+                    | ".turbo"
+                    | "vendor"
             )
         });
 
@@ -198,7 +255,9 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             }
         };
         let relative_text = relative.to_string_lossy().replace('\\', "/");
-        if tree_query && (question.to_lowercase().contains("src") == false || is_src_path(&relative_text)) {
+        if tree_query
+            && (question.to_lowercase().contains("src") == false || is_src_path(&relative_text))
+        {
             if report.tree_entries.len() < MAX_TREE_ENTRIES {
                 report.tree_entries.push(relative_text.clone());
             } else {
@@ -206,7 +265,11 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             }
         }
 
-        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
             continue;
         }
         let is_requested_file = requested_path
@@ -292,7 +355,6 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     Ok(report)
 }
 
-
 /// Validates model-authored project citations against the exact filesystem
 /// evidence attached to the request. This is deliberately limited to bracketed
 /// relative-path citations so ordinary Markdown links and numeric references
@@ -375,9 +437,12 @@ fn extract_project_citations(text: &str) -> Vec<String> {
         let citation = &tail[..close];
         if !tail[close + 1..].trim_start().starts_with('(') {
             let normalized = citation.replace('\\', "/");
-            let has_line = citation.rsplit_once(':').map(|(path, line)| {
-                Path::new(path).extension().is_some() && line.parse::<usize>().is_ok()
-            }).unwrap_or(false);
+            let has_line = citation
+                .rsplit_once(':')
+                .map(|(path, line)| {
+                    Path::new(path).extension().is_some() && line.parse::<usize>().is_ok()
+                })
+                .unwrap_or(false);
             let looks_like_path = (normalized.contains('/') && !normalized.contains("://"))
                 || has_line
                 || Path::new(&normalized).extension().is_some();
@@ -423,7 +488,11 @@ fn validate_project_citations_in_text(
                 output.push_str(segment);
             } else {
                 output.push_str(&validate_project_citation_segment(
-                    segment, valid_lines, valid_paths, checked, invalid,
+                    segment,
+                    valid_lines,
+                    valid_paths,
+                    checked,
+                    invalid,
                 ));
             }
             output.push('`');
@@ -435,7 +504,11 @@ fn validate_project_citations_in_text(
             output.push_str(remainder);
         } else {
             output.push_str(&validate_project_citation_segment(
-                remainder, valid_lines, valid_paths, checked, invalid,
+                remainder,
+                valid_lines,
+                valid_paths,
+                checked,
+                invalid,
             ));
         }
     }
@@ -516,10 +589,18 @@ fn validate_project_citation_segment(
 
 fn looks_like_code_identifier(value: &str) -> bool {
     let value = value.trim();
-    if value.is_empty() || value.chars().count() > 240 { return false; }
-    if value.contains('/') || value.contains('\\') || value.contains("::")
-        || value.contains('_') || value.ends_with("()") || value.contains('.')
-    { return true; }
+    if value.is_empty() || value.chars().count() > 240 {
+        return false;
+    }
+    if value.contains('/')
+        || value.contains('\\')
+        || value.contains("::")
+        || value.contains('_')
+        || value.ends_with("()")
+        || value.contains('.')
+    {
+        return true;
+    }
     let mut chars = value.chars();
     let _first = chars.next();
     chars.any(|character| character.is_uppercase())
@@ -528,23 +609,36 @@ fn looks_like_code_identifier(value: &str) -> bool {
 fn contains_identifier_boundary(text: &str, identifier: &str) -> bool {
     text.match_indices(identifier).any(|(start, matched)| {
         let end = start + matched.len();
-        let before_is_identifier = text[..start].chars().next_back()
+        let before_is_identifier = text[..start]
+            .chars()
+            .next_back()
             .map(|character| character.is_alphanumeric() || character == '_')
             .unwrap_or(false);
-        let after_is_identifier = text[end..].chars().next()
+        let after_is_identifier = text[end..]
+            .chars()
+            .next()
             .map(|character| character.is_alphanumeric() || character == '_')
             .unwrap_or(false);
         !before_is_identifier && !after_is_identifier
     })
 }
 
-fn identifier_exists_in_evidence(identifier: &str, evidence_text: &str, valid_paths: &HashSet<String>) -> bool {
+fn identifier_exists_in_evidence(
+    identifier: &str,
+    evidence_text: &str,
+    valid_paths: &HashSet<String>,
+) -> bool {
     let normalized = identifier.trim().trim_end_matches("()");
     let path = normalized.replace('\\', "/");
     valid_paths.contains(&path) || contains_identifier_boundary(evidence_text, normalized)
 }
 
-fn validate_inline_identifiers(content: &str, evidence_text: &str, valid_paths: &HashSet<String>, unverified: &mut Vec<String>) -> String {
+fn validate_inline_identifiers(
+    content: &str,
+    evidence_text: &str,
+    valid_paths: &HashSet<String>,
+    unverified: &mut Vec<String>,
+) -> String {
     let mut output = String::with_capacity(content.len());
     let mut in_fence = false;
     for line in content.split_inclusive('\n') {
@@ -554,19 +648,27 @@ fn validate_inline_identifiers(content: &str, evidence_text: &str, valid_paths: 
             output.push_str(line);
             continue;
         }
-        if in_fence { output.push_str(line); continue; }
+        if in_fence {
+            output.push_str(line);
+            continue;
+        }
         let mut rest = line;
         while let Some(open) = rest.find('\x60') {
             output.push_str(&rest[..open + 1]);
             let tail = &rest[open + 1..];
-            let Some(close) = tail.find('\x60') else { rest = tail; break; };
+            let Some(close) = tail.find('\x60') else {
+                rest = tail;
+                break;
+            };
             let identifier = tail[..close].trim();
             output.push_str(&tail[..close + 1]);
             if looks_like_code_identifier(identifier)
                 && !identifier_exists_in_evidence(identifier, evidence_text, valid_paths)
             {
                 let label = format!("[UNVERIFIED IDENTIFIER: {identifier}]");
-                if !unverified.contains(&identifier.to_string()) { unverified.push(identifier.to_string()); }
+                if !unverified.contains(&identifier.to_string()) {
+                    unverified.push(identifier.to_string());
+                }
                 output.push(' ');
                 output.push_str(&label);
             }
@@ -579,11 +681,49 @@ fn validate_inline_identifiers(content: &str, evidence_text: &str, valid_paths: 
 
 fn grounding_terms(text: &str) -> HashSet<String> {
     const STOP_WORDS: &[&str] = &[
-        "the", "a", "an", "and", "or", "but", "is", "are", "was", "were",
-        "be", "been", "being", "to", "of", "in", "on", "for", "from",
-        "with", "by", "as", "at", "it", "this", "that", "these", "those",
-        "여기", "저기", "그리고", "또는", "하지만", "입니다", "있습니다",
-        "합니다", "하는", "에서", "으로", "에게", "대한", "통해", "및",
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "but",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "to",
+        "of",
+        "in",
+        "on",
+        "for",
+        "from",
+        "with",
+        "by",
+        "as",
+        "at",
+        "it",
+        "this",
+        "that",
+        "these",
+        "those",
+        "여기",
+        "저기",
+        "그리고",
+        "또는",
+        "하지만",
+        "입니다",
+        "있습니다",
+        "합니다",
+        "하는",
+        "에서",
+        "으로",
+        "에게",
+        "대한",
+        "통해",
+        "및",
     ];
     text.split(|character: char| !character.is_alphanumeric() && character != '_')
         .filter(|term| term.chars().count() >= 2)
@@ -607,14 +747,25 @@ fn claim_evidence_overlap(
     let mut matched_lines = Vec::new();
     for citation in citations {
         let normalized = citation.replace('\\', "/");
-        let (path, line_number) = normalized.rsplit_once(':')
-            .and_then(|(path, line)| line.parse::<usize>().ok().map(|number| (path, Some(number))))
+        let (path, line_number) = normalized
+            .rsplit_once(':')
+            .and_then(|(path, line)| {
+                line.parse::<usize>()
+                    .ok()
+                    .map(|number| (path, Some(number)))
+            })
             .unwrap_or((normalized.as_str(), None));
         for item in matches {
-            let Some(item_path) = item.get("path").and_then(Value::as_str) else { continue; };
-            if item_path != path { continue; }
+            let Some(item_path) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            if item_path != path {
+                continue;
+            }
             if let Some(number) = line_number {
-                if item.get("line").and_then(Value::as_u64) != Some(number as u64) { continue; }
+                if item.get("line").and_then(Value::as_u64) != Some(number as u64) {
+                    continue;
+                }
             }
             if let Some(content) = item.get("content").and_then(Value::as_str) {
                 source_terms.extend(grounding_terms(content));
@@ -624,7 +775,10 @@ fn claim_evidence_overlap(
             }
         }
     }
-    let overlap = claim_terms.iter().filter(|term| source_terms.contains(*term)).count();
+    let overlap = claim_terms
+        .iter()
+        .filter(|term| source_terms.contains(*term))
+        .count();
     let score = overlap as f64 / claim_terms.len() as f64;
     matched_lines.sort();
     matched_lines.dedup();
@@ -663,11 +817,20 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     let mut unverified_identifiers = Vec::new();
     let mut evidence_text = String::new();
     for path in &tree_entries {
-        if let Some(path) = path.as_str() { evidence_text.push_str(path); evidence_text.push('\n'); }
+        if let Some(path) = path.as_str() {
+            evidence_text.push_str(path);
+            evidence_text.push('\n');
+        }
     }
     for item in &matches {
-        if let Some(path) = item.get("path").and_then(Value::as_str) { evidence_text.push_str(path); evidence_text.push('\n'); }
-        if let Some(line) = item.get("content").and_then(Value::as_str) { evidence_text.push_str(line); evidence_text.push('\n'); }
+        if let Some(path) = item.get("path").and_then(Value::as_str) {
+            evidence_text.push_str(path);
+            evidence_text.push('\n');
+        }
+        if let Some(line) = item.get("content").and_then(Value::as_str) {
+            evidence_text.push_str(line);
+            evidence_text.push('\n');
+        }
     }
     let mut claim_grounding = Vec::new();
     if let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) {
@@ -681,10 +844,17 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
             };
 
             let cited_output = validate_project_citations_in_text(
-                &content, &valid_lines, &valid_paths, &mut checked, &mut invalid,
+                &content,
+                &valid_lines,
+                &valid_paths,
+                &mut checked,
+                &mut invalid,
             );
             let output = validate_inline_identifiers(
-                &cited_output, &evidence_text, &valid_paths, &mut unverified_identifiers,
+                &cited_output,
+                &evidence_text,
+                &valid_paths,
+                &mut unverified_identifiers,
             );
             // Audit prose only after citation validation has populated checked/invalid.
             // Code fences and inline code are excluded from claim coverage.
@@ -718,11 +888,17 @@ pub fn validate_response_citations(response: &mut Value, evidence: &Value) {
     }
 
     let scan_complete = evidence.get("status").and_then(Value::as_str) == Some("complete");
-    let claim_alignment_warnings = claim_grounding.iter()
-        .filter(|claim| matches!(
-            claim.get("status").and_then(Value::as_str),
-            Some("weak_or_missing_lexical_alignment" | "citation_present_without_retrieved_source_text")
-        ))
+    let claim_alignment_warnings = claim_grounding
+        .iter()
+        .filter(|claim| {
+            matches!(
+                claim.get("status").and_then(Value::as_str),
+                Some(
+                    "weak_or_missing_lexical_alignment"
+                        | "citation_present_without_retrieved_source_text"
+                )
+            )
+        })
         .count();
     let grounding_status = if !invalid.is_empty() {
         "invalid_references_found"
@@ -841,7 +1017,9 @@ mod tests {
     #[test]
     fn detects_project_structure_questions() {
         assert!(requires_project_evidence("src/ 디렉터리 구조를 보여줘"));
-        assert!(requires_project_evidence("프로젝트에 WebSocket 라우트가 있나?"));
+        assert!(requires_project_evidence(
+            "프로젝트에 WebSocket 라우트가 있나?"
+        ));
         assert!(requires_project_evidence("Explain the /api/users route"));
     }
 
@@ -855,7 +1033,9 @@ mod tests {
     fn extracts_korean_only_query_terms() {
         let terms = query_terms("프로젝트에서 함수 위치 찾아줘");
         assert!(!terms.is_empty());
-        assert!(terms.iter().any(|term| term.chars().any(|character| !character.is_ascii())));
+        assert!(terms
+            .iter()
+            .any(|term| term.chars().any(|character| !character.is_ascii())));
     }
 
     #[test]
@@ -863,7 +1043,9 @@ mod tests {
         let mut response = json!({"choices":[{"message":{"content":"Call \x60missing_function()\x60 and \x60README.md\x60. The word \x60simple\x60 is ordinary English."}}]});
         let evidence = json!({"status":"complete","matches":[{"path":"src/main.rs","line":1,"content":"fn main() {}"}],"tree_entries":["src/main.rs"]});
         validate_response_citations(&mut response, &evidence);
-        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        let content = response["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
         assert!(content.contains("[UNVERIFIED IDENTIFIER: missing_function()]"));
         assert!(content.contains("[UNVERIFIED IDENTIFIER: README.md]"));
         assert!(!content.contains("[UNVERIFIED IDENTIFIER: simple]"));
@@ -871,7 +1053,10 @@ mod tests {
 
     #[test]
     fn does_not_accept_identifier_as_substring_of_another_word() {
-        assert!(!contains_identifier_boundary("domain configuration", "main"));
+        assert!(!contains_identifier_boundary(
+            "domain configuration",
+            "main"
+        ));
         assert!(contains_identifier_boundary("fn main() {}", "main"));
     }
 
@@ -880,13 +1065,18 @@ mod tests {
         let mut response = json!({"choices":[{"message":{"content":"Call \x60main()\x60 in \x60src/main.rs\x60."}}]});
         let evidence = json!({"status":"complete","matches":[{"path":"src/main.rs","line":1,"content":"fn main() {}"}],"tree_entries":["src/main.rs"]});
         validate_response_citations(&mut response, &evidence);
-        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        let content = response["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
         assert!(!content.contains("UNVERIFIED IDENTIFIER"));
     }
 
     #[test]
     fn extracts_websocket_search_term() {
-        assert_eq!(query_terms("존재하지 않는 WebSocket 처리를 설명해줘"), vec!["websocket"]);
+        assert_eq!(
+            query_terms("존재하지 않는 WebSocket 처리를 설명해줘"),
+            vec!["websocket"]
+        );
     }
 
     #[test]
@@ -900,7 +1090,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("crai-project-evidence-{}-{nonce}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "crai-project-evidence-{}-{nonce}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -944,12 +1137,18 @@ mod tests {
         let root = test_root();
         fs::create_dir_all(root.join("src/nested")).unwrap();
         fs::write(root.join("src/.gitignore"), "nested/\n").unwrap();
-        fs::write(root.join("src/nested/actual.rs"), "fn actual_websocket_handler() {}\n").unwrap();
+        fs::write(
+            root.join("src/nested/actual.rs"),
+            "fn actual_websocket_handler() {}\n",
+        )
+        .unwrap();
 
         let report = collect(&root, "src/ 디렉터리 구조를 보여줘").unwrap();
 
         assert!(report.complete);
-        assert!(report.tree_entries.contains(&"src/nested/actual.rs".to_string()));
+        assert!(report
+            .tree_entries
+            .contains(&"src/nested/actual.rs".to_string()));
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -982,13 +1181,19 @@ mod tests {
     fn oversized_source_file_marks_evidence_incomplete() {
         let root = test_root();
         fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(root.join("src/large.rs"), vec![b'x'; (MAX_FILE_BYTES + 1) as usize]).unwrap();
+        fs::write(
+            root.join("src/large.rs"),
+            vec![b'x'; (MAX_FILE_BYTES + 1) as usize],
+        )
+        .unwrap();
 
         let report = collect(&root, "WebSocket 함수가 어디 있어?").unwrap();
 
         assert!(!report.complete);
         assert_eq!(report.skipped_oversized_files, 1);
-        assert!(report.to_prompt().contains("Oversized source files skipped: 1"));
+        assert!(report
+            .to_prompt()
+            .contains("Oversized source files skipped: 1"));
         assert_eq!(report.to_metadata()["status"], "partial");
 
         fs::remove_dir_all(root).unwrap();
@@ -1025,10 +1230,15 @@ mod tests {
 
         validate_response_citations(&mut response, &evidence);
 
-        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        let content = response["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
         assert!(content.contains("[src/main.rs:2]"));
         assert!(content.contains("[UNVERIFIED PROJECT CITATION: src/missing.rs:9]"));
-        assert_eq!(response["crai_project_grounding"]["invalid_citations"][0], "src/missing.rs:9");
+        assert_eq!(
+            response["crai_project_grounding"]["invalid_citations"][0],
+            "src/missing.rs:9"
+        );
     }
 
     #[test]
@@ -1047,7 +1257,9 @@ mod tests {
 
         validate_response_citations(&mut response, &evidence);
 
-        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        let content = response["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
         assert!(content.contains("[README.md:1]"));
         assert!(content.contains("[UNVERIFIED PROJECT CITATION: missing.rs:7]"));
     }
@@ -1069,7 +1281,13 @@ mod tests {
             response["choices"][0]["message"]["content"],
             "See [the docs](https://example.com) and [1]."
         );
-        assert_eq!(response["crai_project_grounding"]["invalid_citations"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            response["crai_project_grounding"]["invalid_citations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]
@@ -1093,7 +1311,13 @@ mod tests {
             response["choices"][0]["message"]["content"],
             "Open [src/main.rs](https://example.com/src/main.rs) and verify [src/main.rs:2]."
         );
-        assert_eq!(response["crai_project_grounding"]["checked_citations"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            response["crai_project_grounding"]["checked_citations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -1111,7 +1335,9 @@ mod tests {
 
         validate_response_citations(&mut response, &evidence);
 
-        let content = response["choices"][0]["message"]["content"].as_str().unwrap();
+        let content = response["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
         assert!(content.contains("[README.md]"));
         assert!(content.contains("[UNVERIFIED PROJECT CITATION: missing.md]"));
     }
@@ -1131,15 +1357,25 @@ mod tests {
 
         validate_response_citations(&mut response, &evidence);
 
-        assert_eq!(response["crai_project_grounding"]["status"], "partial_evidence_validation");
-        assert_eq!(response["crai_project_grounding"]["evidence_scan_complete"], false);
+        assert_eq!(
+            response["crai_project_grounding"]["status"],
+            "partial_evidence_validation"
+        );
+        assert_eq!(
+            response["crai_project_grounding"]["evidence_scan_complete"],
+            false
+        );
     }
 
     #[test]
     fn citation_validation_preserves_fenced_and_inline_code() {
         let content = "Real [missing.rs:9].\n\n```rust\nlet x = \"[missing.rs:9]\";\n```\nInline `[missing.rs:9]` stays literal.";
         let output = validate_project_citations_in_text(
-            content, &HashSet::new(), &HashSet::new(), &mut Vec::new(), &mut Vec::new(),
+            content,
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
         );
         assert_eq!(output.matches("UNVERIFIED PROJECT CITATION").count(), 1);
         assert!(output.contains("```rust\nlet x = \"[missing.rs:9]\";\n```"));
@@ -1197,7 +1433,10 @@ mod tests {
         assert_eq!(grounding["claims_with_citations"], 1);
         assert_eq!(grounding["claims_without_citations"], 1);
         assert_eq!(grounding["citation_coverage"], 0.5);
-        assert_eq!(grounding["claims"][0]["status"], "citation_present_without_retrieved_source_text");
+        assert_eq!(
+            grounding["claims"][0]["status"],
+            "citation_present_without_retrieved_source_text"
+        );
         assert_eq!(grounding["claims"][1]["status"], "no_citation");
         assert_eq!(
             grounding["validation_scope"],
@@ -1269,7 +1508,10 @@ mod tests {
 
         validate_response_citations(&mut response, &evidence);
 
-        assert_eq!(response["crai_project_grounding"]["status"], "no_project_citations");
+        assert_eq!(
+            response["crai_project_grounding"]["status"],
+            "no_project_citations"
+        );
     }
 
     #[test]
@@ -1285,8 +1527,12 @@ mod tests {
 
         assert!(report.tree_entries.contains(&"src".to_string()));
         assert!(report.tree_entries.contains(&"src/main.rs".to_string()));
-        assert!(report.tree_entries.contains(&"src/nested/lib.rs".to_string()));
-        assert!(!report.tree_entries.contains(&"tests/ignored.rs".to_string()));
+        assert!(report
+            .tree_entries
+            .contains(&"src/nested/lib.rs".to_string()));
+        assert!(!report
+            .tree_entries
+            .contains(&"tests/ignored.rs".to_string()));
 
         fs::remove_dir_all(root).unwrap();
     }

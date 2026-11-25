@@ -59,7 +59,8 @@ pub async fn run_profiles(
     let dataset_bytes = serde_json::to_vec(&dataset)
         .map_err(|error| format!("Could not fingerprint intent dataset: {error}"))?;
     let dataset_fingerprint = hex::encode(Sha256::digest(&dataset_bytes));
-    let generation_id = retriever.source_path()
+    let generation_id = retriever
+        .source_path()
         .and_then(|path| path.parent())
         .and_then(|path| path.file_name())
         .and_then(|name| name.to_str())
@@ -72,14 +73,25 @@ pub async fn run_profiles(
             return Err("Top-K profile names must be non-empty and unique".to_string());
         }
         for intent in INTENTS {
-            let value = profile.values.get(intent)
-                .ok_or_else(|| format!("Profile '{}' is missing intent '{}'", profile.name, intent))?;
+            let value = profile.values.get(intent).ok_or_else(|| {
+                format!("Profile '{}' is missing intent '{}'", profile.name, intent)
+            })?;
             if *value == 0 || *value > 100 {
-                return Err(format!("Profile '{}' has invalid Top-K for '{}'", profile.name, intent));
+                return Err(format!(
+                    "Profile '{}' has invalid Top-K for '{}'",
+                    profile.name, intent
+                ));
             }
         }
-        if profile.values.keys().any(|key| !INTENTS.contains(&key.as_str())) {
-            return Err(format!("Profile '{}' contains an unknown intent", profile.name));
+        if profile
+            .values
+            .keys()
+            .any(|key| !INTENTS.contains(&key.as_str()))
+        {
+            return Err(format!(
+                "Profile '{}' contains an unknown intent",
+                profile.name
+            ));
         }
 
         let mut cases = Vec::with_capacity(dataset.cases.len());
@@ -90,8 +102,12 @@ pub async fn run_profiles(
                 version: dataset.version.clone(),
                 cases: vec![case.clone()],
             };
-            let report = evaluation::run(retriever, one_case, top_k, RetrievalMode::PlannedHybrid).await?;
-            let evaluated = report.cases.into_iter().next()
+            let report =
+                evaluation::run(retriever, one_case, top_k, RetrievalMode::PlannedHybrid).await?;
+            let evaluated = report
+                .cases
+                .into_iter()
+                .next()
                 .ok_or_else(|| format!("No evaluation result for case '{}'", case.id))?;
             cases.push(IntentTopKCaseResult {
                 case_id: case.id.clone(),
@@ -108,10 +124,15 @@ pub async fn run_profiles(
         let metrics = EvaluationMetrics {
             recall_at_k: cases.iter().map(|case| case.recall_at_k).sum::<f64>() / count,
             precision_at_k: cases.iter().map(|case| case.precision_at_k).sum::<f64>() / count,
-            mean_reciprocal_rank: cases.iter().map(|case| case.reciprocal_rank).sum::<f64>() / count,
+            mean_reciprocal_rank: cases.iter().map(|case| case.reciprocal_rank).sum::<f64>()
+                / count,
             ndcg_at_k: cases.iter().map(|case| case.ndcg_at_k).sum::<f64>() / count,
         };
-        results.push(IntentTopKProfileResult { name: profile.name, metrics, cases });
+        results.push(IntentTopKProfileResult {
+            name: profile.name,
+            metrics,
+            cases,
+        });
     }
 
     Ok(IntentTopKEvaluationReport {
@@ -150,7 +171,10 @@ mod tests {
             ("안녕", "general_conversation"),
         ];
         for (question, expected) in questions {
-            assert_eq!(CognitivePlan::from_question(question).intent.as_str(), expected);
+            assert_eq!(
+                CognitivePlan::from_question(question).intent.as_str(),
+                expected
+            );
         }
     }
 }

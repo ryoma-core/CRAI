@@ -35,7 +35,6 @@ impl RuntimeLease {
     pub fn model_id(&self) -> Option<&str> {
         self.model_id.as_deref()
     }
-
 }
 
 fn parse_model_status(status: &Value, model_id: &str) -> Result<String, String> {
@@ -43,13 +42,19 @@ fn parse_model_status(status: &Value, model_id: &str) -> Result<String, String> 
         let exit_code = status.get("exit_code").and_then(Value::as_i64);
         return Err(format!(
             "llama.cpp model '{}' failed to load (exit code: {:?})",
-            model_id,
-            exit_code
+            model_id, exit_code
         ));
     }
-    status.get("value").and_then(Value::as_str)
+    status
+        .get("value")
+        .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| format!("Model '{}' status has no value in llama.cpp /models response", model_id))
+        .ok_or_else(|| {
+            format!(
+                "Model '{}' status has no value in llama.cpp /models response",
+                model_id
+            )
+        })
 }
 
 pub struct RuntimeManager {
@@ -85,7 +90,11 @@ impl RuntimeManager {
             RuntimeProfile::General => &self.text_model_id,
             RuntimeProfile::Asset => &self.vision_model_id,
         };
-        if value.is_empty() { None } else { Some(value.as_str()) }
+        if value.is_empty() {
+            None
+        } else {
+            Some(value.as_str())
+        }
     }
 
     pub fn with_model(&self, mut payload: Value, lease: &RuntimeLease) -> Value {
@@ -155,8 +164,14 @@ impl RuntimeManager {
     pub async fn switch_to(&self, requested: RuntimeProfile) -> Result<Value, String> {
         let _exclusive = self.gate.clone().write_owned().await;
         let previous = *self.active_profile.read().await;
-        let target_model = self.model_id(requested)
-            .ok_or_else(|| format!("No model ID is configured for the '{}' runtime profile", requested.as_str()))?
+        let target_model = self
+            .model_id(requested)
+            .ok_or_else(|| {
+                format!(
+                    "No model ID is configured for the '{}' runtime profile",
+                    requested.as_str()
+                )
+            })?
             .to_string();
         let previous_model = self.model_id(previous).map(str::to_string);
 
@@ -187,7 +202,11 @@ impl RuntimeManager {
                 Ok(())
             };
 
-            let rollback_status = if rollback.is_ok() { "restored" } else { "failed" };
+            let rollback_status = if rollback.is_ok() {
+                "restored"
+            } else {
+                "failed"
+            };
             return Err(format!(
                 "Failed to load '{}' model: {}. Previous profile '{}' rollback: {}",
                 target_model,
@@ -208,7 +227,8 @@ impl RuntimeManager {
     }
 
     async fn model_status(&self, model_id: &str) -> Result<String, String> {
-        let response = self.client
+        let response = self
+            .client
             .get(format!("{}/models", self.base_url))
             .timeout(Duration::from_secs(10))
             .send()
@@ -216,18 +236,36 @@ impl RuntimeManager {
             .map_err(|error| format!("llama.cpp router /models request failed: {error}"))?;
 
         if !response.status().is_success() {
-            return Err(format!("llama.cpp router /models returned HTTP {}", response.status()));
+            return Err(format!(
+                "llama.cpp router /models returned HTTP {}",
+                response.status()
+            ));
         }
 
-        let body = response.json::<Value>().await
+        let body = response
+            .json::<Value>()
+            .await
             .map_err(|error| format!("Invalid llama.cpp /models response: {error}"))?;
-        let models = body.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
-        let entry = models.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(model_id));
+        let models = body
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let entry = models
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(model_id));
         let Some(entry) = entry else {
-            return Err(format!("Model ID '{}' was not discovered by the llama.cpp router", model_id));
+            return Err(format!(
+                "Model ID '{}' was not discovered by the llama.cpp router",
+                model_id
+            ));
         };
-        let status = entry.get("status")
-            .ok_or_else(|| format!("Model '{}' has no status in llama.cpp /models response", model_id))?;
+        let status = entry.get("status").ok_or_else(|| {
+            format!(
+                "Model '{}' has no status in llama.cpp /models response",
+                model_id
+            )
+        })?;
         parse_model_status(status, model_id)
     }
 
@@ -246,10 +284,16 @@ impl RuntimeManager {
                 return Ok(());
             }
             if status == "incomplete" {
-                return Err(format!("llama.cpp model '{}' is incomplete on disk", model_id));
+                return Err(format!(
+                    "llama.cpp model '{}' is incomplete on disk",
+                    model_id
+                ));
             }
             if status == "failed" {
-                return Err(format!("llama.cpp reported model '{}' in failed state", model_id));
+                return Err(format!(
+                    "llama.cpp reported model '{}' in failed state",
+                    model_id
+                ));
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(format!(
@@ -264,7 +308,8 @@ impl RuntimeManager {
     }
 
     async fn load_model(&self, model_id: &str) -> Result<(), String> {
-        let response = self.client
+        let response = self
+            .client
             .post(format!("{}/models/load", self.base_url))
             .json(&json!({ "model": model_id }))
             .timeout(self.operation_timeout)
@@ -275,13 +320,17 @@ impl RuntimeManager {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(format!("llama.cpp /models/load returned HTTP {status}: {}", body.chars().take(500).collect::<String>()));
+            return Err(format!(
+                "llama.cpp /models/load returned HTTP {status}: {}",
+                body.chars().take(500).collect::<String>()
+            ));
         }
         self.wait_for_model_state(model_id, true).await
     }
 
     async fn unload_model(&self, model_id: &str) -> Result<(), String> {
-        let response = self.client
+        let response = self
+            .client
             .post(format!("{}/models/unload", self.base_url))
             .json(&json!({ "model": model_id }))
             .timeout(self.operation_timeout)
@@ -292,7 +341,10 @@ impl RuntimeManager {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(format!("llama.cpp /models/unload returned HTTP {status}: {}", body.chars().take(500).collect::<String>()));
+            return Err(format!(
+                "llama.cpp /models/unload returned HTTP {status}: {}",
+                body.chars().take(500).collect::<String>()
+            ));
         }
         self.wait_for_model_state(model_id, false).await
     }
@@ -305,8 +357,14 @@ mod tests {
 
     #[test]
     fn parses_only_supported_runtime_profiles() {
-        assert_eq!(RuntimeProfile::parse("general").unwrap(), RuntimeProfile::General);
-        assert_eq!(RuntimeProfile::parse("ASSET").unwrap(), RuntimeProfile::Asset);
+        assert_eq!(
+            RuntimeProfile::parse("general").unwrap(),
+            RuntimeProfile::General
+        );
+        assert_eq!(
+            RuntimeProfile::parse("ASSET").unwrap(),
+            RuntimeProfile::Asset
+        );
         assert!(RuntimeProfile::parse("chat").is_err());
     }
 
@@ -328,12 +386,21 @@ mod tests {
         );
     }
 
-
     use super::RuntimeManager;
-    use axum::{extract::State, http::StatusCode, routing::{get, post}, Json, Router};
+    use axum::{
+        extract::State,
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
     use reqwest::Client;
     use serde_json::Value;
-    use std::{collections::HashSet, net::SocketAddr, sync::{Arc, Mutex}, time::Duration};
+    use std::{
+        collections::HashSet,
+        net::SocketAddr,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
     use tokio::net::TcpListener;
 
     #[derive(Clone)]
@@ -344,12 +411,15 @@ mod tests {
 
     async fn mock_models(State(state): State<MockRouterState>) -> Json<Value> {
         let loaded = state.loaded.lock().unwrap();
-        let data = ["text-model", "vision-model"].into_iter().map(|id| {
-            json!({
-                "id": id,
-                "status": {"value": if loaded.contains(id) {"loaded"} else {"unloaded"}}
+        let data = ["text-model", "vision-model"]
+            .into_iter()
+            .map(|id| {
+                json!({
+                    "id": id,
+                    "status": {"value": if loaded.contains(id) {"loaded"} else {"unloaded"}}
+                })
             })
-        }).collect::<Vec<_>>();
+            .collect::<Vec<_>>();
         Json(json!({"data": data}))
     }
 
@@ -400,21 +470,28 @@ mod tests {
     async fn active_lease_drains_before_profile_switch() {
         let (url, server) = start_mock_router(None).await;
         let manager = Arc::new(RuntimeManager::new(
-            Client::new(), url, "text-model".into(), "vision-model".into()
+            Client::new(),
+            url,
+            "text-model".into(),
+            "vision-model".into(),
         ));
 
         let lease = manager.lease(RuntimeProfile::General).await.unwrap();
         let switching_manager = manager.clone();
-        let mut switch = tokio::spawn(async move {
-            switching_manager.switch_to(RuntimeProfile::Asset).await
-        });
+        let mut switch =
+            tokio::spawn(async move { switching_manager.switch_to(RuntimeProfile::Asset).await });
 
-        assert!(tokio::time::timeout(Duration::from_millis(75), &mut switch).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(75), &mut switch)
+            .await
+            .is_err());
         assert_eq!(manager.active_profile().await, RuntimeProfile::General);
 
         drop(lease);
         let result = tokio::time::timeout(Duration::from_secs(3), switch)
-            .await.unwrap().unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert_eq!(result["active_profile"], "asset");
         assert_eq!(manager.active_profile().await, RuntimeProfile::Asset);
         server.abort();
@@ -424,7 +501,10 @@ mod tests {
     async fn failed_target_load_keeps_previous_profile_after_rollback() {
         let (url, server) = start_mock_router(Some("vision-model")).await;
         let manager = RuntimeManager::new(
-            Client::new(), url, "text-model".into(), "vision-model".into()
+            Client::new(),
+            url,
+            "text-model".into(),
+            "vision-model".into(),
         );
 
         let error = manager.switch_to(RuntimeProfile::Asset).await.unwrap_err();
@@ -433,13 +513,13 @@ mod tests {
         server.abort();
     }
 
-
     #[test]
     fn rejects_failed_router_model_status() {
         let error = parse_model_status(
             &json!({ "value": "unloaded", "failed": true, "exit_code": 1 }),
             "model-a",
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(error.contains("failed to load"));
     }
 }

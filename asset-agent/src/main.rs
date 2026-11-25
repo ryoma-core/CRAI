@@ -5,18 +5,22 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap},
     env, fs,
+    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    fs::File,
     time::Duration,
 };
-use tokio::{process::Command as AsyncCommand, time::{sleep, timeout}};
+use tokio::{
+    process::Command as AsyncCommand,
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONFIG_FILE: &str = "asset-agent.json";
-const GRAPHICS_ENGINEERING_POLICY: &str = include_str!("../../docs/engineering/GRAPHICS_PERFORMANCE_POLICY.md");
+const GRAPHICS_ENGINEERING_POLICY: &str =
+    include_str!("../../docs/engineering/GRAPHICS_PERFORMANCE_POLICY.md");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Config {
@@ -28,219 +32,435 @@ struct Config {
     directories: HashMap<String, String>,
 }
 #[derive(Deserialize)]
-struct CommandEnvelope { command: Option<AgentCommand> }
+struct CommandEnvelope {
+    command: Option<AgentCommand>,
+}
 #[derive(Deserialize)]
 struct AgentCommand {
     id: String,
-    #[serde(rename="type")] kind: String,
-    #[serde(default)] payload: Value,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    payload: Value,
 }
 #[derive(Deserialize)]
-struct JobEnvelope { job: Option<AgentJob> }
+struct JobEnvelope {
+    job: Option<AgentJob>,
+}
 #[derive(Clone, Deserialize)]
-struct AgentJob { id: String, title: String, brief: String, job_type: String, parameters: Value }
+struct AgentJob {
+    id: String,
+    title: String,
+    brief: String,
+    job_type: String,
+    parameters: Value,
+}
 
 fn config_path() -> Result<PathBuf, String> {
-    let base = dirs::data_local_dir().ok_or("Could not resolve LOCALAPPDATA")?.join("CRAI");
+    let base = dirs::data_local_dir()
+        .ok_or("Could not resolve LOCALAPPDATA")?
+        .join("CRAI");
     fs::create_dir_all(&base).map_err(|e| format!("Create config directory: {e}"))?;
     Ok(base.join(CONFIG_FILE))
 }
 fn load_config() -> Result<Config, String> {
-    let path=config_path()?;
-    let raw=fs::read_to_string(&path).map_err(|e|format!("Read {}: {e}",path.display()))?;
-    serde_json::from_str(&raw).map_err(|e|format!("Parse agent config: {e}"))
+    let path = config_path()?;
+    let raw = fs::read_to_string(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|e| format!("Parse agent config: {e}"))
 }
-fn save_config(config:&Config)->Result<(),String>{
-    let path=config_path()?;
-    let tmp=path.with_extension("tmp");
-    fs::write(&tmp,serde_json::to_vec_pretty(config).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    fs::rename(&tmp,&path).map_err(|e|e.to_string())?;
-    println!("Agent configuration saved: {}",path.display());
-    println!("IMPORTANT: Restrict this file to your Windows account. It contains the device credential.");
+fn save_config(config: &Config) -> Result<(), String> {
+    let path = config_path()?;
+    let tmp = path.with_extension("tmp");
+    fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    println!("Agent configuration saved: {}", path.display());
+    println!(
+        "IMPORTANT: Restrict this file to your Windows account. It contains the device credential."
+    );
     Ok(())
 }
-fn normalize_backend_url(input:&str)->Result<String,String>{
-    let mut url=Url::parse(input.trim()).map_err(|e|format!("Invalid backend URL: {e}"))?;
-    if url.scheme()!="https" && !(url.scheme()=="http" && (url.host_str()==Some("127.0.0.1") || url.host_str()==Some("localhost"))) {
-        return Err("Backend URL must use HTTPS (HTTP is allowed only for localhost testing)".into());
+fn normalize_backend_url(input: &str) -> Result<String, String> {
+    let mut url = Url::parse(input.trim()).map_err(|e| format!("Invalid backend URL: {e}"))?;
+    if url.scheme() != "https"
+        && !(url.scheme() == "http"
+            && (url.host_str() == Some("127.0.0.1") || url.host_str() == Some("localhost")))
+    {
+        return Err(
+            "Backend URL must use HTTPS (HTTP is allowed only for localhost testing)".into(),
+        );
     }
-    url.set_path(""); url.set_query(None); url.set_fragment(None);
+    url.set_path("");
+    url.set_query(None);
+    url.set_fragment(None);
     Ok(url.to_string().trim_end_matches('/').to_string())
 }
-async fn pair(url:&str)->Result<(),String>{
-    let backend=normalize_backend_url(url)?;
-    print!("16-character pairing code: "); io::stdout().flush().map_err(|e|e.to_string())?;
-    let mut code=String::new(); io::stdin().read_line(&mut code).map_err(|e|e.to_string())?;
-    let client=Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e|e.to_string())?;
-    let name=env::var("COMPUTERNAME").unwrap_or_else(|_|"Windows Asset Workstation".into());
+async fn pair(url: &str) -> Result<(), String> {
+    let backend = normalize_backend_url(url)?;
+    print!("16-character pairing code: ");
+    io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut code = String::new();
+    io::stdin()
+        .read_line(&mut code)
+        .map_err(|e| e.to_string())?;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let name = env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows Asset Workstation".into());
     let response=client.post(format!("{backend}/api/asset-agent/enroll"))
         .json(&json!({"pairing_code":code.trim(),"name":name,"os":env::consts::OS,"blender_path":find_blender().map(|p|p.to_string_lossy().to_string()),"blender_version":blender_version()}))
         .send().await.map_err(|e|format!("Enrollment request failed: {e}"))?;
-    let status=response.status(); let body:Value=response.json().await.map_err(|e|e.to_string())?;
-    if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Enrollment rejected").to_string());}
-    let config=Config{
-        backend_url:backend,
-        device_id:body["device_id"].as_str().ok_or("Missing device_id")?.to_string(),
-        asset_project_id:body["asset_project_id"].as_str().ok_or("Missing asset_project_id")?.to_string(),
-        token:body["token"].as_str().ok_or("Missing token")?.to_string(),
-        blender_exe:find_blender().map(|p|p.to_string_lossy().to_string()),
-        directories:HashMap::new(),
+    let status = response.status();
+    let body: Value = response.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(body["error"]
+            .as_str()
+            .unwrap_or("Enrollment rejected")
+            .to_string());
+    }
+    let config = Config {
+        backend_url: backend,
+        device_id: body["device_id"]
+            .as_str()
+            .ok_or("Missing device_id")?
+            .to_string(),
+        asset_project_id: body["asset_project_id"]
+            .as_str()
+            .ok_or("Missing asset_project_id")?
+            .to_string(),
+        token: body["token"].as_str().ok_or("Missing token")?.to_string(),
+        blender_exe: find_blender().map(|p| p.to_string_lossy().to_string()),
+        directories: HashMap::new(),
     };
     save_config(&config)?;
-    println!("Paired with Asset Project {}. Device ID: {}",config.asset_project_id,config.device_id);
+    println!(
+        "Paired with Asset Project {}. Device ID: {}",
+        config.asset_project_id, config.device_id
+    );
     Ok(())
 }
-fn find_blender()->Option<PathBuf>{
-    if let Ok(value)=env::var("BLENDER_EXE"){let p=PathBuf::from(value);if p.is_file(){return Some(p);}}
-    if let Ok(output)=Command::new("where.exe").arg("blender").output(){
-        if output.status.success(){let line=String::from_utf8_lossy(&output.stdout).lines().next()?.trim().to_string();let p=PathBuf::from(line);if p.is_file(){return Some(p);}}
+fn find_blender() -> Option<PathBuf> {
+    if let Ok(value) = env::var("BLENDER_EXE") {
+        let p = PathBuf::from(value);
+        if p.is_file() {
+            return Some(p);
+        }
     }
-    for root in [r"C:\Program Files\Blender Foundation",r"C:\Program Files"] {
-        let path=Path::new(root);
-        if let Ok(entries)=fs::read_dir(path){
-            for entry in entries.flatten(){
-                let candidate=entry.path().join("blender.exe");
-                if candidate.is_file(){return Some(candidate);}
+    if let Ok(output) = Command::new("where.exe").arg("blender").output() {
+        if output.status.success() {
+            let line = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()?
+                .trim()
+                .to_string();
+            let p = PathBuf::from(line);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    for root in [r"C:\Program Files\Blender Foundation", r"C:\Program Files"] {
+        let path = Path::new(root);
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join("blender.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
     None
 }
-fn blender_version()->Option<String>{
-    let exe=find_blender()?;
-    let out=Command::new(exe).arg("--version").stdout(Stdio::piped()).stderr(Stdio::null()).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().next().map(str::to_string)
+fn blender_version() -> Option<String> {
+    let exe = find_blender()?;
+    let out = Command::new(exe)
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(str::to_string)
 }
-fn api(client:&Client,config:&Config,path:&str)->reqwest::RequestBuilder{
-    client.get(format!("{}{path}",config.backend_url)).header("x-crai-agent-token",&config.token)
+fn api(client: &Client, config: &Config, path: &str) -> reqwest::RequestBuilder {
+    client
+        .get(format!("{}{path}", config.backend_url))
+        .header("x-crai-agent-token", &config.token)
 }
-async fn post_json(client:&Client,config:&Config,path:&str,payload:Value)->Result<Value,String>{
-    let response=client.post(format!("{}{path}",config.backend_url)).header("x-crai-agent-token",&config.token).json(&payload).send().await.map_err(|e|e.to_string())?;
-    let status=response.status();let body=response.json::<Value>().await.map_err(|e|e.to_string())?;
-    if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Backend rejected request").to_string());}
+async fn post_json(
+    client: &Client,
+    config: &Config,
+    path: &str,
+    payload: Value,
+) -> Result<Value, String> {
+    let response = client
+        .post(format!("{}{path}", config.backend_url))
+        .header("x-crai-agent-token", &config.token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let body = response.json::<Value>().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(body["error"]
+            .as_str()
+            .unwrap_or("Backend rejected request")
+            .to_string());
+    }
     Ok(body)
 }
-fn choose_directory(title:&str)->Result<PathBuf,String>{
-    let selected=rfd::FileDialog::new().set_title(title).pick_folder().ok_or("Directory selection cancelled")?;
-    let canonical=fs::canonicalize(&selected).map_err(|e|e.to_string())?;
-    if !canonical.is_dir(){return Err("Selected path is not a directory".into());}
+fn choose_directory(title: &str) -> Result<PathBuf, String> {
+    let selected = rfd::FileDialog::new()
+        .set_title(title)
+        .pick_folder()
+        .ok_or("Directory selection cancelled")?;
+    let canonical = fs::canonicalize(&selected).map_err(|e| e.to_string())?;
+    if !canonical.is_dir() {
+        return Err("Selected path is not a directory".into());
+    }
     Ok(canonical)
 }
-async fn promote_asset_command(client:&Client,config:&Config,command:&AgentCommand)->Result<(),String>{
-    let promotion_id=command.payload.get("promotion_id").and_then(Value::as_str).ok_or("Promotion ID is missing")?;
-    let game_project_id=command.payload.get("game_project_id").and_then(Value::as_str).ok_or("Game Project ID is missing")?;
-    let artifact_url=command.payload.get("artifact_url").and_then(Value::as_str).ok_or("Artifact URL is missing")?;
-    let expected_sha=command.payload.get("sha256").and_then(Value::as_str).ok_or("Artifact SHA-256 is missing")?;
-    let relative_raw=command.payload.get("destination_relative_path").and_then(Value::as_str).ok_or("Promotion destination is missing")?;
-    if !artifact_url.starts_with("/api/asset-projects/") || !artifact_url.ends_with("/artifacts/asset.glb") {
-        return Err("Promotion artifact URL is outside the supported Asset artifact endpoint".into());
+async fn promote_asset_command(
+    client: &Client,
+    config: &Config,
+    command: &AgentCommand,
+) -> Result<(), String> {
+    let promotion_id = command
+        .payload
+        .get("promotion_id")
+        .and_then(Value::as_str)
+        .ok_or("Promotion ID is missing")?;
+    let game_project_id = command
+        .payload
+        .get("game_project_id")
+        .and_then(Value::as_str)
+        .ok_or("Game Project ID is missing")?;
+    let artifact_url = command
+        .payload
+        .get("artifact_url")
+        .and_then(Value::as_str)
+        .ok_or("Artifact URL is missing")?;
+    let expected_sha = command
+        .payload
+        .get("sha256")
+        .and_then(Value::as_str)
+        .ok_or("Artifact SHA-256 is missing")?;
+    let relative_raw = command
+        .payload
+        .get("destination_relative_path")
+        .and_then(Value::as_str)
+        .ok_or("Promotion destination is missing")?;
+    if !artifact_url.starts_with("/api/asset-projects/")
+        || !artifact_url.ends_with("/artifacts/asset.glb")
+    {
+        return Err(
+            "Promotion artifact URL is outside the supported Asset artifact endpoint".into(),
+        );
     }
-    let relative=PathBuf::from(relative_raw);
-    if relative.is_absolute() || relative.components().any(|part| !matches!(part,Component::Normal(_)))
-        || !relative_raw.starts_with("Assets/CRAI/") || !relative_raw.to_ascii_lowercase().ends_with(".glb") {
+    let relative = PathBuf::from(relative_raw);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        || !relative_raw.starts_with("Assets/CRAI/")
+        || !relative_raw.to_ascii_lowercase().ends_with(".glb")
+    {
         return Err("Promotion destination must be a safe Assets/CRAI relative GLB path".into());
     }
-    let directory_key=format!("game_project:{game_project_id}");
-    let registered=config.directories.get(&directory_key).ok_or("No local directory registered for this linked Game Project")?;
-    let root=PathBuf::from(registered).canonicalize().map_err(|error|format!("Resolve Game Project root: {error}"))?;
-    if !root.is_dir(){return Err("Registered Game Project root is not a directory".into());}
-    let response=api(client,config,artifact_url).send().await.map_err(|error|format!("Download approved GLB: {error}"))?;
-    let status=response.status();
-    if !status.is_success(){return Err(format!("GLB download rejected: HTTP {status}"));}
-    let bytes=response.bytes().await.map_err(|error|format!("Read GLB download: {error}"))?;
-    let _=validate_glb_bytes(&bytes)?;
-    let actual_sha=hex::encode(Sha256::digest(&bytes));
-    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-        return Err(format!("GLB SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"));
+    let directory_key = format!("game_project:{game_project_id}");
+    let registered = config
+        .directories
+        .get(&directory_key)
+        .ok_or("No local directory registered for this linked Game Project")?;
+    let root = PathBuf::from(registered)
+        .canonicalize()
+        .map_err(|error| format!("Resolve Game Project root: {error}"))?;
+    if !root.is_dir() {
+        return Err("Registered Game Project root is not a directory".into());
     }
-    let destination=root.join(&relative);
-    let parent=destination.parent().ok_or("Promotion destination has no parent directory")?;
-    fs::create_dir_all(parent).map_err(|error|format!("Create promotion directory: {error}"))?;
-    let canonical_parent=fs::canonicalize(parent).map_err(|error|format!("Resolve promotion directory: {error}"))?;
+    let response = api(client, config, artifact_url)
+        .send()
+        .await
+        .map_err(|error| format!("Download approved GLB: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("GLB download rejected: HTTP {status}"));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("Read GLB download: {error}"))?;
+    let _ = validate_glb_bytes(&bytes)?;
+    let actual_sha = hex::encode(Sha256::digest(&bytes));
+    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+        return Err(format!(
+            "GLB SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+        ));
+    }
+    let destination = root.join(&relative);
+    let parent = destination
+        .parent()
+        .ok_or("Promotion destination has no parent directory")?;
+    fs::create_dir_all(parent).map_err(|error| format!("Create promotion directory: {error}"))?;
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|error| format!("Resolve promotion directory: {error}"))?;
     if !canonical_parent.starts_with(&root) {
         return Err("Promotion destination escaped the registered Game Project root".into());
     }
     if destination.exists() {
-        let existing=fs::read(&destination).map_err(|error|format!("Read existing promotion target: {error}"))?;
-        let _=validate_glb_bytes(&existing)?;
-        let existing_sha=hex::encode(Sha256::digest(&existing));
+        let existing = fs::read(&destination)
+            .map_err(|error| format!("Read existing promotion target: {error}"))?;
+        let _ = validate_glb_bytes(&existing)?;
+        let existing_sha = hex::encode(Sha256::digest(&existing));
         if existing_sha.eq_ignore_ascii_case(expected_sha) {
-            println!("Promotion already exists with the expected SHA-256: {}",destination.display());
+            println!(
+                "Promotion already exists with the expected SHA-256: {}",
+                destination.display()
+            );
             return Ok(());
         }
-        return Err(format!("Promotion refused to overwrite a different existing file: {}",destination.display()));
+        return Err(format!(
+            "Promotion refused to overwrite a different existing file: {}",
+            destination.display()
+        ));
     }
-    let temporary=canonical_parent.join(format!(".asset-promotion-{promotion_id}.uploading"));
+    let temporary = canonical_parent.join(format!(".asset-promotion-{promotion_id}.uploading"));
     {
-        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
-            .map_err(|error|format!("Create promotion staging file: {error}"))?;
-        file.write_all(&bytes).map_err(|error|format!("Write promotion staging file: {error}"))?;
-        file.sync_all().map_err(|error|format!("Flush promotion staging file: {error}"))?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| format!("Create promotion staging file: {error}"))?;
+        file.write_all(&bytes)
+            .map_err(|error| format!("Write promotion staging file: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("Flush promotion staging file: {error}"))?;
     }
-    let publish=fs::hard_link(&temporary,&destination);
-    let _=fs::remove_file(&temporary);
-    publish.map_err(|error|format!("Publish GLB without overwriting an existing asset: {error}"))?;
-    println!("Promoted GLB to {} (sha256 {})",destination.display(),actual_sha);
+    let publish = fs::hard_link(&temporary, &destination);
+    let _ = fs::remove_file(&temporary);
+    publish
+        .map_err(|error| format!("Publish GLB without overwriting an existing asset: {error}"))?;
+    println!(
+        "Promoted GLB to {} (sha256 {})",
+        destination.display(),
+        actual_sha
+    );
     Ok(())
 }
-async fn handle_command(client:&Client,config:&mut Config,command:AgentCommand)->Result<(),String>{
+async fn handle_command(
+    client: &Client,
+    config: &mut Config,
+    command: AgentCommand,
+) -> Result<(), String> {
     match command.kind.as_str() {
         "select_directory" => {
-            let selected=choose_directory("Select CRAI Asset Project directory")?;
-            let directory_id=Uuid::new_v4().to_string();
-            let label=selected.file_name().and_then(|value|value.to_str()).unwrap_or("Asset Project").to_string();
-            config.directories.insert(config.asset_project_id.clone(),selected.to_string_lossy().to_string());
+            let selected = choose_directory("Select CRAI Asset Project directory")?;
+            let directory_id = Uuid::new_v4().to_string();
+            let label = selected
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("Asset Project")
+                .to_string();
+            config.directories.insert(
+                config.asset_project_id.clone(),
+                selected.to_string_lossy().to_string(),
+            );
             save_config(config)?;
-            post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
-                json!({"success":true,"directory_id":directory_id,"display_label":label})).await?;
+            post_json(
+                client,
+                config,
+                &format!("/api/asset-agent/commands/{}/complete", command.id),
+                json!({"success":true,"directory_id":directory_id,"display_label":label}),
+            )
+            .await?;
             println!("Registered local Asset Project directory: {label}");
         }
         "select_game_project_directory" => {
-            let game_project_id=command.payload.get("game_project_id").and_then(Value::as_str).ok_or("Game Project ID missing from directory command")?;
-            let selected=choose_directory("Select linked Game Project root directory")?;
-            let directory_id=Uuid::new_v4().to_string();
-            let label=selected.file_name().and_then(|value|value.to_str()).unwrap_or("Game Project").to_string();
-            config.directories.insert(format!("game_project:{game_project_id}"),selected.to_string_lossy().to_string());
+            let game_project_id = command
+                .payload
+                .get("game_project_id")
+                .and_then(Value::as_str)
+                .ok_or("Game Project ID missing from directory command")?;
+            let selected = choose_directory("Select linked Game Project root directory")?;
+            let directory_id = Uuid::new_v4().to_string();
+            let label = selected
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("Game Project")
+                .to_string();
+            config.directories.insert(
+                format!("game_project:{game_project_id}"),
+                selected.to_string_lossy().to_string(),
+            );
             save_config(config)?;
             post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
                 json!({"success":true,"directory_id":directory_id,"display_label":label,"game_project_id":game_project_id})).await?;
             println!("Registered linked Game Project directory: {label}");
         }
-        "promote_asset" => {
-            match promote_asset_command(client,config,&command).await {
-                Ok(()) => {
-                    if let Err(error)=post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
-                        json!({"success":true,"promotion_id":command.payload["promotion_id"]})).await {
-                        eprintln!("Promotion was published but completion acknowledgement failed; the idempotent command will retry: {error}");
-                    }
+        "promote_asset" => match promote_asset_command(client, config, &command).await {
+            Ok(()) => {
+                if let Err(error) = post_json(
+                    client,
+                    config,
+                    &format!("/api/asset-agent/commands/{}/complete", command.id),
+                    json!({"success":true,"promotion_id":command.payload["promotion_id"]}),
+                )
+                .await
+                {
+                    eprintln!("Promotion was published but completion acknowledgement failed; the idempotent command will retry: {error}");
                 }
-                Err(error) => return Err(error),
             }
-        }
+            Err(error) => return Err(error),
+        },
         other => return Err(format!("Unsupported agent command: {other}")),
     }
     Ok(())
 }
-fn read_tail(path:&Path, max_bytes:u64)->String {
-    let Ok(mut file)=File::open(path) else { return String::new(); };
-    let Ok(metadata)=file.metadata() else { return String::new(); };
-    let start=metadata.len().saturating_sub(max_bytes);
-    if file.seek(SeekFrom::Start(start)).is_err(){return String::new();}
-    let mut bytes=Vec::new();
-    let _=file.take(max_bytes).read_to_end(&mut bytes);
+fn read_tail(path: &Path, max_bytes: u64) -> String {
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let Ok(metadata) = file.metadata() else {
+        return String::new();
+    };
+    let start = metadata.len().saturating_sub(max_bytes);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    let _ = file.take(max_bytes).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
-fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
+fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
     if bytes.len() < 20 || bytes.len() > 128 * 1024 * 1024 {
         return Err("GLB must be between 20 bytes and 128 MiB".into());
     }
     if bytes.get(0..4) != Some(&b"glTF"[..]) {
         return Err("GLB magic header is invalid".into());
     }
-    let version = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_|"GLB version header is truncated")?);
-    let declared_length = u32::from_le_bytes(bytes[8..12].try_into().map_err(|_|"GLB length header is truncated")?) as usize;
+    let version = u32::from_le_bytes(
+        bytes[4..8]
+            .try_into()
+            .map_err(|_| "GLB version header is truncated")?,
+    );
+    let declared_length = u32::from_le_bytes(
+        bytes[8..12]
+            .try_into()
+            .map_err(|_| "GLB length header is truncated")?,
+    ) as usize;
     if version != 2 || declared_length != bytes.len() {
-        return Err(format!("GLB header mismatch: version={version}, declared={declared_length}, actual={}",bytes.len()));
+        return Err(format!(
+            "GLB header mismatch: version={version}, declared={declared_length}, actual={}",
+            bytes.len()
+        ));
     }
     const JSON_CHUNK: u32 = 0x4E4F534A;
     const BIN_CHUNK: u32 = 0x004E4942;
@@ -254,10 +474,13 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
         if bytes.len().saturating_sub(cursor) < 8 {
             return Err("GLB contains a truncated chunk header".into());
         }
-        let chunk_length = u32::from_le_bytes(bytes[cursor..cursor+4].try_into().unwrap()) as usize;
-        let chunk_type = u32::from_le_bytes(bytes[cursor+4..cursor+8].try_into().unwrap());
+        let chunk_length =
+            u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
+        let chunk_type = u32::from_le_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap());
         cursor += 8;
-        let end = cursor.checked_add(chunk_length).ok_or("GLB chunk length overflow")?;
+        let end = cursor
+            .checked_add(chunk_length)
+            .ok_or("GLB chunk length overflow")?;
         if chunk_length % 4 != 0 || end > bytes.len() {
             return Err("GLB chunk length is unaligned or exceeds the container".into());
         }
@@ -269,8 +492,10 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
                 return Err("GLB contains multiple JSON chunks".into());
             }
             json_chunk_bytes = chunk_length;
-            json_document = Some(serde_json::from_slice(&bytes[cursor..end])
-                .map_err(|error|format!("GLB JSON chunk is invalid: {error}"))?);
+            json_document = Some(
+                serde_json::from_slice(&bytes[cursor..end])
+                    .map_err(|error| format!("GLB JSON chunk is invalid: {error}"))?,
+            );
         } else if chunk_type == BIN_CHUNK {
             if json_document.is_none() || seen_binary_chunk {
                 return Err("GLB BIN chunk is duplicated or precedes JSON".into());
@@ -285,14 +510,23 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
         return Err("GLB container is missing its complete JSON chunk".into());
     }
     let document = json_document.unwrap();
-    let asset_version = document.pointer("/asset/version").and_then(Value::as_str).unwrap_or_default();
+    let asset_version = document
+        .pointer("/asset/version")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     if asset_version != "2.0" {
         return Err("GLB JSON asset.version must be 2.0".into());
     }
-    let buffers = document.get("buffers").and_then(Value::as_array).cloned().unwrap_or_default();
-    for (index,buffer) in buffers.iter().enumerate() {
-        let required = buffer.get("byteLength").and_then(Value::as_u64)
-            .ok_or_else(||format!("GLB buffer {index} has no valid byteLength"))?;
+    let buffers = document
+        .get("buffers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (index, buffer) in buffers.iter().enumerate() {
+        let required = buffer
+            .get("byteLength")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("GLB buffer {index} has no valid byteLength"))?;
         if let Some(uri) = buffer.get("uri").and_then(Value::as_str) {
             if !uri.starts_with("data:") {
                 return Err(format!("GLB buffer {index} references an external URI that is not packaged with the asset"));
@@ -302,7 +536,9 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
                 return Err("GLB embedded buffer byteLength exceeds or lacks its BIN chunk".into());
             }
         } else {
-            return Err(format!("GLB buffer {index} has no embedded or data URI source"));
+            return Err(format!(
+                "GLB buffer {index} has no embedded or data URI source"
+            ));
         }
     }
     if seen_binary_chunk {
@@ -313,47 +549,85 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
             return Err("GLB BIN chunk cannot accompany a URI-backed first buffer".into());
         }
     }
-    let buffer_views = document.get("bufferViews").and_then(Value::as_array).cloned().unwrap_or_default();
-    for (index,view) in buffer_views.iter().enumerate() {
+    let buffer_views = document
+        .get("bufferViews")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (index, view) in buffer_views.iter().enumerate() {
         let buffer_index = view.get("buffer").and_then(Value::as_u64).unwrap_or(0) as usize;
         let Some(buffer) = buffers.get(buffer_index) else {
-            return Err(format!("GLB bufferView {index} references missing buffer {buffer_index}"));
+            return Err(format!(
+                "GLB bufferView {index} references missing buffer {buffer_index}"
+            ));
         };
-        let buffer_length = buffer.get("byteLength").and_then(Value::as_u64)
-            .ok_or_else(||format!("GLB buffer {buffer_index} has no valid byteLength"))?;
+        let buffer_length = buffer
+            .get("byteLength")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("GLB buffer {buffer_index} has no valid byteLength"))?;
         let offset = view.get("byteOffset").and_then(Value::as_u64).unwrap_or(0);
-        let length = view.get("byteLength").and_then(Value::as_u64)
-            .ok_or_else(||format!("GLB bufferView {index} has no valid byteLength"))?;
-        if offset.checked_add(length).is_none_or(|end|end>buffer_length) {
-            return Err(format!("GLB bufferView {index} exceeds its referenced buffer"));
+        let length = view
+            .get("byteLength")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("GLB bufferView {index} has no valid byteLength"))?;
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > buffer_length)
+        {
+            return Err(format!(
+                "GLB bufferView {index} exceeds its referenced buffer"
+            ));
         }
     }
-    let images = document.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
-    for (index,image) in images.iter().enumerate() {
+    let images = document
+        .get("images")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (index, image) in images.iter().enumerate() {
         if let Some(uri) = image.get("uri").and_then(Value::as_str) {
             if !uri.starts_with("data:") {
-                return Err(format!("GLB image {index} references external texture URI '{uri}'"));
+                return Err(format!(
+                    "GLB image {index} references external texture URI '{uri}'"
+                ));
             }
         } else {
-            let view = image.get("bufferView").and_then(Value::as_u64)
-                .ok_or_else(||format!("GLB image {index} has neither an embedded bufferView nor a data URI"))? as usize;
+            let view = image
+                .get("bufferView")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    format!("GLB image {index} has neither an embedded bufferView nor a data URI")
+                })? as usize;
             if view >= buffer_views.len() {
-                return Err(format!("GLB image {index} references missing bufferView {view}"));
+                return Err(format!(
+                    "GLB image {index} references missing bufferView {view}"
+                ));
             }
         }
     }
-    let textures = document.get("textures").and_then(Value::as_array).cloned().unwrap_or_default();
-    for (index,texture) in textures.iter().enumerate() {
-        let source = texture.get("source")
-            .or_else(||texture.pointer("/extensions/KHR_texture_basisu/source"))
+    let textures = document
+        .get("textures")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (index, texture) in textures.iter().enumerate() {
+        let source = texture
+            .get("source")
+            .or_else(|| texture.pointer("/extensions/KHR_texture_basisu/source"))
             .and_then(Value::as_u64)
-            .ok_or_else(||format!("GLB texture {index} has no supported image source"))?;
-        if source as usize>=images.len() {
-            return Err(format!("GLB texture {index} references a missing image source"));
+            .ok_or_else(|| format!("GLB texture {index} has no supported image source"))?;
+        if source as usize >= images.len() {
+            return Err(format!(
+                "GLB texture {index} references a missing image source"
+            ));
         }
     }
-    let materials = document.get("materials").and_then(Value::as_array).cloned().unwrap_or_default();
-    for (index,material) in materials.iter().enumerate() {
+    let materials = document
+        .get("materials")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (index, material) in materials.iter().enumerate() {
         let texture_indices = [
             material.pointer("/pbrMetallicRoughness/baseColorTexture/index"),
             material.pointer("/pbrMetallicRoughness/metallicRoughnessTexture/index"),
@@ -361,13 +635,19 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
             material.pointer("/occlusionTexture/index"),
             material.pointer("/emissiveTexture/index"),
         ];
-        for texture_index in texture_indices.into_iter().flatten().filter_map(Value::as_u64) {
+        for texture_index in texture_indices
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+        {
             if texture_index as usize >= textures.len() {
-                return Err(format!("GLB material {index} references missing texture {texture_index}"));
+                return Err(format!(
+                    "GLB material {index} references missing texture {texture_index}"
+                ));
             }
         }
     }
-    let digest = format!("{:x}",Sha256::digest(bytes));
+    let digest = format!("{:x}", Sha256::digest(bytes));
     Ok(json!({
         "valid":true,"container":"glTF Binary","version":version,"asset_version":asset_version,
         "byte_length":bytes.len(),"json_chunk_bytes":json_chunk_bytes,
@@ -378,22 +658,30 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value,String> {
     }))
 }
 
-fn validate_glb_file(path: &Path) -> Result<Value,String> {
-    let metadata = fs::metadata(path).map_err(|error|format!("Read GLB metadata: {error}"))?;
+fn validate_glb_file(path: &Path) -> Result<Value, String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("Read GLB metadata: {error}"))?;
     if !metadata.is_file() || metadata.len() < 20 || metadata.len() > 128 * 1024 * 1024 {
         return Err("GLB must be a regular file between 20 bytes and 128 MiB".into());
     }
-    let bytes = fs::read(path).map_err(|error|format!("Read GLB bytes: {error}"))?;
+    let bytes = fs::read(path).map_err(|error| format!("Read GLB bytes: {error}"))?;
     validate_glb_bytes(&bytes)
 }
 
-fn store_content_addressed_glb(root: &Path, work: &Path, asset: &Path, validation: &Value) -> Result<Value,String> {
-    let digest = validation.get("sha256").and_then(Value::as_str)
+fn store_content_addressed_glb(
+    root: &Path,
+    work: &Path,
+    asset: &Path,
+    validation: &Value,
+) -> Result<Value, String> {
+    let digest = validation
+        .get("sha256")
+        .and_then(Value::as_str)
         .ok_or("Validated GLB has no SHA-256 digest")?;
     let store_dir = root.join(".crai").join("assets").join("sha256");
-    fs::create_dir_all(&store_dir).map_err(|error|format!("Create content-addressed asset store: {error}"))?;
-    let canonical_root = fs::canonicalize(root).map_err(|error|error.to_string())?;
-    let canonical_store_dir = fs::canonicalize(&store_dir).map_err(|error|error.to_string())?;
+    fs::create_dir_all(&store_dir)
+        .map_err(|error| format!("Create content-addressed asset store: {error}"))?;
+    let canonical_root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let canonical_store_dir = fs::canonicalize(&store_dir).map_err(|error| error.to_string())?;
     if !canonical_store_dir.starts_with(&canonical_root) {
         return Err("Content-addressed asset store escaped the registered project root".into());
     }
@@ -401,64 +689,103 @@ fn store_content_addressed_glb(root: &Path, work: &Path, asset: &Path, validatio
     let existed = stored.exists();
     if existed {
         let canonical_stored = fs::canonicalize(&stored)
-            .map_err(|error|format!("Resolve existing content-addressed GLB: {error}"))?;
+            .map_err(|error| format!("Resolve existing content-addressed GLB: {error}"))?;
         if !canonical_stored.starts_with(&canonical_root) || !canonical_stored.is_file() {
-            return Err("Existing content-addressed GLB resolves outside the registered project".into());
+            return Err(
+                "Existing content-addressed GLB resolves outside the registered project".into(),
+            );
         }
         let existing_validation = validate_glb_file(&canonical_stored)?;
         if existing_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
             return Err("Existing content-addressed GLB failed digest verification".into());
         }
     } else {
-        fs::copy(asset,&stored).map_err(|error|format!("Store content-addressed GLB: {error}"))?;
+        fs::copy(asset, &stored)
+            .map_err(|error| format!("Store content-addressed GLB: {error}"))?;
     }
 
-    let stored_source = fs::canonicalize(&stored)
-        .map_err(|error|format!("Resolve stored GLB source: {error}"))?;
+    let stored_source =
+        fs::canonicalize(&stored).map_err(|error| format!("Resolve stored GLB source: {error}"))?;
     if !stored_source.starts_with(&canonical_root) {
         return Err("Stored GLB source resolves outside the registered project".into());
     }
     let replacement = work.join(format!(".asset-{digest}.tmp"));
     let _ = fs::remove_file(&replacement);
-    let linked = fs::hard_link(&stored_source,&replacement).is_ok();
+    let linked = fs::hard_link(&stored_source, &replacement).is_ok();
     if !linked {
-        fs::copy(&stored_source,&replacement).map_err(|error|format!("Prepare deduplicated GLB: {error}"))?;
+        fs::copy(&stored_source, &replacement)
+            .map_err(|error| format!("Prepare deduplicated GLB: {error}"))?;
     }
-    fs::remove_file(asset).map_err(|error|format!("Replace generated GLB with content-addressed asset: {error}"))?;
-    if let Err(error) = fs::rename(&replacement,asset) {
-        let _ = fs::copy(&stored_source,asset);
+    fs::remove_file(asset)
+        .map_err(|error| format!("Replace generated GLB with content-addressed asset: {error}"))?;
+    if let Err(error) = fs::rename(&replacement, asset) {
+        let _ = fs::copy(&stored_source, asset);
         let _ = fs::remove_file(&replacement);
         return Err(format!("Finalize content-addressed GLB: {error}"));
     }
     let mut report = validation.clone();
-    report["content_store_path"] = json!(stored.strip_prefix(&canonical_root)
-        .map(|path|path.to_string_lossy().replace('\\',"/"))
-        .unwrap_or_else(|_|stored.to_string_lossy().to_string()));
+    report["content_store_path"] = json!(stored
+        .strip_prefix(&canonical_root)
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| stored.to_string_lossy().to_string()));
     report["content_store_hit"] = json!(existed);
     report["deduplicated"] = json!(existed && linked);
-    report["storage_strategy"] = json!(if linked {"ntfs_or_filesystem_hard_link"} else {"verified_copy_fallback"});
+    report["storage_strategy"] = json!(if linked {
+        "ntfs_or_filesystem_hard_link"
+    } else {
+        "verified_copy_fallback"
+    });
     Ok(report)
 }
 
-fn safe_job_dir(root:&Path,job_id:&str)->Result<PathBuf,String>{
-    if job_id.is_empty() || !job_id.chars().all(|c|c.is_ascii_hexdigit()||c=='-'){return Err("Invalid job identifier".into());}
-    let work=root.join(".crai").join("jobs").join(job_id);
-    fs::create_dir_all(&work).map_err(|e|format!("Create job directory: {e}"))?;
-    let canonical_root=fs::canonicalize(root).map_err(|e|e.to_string())?;
-    let canonical_work=fs::canonicalize(&work).map_err(|e|e.to_string())?;
-    if !canonical_work.starts_with(&canonical_root){return Err("Job work directory escaped registered root".into());}
+fn safe_job_dir(root: &Path, job_id: &str) -> Result<PathBuf, String> {
+    if job_id.is_empty() || !job_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err("Invalid job identifier".into());
+    }
+    let work = root.join(".crai").join("jobs").join(job_id);
+    fs::create_dir_all(&work).map_err(|e| format!("Create job directory: {e}"))?;
+    let canonical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let canonical_work = fs::canonicalize(&work).map_err(|e| e.to_string())?;
+    if !canonical_work.starts_with(&canonical_root) {
+        return Err("Job work directory escaped registered root".into());
+    }
     Ok(canonical_work)
 }
-async fn upload_artifact(client:&Client,config:&Config,job_id:&str,path:&Path,filename:&str,content_type:&str)->Result<(),String>{
-    let metadata=fs::metadata(path).map_err(|e|e.to_string())?;
-    if metadata.len()==0 || metadata.len()>128*1024*1024{return Err(format!("Artifact size outside allowed range: {}",path.display()));}
-    let bytes=tokio::fs::read(path).await.map_err(|e|e.to_string())?;
-    let response=client.post(format!("{}/api/asset-agent/jobs/{job_id}/artifacts/{filename}",config.backend_url))
-        .header("x-crai-agent-token",&config.token).header("content-type",content_type).body(bytes)
-        .send().await.map_err(|e|format!("Artifact upload failed: {e}"))?;
-    let status=response.status();
-    let body=response.json::<Value>().await.map_err(|e|e.to_string())?;
-    if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Artifact upload rejected").to_string());}
+async fn upload_artifact(
+    client: &Client,
+    config: &Config,
+    job_id: &str,
+    path: &Path,
+    filename: &str,
+    content_type: &str,
+) -> Result<(), String> {
+    let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
+    if metadata.len() == 0 || metadata.len() > 128 * 1024 * 1024 {
+        return Err(format!(
+            "Artifact size outside allowed range: {}",
+            path.display()
+        ));
+    }
+    let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
+    let response = client
+        .post(format!(
+            "{}/api/asset-agent/jobs/{job_id}/artifacts/{filename}",
+            config.backend_url
+        ))
+        .header("x-crai-agent-token", &config.token)
+        .header("content-type", content_type)
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| format!("Artifact upload failed: {e}"))?;
+    let status = response.status();
+    let body = response.json::<Value>().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(body["error"]
+            .as_str()
+            .unwrap_or("Artifact upload rejected")
+            .to_string());
+    }
     Ok(())
 }
 async fn generate_image_to_3d(
@@ -474,21 +801,39 @@ async fn generate_image_to_3d(
     let token = std::env::var("CRAI_3D_PROVIDER_TOKEN").ok();
     let expected_model = std::env::var("CRAI_3D_PROVIDER_MODEL")
         .unwrap_or_else(|_| "microsoft/TRELLIS.2-4B".to_string());
-    if !matches!(expected_model.as_str(), "microsoft/TRELLIS.2-4B" | "stabilityai/stable-fast-3d") {
+    if !matches!(
+        expected_model.as_str(),
+        "microsoft/TRELLIS.2-4B" | "stabilityai/stable-fast-3d"
+    ) {
         return Err("CRAI_3D_PROVIDER_MODEL is not an approved provider model".into());
     }
-    let relative = job.parameters.get("reference_image").and_then(Value::as_str)
+    let relative = job
+        .parameters
+        .get("reference_image")
+        .and_then(Value::as_str)
         .ok_or("image_to_3d job has no reference_image path")?;
-    let root = project_root.canonicalize().map_err(|e| format!("Resolve Asset Project root: {e}"))?;
-    let image_path = root.join(relative).canonicalize().map_err(|e| format!("Resolve reference image: {e}"))?;
+    let root = project_root
+        .canonicalize()
+        .map_err(|e| format!("Resolve Asset Project root: {e}"))?;
+    let image_path = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| format!("Resolve reference image: {e}"))?;
     if !image_path.starts_with(&root) {
-        return Err("Reference image resolves outside the registered Asset Project directory".into());
+        return Err(
+            "Reference image resolves outside the registered Asset Project directory".into(),
+        );
     }
-    let metadata = fs::metadata(&image_path).map_err(|e| format!("Read reference image metadata: {e}"))?;
+    let metadata =
+        fs::metadata(&image_path).map_err(|e| format!("Read reference image metadata: {e}"))?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 20 * 1024 * 1024 {
         return Err("Reference image must be a non-empty file no larger than 20 MiB".into());
     }
-    let extension = image_path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+    let extension = image_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let mime = match extension.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -496,10 +841,28 @@ async fn generate_image_to_3d(
         _ => return Err("Reference image must be PNG, JPG, JPEG, or WebP".into()),
     };
     let image = fs::read(&image_path).map_err(|e| format!("Read reference image: {e}"))?;
-    let default_resolution = if expected_model == "stabilityai/stable-fast-3d" { 1024 } else { 512 };
-    let resolution = job.parameters.get("resolution").and_then(Value::as_u64).unwrap_or(default_resolution).clamp(512, 1024);
-    let decimation = job.parameters.get("decimation_target").and_then(Value::as_u64).unwrap_or(500_000).clamp(100_000, 1_000_000);
-    let remesh = job.parameters.get("remesh_option").and_then(Value::as_str).unwrap_or("none");
+    let default_resolution = if expected_model == "stabilityai/stable-fast-3d" {
+        1024
+    } else {
+        512
+    };
+    let resolution = job
+        .parameters
+        .get("resolution")
+        .and_then(Value::as_u64)
+        .unwrap_or(default_resolution)
+        .clamp(512, 1024);
+    let decimation = job
+        .parameters
+        .get("decimation_target")
+        .and_then(Value::as_u64)
+        .unwrap_or(500_000)
+        .clamp(100_000, 1_000_000);
+    let remesh = job
+        .parameters
+        .get("remesh_option")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
     if !matches!(remesh, "none" | "triangle" | "quad") {
         return Err("remesh_option must be none, triangle, or quad".into());
     }
@@ -508,19 +871,31 @@ async fn generate_image_to_3d(
     if let Some(token) = token.as_deref() {
         health = health.header("X-CRAI-Provider-Token", token);
     }
-    let health_response = health.send().await.map_err(|e| format!("Connect to 3D provider health endpoint: {e}"))?;
+    let health_response = health
+        .send()
+        .await
+        .map_err(|e| format!("Connect to 3D provider health endpoint: {e}"))?;
     if !health_response.status().is_success() {
-        return Err(format!("3D provider is not healthy: HTTP {}", health_response.status()));
+        return Err(format!(
+            "3D provider is not healthy: HTTP {}",
+            health_response.status()
+        ));
     }
-    let health_data = health_response.json::<Value>().await.map_err(|e| format!("Invalid 3D provider health response: {e}"))?;
+    let health_data = health_response
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Invalid 3D provider health response: {e}"))?;
     if health_data.get("ready").and_then(Value::as_bool) != Some(true) {
         return Err("3D provider reports that its model is not ready".into());
     }
     if health_data.get("model").and_then(Value::as_str) != Some(expected_model.as_str()) {
-        return Err(format!("Configured 3D provider model does not match CRAI_3D_PROVIDER_MODEL={expected_model}"));
+        return Err(format!(
+            "Configured 3D provider model does not match CRAI_3D_PROVIDER_MODEL={expected_model}"
+        ));
     }
 
-    let mut request = client.post(format!("{provider}/generate"))
+    let mut request = client
+        .post(format!("{provider}/generate"))
         .header("Content-Type", mime)
         .header("X-CRAI-Resolution", resolution.to_string())
         .header("X-CRAI-Decimation-Target", decimation.to_string())
@@ -553,30 +928,57 @@ async fn generate_image_to_3d(
     if !response.status().is_success() {
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
-        return Err(format!("3D provider rejected generation (HTTP {status}): {}", detail.chars().take(1000).collect::<String>()));
+        return Err(format!(
+            "3D provider rejected generation (HTTP {status}): {}",
+            detail.chars().take(1000).collect::<String>()
+        ));
     }
-    let returned_model = response.headers().get("X-CRAI-Model")
-        .and_then(|value| value.to_str().ok()).unwrap_or("");
+    let returned_model = response
+        .headers()
+        .get("X-CRAI-Model")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
     if returned_model != expected_model.as_str() {
         return Err("3D provider output model identity is missing or does not match the configured provider".into());
     }
-    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok()).unwrap_or("");
-    if !content_type.contains("model/gltf-binary") && !content_type.contains("application/octet-stream") {
-        return Err(format!("3D provider returned unexpected content type: {content_type}"));
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if !content_type.contains("model/gltf-binary")
+        && !content_type.contains("application/octet-stream")
+    {
+        return Err(format!(
+            "3D provider returned unexpected content type: {content_type}"
+        ));
     }
-    if response.content_length().is_some_and(|length| length > 128 * 1024 * 1024) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > 128 * 1024 * 1024)
+    {
         return Err("Generated GLB exceeds the 128 MiB output limit".into());
     }
-    let bytes = response.bytes().await.map_err(|e| format!("Read 3D provider output: {e}"))?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("Read 3D provider output: {e}"))?;
     if bytes.len() > 128 * 1024 * 1024 {
         return Err("Generated GLB exceeds the 128 MiB output limit".into());
     }
     if bytes.len() < 12 || &bytes[..4] != b"glTF" {
         return Err("3D provider output is not a valid GLB header".into());
     }
-    let version = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| "Invalid GLB version bytes")?);
-    let declared_length = u32::from_le_bytes(bytes[8..12].try_into().map_err(|_| "Invalid GLB length bytes")?) as usize;
+    let version = u32::from_le_bytes(
+        bytes[4..8]
+            .try_into()
+            .map_err(|_| "Invalid GLB version bytes")?,
+    );
+    let declared_length = u32::from_le_bytes(
+        bytes[8..12]
+            .try_into()
+            .map_err(|_| "Invalid GLB length bytes")?,
+    ) as usize;
     if version != 2 || declared_length != bytes.len() {
         return Err(format!("Invalid GLB header: version={version}, declared_length={declared_length}, actual_length={}", bytes.len()));
     }
@@ -609,7 +1011,9 @@ fn locked_bevy_version(lockfile: &str) -> Option<String> {
     let remainder = &lockfile[position + marker.len()..];
     remainder.lines().find_map(|line| {
         let line = line.trim();
-        line.strip_prefix("version = \"").and_then(|value| value.strip_suffix('"')).map(str::to_string)
+        line.strip_prefix("version = \"")
+            .and_then(|value| value.strip_suffix('"'))
+            .map(str::to_string)
     })
 }
 
@@ -618,7 +1022,9 @@ fn terminate_cargo_tree(child: &mut tokio::process::Child, process_id: Option<u3
         let pid = pid.to_string();
         let _ = Command::new("taskkill.exe")
             .args(["/PID", &pid, "/T", "/F"])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status();
     }
     let _ = child.start_kill();
@@ -631,115 +1037,201 @@ const REQUIRED_GAME_E2E_TESTS: &[&str] = &[
     "crai_e2e_gameplay_interaction",
 ];
 
-fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String,String)>,String> {
-    let mut pending = vec![(root.to_path_buf(),0usize)];
+fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut visited = 0usize;
     let mut harnesses = Vec::new();
-    while let Some((directory,depth)) = pending.pop() {
-        if depth > 8 { continue; }
+    while let Some((directory, depth)) = pending.pop() {
+        if depth > 8 {
+            continue;
+        }
         visited += 1;
         if visited > 10_000 {
-            return Err("Game E2E harness discovery exceeded the 10,000-directory safety limit".into());
+            return Err(
+                "Game E2E harness discovery exceeded the 10,000-directory safety limit".into(),
+            );
         }
         let entries = fs::read_dir(&directory)
-            .map_err(|error|format!("Read project directory {}: {error}",directory.display()))?;
+            .map_err(|error| format!("Read project directory {}: {error}", directory.display()))?;
         for entry in entries {
-            let entry = entry.map_err(|error|format!("Enumerate project directory: {error}"))?;
+            let entry = entry.map_err(|error| format!("Enumerate project directory: {error}"))?;
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            let file_type = entry.file_type().map_err(|error|format!("Inspect {}: {error}",path.display()))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("Inspect {}: {error}", path.display()))?;
             if file_type.is_dir() {
-                if matches!(name.as_str(),".git"|"target"|"node_modules"|".venv"|"venv"|"vendor"|".idea"|".vscode") {
+                if matches!(
+                    name.as_str(),
+                    ".git"
+                        | "target"
+                        | "node_modules"
+                        | ".venv"
+                        | "venv"
+                        | "vendor"
+                        | ".idea"
+                        | ".vscode"
+                ) {
                     continue;
                 }
-                pending.push((path,depth+1));
+                pending.push((path, depth + 1));
                 continue;
             }
-            if file_type.is_file() && name=="crai_e2e.rs"
-                && path.parent().and_then(Path::file_name).is_some_and(|value|value.to_string_lossy()=="tests") {
-                let source = fs::read_to_string(&path)
-                    .map_err(|error|format!("Read Game E2E harness {}: {error}",path.display()))?;
-                let relative = path.strip_prefix(root).map_err(|error|error.to_string())?
-                    .to_string_lossy().replace('\\',"/");
-                harnesses.push((relative,source));
+            if file_type.is_file()
+                && name == "crai_e2e.rs"
+                && path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|value| value.to_string_lossy() == "tests")
+            {
+                let source = fs::read_to_string(&path).map_err(|error| {
+                    format!("Read Game E2E harness {}: {error}", path.display())
+                })?;
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(|error| error.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                harnesses.push((relative, source));
             }
         }
     }
-    harnesses.sort_by(|left,right|left.0.cmp(&right.0));
+    harnesses.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(harnesses)
 }
 
 fn mask_rust_comments_and_literals(source: &str) -> String {
-    let bytes=source.as_bytes();
-    let mut masked=bytes.to_vec();
-    let mut index=0usize;
-    while index<bytes.len() {
-        if index+1<bytes.len() && bytes[index]==b'/' && bytes[index+1]==b'/' {
-            let start=index;
-            while index<bytes.len() && bytes[index]!=b'\n' { index+=1; }
-            for byte in &mut masked[start..index] { *byte=b' '; }
-            continue;
-        }
-        if index+1<bytes.len() && bytes[index]==b'/' && bytes[index+1]==b'*' {
-            let start=index;
-            index+=2;
-            let mut depth=1usize;
-            while index<bytes.len() && depth>0 {
-                if index+1<bytes.len() && bytes[index]==b'/' && bytes[index+1]==b'*' {
-                    depth+=1; index+=2;
-                } else if index+1<bytes.len() && bytes[index]==b'*' && bytes[index+1]==b'/' {
-                    depth-=1; index+=2;
-                } else { index+=1; }
+    let bytes = source.as_bytes();
+    let mut masked = bytes.to_vec();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'/' {
+            let start = index;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
             }
-            for byte in &mut masked[start..index] { if *byte!=b'\n' { *byte=b' '; } }
+            for byte in &mut masked[start..index] {
+                *byte = b' ';
+            }
             continue;
         }
-        let raw_prefix=if bytes[index]==b'r' { Some(index) }
-            else if index+1<bytes.len() && bytes[index]==b'b' && bytes[index+1]==b'r' { Some(index+1) }
-            else { None };
-        if let Some(prefix)=raw_prefix {
-            let mut quote=prefix+1;
-            while quote<bytes.len() && bytes[quote]==b'#' { quote+=1; }
-            if quote<bytes.len() && bytes[quote]==b'"' {
-                let hashes=quote-prefix-1;
-                let start=index; index=quote+1;
-                while index<bytes.len() {
-                    if bytes[index]==b'"' && index+hashes<bytes.len()
-                        && bytes[index+1..=index+hashes].iter().all(|byte|*byte==b'#') {
-                        index+=hashes+1; break;
-                    }
-                    index+=1;
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'*' {
+            let start = index;
+            index += 2;
+            let mut depth = 1usize;
+            while index < bytes.len() && depth > 0 {
+                if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'*' {
+                    depth += 1;
+                    index += 2;
+                } else if index + 1 < bytes.len()
+                    && bytes[index] == b'*'
+                    && bytes[index + 1] == b'/'
+                {
+                    depth -= 1;
+                    index += 2;
+                } else {
+                    index += 1;
                 }
-                for byte in &mut masked[start..index] { if *byte!=b'\n' { *byte=b' '; } }
+            }
+            for byte in &mut masked[start..index] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+            continue;
+        }
+        let raw_prefix = if bytes[index] == b'r' {
+            Some(index)
+        } else if index + 1 < bytes.len() && bytes[index] == b'b' && bytes[index + 1] == b'r' {
+            Some(index + 1)
+        } else {
+            None
+        };
+        if let Some(prefix) = raw_prefix {
+            let mut quote = prefix + 1;
+            while quote < bytes.len() && bytes[quote] == b'#' {
+                quote += 1;
+            }
+            if quote < bytes.len() && bytes[quote] == b'"' {
+                let hashes = quote - prefix - 1;
+                let start = index;
+                index = quote + 1;
+                while index < bytes.len() {
+                    if bytes[index] == b'"'
+                        && index + hashes < bytes.len()
+                        && bytes[index + 1..=index + hashes]
+                            .iter()
+                            .all(|byte| *byte == b'#')
+                    {
+                        index += hashes + 1;
+                        break;
+                    }
+                    index += 1;
+                }
+                for byte in &mut masked[start..index] {
+                    if *byte != b'\n' {
+                        *byte = b' ';
+                    }
+                }
                 continue;
             }
         }
-        let quote_index=if bytes[index]==b'"' { Some(index) }
-            else if index+1<bytes.len() && bytes[index]==b'b' && bytes[index+1]==b'"' { Some(index+1) }
-            else { None };
-        if let Some(quote)=quote_index {
-            let start=index; index=quote+1;
-            while index<bytes.len() {
-                if bytes[index]==b'\\' { index=(index+2).min(bytes.len()); continue; }
-                if bytes[index]==b'"' { index+=1; break; }
-                index+=1;
+        let quote_index = if bytes[index] == b'"' {
+            Some(index)
+        } else if index + 1 < bytes.len() && bytes[index] == b'b' && bytes[index + 1] == b'"' {
+            Some(index + 1)
+        } else {
+            None
+        };
+        if let Some(quote) = quote_index {
+            let start = index;
+            index = quote + 1;
+            while index < bytes.len() {
+                if bytes[index] == b'\\' {
+                    index = (index + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[index] == b'"' {
+                    index += 1;
+                    break;
+                }
+                index += 1;
             }
-            for byte in &mut masked[start..index] { if *byte!=b'\n' { *byte=b' '; } }
+            for byte in &mut masked[start..index] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
             continue;
         }
-        if bytes[index]==b'\'' {
-            let start=index; let mut cursor=index+1; let mut escaped=false;
-            while cursor<bytes.len() && cursor-start<=12 && bytes[cursor]!=b'\n' {
-                if !escaped && bytes[cursor]==b'\\' { escaped=true; cursor+=1; continue; }
-                if !escaped && bytes[cursor]==b'\'' { cursor+=1; break; }
-                escaped=false; cursor+=1;
+        if bytes[index] == b'\'' {
+            let start = index;
+            let mut cursor = index + 1;
+            let mut escaped = false;
+            while cursor < bytes.len() && cursor - start <= 12 && bytes[cursor] != b'\n' {
+                if !escaped && bytes[cursor] == b'\\' {
+                    escaped = true;
+                    cursor += 1;
+                    continue;
+                }
+                if !escaped && bytes[cursor] == b'\'' {
+                    cursor += 1;
+                    break;
+                }
+                escaped = false;
+                cursor += 1;
             }
-            if cursor>start+1 && bytes.get(cursor-1)==Some(&b'\'') {
-                for byte in &mut masked[start..cursor] { if *byte!=b'\n' { *byte=b' '; } }
-                index=cursor; continue;
+            if cursor > start + 1 && bytes.get(cursor - 1) == Some(&b'\'') {
+                for byte in &mut masked[start..cursor] {
+                    if *byte != b'\n' {
+                        *byte = b' ';
+                    }
+                }
+                index = cursor;
+                continue;
             }
         }
-        index+=1;
+        index += 1;
     }
     String::from_utf8(masked).expect("masking preserves valid UTF-8")
 }
@@ -765,9 +1257,7 @@ fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
 
         let name_start = function_position + 3;
         let name_end = sanitized[name_start..]
-            .find(|character: char| {
-                !(character.is_ascii_alphanumeric() || character == '_')
-            })
+            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
             .map(|offset| name_start + offset)
             .unwrap_or(sanitized.len());
         if name_end <= name_start {
@@ -792,8 +1282,7 @@ fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
                 .map(|position| position + 1)
                 .unwrap_or(0);
             let attributes = &sanitized[attribute_start..function_position];
-            let has_test = attributes.contains("#[test]")
-                || attributes.contains("#[tokio::test]");
+            let has_test = attributes.contains("#[test]") || attributes.contains("#[tokio::test]");
             let ignored = attributes.contains("#[ignore");
             if has_test && !ignored {
                 found.insert(required_category.to_string());
@@ -806,17 +1295,20 @@ fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
     found
 }
 
-fn validate_game_e2e_harness(root: &Path) -> Result<(Vec<String>,Vec<&'static str>),String> {
+fn validate_game_e2e_harness(root: &Path) -> Result<(Vec<String>, Vec<&'static str>), String> {
     let harnesses = collect_game_e2e_harnesses(root)?;
     if harnesses.is_empty() {
         return Err("game_e2e requires a project-owned tests/crai_e2e.rs integration target in a workspace package".into());
     }
-    let mut found=BTreeSet::new();
-    for (_,source) in &harnesses {
+    let mut found = BTreeSet::new();
+    for (_, source) in &harnesses {
         found.extend(required_game_e2e_test_functions(source));
     }
-    let missing: Vec<&str>=REQUIRED_GAME_E2E_TESTS.iter()
-        .copied().filter(|required|!found.contains(*required)).collect();
+    let missing: Vec<&str> = REQUIRED_GAME_E2E_TESTS
+        .iter()
+        .copied()
+        .filter(|required| !found.contains(*required))
+        .collect();
     if !missing.is_empty() {
         return Err(format!(
             "Game E2E harness is missing required test functions or test attributes: {}",
@@ -824,15 +1316,24 @@ fn validate_game_e2e_harness(root: &Path) -> Result<(Vec<String>,Vec<&'static st
         ));
     }
     Ok((
-        harnesses.into_iter().map(|(path,_)|path).collect(),
-        REQUIRED_GAME_E2E_TESTS.to_vec()
+        harnesses.into_iter().map(|(path, _)| path).collect(),
+        REQUIRED_GAME_E2E_TESTS.to_vec(),
     ))
 }
 
-async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
-    let root = PathBuf::from(config.directories.get(&config.asset_project_id)
-        .ok_or("No local directory registered for this Asset Project")?)
-        .canonicalize().map_err(|e| format!("Resolve project root: {e}"))?;
+async fn run_toolchain_project_job(
+    client: &Client,
+    config: &Config,
+    job: AgentJob,
+) -> Result<(), String> {
+    let root = PathBuf::from(
+        config
+            .directories
+            .get(&config.asset_project_id)
+            .ok_or("No local directory registered for this Asset Project")?,
+    )
+    .canonicalize()
+    .map_err(|e| format!("Resolve project root: {e}"))?;
     let mut game_e2e_harnesses = Vec::new();
     let mut game_e2e_coverage: Vec<&'static str> = Vec::new();
 
@@ -848,29 +1349,65 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
             }
             let mut command = AsyncCommand::new("cargo");
             match job.job_type.as_str() {
-                "cargo_test" => { command.args(["test", "--locked", "--workspace"]); }
-                "game_e2e" => {
-                    let (harnesses,coverage)=validate_game_e2e_harness(&root)?;
-                    game_e2e_harnesses=harnesses;
-                    game_e2e_coverage=coverage;
-                    command.args(["test","--locked","--workspace","--test","crai_e2e","--","--nocapture"]);
+                "cargo_test" => {
+                    command.args(["test", "--locked", "--workspace"]);
                 }
-                "cargo_build" => { command.args(["build", "--locked", "--workspace"]); }
+                "game_e2e" => {
+                    let (harnesses, coverage) = validate_game_e2e_harness(&root)?;
+                    game_e2e_harnesses = harnesses;
+                    game_e2e_coverage = coverage;
+                    command.args([
+                        "test",
+                        "--locked",
+                        "--workspace",
+                        "--test",
+                        "crai_e2e",
+                        "--",
+                        "--nocapture",
+                    ]);
+                }
+                "cargo_build" => {
+                    command.args(["build", "--locked", "--workspace"]);
+                }
                 "cargo_run" => {
-                    let binary = job.parameters.get("binary").and_then(Value::as_str)
+                    let binary = job
+                        .parameters
+                        .get("binary")
+                        .and_then(Value::as_str)
                         .ok_or("cargo_run job has no binary name")?;
-                    if binary.is_empty() || binary.len() > 64 || !binary.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    if binary.is_empty()
+                        || binary.len() > 64
+                        || !binary
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                    {
                         return Err("Invalid cargo_run binary name".into());
                     }
-                    let args = job.parameters.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
-                    if args.len() > 16 { return Err("cargo_run accepts at most 16 arguments".into()); }
+                    let args = job
+                        .parameters
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if args.len() > 16 {
+                        return Err("cargo_run accepts at most 16 arguments".into());
+                    }
                     let mut parsed_args = Vec::new();
                     for value in args {
-                        let argument = value.as_str().ok_or("cargo_run arguments must be strings")?;
-                        if argument.len() > 256 { return Err("cargo_run argument exceeds 256 bytes".into()); }
+                        let argument = value
+                            .as_str()
+                            .ok_or("cargo_run arguments must be strings")?;
+                        if argument.len() > 256 {
+                            return Err("cargo_run argument exceeds 256 bytes".into());
+                        }
                         parsed_args.push(argument.to_string());
                     }
-                    command.arg("run").arg("--locked").arg("--bin").arg(binary).arg("--");
+                    command
+                        .arg("run")
+                        .arg("--locked")
+                        .arg("--bin")
+                        .arg(binary)
+                        .arg("--");
                     command.args(parsed_args.iter().map(String::as_str));
                 }
                 _ => unreachable!(),
@@ -881,14 +1418,22 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
             if !root.join("package.json").is_file() {
                 return Err("npm jobs require package.json at the registered project root".into());
             }
-            if !root.join("package-lock.json").is_file() && !root.join("npm-shrinkwrap.json").is_file() {
+            if !root.join("package-lock.json").is_file()
+                && !root.join("npm-shrinkwrap.json").is_file()
+            {
                 return Err("npm jobs require package-lock.json or npm-shrinkwrap.json; dependency installation is not performed by CRAI".into());
             }
             let mut command = AsyncCommand::new("npm");
             match job.job_type.as_str() {
-                "npm_build" => { command.args(["run", "build"]); }
-                "npm_lint" => { command.args(["run", "lint"]); }
-                "npm_test" => { command.args(["test"]); }
+                "npm_build" => {
+                    command.args(["run", "build"]);
+                }
+                "npm_lint" => {
+                    command.args(["run", "lint"]);
+                }
+                "npm_test" => {
+                    command.args(["test"]);
+                }
                 _ => unreachable!(),
             }
             command
@@ -912,7 +1457,9 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         "cargo_test" => "cargo test --locked --workspace".to_string(),
         "game_e2e" => "cargo test --locked --workspace --test crai_e2e -- --nocapture".to_string(),
         "cargo_build" => "cargo build --locked --workspace".to_string(),
-        "cargo_run" => "cargo run --locked --bin <validated-binary> -- <validated-arguments>".to_string(),
+        "cargo_run" => {
+            "cargo run --locked --bin <validated-binary> -- <validated-arguments>".to_string()
+        }
         "npm_build" => "npm run build".to_string(),
         "npm_lint" => "npm run lint".to_string(),
         "npm_test" => "npm test".to_string(),
@@ -925,14 +1472,17 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
     let stderr_path = work.join("toolchain.stderr.log");
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
-    command.current_dir(&root)
+    command
+        .current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
         .env("CI", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command.spawn().map_err(|e| format!("Launch approved toolchain command: {e}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Launch approved toolchain command: {e}"))?;
     let process_id = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
@@ -941,7 +1491,10 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
             terminate_cargo_tree(&mut child, process_id);
-            break child.wait().await.map_err(|e| format!("Wait for timed-out toolchain process: {e}"))?;
+            break child
+                .wait()
+                .await
+                .map_err(|e| format!("Wait for timed-out toolchain process: {e}"))?;
         }
         let completed = tokio::select! {
             result = child.wait() => Some(result),
@@ -952,20 +1505,33 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
             terminate_cargo_tree(&mut child, process_id);
             break status;
         }
-        let response = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await;
+        let response = api(
+            client,
+            config,
+            &format!("/api/asset-agent/jobs/{}/cancel-status", job.id),
+        )
+        .send()
+        .await;
         if let Ok(response) = response {
             if response.status().is_success() {
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         terminate_cargo_tree(&mut child, process_id);
-                        break child.wait().await.map_err(|e| format!("Wait after toolchain cancellation: {e}"))?;
+                        break child
+                            .wait()
+                            .await
+                            .map_err(|e| format!("Wait after toolchain cancellation: {e}"))?;
                     }
                 }
             }
         }
     };
-    let log = format!("{}{}", read_tail(&stdout_path, 6000), read_tail(&stderr_path, 10000));
+    let log = format!(
+        "{}{}",
+        read_tail(&stdout_path, 6000),
+        read_tail(&stderr_path, 10000)
+    );
     let success = status.success() && !cancelled && !timed_out;
     let error = if cancelled {
         Some("Toolchain command cancelled by user".to_string())
@@ -992,12 +1558,26 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
         "log_tail": log.clone(),
         "error": error.clone()
     });
-    fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Write toolchain execution report: {e}"))?;
+    fs::write(
+        &report_path,
+        serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Write toolchain execution report: {e}"))?;
     if !cancelled {
-        upload_artifact(client, config, &job.id, &report_path, &report_filename, "application/json").await?;
+        upload_artifact(
+            client,
+            config,
+            &job.id,
+            &report_path,
+            &report_filename,
+            "application/json",
+        )
+        .await?;
     }
-    let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
+    let relative_report = report_path
+        .strip_prefix(&root)
+        .ok()
+        .map(|path| path.to_string_lossy().replace('\\', "/"));
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": success,
         "output_files": if cancelled { Vec::<String>::new() } else { relative_report.into_iter().collect::<Vec<_>>() },
@@ -1015,7 +1595,8 @@ async fn run_toolchain_project_job(client: &Client, config: &Config, job: AgentJ
 }
 
 fn detect_physics_backend(cargo_toml: &str, lockfile: &str) -> Option<&'static str> {
-    let rapier = cargo_toml.contains("bevy_rapier3d") && lockfile.contains("name = \"bevy_rapier3d\"");
+    let rapier =
+        cargo_toml.contains("bevy_rapier3d") && lockfile.contains("name = \"bevy_rapier3d\"");
     let avian = cargo_toml.contains("avian3d") && lockfile.contains("name = \"avian3d\"");
     match (rapier, avian) {
         (true, false) => Some("rapier"),
@@ -1041,12 +1622,15 @@ async fn run_bevy_physics_check(
     collision_manifest: &[Value],
 ) -> Result<Value, String> {
     if collision_manifest.is_empty() || collision_manifest.len() > 512 {
-        return Err("Physics integration requires between one and 512 collision metadata entries".into());
+        return Err(
+            "Physics integration requires between one and 512 collision metadata entries".into(),
+        );
     }
     let suffix = Uuid::new_v4().simple().to_string();
     let example_name = format!("crai_asset_physics_check_{suffix}");
     let examples_dir = root.join("examples");
-    fs::create_dir_all(&examples_dir).map_err(|error| format!("Create Bevy examples directory: {error}"))?;
+    fs::create_dir_all(&examples_dir)
+        .map_err(|error| format!("Create Bevy examples directory: {error}"))?;
     let example_path = examples_dir.join(format!("{example_name}.rs"));
     let _temporary = BevyPhysicsTempFile(example_path.clone());
     let mut source = include_str!("../scripts/bevy_asset_physics_check.rs").to_string();
@@ -1072,7 +1656,8 @@ async fn run_bevy_physics_check(
     if source.contains("CRAI_PHYSICS_") {
         return Err("Physics harness template contains an unresolved adapter placeholder".into());
     }
-    fs::write(&example_path, source).map_err(|error| format!("Write Bevy physics example: {error}"))?;
+    fs::write(&example_path, source)
+        .map_err(|error| format!("Write Bevy physics example: {error}"))?;
     let runtime_adapter_path = work.join("bevy_asset_runtime_physics.rs");
     fs::write(&runtime_adapter_path, runtime_source)
         .map_err(|error| format!("Write Bevy physics runtime adapter: {error}"))?;
@@ -1082,33 +1667,67 @@ async fn run_bevy_physics_check(
     let stdout_file = File::create(&stdout_path).map_err(|error| error.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|error| error.to_string())?;
     let mut command = AsyncCommand::new("cargo");
-    command.arg("run").arg("--locked").arg("--quiet").arg("--example").arg(example_name.as_str()).arg("--");
+    command
+        .arg("run")
+        .arg("--locked")
+        .arg("--quiet")
+        .arg("--example")
+        .arg(example_name.as_str())
+        .arg("--");
     for (index, entry) in collision_manifest.iter().enumerate() {
-        let center = entry.get("center").and_then(Value::as_array).ok_or("Collision metadata center must be a 3-value array")?;
-        let half = entry.get("half_extents").and_then(Value::as_array).ok_or("Collision metadata half_extents must be a 3-value array")?;
+        let center = entry
+            .get("center")
+            .and_then(Value::as_array)
+            .ok_or("Collision metadata center must be a 3-value array")?;
+        let half = entry
+            .get("half_extents")
+            .and_then(Value::as_array)
+            .ok_or("Collision metadata half_extents must be a 3-value array")?;
         if center.len() != 3 || half.len() != 3 {
-            return Err(format!("Collision metadata entry {index} must contain three center and half-extent values"));
+            return Err(format!(
+                "Collision metadata entry {index} must contain three center and half-extent values"
+            ));
         }
-        let rotation = entry.get("rotation_quaternion").and_then(Value::as_array)
-            .cloned().unwrap_or_else(|| vec![json!(1.0),json!(0.0),json!(0.0),json!(0.0)]);
-        if rotation.len()!=4 { return Err(format!("Collision metadata entry {index} rotation_quaternion must contain Blender wxyz")); }
+        let rotation = entry
+            .get("rotation_quaternion")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| vec![json!(1.0), json!(0.0), json!(0.0), json!(0.0)]);
+        if rotation.len() != 4 {
+            return Err(format!(
+                "Collision metadata entry {index} rotation_quaternion must contain Blender wxyz"
+            ));
+        }
         let mut values = Vec::new();
         for value in center.iter().chain(half.iter()).chain(rotation.iter()) {
-            let number = value.as_f64().ok_or("Collision metadata values must be numeric")?;
+            let number = value
+                .as_f64()
+                .ok_or("Collision metadata values must be numeric")?;
             if !number.is_finite() || (values.len() >= 3 && values.len() < 6 && number <= 0.0) {
-                return Err(format!("Collision metadata entry {index} contains invalid or non-positive extents"));
+                return Err(format!(
+                    "Collision metadata entry {index} contains invalid or non-positive extents"
+                ));
             }
             values.push(number.to_string());
         }
-        let entity_name = entry.get("entity").and_then(Value::as_str).unwrap_or("CRAI_Collider");
-        command.arg("--collider").arg(entity_name).arg(values.join(","));
+        let entity_name = entry
+            .get("entity")
+            .and_then(Value::as_str)
+            .unwrap_or("CRAI_Collider");
+        command
+            .arg("--collider")
+            .arg(entity_name)
+            .arg(values.join(","));
     }
-    command.current_dir(root)
+    command
+        .current_dir(root)
         .env("CARGO_TERM_COLOR", "never")
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command.spawn().map_err(|error| format!("Launch Bevy physics entity check: {error}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Launch Bevy physics entity check: {error}"))?;
     let cargo_pid = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
@@ -1117,7 +1736,10 @@ async fn run_bevy_physics_check(
         if started.elapsed() >= Duration::from_secs(300) {
             timed_out = true;
             terminate_cargo_tree(&mut child, cargo_pid);
-            break child.wait().await.map_err(|error| format!("Wait for timed-out physics check: {error}"))?;
+            break child
+                .wait()
+                .await
+                .map_err(|error| format!("Wait for timed-out physics check: {error}"))?;
         }
         let completed = tokio::select! {
             result = child.wait() => Some(result),
@@ -1128,20 +1750,36 @@ async fn run_bevy_physics_check(
             terminate_cargo_tree(&mut child, cargo_pid);
             break status;
         }
-        if let Ok(response) = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await {
+        if let Ok(response) = api(
+            client,
+            config,
+            &format!("/api/asset-agent/jobs/{}/cancel-status", job.id),
+        )
+        .send()
+        .await
+        {
             if response.status().is_success() {
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         terminate_cargo_tree(&mut child, cargo_pid);
-                        break child.wait().await.map_err(|error| format!("Wait after physics cancellation: {error}"))?;
+                        break child.wait().await.map_err(|error| {
+                            format!("Wait after physics cancellation: {error}")
+                        })?;
                     }
                 }
             }
         }
     };
-    let log = format!("{}{}", read_tail(&stdout_path, 5000), read_tail(&stderr_path, 8000));
-    let summary = log.lines().find(|line| line.starts_with("CRAI_BEVY_PHYSICS_ENTITIES_OK")).map(str::to_string);
+    let log = format!(
+        "{}{}",
+        read_tail(&stdout_path, 5000),
+        read_tail(&stderr_path, 8000)
+    );
+    let summary = log
+        .lines()
+        .find(|line| line.starts_with("CRAI_BEVY_PHYSICS_ENTITIES_OK"))
+        .map(str::to_string);
     let success = status.success() && summary.is_some() && !cancelled && !timed_out;
     let report = json!({
         "schema_version": 1,
@@ -1156,32 +1794,75 @@ async fn run_bevy_physics_check(
         "error": if success { Value::Null } else { json!(if cancelled { "cancelled by user" } else if timed_out { "physics entity check timed out" } else { "Bevy physics backend failed to spawn all metadata-derived collider entities" }) }
     });
     let report_path = work.join("physics-runtime-report.json");
-    fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)
-        .map_err(|error| format!("Write physics runtime report: {error}"))?;
+    fs::write(
+        &report_path,
+        serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("Write physics runtime report: {error}"))?;
     if !cancelled {
-        upload_artifact(client, config, &job.id, &report_path, "physics-runtime-report.json", "application/json").await?;
-        upload_artifact(client, config, &job.id, &runtime_adapter_path, "bevy_asset_runtime_physics.rs", "text/x-rust").await?;
+        upload_artifact(
+            client,
+            config,
+            &job.id,
+            &report_path,
+            "physics-runtime-report.json",
+            "application/json",
+        )
+        .await?;
+        upload_artifact(
+            client,
+            config,
+            &job.id,
+            &runtime_adapter_path,
+            "bevy_asset_runtime_physics.rs",
+            "text/x-rust",
+        )
+        .await?;
     }
     if !success {
-        return Err(report["error"].as_str().unwrap_or("Bevy physics runtime check failed").to_string());
+        return Err(report["error"]
+            .as_str()
+            .unwrap_or("Bevy physics runtime check failed")
+            .to_string());
     }
     Ok(report)
 }
 
-async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
-    let root = PathBuf::from(config.directories.get(&config.asset_project_id)
-        .ok_or("No local directory registered for this Asset Project")?)
-        .canonicalize().map_err(|e| format!("Resolve project root: {e}"))?;
-    let relative = job.parameters.get("asset_path").and_then(Value::as_str)
+async fn run_bevy_reload_check(
+    client: &Client,
+    config: &Config,
+    job: AgentJob,
+) -> Result<(), String> {
+    let root = PathBuf::from(
+        config
+            .directories
+            .get(&config.asset_project_id)
+            .ok_or("No local directory registered for this Asset Project")?,
+    )
+    .canonicalize()
+    .map_err(|e| format!("Resolve project root: {e}"))?;
+    let relative = job
+        .parameters
+        .get("asset_path")
+        .and_then(Value::as_str)
         .ok_or("Bevy reload job has no asset_path")?;
-    let asset = root.join(relative).canonicalize().map_err(|e| format!("Resolve GLB path: {e}"))?;
+    let asset = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| format!("Resolve GLB path: {e}"))?;
     if !asset.starts_with(&root) || !asset.is_file() {
         return Err("GLB path is missing or resolves outside the registered project".into());
     }
     let glb_validation = validate_glb_file(&asset)?;
-    if let Some(expected) = job.parameters.pointer("/asset_pipeline_glb_validation/sha256").and_then(Value::as_str) {
+    if let Some(expected) = job
+        .parameters
+        .pointer("/asset_pipeline_glb_validation/sha256")
+        .and_then(Value::as_str)
+    {
         if glb_validation.get("sha256").and_then(Value::as_str) != Some(expected) {
-            return Err("GLB content changed after Blender QA and content-addressed validation".into());
+            return Err(
+                "GLB content changed after Blender QA and content-addressed validation".into(),
+            );
         }
     }
     let asset_metadata = fs::metadata(&asset).map_err(|e| e.to_string())?;
@@ -1190,8 +1871,11 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     }
     let mut header = [0u8; 12];
     use std::io::Read as _;
-    fs::File::open(&asset).and_then(|mut file| file.read_exact(&mut header)).map_err(|e| format!("Read GLB header: {e}"))?;
-    if &header[..4] != b"glTF" || u32::from_le_bytes(header[4..8].try_into().unwrap_or([0; 4])) != 2 {
+    fs::File::open(&asset)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|e| format!("Read GLB header: {e}"))?;
+    if &header[..4] != b"glTF" || u32::from_le_bytes(header[4..8].try_into().unwrap_or([0; 4])) != 2
+    {
         return Err("Bevy reload input is not a GLB 2.0 file".into());
     }
 
@@ -1204,31 +1888,59 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         return Err("Project Cargo.toml does not declare Bevy".into());
     }
     let lock_path = root.join("Cargo.lock");
-    let lockfile = fs::read_to_string(&lock_path)
-        .map_err(|_| "Bevy reload check requires an existing Cargo.lock; CRAI will not create or modify it".to_string())?;
-    let bevy_version = locked_bevy_version(&lockfile).ok_or("Cargo.lock has no exact bevy package entry")?;
+    let lockfile = fs::read_to_string(&lock_path).map_err(|_| {
+        "Bevy reload check requires an existing Cargo.lock; CRAI will not create or modify it"
+            .to_string()
+    })?;
+    let bevy_version =
+        locked_bevy_version(&lockfile).ok_or("Cargo.lock has no exact bevy package entry")?;
     if !lockfile.contains("name = \"bevy_gltf\"") {
-        return Err("Cargo.lock does not contain bevy_gltf; enable the project's glTF asset feature first".into());
+        return Err(
+            "Cargo.lock does not contain bevy_gltf; enable the project's glTF asset feature first"
+                .into(),
+        );
     }
-    let quality_report = job.parameters.get("asset_pipeline_quality_report").cloned().unwrap_or(Value::Null);
-    let required_animation_names = quality_report.pointer("/required_animation_clips")
+    let quality_report = job
+        .parameters
+        .get("asset_pipeline_quality_report")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let required_animation_names = quality_report
+        .pointer("/required_animation_clips")
         .and_then(Value::as_array)
-        .map(|clips| clips.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
+        .map(|clips| {
+            clips
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let require_animation = !required_animation_names.is_empty();
     let require_lod = quality_report.pointer("/lod_pipeline").is_some();
-    let facial_morph_index = quality_report.pointer("/facial_animation/morph_target_indices")
+    let facial_morph_index = quality_report
+        .pointer("/facial_animation/morph_target_indices")
         .and_then(Value::as_object)
-        .and_then(|indices| indices.values().filter_map(Value::as_u64).map(|value| value as usize).min());
+        .and_then(|indices| {
+            indices
+                .values()
+                .filter_map(Value::as_u64)
+                .map(|value| value as usize)
+                .min()
+        });
     let require_facial = facial_morph_index.is_some();
     if !lockfile.contains("name = \"bevy_animation\"") {
         return Err("The Bevy reload harness uses AnimationPlayer and AnimationTransitions; Cargo.lock has no bevy_animation package".into());
     }
     if cargo_toml.contains("default-features = false")
-        && (!cargo_toml.contains("bevy_gltf") || !cargo_toml.contains("bevy_animation")) {
+        && (!cargo_toml.contains("bevy_gltf") || !cargo_toml.contains("bevy_animation"))
+    {
         return Err("Bevy default features are disabled; explicitly enable both bevy_gltf and bevy_animation for the reload harness".into());
     }
-    if require_facial && cargo_toml.contains("default-features = false") && !cargo_toml.contains("morph") {
+    if require_facial
+        && cargo_toml.contains("default-features = false")
+        && !cargo_toml.contains("morph")
+    {
         return Err("Facial runtime verification requires Bevy morph-target support; enable the morph feature in the project's Bevy dependency".into());
     }
 
@@ -1244,8 +1956,11 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let runtime_module_path = examples_dir.join(&runtime_module_name);
     let animation_module_path = examples_dir.join(&animation_module_name);
     let facial_module_path = examples_dir.join(&facial_module_name);
-    let asset_directory = root.join("assets").join(format!("crai_asset_check_{suffix}"));
-    fs::create_dir_all(&asset_directory).map_err(|e| format!("Create unique Bevy asset directory: {e}"))?;
+    let asset_directory = root
+        .join("assets")
+        .join(format!("crai_asset_check_{suffix}"));
+    fs::create_dir_all(&asset_directory)
+        .map_err(|e| format!("Create unique Bevy asset directory: {e}"))?;
     let asset_copy = asset_directory.join("asset.glb");
     let asset_relative = format!("crai_asset_check_{suffix}/asset.glb");
     let _temporary = BevyReloadTempFiles {
@@ -1256,18 +1971,29 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         asset_copy: asset_copy.clone(),
         asset_directory: asset_directory.clone(),
     };
-    fs::copy(&asset, &asset_copy).map_err(|e| format!("Copy GLB into temporary Bevy asset directory: {e}"))?;
+    fs::copy(&asset, &asset_copy)
+        .map_err(|e| format!("Copy GLB into temporary Bevy asset directory: {e}"))?;
     let mut example_source = include_str!("../scripts/bevy_asset_reload_check.rs")
-        .replace("mod crai_asset_runtime;", &format!("#[path = \"{runtime_module_name}\"] mod crai_asset_runtime;"))
-        .replace("mod crai_animation_controller;", &format!("#[path = \"{animation_module_name}\"] mod crai_animation_controller;"));
+        .replace(
+            "mod crai_asset_runtime;",
+            &format!("#[path = \"{runtime_module_name}\"] mod crai_asset_runtime;"),
+        )
+        .replace(
+            "mod crai_animation_controller;",
+            &format!("#[path = \"{animation_module_name}\"] mod crai_animation_controller;"),
+        );
     if require_facial {
-        let morph_index = facial_morph_index.expect("require_facial is derived from a valid morph-target index");
+        let morph_index =
+            facial_morph_index.expect("require_facial is derived from a valid morph-target index");
         example_source = example_source
             .replace("// CRAI_FACIAL_MODULE", &format!("#[path = \"{facial_module_name}\"] mod crai_facial_runtime;"))
             .replace("// CRAI_FACIAL_PLUGIN", ".add_plugins(crai_facial_runtime::CraiFacialRuntimePlugin)")
             .replace("// CRAI_FACIAL_PROBE_RESOURCE", &format!(".insert_resource(crai_facial_runtime::CraiFacialProbeRequest::new({morph_index}))"));
-        fs::write(&facial_module_path, include_str!("../scripts/bevy_facial_runtime.rs"))
-            .map_err(|e| format!("Write temporary Bevy facial runtime module: {e}"))?;
+        fs::write(
+            &facial_module_path,
+            include_str!("../scripts/bevy_facial_runtime.rs"),
+        )
+        .map_err(|e| format!("Write temporary Bevy facial runtime module: {e}"))?;
     } else {
         example_source = example_source.replace("// CRAI_FACIAL_MODULE", "");
         example_source = example_source.replace("// CRAI_FACIAL_PLUGIN", "");
@@ -1279,42 +2005,68 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .replace("// CRAI_FACIAL_VERIFY_SYSTEM", "");
     fs::write(&example_path, example_source)
         .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
-    fs::write(&runtime_module_path, include_str!("../scripts/bevy_asset_runtime.rs"))
-        .map_err(|e| format!("Write temporary Bevy LOD runtime module: {e}"))?;
-    fs::write(&animation_module_path, include_str!("../scripts/bevy_animation_controller.rs"))
-        .map_err(|e| format!("Write temporary Bevy animation controller module: {e}"))?;
+    fs::write(
+        &runtime_module_path,
+        include_str!("../scripts/bevy_asset_runtime.rs"),
+    )
+    .map_err(|e| format!("Write temporary Bevy LOD runtime module: {e}"))?;
+    fs::write(
+        &animation_module_path,
+        include_str!("../scripts/bevy_animation_controller.rs"),
+    )
+    .map_err(|e| format!("Write temporary Bevy animation controller module: {e}"))?;
     let facial_runtime_artifact_path = work.join("bevy_facial_runtime.rs");
     if require_facial {
-        fs::write(&facial_runtime_artifact_path, include_str!("../scripts/bevy_facial_runtime.rs"))
-            .map_err(|e| format!("Write Bevy facial runtime artifact: {e}"))?;
+        fs::write(
+            &facial_runtime_artifact_path,
+            include_str!("../scripts/bevy_facial_runtime.rs"),
+        )
+        .map_err(|e| format!("Write Bevy facial runtime artifact: {e}"))?;
     }
     let runtime_artifact_path = work.join("bevy_asset_runtime.rs");
-    fs::write(&runtime_artifact_path, include_str!("../scripts/bevy_asset_runtime.rs"))
-        .map_err(|e| format!("Write Bevy LOD runtime artifact: {e}"))?;
+    fs::write(
+        &runtime_artifact_path,
+        include_str!("../scripts/bevy_asset_runtime.rs"),
+    )
+    .map_err(|e| format!("Write Bevy LOD runtime artifact: {e}"))?;
 
     let stdout_path = work.join("bevy-reload.stdout.log");
     let stderr_path = work.join("bevy-reload.stderr.log");
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
     let mut command = AsyncCommand::new("cargo");
-    command.arg("run").arg("--locked").arg("--quiet").arg("--example")
-        .arg(example_name.as_str()).arg("--").arg(asset_relative.as_str());
+    command
+        .arg("run")
+        .arg("--locked")
+        .arg("--quiet")
+        .arg("--example")
+        .arg(example_name.as_str())
+        .arg("--")
+        .arg(asset_relative.as_str());
     if require_animation {
         command.arg("--require-animation");
-        command.arg("--required-clips").arg(required_animation_names.join(","));
+        command
+            .arg("--required-clips")
+            .arg(required_animation_names.join(","));
     }
     if require_lod {
         command.arg("--require-lod");
     }
     if let Some(index) = facial_morph_index {
-        command.arg("--require-facial").arg("--facial-morph-index").arg(index.to_string());
+        command
+            .arg("--require-facial")
+            .arg("--facial-morph-index")
+            .arg(index.to_string());
     }
-    command.current_dir(&root)
+    command
+        .current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command.spawn().map_err(|e| format!("Launch approved Bevy reload check: {e}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Launch approved Bevy reload check: {e}"))?;
     let cargo_pid = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
@@ -1323,7 +2075,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
             terminate_cargo_tree(&mut child, cargo_pid);
-            break child.wait().await.map_err(|e| format!("Wait for timed-out Cargo process: {e}"))?;
+            break child
+                .wait()
+                .await
+                .map_err(|e| format!("Wait for timed-out Cargo process: {e}"))?;
         }
         let completed = tokio::select! {
             result = child.wait() => Some(result),
@@ -1334,30 +2089,47 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
             terminate_cargo_tree(&mut child, cargo_pid);
             break status;
         }
-        let response = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await;
+        let response = api(
+            client,
+            config,
+            &format!("/api/asset-agent/jobs/{}/cancel-status", job.id),
+        )
+        .send()
+        .await;
         if let Ok(response) = response {
             if response.status().is_success() {
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         terminate_cargo_tree(&mut child, cargo_pid);
-                        break child.wait().await.map_err(|e| format!("Wait after Cargo cancellation: {e}"))?;
+                        break child
+                            .wait()
+                            .await
+                            .map_err(|e| format!("Wait after Cargo cancellation: {e}"))?;
                     }
                 }
             }
         }
     };
-    let log = format!("{}{}", read_tail(&stdout_path, 6000), read_tail(&stderr_path, 10000));
-    let scene_spawn_summary = log.lines()
+    let log = format!(
+        "{}{}",
+        read_tail(&stdout_path, 6000),
+        read_tail(&stderr_path, 10000)
+    );
+    let scene_spawn_summary = log
+        .lines()
         .find(|line| line.starts_with("CRAI_BEVY_SCENE_SPAWN_OK"))
         .map(str::to_string);
-    let animation_playback_summary = log.lines()
+    let animation_playback_summary = log
+        .lines()
         .find(|line| line.starts_with("CRAI_BEVY_ANIMATION_STATE_MACHINE_OK"))
         .map(str::to_string);
-    let lod_runtime_summary = log.lines()
+    let lod_runtime_summary = log
+        .lines()
         .find(|line| line.starts_with("CRAI_BEVY_LOD_RUNTIME_OK"))
         .map(str::to_string);
-    let facial_runtime_summary = log.lines()
+    let facial_runtime_summary = log
+        .lines()
         .find(|line| line.starts_with("CRAI_BEVY_FACIAL_RUNTIME_OK"))
         .map(str::to_string);
     let facial_runtime_verified = !require_facial || facial_runtime_summary.is_some();
@@ -1368,15 +2140,30 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     } else {
         scene_spawn_summary.clone()
     };
-    let collision_manifest = quality_report.pointer("/collision_manifest")
-        .and_then(Value::as_array).cloned().unwrap_or_default();
+    let collision_manifest = quality_report
+        .pointer("/collision_manifest")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let mut physics_runtime_report = None;
     let mut physics_error = None;
     if !collision_manifest.is_empty() && !cancelled && !timed_out {
-        let explicit_backend = job.parameters.get("physics_backend").and_then(Value::as_str);
+        let explicit_backend = job
+            .parameters
+            .get("physics_backend")
+            .and_then(Value::as_str);
         let physics_backend = match explicit_backend {
-            Some("rapier") if cargo_toml.contains("bevy_rapier3d") && lockfile.contains("name = \"bevy_rapier3d\"") => Some("rapier"),
-            Some("avian") if cargo_toml.contains("avian3d") && lockfile.contains("name = \"avian3d\"") => Some("avian"),
+            Some("rapier")
+                if cargo_toml.contains("bevy_rapier3d")
+                    && lockfile.contains("name = \"bevy_rapier3d\"") =>
+            {
+                Some("rapier")
+            }
+            Some("avian")
+                if cargo_toml.contains("avian3d") && lockfile.contains("name = \"avian3d\"") =>
+            {
+                Some("avian")
+            }
             Some("rapier" | "avian") => None,
             Some(other) => {
                 physics_error = Some(format!("Unsupported physics_backend selection: {other}"));
@@ -1385,7 +2172,17 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
             None => detect_physics_backend(&cargo_toml, &lockfile),
         };
         if let Some(backend) = physics_backend {
-            match run_bevy_physics_check(client, config, &job, &root, &work, backend, &collision_manifest).await {
+            match run_bevy_physics_check(
+                client,
+                config,
+                &job,
+                &root,
+                &work,
+                backend,
+                &collision_manifest,
+            )
+            .await
+            {
                 Ok(report) => physics_runtime_report = Some(report),
                 Err(error) => physics_error = Some(error),
             }
@@ -1394,7 +2191,12 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         }
     }
     let physics_success = physics_error.is_none();
-    let success = status.success() && runtime_check_summary.is_some() && facial_runtime_verified && physics_success && !cancelled && !timed_out;
+    let success = status.success()
+        && runtime_check_summary.is_some()
+        && facial_runtime_verified
+        && physics_success
+        && !cancelled
+        && !timed_out;
     let error = if cancelled {
         Some("Bevy scene runtime check cancelled by user".to_string())
     } else if timed_out {
@@ -1413,16 +2215,24 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         None
     };
     let report_path = work.join("bevy-reload-report.json");
-    let blender_version = job.parameters.get("asset_pipeline_blender_version").cloned().unwrap_or(Value::Null);
-    let blender_work = safe_job_dir(&root,&job.id)?;
+    let blender_version = job
+        .parameters
+        .get("asset_pipeline_blender_version")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let blender_work = safe_job_dir(&root, &job.id)?;
     let blender_log = format!(
         "{}{}",
-        read_tail(&blender_work.join("blender.stdout.log"),4000),
-        read_tail(&blender_work.join("blender.stderr.log"),6000)
+        read_tail(&blender_work.join("blender.stdout.log"), 4000),
+        read_tail(&blender_work.join("blender.stderr.log"), 6000)
     );
-    let mut command_description = format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}");
+    let mut command_description =
+        format!("cargo run --locked --quiet --example {example_name} -- {asset_relative}");
     if require_animation {
-        command_description.push_str(&format!(" --require-animation --required-clips {}", required_animation_names.join(",")));
+        command_description.push_str(&format!(
+            " --require-animation --required-clips {}",
+            required_animation_names.join(",")
+        ));
     }
     if require_lod {
         command_description.push_str(" --require-lod");
@@ -1460,18 +2270,60 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "log_tail": log.clone(),
         "error": error.clone()
     });
-    fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Write Bevy reload report: {e}"))?;
+    fs::write(
+        &report_path,
+        serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Write Bevy reload report: {e}"))?;
     if !cancelled {
-        upload_artifact(client, config, &job.id, &report_path, "bevy-reload-report.json", "application/json").await?;
-        upload_artifact(client, config, &job.id, &runtime_artifact_path, "bevy_asset_runtime.rs", "text/x-rust").await?;
+        upload_artifact(
+            client,
+            config,
+            &job.id,
+            &report_path,
+            "bevy-reload-report.json",
+            "application/json",
+        )
+        .await?;
+        upload_artifact(
+            client,
+            config,
+            &job.id,
+            &runtime_artifact_path,
+            "bevy_asset_runtime.rs",
+            "text/x-rust",
+        )
+        .await?;
         if require_facial {
-            upload_artifact(client, config, &job.id, &facial_runtime_artifact_path, "bevy_facial_runtime.rs", "text/x-rust").await?;
+            upload_artifact(
+                client,
+                config,
+                &job.id,
+                &facial_runtime_artifact_path,
+                "bevy_facial_runtime.rs",
+                "text/x-rust",
+            )
+            .await?;
         }
     }
-    let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
+    let relative_report = report_path
+        .strip_prefix(&root)
+        .ok()
+        .map(|path| path.to_string_lossy().replace('\\', "/"));
     let mut output_files = vec![relative.to_string()];
-    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","bevy_asset_runtime.rs","bevy_animation_controller.rs","bevy_facial_runtime.rs","asset_quality_metrics.py","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
+    for filename in [
+        "asset.blend",
+        "preview.png",
+        "quality-report.json",
+        "glb-validation.json",
+        "lod-manifest.json",
+        "bevy_asset_runtime.rs",
+        "bevy_animation_controller.rs",
+        "bevy_facial_runtime.rs",
+        "asset_quality_metrics.py",
+        "physics-runtime-report.json",
+        "bevy_asset_runtime_physics.rs",
+    ] {
         let path = blender_work.join(filename);
         if path.is_file() {
             if let Ok(relative_path) = path.strip_prefix(&root) {
@@ -1482,28 +2334,47 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     if let Some(path) = relative_report {
         output_files.push(path);
     }
-    post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
-        "success": success,
-        "output_files": if cancelled { Vec::<String>::new() } else { output_files },
-        "quality_report": quality_report,
-        "glb_validation": glb_validation,
-        "blender_version": blender_version,
-        "bevy_version": bevy_version,
-        "asset_path": relative,
-        "verification_report": report,
-        "timed_out": timed_out,
-        "cancelled": cancelled,
-        "exit_code": status.code(),
-        "log_tail": log,
-        "error": error
-    })).await?;
+    post_json(
+        client,
+        config,
+        &format!("/api/asset-agent/jobs/{}/result", job.id),
+        json!({
+            "success": success,
+            "output_files": if cancelled { Vec::<String>::new() } else { output_files },
+            "quality_report": quality_report,
+            "glb_validation": glb_validation,
+            "blender_version": blender_version,
+            "bevy_version": bevy_version,
+            "asset_path": relative,
+            "verification_report": report,
+            "timed_out": timed_out,
+            "cancelled": cancelled,
+            "exit_code": status.code(),
+            "log_tail": log,
+            "error": error
+        }),
+    )
+    .await?;
     Ok(())
 }
 
-fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str,String> {
-    let kind = parameters.get("blender_job_type").and_then(Value::as_str)
+fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str, String> {
+    let kind = parameters
+        .get("blender_job_type")
+        .and_then(Value::as_str)
         .unwrap_or("static_prop");
-    if matches!(kind,"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") {
+    if matches!(
+        kind,
+        "static_prop"
+            | "humanoid_character"
+            | "image_to_3d"
+            | "modular_environment"
+            | "animation_authoring"
+            | "rig_retargeting"
+            | "facial_animation"
+            | "texture_atlas"
+            | "lod_generation"
+    ) {
         Ok(kind)
     } else {
         Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, animation_authoring, rig_retargeting, facial_animation, texture_atlas, or lod_generation".into())
@@ -1511,9 +2382,16 @@ fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str,String
 }
 
 fn is_toolchain_job_type(job_type: &str) -> bool {
-    matches!(job_type,
-        "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e" |
-        "npm_build" | "npm_lint" | "npm_test" | "python_test"
+    matches!(
+        job_type,
+        "cargo_test"
+            | "cargo_build"
+            | "cargo_run"
+            | "game_e2e"
+            | "npm_build"
+            | "npm_lint"
+            | "npm_test"
+            | "python_test"
     )
 }
 
@@ -1523,78 +2401,127 @@ async fn report_asset_pipeline_failure(
     job: &AgentJob,
     project_root: &Path,
     error: String,
-) -> Result<(),String> {
-    let work = safe_job_dir(project_root,&job.id)?;
+) -> Result<(), String> {
+    let work = safe_job_dir(project_root, &job.id)?;
     let read_report = |name: &str| {
-        fs::read(work.join(name)).ok()
-            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())
+        fs::read(work.join(name))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
     };
     let quality_report = read_report("quality-report.json");
     let glb_validation = read_report("glb-validation.json");
     let verification_report = read_report("bevy-reload-report.json");
-    let mut log_tail = read_tail(&work.join("blender.stdout.log"),6000);
-    log_tail.push_str(&read_tail(&work.join("blender.stderr.log"),6000));
-    log_tail.push_str(&read_tail(&work.join("bevy-reload.stdout.log"),4000));
-    log_tail.push_str(&read_tail(&work.join("bevy-reload.stderr.log"),6000));
+    let mut log_tail = read_tail(&work.join("blender.stdout.log"), 6000);
+    log_tail.push_str(&read_tail(&work.join("blender.stderr.log"), 6000));
+    log_tail.push_str(&read_tail(&work.join("bevy-reload.stdout.log"), 4000));
+    log_tail.push_str(&read_tail(&work.join("bevy-reload.stderr.log"), 6000));
     let output_files = [
-        "asset.glb","preview.png","quality-report.json",
-        "glb-validation.json","bevy-reload-report.json","physics-runtime-report.json",
-        "lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png",
-        "bevy_asset_runtime.rs","bevy_asset_runtime_physics.rs","bevy_animation_controller.rs"
-    ].into_iter()
-        .filter(|name|work.join(name).is_file())
-        .map(|name|format!(".crai/jobs/{}/{}",job.id,name))
-        .collect::<Vec<_>>();
+        "asset.glb",
+        "preview.png",
+        "quality-report.json",
+        "glb-validation.json",
+        "bevy-reload-report.json",
+        "physics-runtime-report.json",
+        "lod-manifest.json",
+        "basecolor.png",
+        "roughness.png",
+        "metallic.png",
+        "normal.png",
+        "bevy_asset_runtime.rs",
+        "bevy_asset_runtime_physics.rs",
+        "bevy_animation_controller.rs",
+    ]
+    .into_iter()
+    .filter(|name| work.join(name).is_file())
+    .map(|name| format!(".crai/jobs/{}/{}", job.id, name))
+    .collect::<Vec<_>>();
     let bevy_version = fs::read_to_string(project_root.join("Cargo.lock"))
-        .ok().and_then(|lockfile|locked_bevy_version(&lockfile));
-    post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
-        "success":false,
-        "output_files":output_files,
-        "blender_version":blender_version(),
-        "bevy_version":bevy_version,
-        "asset_path":format!(".crai/jobs/{}/asset.glb",job.id),
-        "quality_report":quality_report,
-        "glb_validation":glb_validation,
-        "verification_report":verification_report,
-        "timed_out":error.to_lowercase().contains("timeout"),
-        "cancelled":error.to_lowercase().contains("cancelled"),
-        "exit_code":Value::Null,
-        "log_tail":log_tail.chars().take(12000).collect::<String>(),
-        "error":error
-    })).await?;
+        .ok()
+        .and_then(|lockfile| locked_bevy_version(&lockfile));
+    post_json(
+        client,
+        config,
+        &format!("/api/asset-agent/jobs/{}/result", job.id),
+        json!({
+            "success":false,
+            "output_files":output_files,
+            "blender_version":blender_version(),
+            "bevy_version":bevy_version,
+            "asset_path":format!(".crai/jobs/{}/asset.glb",job.id),
+            "quality_report":quality_report,
+            "glb_validation":glb_validation,
+            "verification_report":verification_report,
+            "timed_out":error.to_lowercase().contains("timeout"),
+            "cancelled":error.to_lowercase().contains("cancelled"),
+            "exit_code":Value::Null,
+            "log_tail":log_tail.chars().take(12000).collect::<String>(),
+            "error":error
+        }),
+    )
+    .await?;
     Ok(())
 }
 
-async fn run_job(client:&Client,config:&Config,job:AgentJob)->Result<(),String>{
-    run_job_internal(client,config,job,true).await
+async fn run_job(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
+    run_job_internal(client, config, job, true).await
 }
 
-async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_result:bool)->Result<(),String>{
-    if job.job_type=="asset_pipeline_e2e" {
+async fn run_job_internal(
+    client: &Client,
+    config: &Config,
+    job: AgentJob,
+    report_result: bool,
+) -> Result<(), String> {
+    if job.job_type == "asset_pipeline_e2e" {
         let blender_job_type = validated_pipeline_blender_job_type(&job.parameters)?;
         let mut blender_job = job.clone();
         blender_job.job_type = blender_job_type.to_string();
-        if let Err(stage_error) = Box::pin(run_job_internal(client,config,blender_job,false)).await {
-            let project_root = PathBuf::from(config.directories.get(&config.asset_project_id)
-                .ok_or("No local directory registered for this Asset Project")?)
-                .canonicalize().map_err(|error|format!("Resolve Asset Project root: {error}"))?;
-            return report_asset_pipeline_failure(client,config,&job,&project_root,stage_error).await;
+        if let Err(stage_error) =
+            Box::pin(run_job_internal(client, config, blender_job, false)).await
+        {
+            let project_root = PathBuf::from(
+                config
+                    .directories
+                    .get(&config.asset_project_id)
+                    .ok_or("No local directory registered for this Asset Project")?,
+            )
+            .canonicalize()
+            .map_err(|error| format!("Resolve Asset Project root: {error}"))?;
+            return report_asset_pipeline_failure(client, config, &job, &project_root, stage_error)
+                .await;
         }
-        let project_root = PathBuf::from(config.directories.get(&config.asset_project_id)
-            .ok_or("No local directory registered for this Asset Project")?)
-            .canonicalize().map_err(|error|format!("Resolve Asset Project root: {error}"))?;
-        let blender_work = safe_job_dir(&project_root,&job.id)?;
-        let quality_report = fs::read(blender_work.join("quality-report.json")).ok()
-            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
-        if quality_report.as_ref().and_then(|report|report.get("passed")).and_then(Value::as_bool)!=Some(true) {
+        let project_root = PathBuf::from(
+            config
+                .directories
+                .get(&config.asset_project_id)
+                .ok_or("No local directory registered for this Asset Project")?,
+        )
+        .canonicalize()
+        .map_err(|error| format!("Resolve Asset Project root: {error}"))?;
+        let blender_work = safe_job_dir(&project_root, &job.id)?;
+        let quality_report = fs::read(blender_work.join("quality-report.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if quality_report
+            .as_ref()
+            .and_then(|report| report.get("passed"))
+            .and_then(Value::as_bool)
+            != Some(true)
+        {
             return report_asset_pipeline_failure(
                 client,config,&job,&project_root,
                 "Blender stage quality report is missing or did not pass; Bevy verification was not started".into()
             ).await;
         }
-        let glb_validation = fs::read(blender_work.join("glb-validation.json")).ok()
-            .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
-        if glb_validation.as_ref().and_then(|report|report.get("valid")).and_then(Value::as_bool)!=Some(true) {
+        let glb_validation = fs::read(blender_work.join("glb-validation.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if glb_validation
+            .as_ref()
+            .and_then(|report| report.get("valid"))
+            .and_then(Value::as_bool)
+            != Some(true)
+        {
             return report_asset_pipeline_failure(
                 client,config,&job,&project_root,
                 "Independent GLB container validation is missing or did not pass; Bevy verification was not started".into()
@@ -1604,134 +2531,264 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         let glb_validation = glb_validation.expect("positive GLB validation report was checked");
         let mut bevy_job = job.clone();
         bevy_job.job_type = "bevy_reload_check".into();
-        bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb",job.id));
+        bevy_job.parameters["asset_path"] = json!(format!(".crai/jobs/{}/asset.glb", job.id));
         bevy_job.parameters["asset_pipeline_blender_version"] = json!(blender_version());
         bevy_job.parameters["asset_pipeline_quality_report"] = quality_report.clone();
         bevy_job.parameters["asset_pipeline_glb_validation"] = glb_validation.clone();
-        if let Err(verification_error) = run_bevy_reload_check(client,config,bevy_job).await {
-            return report_asset_pipeline_failure(client,config,&job,&project_root,verification_error).await;
+        if let Err(verification_error) = run_bevy_reload_check(client, config, bevy_job).await {
+            return report_asset_pipeline_failure(
+                client,
+                config,
+                &job,
+                &project_root,
+                verification_error,
+            )
+            .await;
         }
         return Ok(());
     }
-    if job.job_type=="bevy_reload_check" {
-        return run_bevy_reload_check(client,config,job).await;
+    if job.job_type == "bevy_reload_check" {
+        return run_bevy_reload_check(client, config, job).await;
     }
     if is_toolchain_job_type(&job.job_type) {
-        return run_toolchain_project_job(client,config,job).await;
+        return run_toolchain_project_job(client, config, job).await;
     }
-    if !matches!(job.job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation") {return Err(format!("Unsupported job type: {}",job.job_type));}
-    let root=config.directories.get(&config.asset_project_id).ok_or("No local directory registered. Request directory registration in CRAI first.")?;
-    let root=PathBuf::from(root);
-    let work=safe_job_dir(&root,&job.id)?;
+    if !matches!(
+        job.job_type.as_str(),
+        "static_prop"
+            | "humanoid_character"
+            | "image_to_3d"
+            | "modular_environment"
+            | "animation_authoring"
+            | "rig_retargeting"
+            | "facial_animation"
+            | "texture_atlas"
+            | "lod_generation"
+    ) {
+        return Err(format!("Unsupported job type: {}", job.job_type));
+    }
+    let root = config
+        .directories
+        .get(&config.asset_project_id)
+        .ok_or("No local directory registered. Request directory registration in CRAI first.")?;
+    let root = PathBuf::from(root);
+    let work = safe_job_dir(&root, &job.id)?;
     // A retried job must not inherit successful artifacts from an earlier attempt.
-    for filename in ["asset.glb","asset.blend","preview.png","quality-report.json","vision-report.json","glb-validation.json","lod-manifest.json","basecolor.png","roughness.png","metallic.png","normal.png","bevy_asset_runtime.rs","bevy_animation_controller.rs"] {
+    for filename in [
+        "asset.glb",
+        "asset.blend",
+        "preview.png",
+        "quality-report.json",
+        "vision-report.json",
+        "glb-validation.json",
+        "lod-manifest.json",
+        "basecolor.png",
+        "roughness.png",
+        "metallic.png",
+        "normal.png",
+        "bevy_asset_runtime.rs",
+        "bevy_animation_controller.rs",
+    ] {
         let stale = work.join(filename);
         if stale.exists() {
-            fs::remove_file(&stale).map_err(|error|format!("Remove stale asset artifact {filename}: {error}"))?;
+            fs::remove_file(&stale)
+                .map_err(|error| format!("Remove stale asset artifact {filename}: {error}"))?;
         }
     }
-    let blender=config.blender_exe.as_ref().map(PathBuf::from).filter(|p|p.is_file()).or_else(find_blender).ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
-    let output_glb=work.join("asset.glb");
-    if job.job_type=="image_to_3d" {
-        generate_image_to_3d(client,config,&job,&root,&output_glb).await?;
+    let blender = config
+        .blender_exe
+        .as_ref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(find_blender)
+        .ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
+    let output_glb = work.join("asset.glb");
+    if job.job_type == "image_to_3d" {
+        generate_image_to_3d(client, config, &job, &root, &output_glb).await?;
     }
-    let (script_name,script_source)=match job.job_type.as_str() {
-        "static_prop"=>("create_static_prop.py",include_str!("../scripts/create_static_prop.py")),
-        "humanoid_character"=>("create_humanoid_character.py",include_str!("../scripts/create_humanoid_character.py")),
-        "image_to_3d"=>("create_image_to_3d.py",include_str!("../scripts/create_image_to_3d.py")),
-        "modular_environment"=>("create_modular_environment.py",include_str!("../scripts/create_modular_environment.py")),
-        "animation_authoring"=>("create_animation_job.py",include_str!("../scripts/create_animation_job.py")),
-        "rig_retargeting"=>("create_rig_retargeting.py",include_str!("../scripts/create_rig_retargeting.py")),
-        "facial_animation"=>("create_facial_animation.py",include_str!("../scripts/create_facial_animation.py")),
-        "texture_atlas"=>("create_texture_atlas.py",include_str!("../scripts/create_texture_atlas.py")),
-        "lod_generation"=>("create_lod_pipeline.py",include_str!("../scripts/create_lod_pipeline.py")),
-        _=>return Err("Unsupported job type".into()),
+    let (script_name, script_source) = match job.job_type.as_str() {
+        "static_prop" => (
+            "create_static_prop.py",
+            include_str!("../scripts/create_static_prop.py"),
+        ),
+        "humanoid_character" => (
+            "create_humanoid_character.py",
+            include_str!("../scripts/create_humanoid_character.py"),
+        ),
+        "image_to_3d" => (
+            "create_image_to_3d.py",
+            include_str!("../scripts/create_image_to_3d.py"),
+        ),
+        "modular_environment" => (
+            "create_modular_environment.py",
+            include_str!("../scripts/create_modular_environment.py"),
+        ),
+        "animation_authoring" => (
+            "create_animation_job.py",
+            include_str!("../scripts/create_animation_job.py"),
+        ),
+        "rig_retargeting" => (
+            "create_rig_retargeting.py",
+            include_str!("../scripts/create_rig_retargeting.py"),
+        ),
+        "facial_animation" => (
+            "create_facial_animation.py",
+            include_str!("../scripts/create_facial_animation.py"),
+        ),
+        "texture_atlas" => (
+            "create_texture_atlas.py",
+            include_str!("../scripts/create_texture_atlas.py"),
+        ),
+        "lod_generation" => (
+            "create_lod_pipeline.py",
+            include_str!("../scripts/create_lod_pipeline.py"),
+        ),
+        _ => return Err("Unsupported job type".into()),
     };
-    let script=work.join(script_name);
-    fs::write(&script, script_source).map_err(|e|format!("Write embedded reviewed Blender script: {e}"))?;
-    if job.job_type=="animation_authoring" {
-        fs::write(work.join("create_humanoid_character.py"), include_str!("../scripts/create_humanoid_character.py"))
-            .map_err(|e|format!("Write embedded humanoid animation helper: {e}"))?;
+    let script = work.join(script_name);
+    fs::write(&script, script_source)
+        .map_err(|e| format!("Write embedded reviewed Blender script: {e}"))?;
+    if job.job_type == "animation_authoring" {
+        fs::write(
+            work.join("create_humanoid_character.py"),
+            include_str!("../scripts/create_humanoid_character.py"),
+        )
+        .map_err(|e| format!("Write embedded humanoid animation helper: {e}"))?;
     }
-    if matches!(job.job_type.as_str(),"humanoid_character"|"animation_authoring"|"rig_retargeting"|"facial_animation") {
-        fs::write(work.join("bevy_animation_controller.rs"), include_str!("../scripts/bevy_animation_controller.rs"))
-            .map_err(|e|format!("Write embedded Bevy animation controller: {e}"))?;
+    if matches!(
+        job.job_type.as_str(),
+        "humanoid_character" | "animation_authoring" | "rig_retargeting" | "facial_animation"
+    ) {
+        fs::write(
+            work.join("bevy_animation_controller.rs"),
+            include_str!("../scripts/bevy_animation_controller.rs"),
+        )
+        .map_err(|e| format!("Write embedded Bevy animation controller: {e}"))?;
     }
-    if job.job_type=="facial_animation" {
-        fs::write(work.join("bevy_facial_runtime.rs"), include_str!("../scripts/bevy_facial_runtime.rs"))
-            .map_err(|e|format!("Write embedded Bevy facial runtime module: {e}"))?;
+    if job.job_type == "facial_animation" {
+        fs::write(
+            work.join("bevy_facial_runtime.rs"),
+            include_str!("../scripts/bevy_facial_runtime.rs"),
+        )
+        .map_err(|e| format!("Write embedded Bevy facial runtime module: {e}"))?;
     }
-    if job.job_type=="lod_generation" {
-        fs::write(work.join("bevy_asset_runtime.rs"), include_str!("../scripts/bevy_asset_runtime.rs"))
-            .map_err(|e|format!("Write embedded Bevy LOD runtime module: {e}"))?;
+    if job.job_type == "lod_generation" {
+        fs::write(
+            work.join("bevy_asset_runtime.rs"),
+            include_str!("../scripts/bevy_asset_runtime.rs"),
+        )
+        .map_err(|e| format!("Write embedded Bevy LOD runtime module: {e}"))?;
     }
-    fs::write(work.join("asset_qa.py"), include_str!("../scripts/asset_qa.py"))
-        .map_err(|e|format!("Write embedded Asset QA module: {e}"))?;
-    fs::write(work.join("asset_quality_metrics.py"), include_str!("../scripts/asset_quality_metrics.py"))
-        .map_err(|e|format!("Write embedded Asset Quality Metrics module: {e}"))?;
-    fs::write(work.join("asset_geometry_budget.py"), include_str!("../scripts/asset_geometry_budget.py"))
-        .map_err(|e|format!("Write embedded Asset Geometry Budget module: {e}"))?;
-    let manifest=work.join("manifest.json");
-    let output_blend=work.join("asset.blend");
-    let output_preview=work.join("preview.png");
-    let output_qa=work.join("quality-report.json");
-    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview,"output_qa":output_qa,"asset_project_root":root,"engineering_policy":{"graphics":GRAPHICS_ENGINEERING_POLICY}});
-    fs::write(&manifest,serde_json::to_vec_pretty(&payload).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    let stdout_path=work.join("blender.stdout.log");
-    let stderr_path=work.join("blender.stderr.log");
-    let stdout_file=File::create(&stdout_path).map_err(|e|e.to_string())?;
-    let stderr_file=File::create(&stderr_path).map_err(|e|e.to_string())?;
-    let mut command=AsyncCommand::new(&blender);
+    fs::write(
+        work.join("asset_qa.py"),
+        include_str!("../scripts/asset_qa.py"),
+    )
+    .map_err(|e| format!("Write embedded Asset QA module: {e}"))?;
+    fs::write(
+        work.join("asset_quality_metrics.py"),
+        include_str!("../scripts/asset_quality_metrics.py"),
+    )
+    .map_err(|e| format!("Write embedded Asset Quality Metrics module: {e}"))?;
+    fs::write(
+        work.join("asset_geometry_budget.py"),
+        include_str!("../scripts/asset_geometry_budget.py"),
+    )
+    .map_err(|e| format!("Write embedded Asset Geometry Budget module: {e}"))?;
+    let manifest = work.join("manifest.json");
+    let output_blend = work.join("asset.blend");
+    let output_preview = work.join("preview.png");
+    let output_qa = work.join("quality-report.json");
+    let payload = json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview,"output_qa":output_qa,"asset_project_root":root,"engineering_policy":{"graphics":GRAPHICS_ENGINEERING_POLICY}});
+    fs::write(
+        &manifest,
+        serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let stdout_path = work.join("blender.stdout.log");
+    let stderr_path = work.join("blender.stderr.log");
+    let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
+    let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
+    let mut command = AsyncCommand::new(&blender);
     // Load the dedicated Windows account's enabled Blender extensions, including
     // the glTF exporter and MPFB for humanoid jobs.
-    command.arg("--background").arg("--python").arg(&script).arg("--").arg("--manifest").arg(&manifest)
+    command
+        .arg("--background")
+        .arg("--python")
+        .arg(&script)
+        .arg("--")
+        .arg("--manifest")
+        .arg(&manifest)
         .env("CRAI_ASSET_MANIFEST", &manifest)
-        .current_dir(&work).stdout(Stdio::from(stdout_file)).stderr(Stdio::from(stderr_file)).kill_on_drop(true);
-    let mut child=command.spawn().map_err(|e|format!("Launch Blender: {e}"))?;
-    let mut cancelled=false;
-    let monitored=timeout(Duration::from_secs(900),async {
+        .current_dir(&work)
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Launch Blender: {e}"))?;
+    let mut cancelled = false;
+    let monitored = timeout(Duration::from_secs(900), async {
         loop {
-            let completed=tokio::select! {
+            let completed = tokio::select! {
                 result=child.wait()=>Some(result),
                 _=sleep(Duration::from_secs(2))=>None,
             };
-            if let Some(result)=completed {
-                break result.map_err(|e|format!("Wait for Blender: {e}"));
+            if let Some(result) = completed {
+                break result.map_err(|e| format!("Wait for Blender: {e}"));
             }
-            let status_response=api(client,config,&format!("/api/asset-agent/jobs/{}/cancel-status",job.id)).send().await;
-            if let Ok(response)=status_response {
+            let status_response = api(
+                client,
+                config,
+                &format!("/api/asset-agent/jobs/{}/cancel-status", job.id),
+            )
+            .send()
+            .await;
+            if let Ok(response) = status_response {
                 if response.status().is_success() {
-                    if let Ok(state)=response.json::<Value>().await {
-                        if state.get("cancelled").and_then(Value::as_bool)==Some(true) {
-                            cancelled=true;
-                            let _=child.kill().await;
-                            break child.wait().await.map_err(|e|format!("Wait after Blender cancellation: {e}"));
+                    if let Ok(state) = response.json::<Value>().await {
+                        if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                            cancelled = true;
+                            let _ = child.kill().await;
+                            break child
+                                .wait()
+                                .await
+                                .map_err(|e| format!("Wait after Blender cancellation: {e}"));
                         }
                     }
                 }
             }
         }
-    }).await;
-    let status=match monitored {
-        Ok(result)=>result?,
-        Err(_)=>{
-            let _=child.kill().await;
-            let _=child.wait().await;
+    })
+    .await;
+    let status = match monitored {
+        Ok(result) => result?,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
             return Err("Blender job exceeded the 15-minute execution timeout".into());
         }
     };
-    let mut log=read_tail(&stdout_path,6000);
-    log.push_str(&read_tail(&stderr_path,6000));
-    let blender_success=status.success()&&output_blend.is_file()&&output_glb.is_file()&&output_preview.is_file()&&output_qa.is_file();
+    let mut log = read_tail(&stdout_path, 6000);
+    log.push_str(&read_tail(&stderr_path, 6000));
+    let blender_success = status.success()
+        && output_blend.is_file()
+        && output_glb.is_file()
+        && output_preview.is_file()
+        && output_qa.is_file();
     let glb_validation = if blender_success {
         let validation = validate_glb_file(&output_glb)?;
-        let validation = store_content_addressed_glb(&root,&work,&output_glb,&validation)?;
+        let validation = store_content_addressed_glb(&root, &work, &output_glb, &validation)?;
         let report_path = work.join("glb-validation.json");
-        fs::write(&report_path,serde_json::to_vec_pretty(&validation).map_err(|error|error.to_string())?)
-            .map_err(|error|format!("Write GLB validation report: {error}"))?;
-        Some((validation,report_path))
-    } else { None };
-    let mut artifact_error=None;
+        fs::write(
+            &report_path,
+            serde_json::to_vec_pretty(&validation).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| format!("Write GLB validation report: {error}"))?;
+        Some((validation, report_path))
+    } else {
+        None
+    };
+    let mut artifact_error = None;
     if blender_success {
         let mut artifacts: Vec<(PathBuf, &str, &str)> = vec![
             (output_glb.clone(), "asset.glb", "model/gltf-binary"),
@@ -1739,13 +2796,13 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
             (output_qa.clone(), "quality-report.json", "application/json"),
         ];
         for (filename, content_type) in [
-            ("lod-manifest.json","application/json"),
-            ("basecolor.png","image/png"),
-            ("roughness.png","image/png"),
-            ("metallic.png","image/png"),
-            ("normal.png","image/png"),
-            ("bevy_asset_runtime.rs","text/x-rust"),
-            ("bevy_animation_controller.rs","text/x-rust"),
+            ("lod-manifest.json", "application/json"),
+            ("basecolor.png", "image/png"),
+            ("roughness.png", "image/png"),
+            ("metallic.png", "image/png"),
+            ("normal.png", "image/png"),
+            ("bevy_asset_runtime.rs", "text/x-rust"),
+            ("bevy_animation_controller.rs", "text/x-rust"),
         ] {
             let path = work.join(filename);
             if path.is_file() {
@@ -1756,24 +2813,54 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
             artifacts.push((path.clone(), "glb-validation.json", "application/json"));
         }
         for (path, name, content_type) in artifacts {
-            if let Err(error) = upload_artifact(client, config, &job.id, &path, name, content_type).await {
-                artifact_error=Some(error);
+            if let Err(error) =
+                upload_artifact(client, config, &job.id, &path, name, content_type).await
+            {
+                artifact_error = Some(error);
                 break;
             }
         }
     }
-    let success=blender_success&&artifact_error.is_none()&&!cancelled;
-    let rel_blend=output_blend.is_file().then(||output_blend.strip_prefix(&root).ok()
-        .map(|p|p.to_string_lossy().replace('\\',"/"))).flatten();
-    let rel_glb=output_glb.is_file().then(||output_glb.strip_prefix(&root).ok()
-        .map(|p|p.to_string_lossy().replace('\\',"/"))).flatten();
-    let rel_qa=output_qa.is_file().then(||output_qa.strip_prefix(&root).ok()
-        .map(|p|p.to_string_lossy().replace('\\',"/"))).flatten();
-    let rel_glb_validation=glb_validation.as_ref().and_then(|(_,path)|path.strip_prefix(&root).ok()
-        .map(|p|p.to_string_lossy().replace('\\',"/")));
-    let quality_report=fs::read(&output_qa).ok()
-        .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
-    let glb_validation_report = glb_validation.as_ref().map(|(report,_)|report.clone()).unwrap_or(Value::Null);
+    let success = blender_success && artifact_error.is_none() && !cancelled;
+    let rel_blend = output_blend
+        .is_file()
+        .then(|| {
+            output_blend
+                .strip_prefix(&root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        })
+        .flatten();
+    let rel_glb = output_glb
+        .is_file()
+        .then(|| {
+            output_glb
+                .strip_prefix(&root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        })
+        .flatten();
+    let rel_qa = output_qa
+        .is_file()
+        .then(|| {
+            output_qa
+                .strip_prefix(&root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        })
+        .flatten();
+    let rel_glb_validation = glb_validation.as_ref().and_then(|(_, path)| {
+        path.strip_prefix(&root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+    });
+    let quality_report = fs::read(&output_qa)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let glb_validation_report = glb_validation
+        .as_ref()
+        .map(|(report, _)| report.clone())
+        .unwrap_or(Value::Null);
     if report_result {
         post_json(client,config,&format!("/api/asset-agent/jobs/{}/result",job.id),json!({
             "success":success,"output_files":([rel_blend,rel_glb,rel_qa,rel_glb_validation].into_iter().flatten().collect::<Vec<_>>()),
@@ -1786,100 +2873,148 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         return Err(if cancelled {
             "Blender stage of asset_pipeline_e2e was cancelled".into()
         } else {
-            artifact_error.unwrap_or_else(||"Blender stage of asset_pipeline_e2e failed QA or artifact upload".into())
+            artifact_error.unwrap_or_else(|| {
+                "Blender stage of asset_pipeline_e2e failed QA or artifact upload".into()
+            })
         });
     }
     if success {
-        println!("Asset job {} completed. GLB: {}",job.id,output_glb.display());
+        println!(
+            "Asset job {} completed. GLB: {}",
+            job.id,
+            output_glb.display()
+        );
     } else {
-        eprintln!("Asset job {} failed. Logs: {}",job.id,work.display());
+        eprintln!("Asset job {} failed. Logs: {}", job.id, work.display());
     }
     Ok(())
 }
-async fn run()->Result<(),String>{
-    let mut config=load_config()?;
-    let client=Client::builder().timeout(Duration::from_secs(300)).build().map_err(|e|e.to_string())?;
-    println!("CRAI Local Asset Agent {} | device {}",AGENT_VERSION,config.device_id);
+async fn run() -> Result<(), String> {
+    let mut config = load_config()?;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())?;
+    println!(
+        "CRAI Local Asset Agent {} | device {}",
+        AGENT_VERSION, config.device_id
+    );
     loop {
-        match api(&client,&config,"/api/asset-agent/heartbeat").send().await {
-            Ok(r) if r.status().is_success()=>{},
-            Ok(r)=>eprintln!("Heartbeat rejected: HTTP {}",r.status()),
-            Err(e)=>eprintln!("Heartbeat failed: {e}"),
+        match api(&client, &config, "/api/asset-agent/heartbeat")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) => eprintln!("Heartbeat rejected: HTTP {}", r.status()),
+            Err(e) => eprintln!("Heartbeat failed: {e}"),
         }
-        match api(&client,&config,"/api/asset-agent/commands/next").send().await {
-            Ok(r) if r.status().is_success()=>if let Ok(envelope)=r.json::<CommandEnvelope>().await {
-                if let Some(command)=envelope.command {
-                    let command_id=command.id.clone();
-                    if let Err(e)=handle_command(&client,&mut config,command).await {
-                        eprintln!("Directory command failed: {e}");
-                        let _=post_json(&client,&config,&format!("/api/asset-agent/commands/{command_id}/complete"),json!({"success":false,"error":e})).await;
+        match api(&client, &config, "/api/asset-agent/commands/next")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                if let Ok(envelope) = r.json::<CommandEnvelope>().await {
+                    if let Some(command) = envelope.command {
+                        let command_id = command.id.clone();
+                        if let Err(e) = handle_command(&client, &mut config, command).await {
+                            eprintln!("Directory command failed: {e}");
+                            let _ = post_json(
+                                &client,
+                                &config,
+                                &format!("/api/asset-agent/commands/{command_id}/complete"),
+                                json!({"success":false,"error":e}),
+                            )
+                            .await;
+                        }
                     }
                 }
-            },
-            Ok(r)=>eprintln!("Command poll rejected: HTTP {}",r.status()),
-            Err(e)=>eprintln!("Command poll failed: {e}"),
+            }
+            Ok(r) => eprintln!("Command poll rejected: HTTP {}", r.status()),
+            Err(e) => eprintln!("Command poll failed: {e}"),
         }
-        match api(&client,&config,"/api/asset-agent/jobs/next").send().await {
-            Ok(r) if r.status().is_success()=>if let Ok(envelope)=r.json::<JobEnvelope>().await {
-                if let Some(job)=envelope.job {
-                    let job_id=job.id.clone();
-                    if let Err(e)=run_job(&client,&config,job).await {
-                        eprintln!("Asset job error: {e}");
-                        let _=post_json(&client,&config,&format!("/api/asset-agent/jobs/{job_id}/result"),json!({
+        match api(&client, &config, "/api/asset-agent/jobs/next")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                if let Ok(envelope) = r.json::<JobEnvelope>().await {
+                    if let Some(job) = envelope.job {
+                        let job_id = job.id.clone();
+                        if let Err(e) = run_job(&client, &config, job).await {
+                            eprintln!("Asset job error: {e}");
+                            let _=post_json(&client,&config,&format!("/api/asset-agent/jobs/{job_id}/result"),json!({
                             "success":false,"output_files":[],"blender_version":blender_version(),
                             "exit_code":null,"log_tail":"","error":e
                         })).await;
+                        }
                     }
                 }
-            },
-            Ok(r)=>eprintln!("Job poll rejected: HTTP {}",r.status()),
-            Err(e)=>eprintln!("Job poll failed: {e}"),
+            }
+            Ok(r) => eprintln!("Job poll rejected: HTTP {}", r.status()),
+            Err(e) => eprintln!("Job poll failed: {e}"),
         }
         sleep(Duration::from_secs(5)).await;
     }
 }
 #[tokio::main]
-async fn main(){
-    let args:Vec<String>=env::args().collect();
-    let result=match args.get(1).map(String::as_str){
-        Some("pair")=>match args.get(2){Some(url)=>pair(url).await,None=>Err("Usage: crai-asset-agent pair <https://crai-host>".into())},
-        Some("run")=>run().await,
-        Some("status")=>match load_config(){Ok(c)=>{println!("Paired device {} for project {} at {}",c.device_id,c.asset_project_id,c.backend_url);Ok(())},Err(e)=>Err(e)},
-        _=>Err("Usage: crai-asset-agent pair <backend-url> | run | status".into()),
+async fn main() {
+    let args: Vec<String> = env::args().collect();
+    let result = match args.get(1).map(String::as_str) {
+        Some("pair") => match args.get(2) {
+            Some(url) => pair(url).await,
+            None => Err("Usage: crai-asset-agent pair <https://crai-host>".into()),
+        },
+        Some("run") => run().await,
+        Some("status") => match load_config() {
+            Ok(c) => {
+                println!(
+                    "Paired device {} for project {} at {}",
+                    c.device_id, c.asset_project_id, c.backend_url
+                );
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
+        _ => Err("Usage: crai-asset-agent pair <backend-url> | run | status".into()),
     };
-    if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+    if let Err(error) = result {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
-
 
 #[cfg(test)]
 mod toolchain_policy_tests {
     use super::{
-        is_toolchain_job_type, store_content_addressed_glb, validate_glb_bytes,
-        validate_glb_file,
+        is_toolchain_job_type, store_content_addressed_glb, validate_glb_bytes, validate_glb_file,
     };
     use uuid::Uuid;
 
     #[test]
     fn game_e2e_harness_requires_startup_scene_input_and_interaction_tests() {
-        let root = std::env::temp_dir().join(format!("crai-game-e2e-{}",uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("crai-game-e2e-{}", uuid::Uuid::new_v4()));
         let tests = root.join("crates").join("game").join("tests");
         std::fs::create_dir_all(&tests).unwrap();
         let harness = tests.join("crai_e2e.rs");
-        std::fs::write(&harness,r#"
+        std::fs::write(
+            &harness,
+            r#"
             #[test] fn crai_e2e_startup_boots_game_plugin() {}
             #[test] fn crai_e2e_scene_spawn_loads_initial_scene() {}
             #[tokio::test] async fn crai_e2e_player_input_changes_state() {}
             #[test] fn crai_e2e_gameplay_interaction_updates_world() {}
-        "#).unwrap();
-        let (paths,coverage)=super::validate_game_e2e_harness(&root).unwrap();
-        assert_eq!(paths,vec!["crates/game/tests/crai_e2e.rs"]);
-        assert_eq!(coverage.len(),4);
+        "#,
+        )
+        .unwrap();
+        let (paths, coverage) = super::validate_game_e2e_harness(&root).unwrap();
+        assert_eq!(paths, vec!["crates/game/tests/crai_e2e.rs"]);
+        assert_eq!(coverage.len(), 4);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn game_e2e_harness_ignores_comments_strings_and_ignored_tests() {
-        let fake=r##"
+        let fake = r##"
             // #[test] fn crai_e2e_startup_boots_game_plugin() {}
             /*
             #[tokio::test]
@@ -1890,27 +3025,46 @@ mod toolchain_policy_tests {
             #[ignore]
             fn crai_e2e_gameplay_interaction_updates_world() {}
         "##;
-        let found=super::required_game_e2e_test_functions(fake);
-        assert!(found.is_empty(),"comments, string literals and ignored tests are not executable coverage");
+        let found = super::required_game_e2e_test_functions(fake);
+        assert!(
+            found.is_empty(),
+            "comments, string literals and ignored tests are not executable coverage"
+        );
     }
 
     #[test]
     fn game_e2e_harness_rejects_missing_runtime_coverage() {
-        let root = std::env::temp_dir().join(format!("crai-game-e2e-incomplete-{}",uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-game-e2e-incomplete-{}", uuid::Uuid::new_v4()));
         let tests = root.join("tests");
         std::fs::create_dir_all(&tests).unwrap();
-        std::fs::write(tests.join("crai_e2e.rs"),
-            "#[test] fn crai_e2e_startup_boots_game_plugin() {}"
-        ).unwrap();
+        std::fs::write(
+            tests.join("crai_e2e.rs"),
+            "#[test] fn crai_e2e_startup_boots_game_plugin() {}",
+        )
+        .unwrap();
         assert!(super::validate_game_e2e_harness(&root).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn blender_bevy_pipeline_accepts_only_supported_generation_stages() {
-        for kind in ["static_prop","humanoid_character","image_to_3d","modular_environment","animation_authoring","rig_retargeting","facial_animation","texture_atlas","lod_generation"] {
+        for kind in [
+            "static_prop",
+            "humanoid_character",
+            "image_to_3d",
+            "modular_environment",
+            "animation_authoring",
+            "rig_retargeting",
+            "facial_animation",
+            "texture_atlas",
+            "lod_generation",
+        ] {
             assert_eq!(
-                super::validated_pipeline_blender_job_type(&serde_json::json!({"blender_job_type":kind})).unwrap(),
+                super::validated_pipeline_blender_job_type(
+                    &serde_json::json!({"blender_job_type":kind})
+                )
+                .unwrap(),
                 kind
             );
         }
@@ -1918,7 +3072,10 @@ mod toolchain_policy_tests {
             super::validated_pipeline_blender_job_type(&serde_json::json!({})).unwrap(),
             "static_prop"
         );
-        assert!(super::validated_pipeline_blender_job_type(&serde_json::json!({"blender_job_type":"powershell"})).is_err());
+        assert!(super::validated_pipeline_blender_job_type(
+            &serde_json::json!({"blender_job_type":"powershell"})
+        )
+        .is_err());
     }
 
     #[test]
@@ -1936,11 +3093,11 @@ mod toolchain_policy_tests {
         bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
         bytes.extend_from_slice(&chunk);
         let report = validate_glb_bytes(&bytes).unwrap();
-        assert_eq!(report["valid"],true);
-        assert_eq!(report["asset_version"],"2.0");
-        assert_eq!(report["byte_length"],total);
-        assert_eq!(report["chunk_count"],1);
-        bytes[8..12].copy_from_slice(&((total+4) as u32).to_le_bytes());
+        assert_eq!(report["valid"], true);
+        assert_eq!(report["asset_version"], "2.0");
+        assert_eq!(report["byte_length"], total);
+        assert_eq!(report["chunk_count"], 1);
+        bytes[8..12].copy_from_slice(&((total + 4) as u32).to_le_bytes());
         assert!(validate_glb_bytes(&bytes).is_err());
     }
 
@@ -1961,15 +3118,22 @@ mod toolchain_policy_tests {
             bytes.extend_from_slice(&chunk);
             bytes
         }
-        let external_image = make_glb(r#"{"asset":{"version":"2.0"},"images":[{"uri":"textures/albedo.png"}]}"#);
-        assert!(validate_glb_bytes(&external_image).unwrap_err().contains("external texture URI"));
-        let dangling_texture = make_glb(r#"{"asset":{"version":"2.0"},"materials":[{"normalTexture":{"index":2}}],"textures":[]}"#);
-        assert!(validate_glb_bytes(&dangling_texture).unwrap_err().contains("missing texture"));
+        let external_image =
+            make_glb(r#"{"asset":{"version":"2.0"},"images":[{"uri":"textures/albedo.png"}]}"#);
+        assert!(validate_glb_bytes(&external_image)
+            .unwrap_err()
+            .contains("external texture URI"));
+        let dangling_texture = make_glb(
+            r#"{"asset":{"version":"2.0"},"materials":[{"normalTexture":{"index":2}}],"textures":[]}"#,
+        );
+        assert!(validate_glb_bytes(&dangling_texture)
+            .unwrap_err()
+            .contains("missing texture"));
     }
 
     #[test]
     fn content_addressed_glb_store_reuses_existing_digest() {
-        let root = std::env::temp_dir().join(format!("crai-glb-store-{}",Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("crai-glb-store-{}", Uuid::new_v4()));
         let first_work = root.join(".crai/jobs/first");
         let second_work = root.join(".crai/jobs/second");
         std::fs::create_dir_all(&first_work).unwrap();
@@ -1987,17 +3151,21 @@ mod toolchain_policy_tests {
         bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
         bytes.extend_from_slice(&chunk);
         let first_asset = first_work.join("asset.glb");
-        std::fs::write(&first_asset,&bytes).unwrap();
+        std::fs::write(&first_asset, &bytes).unwrap();
         let first_validation = validate_glb_file(&first_asset).unwrap();
-        let first_report = store_content_addressed_glb(&root,&first_work,&first_asset,&first_validation).unwrap();
-        assert_eq!(first_report["content_store_hit"],false);
+        let first_report =
+            store_content_addressed_glb(&root, &first_work, &first_asset, &first_validation)
+                .unwrap();
+        assert_eq!(first_report["content_store_hit"], false);
 
         let second_asset = second_work.join("asset.glb");
-        std::fs::write(&second_asset,&bytes).unwrap();
+        std::fs::write(&second_asset, &bytes).unwrap();
         let second_validation = validate_glb_file(&second_asset).unwrap();
-        let second_report = store_content_addressed_glb(&root,&second_work,&second_asset,&second_validation).unwrap();
-        assert_eq!(second_report["content_store_hit"],true);
-        assert_eq!(second_report["sha256"],first_report["sha256"]);
+        let second_report =
+            store_content_addressed_glb(&root, &second_work, &second_asset, &second_validation)
+                .unwrap();
+        assert_eq!(second_report["content_store_hit"], true);
+        assert_eq!(second_report["sha256"], first_report["sha256"]);
         assert!(validate_glb_file(&second_asset).is_ok());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2008,7 +3176,7 @@ mod toolchain_policy_tests {
         let padding = (4 - (json.len() % 4)) % 4;
         let mut json_chunk = json.to_vec();
         json_chunk.extend(std::iter::repeat(b' ').take(padding));
-        let bin_chunk = [0u8;4];
+        let bin_chunk = [0u8; 4];
         let total = 12 + 8 + json_chunk.len() + 8 + bin_chunk.len();
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"glTF");
@@ -2020,7 +3188,9 @@ mod toolchain_policy_tests {
         bytes.extend_from_slice(&(bin_chunk.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&0x004E4942u32.to_le_bytes());
         bytes.extend_from_slice(&bin_chunk);
-        assert!(validate_glb_bytes(&bytes).unwrap_err().contains("declares no buffers"));
+        assert!(validate_glb_bytes(&bytes)
+            .unwrap_err()
+            .contains("declares no buffers"));
     }
 
     #[test]
@@ -2036,13 +3206,32 @@ mod toolchain_policy_tests {
     #[test]
     fn toolchain_dispatch_is_an_explicit_allowlist() {
         for allowed in [
-            "cargo_test", "cargo_build", "cargo_run", "game_e2e",
-            "npm_build", "npm_lint", "npm_test", "python_test",
+            "cargo_test",
+            "cargo_build",
+            "cargo_run",
+            "game_e2e",
+            "npm_build",
+            "npm_lint",
+            "npm_test",
+            "python_test",
         ] {
-            assert!(is_toolchain_job_type(allowed), "{allowed} should be allowed");
+            assert!(
+                is_toolchain_job_type(allowed),
+                "{allowed} should be allowed"
+            );
         }
-        for denied in ["shell", "powershell", "cmd", "npm_install", "python_script", "cargo_custom"] {
-            assert!(!is_toolchain_job_type(denied), "{denied} must not be accepted");
+        for denied in [
+            "shell",
+            "powershell",
+            "cmd",
+            "npm_install",
+            "python_script",
+            "cargo_custom",
+        ] {
+            assert!(
+                !is_toolchain_job_type(denied),
+                "{denied} must not be accepted"
+            );
         }
     }
 }

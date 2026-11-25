@@ -203,7 +203,10 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
         };
 
         max_depth = max_depth.max(entry.depth());
-        if entry.file_type().is_some_and(|file_type| file_type.is_dir()) {
+        if entry
+            .file_type()
+            .is_some_and(|file_type| file_type.is_dir())
+        {
             directories_visited += 1;
             continue;
         }
@@ -301,7 +304,44 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             (None, true)
         };
 
-        if matches!(extension.as_deref(), Some("rs" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c" | "h" | "py" | "pyi" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "json" | "toml" | "yaml" | "yml" | "xml" | "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp" | "hlsl" | "fx" | "wgsl")) {
+        if matches!(
+            extension.as_deref(),
+            Some(
+                "rs" | "cpp"
+                    | "cc"
+                    | "cxx"
+                    | "hpp"
+                    | "hh"
+                    | "hxx"
+                    | "c"
+                    | "h"
+                    | "py"
+                    | "pyi"
+                    | "js"
+                    | "jsx"
+                    | "mjs"
+                    | "cjs"
+                    | "ts"
+                    | "tsx"
+                    | "mts"
+                    | "cts"
+                    | "json"
+                    | "toml"
+                    | "yaml"
+                    | "yml"
+                    | "xml"
+                    | "glsl"
+                    | "vert"
+                    | "frag"
+                    | "geom"
+                    | "tesc"
+                    | "tese"
+                    | "comp"
+                    | "hlsl"
+                    | "fx"
+                    | "wgsl"
+            )
+        ) {
             semantic_candidates += 1;
             if size_bytes > MAX_SEMANTIC_FILE_BYTES
                 || semantic_total_bytes.saturating_add(size_bytes) > MAX_TOTAL_SEMANTIC_BYTES
@@ -318,7 +358,9 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                     semantic_analyzed_files += 1;
                                     semantic_records.push(SemanticFileRecord {
                                         path: relative_path.clone(),
-                                        language: detect_source_language(extension.as_deref()).unwrap_or("unknown").to_string(),
+                                        language: detect_source_language(extension.as_deref())
+                                            .unwrap_or("unknown")
+                                            .to_string(),
                                         analysis_json: Some(analysis_json),
                                         analysis_error: None,
                                     });
@@ -327,7 +369,9 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                     semantic_error_files += 1;
                                     semantic_records.push(SemanticFileRecord {
                                         path: relative_path.clone(),
-                                        language: detect_source_language(extension.as_deref()).unwrap_or("unknown").to_string(),
+                                        language: detect_source_language(extension.as_deref())
+                                            .unwrap_or("unknown")
+                                            .to_string(),
                                         analysis_json: None,
                                         analysis_error: Some(format!(
                                             "serialization failed: {error}"
@@ -339,7 +383,9 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                 semantic_error_files += 1;
                                 semantic_records.push(SemanticFileRecord {
                                     path: relative_path.clone(),
-                                    language: detect_source_language(extension.as_deref()).unwrap_or("unknown").to_string(),
+                                    language: detect_source_language(extension.as_deref())
+                                        .unwrap_or("unknown")
+                                        .to_string(),
                                     analysis_json: None,
                                     analysis_error: Some(error.to_string()),
                                 });
@@ -701,7 +747,9 @@ fn normalize_workspace_candidate(path: &std::path::Path) -> String {
     for component in path.components() {
         match component {
             Component::Normal(value) => parts.push(value.to_string_lossy().into_owned()),
-            Component::ParentDir => { parts.pop(); }
+            Component::ParentDir => {
+                parts.pop();
+            }
             Component::CurDir => {}
             Component::RootDir | Component::Prefix(_) => return String::new(),
         }
@@ -711,19 +759,19 @@ fn normalize_workspace_candidate(path: &std::path::Path) -> String {
 
 fn append_typescript_import_candidates(candidates: &mut Vec<String>, base: &std::path::Path) {
     let mut push = |path: &std::path::Path| {
-        let candidate=normalize_workspace_candidate(path);
+        let candidate = normalize_workspace_candidate(path);
         if !candidate.is_empty() && !candidates.contains(&candidate) {
             candidates.push(candidate);
         }
     };
     push(base);
-    if let Some(extension)=base.extension().and_then(|value|value.to_str()) {
-        let alternatives: &[&str]=match extension.to_ascii_lowercase().as_str() {
-            "js"=>&["ts","tsx","js","jsx"],
-            "jsx"=>&["tsx","jsx"],
-            "mjs"=>&["mts","mjs"],
-            "cjs"=>&["cts","cjs"],
-            _=>&[],
+    if let Some(extension) = base.extension().and_then(|value| value.to_str()) {
+        let alternatives: &[&str] = match extension.to_ascii_lowercase().as_str() {
+            "js" => &["ts", "tsx", "js", "jsx"],
+            "jsx" => &["tsx", "jsx"],
+            "mjs" => &["mts", "mjs"],
+            "cjs" => &["cts", "cjs"],
+            _ => &[],
         };
         for alternative in alternatives {
             push(&base.with_extension(*alternative));
@@ -765,16 +813,20 @@ fn resolve_dependency_file(
         && is_typescript_javascript
         && (target.starts_with("./") || target.starts_with("../"))
     {
-        let mut candidates=Vec::new();
-        append_typescript_import_candidates(&mut candidates,&source_parent.join(target));
+        let mut candidates = Vec::new();
+        append_typescript_import_candidates(&mut candidates, &source_parent.join(target));
         return candidates.iter().find_map(|candidate| {
-            file_paths.iter().find(|path|
-                path.as_str()==candidate || path.ends_with(&format!("/{candidate}"))
-            ).cloned()
+            file_paths
+                .iter()
+                .find(|path| path.as_str() == candidate || path.ends_with(&format!("/{candidate}")))
+                .cloned()
         });
     }
     let leading_dots = if dependency_kind == "import" {
-        target.chars().take_while(|character| *character == '.').count()
+        target
+            .chars()
+            .take_while(|character| *character == '.')
+            .count()
     } else {
         0
     };
@@ -801,7 +853,9 @@ fn resolve_dependency_file(
         normalize_workspace_candidate(std::path::Path::new(&format!("{module_path}/mod.rs"))),
     ];
     if dependency_kind == "import" && leading_dots > 0 && target.is_empty() {
-        candidates.push(normalize_workspace_candidate(&import_parent.join("__init__.py")));
+        candidates.push(normalize_workspace_candidate(
+            &import_parent.join("__init__.py"),
+        ));
     }
     if dependency_kind == "mod" {
         let file_name = std::path::Path::new(source_path)
@@ -819,23 +873,36 @@ fn resolve_dependency_file(
                 module_dir.push(last_module);
             } else if let Some(nested) = source_module.strip_prefix("crate::") {
                 for component in nested.split("::") {
-                    if !component.is_empty() { module_dir.push(component); }
+                    if !component.is_empty() {
+                        module_dir.push(component);
+                    }
                 }
             }
         }
-        candidates.push(normalize_workspace_candidate(&module_dir.join(format!("{target}.rs"))));
-        candidates.push(normalize_workspace_candidate(&module_dir.join(format!("{target}/mod.rs"))));
+        candidates.push(normalize_workspace_candidate(
+            &module_dir.join(format!("{target}.rs")),
+        ));
+        candidates.push(normalize_workspace_candidate(
+            &module_dir.join(format!("{target}/mod.rs")),
+        ));
     }
     if !target.contains('/') && !target.contains('.') && !target.contains("::") {
-        candidates.push(normalize_workspace_candidate(&source_parent.join(format!("{target}.h"))));
-        candidates.push(normalize_workspace_candidate(&source_parent.join(format!("{target}.hpp"))));
+        candidates.push(normalize_workspace_candidate(
+            &source_parent.join(format!("{target}.h")),
+        ));
+        candidates.push(normalize_workspace_candidate(
+            &source_parent.join(format!("{target}.hpp")),
+        ));
     }
     candidates.retain(|candidate| !candidate.is_empty());
-    file_paths.iter().find(|path| {
-        candidates.iter().any(|candidate| {
-            path.as_str() == candidate || path.ends_with(&format!("/{candidate}"))
+    file_paths
+        .iter()
+        .find(|path| {
+            candidates.iter().any(|candidate| {
+                path.as_str() == candidate || path.ends_with(&format!("/{candidate}"))
+            })
         })
-    }).cloned()
+        .cloned()
 }
 
 fn resolve_source_symbol_id(
@@ -1120,8 +1187,14 @@ mod tests {
     #[test]
     fn symbol_resolution_prefers_exact_qualified_name() {
         let index = std::collections::HashMap::from([
-            ("crate::audio::Mixer".to_string(), vec!["a.rs::Mixer".to_string()]),
-            ("crate::video::Mixer".to_string(), vec!["b.rs::Mixer".to_string()]),
+            (
+                "crate::audio::Mixer".to_string(),
+                vec!["a.rs::Mixer".to_string()],
+            ),
+            (
+                "crate::video::Mixer".to_string(),
+                vec!["b.rs::Mixer".to_string()],
+            ),
         ]);
         assert_eq!(
             resolve_symbol_targets(&index, "crate::audio::Mixer"),

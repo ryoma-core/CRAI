@@ -163,9 +163,8 @@ fn extract_file(path: &Path) -> std::io::Result<(String, String)> {
     // instead of reopening and streaming the file a second time.
     let bytes = std::fs::read(path)?;
     let sha256 = hex::encode(Sha256::digest(&bytes));
-    let content = crate::knowledge_extraction::decode_text_source(&bytes).map_err(|error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-    })?;
+    let content = crate::knowledge_extraction::decode_text_source(&bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     Ok((content, sha256))
 }
 

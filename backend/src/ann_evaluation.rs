@@ -78,17 +78,28 @@ pub fn compare_rebuild_measurements(
     incremental: Vec<AnnQueryMeasurement>,
     full_rebuild: Vec<AnnQueryMeasurement>,
 ) -> Result<AnnRebuildComparisonReport, String> {
-    if generation_id.trim().is_empty() || k == 0 || incremental.is_empty()
-        || incremental.len() != full_rebuild.len() {
-        return Err("Rebuild comparison requires one generation, k > 0 and matching non-empty query sets".into());
+    if generation_id.trim().is_empty()
+        || k == 0
+        || incremental.is_empty()
+        || incremental.len() != full_rebuild.len()
+    {
+        return Err(
+            "Rebuild comparison requires one generation, k > 0 and matching non-empty query sets"
+                .into(),
+        );
     }
     let mut per_query = Vec::with_capacity(incremental.len());
     let mut agreement_sum = 0.0;
     let mut identical = 0usize;
     for (left, right) in incremental.iter().zip(full_rebuild.iter()) {
-        if left.query_id != right.query_id || left.exact_ids != right.exact_ids
-            || left.relevant_ids != right.relevant_ids {
-            return Err(format!("Rebuild comparison query/corpus mismatch at '{}'", left.query_id));
+        if left.query_id != right.query_id
+            || left.exact_ids != right.exact_ids
+            || left.relevant_ids != right.relevant_ids
+        {
+            return Err(format!(
+                "Rebuild comparison query/corpus mismatch at '{}'",
+                left.query_id
+            ));
         }
         let left_ids = unique_prefix(&left.ann_ids, k);
         let right_ids = unique_prefix(&right.ann_ids, k);
@@ -96,9 +107,15 @@ pub fn compare_rebuild_measurements(
         let right_set: HashSet<&str> = right_ids.iter().copied().collect();
         let shared = left_set.intersection(&right_set).count();
         let denominator = left_set.len().max(right_set.len());
-        let agreement = if denominator == 0 { 0.0 } else { shared as f64 / denominator as f64 };
+        let agreement = if denominator == 0 {
+            0.0
+        } else {
+            shared as f64 / denominator as f64
+        };
         agreement_sum += agreement;
-        if left_ids == right_ids { identical += 1; }
+        if left_ids == right_ids {
+            identical += 1;
+        }
         per_query.push(AnnRebuildQueryComparison {
             query_id: left.query_id.clone(),
             shared_neighbors_at_k: shared,
@@ -108,19 +125,31 @@ pub fn compare_rebuild_measurements(
         });
     }
     let incremental_report = evaluate(AnnBenchmarkInput {
-        generation_id: generation_id.into(), k, queries: incremental,
-        build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+        generation_id: generation_id.into(),
+        k,
+        queries: incremental,
+        build_duration_ms: None,
+        resident_memory_bytes: None,
+        artifact_size_bytes: None,
     })?;
     let full_rebuild_report = evaluate(AnnBenchmarkInput {
-        generation_id: generation_id.into(), k, queries: full_rebuild,
-        build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+        generation_id: generation_id.into(),
+        k,
+        queries: full_rebuild,
+        build_duration_ms: None,
+        resident_memory_bytes: None,
+        artifact_size_bytes: None,
     })?;
     let query_count = per_query.len();
     Ok(AnnRebuildComparisonReport {
-        generation_id: generation_id.into(), k, query_count,
+        generation_id: generation_id.into(),
+        k,
+        query_count,
         identical_top_k_query_count: identical,
         mean_neighbor_agreement_at_k: agreement_sum / query_count as f64,
-        incremental_report, full_rebuild_report, per_query,
+        incremental_report,
+        full_rebuild_report,
+        per_query,
     })
 }
 
@@ -149,13 +178,19 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
 
     for query in &input.queries {
         if query.query_id.trim().is_empty() || !seen_queries.insert(query.query_id.as_str()) {
-            return Err(format!("query_id is empty or duplicated: '{}'", query.query_id));
+            return Err(format!(
+                "query_id is empty or duplicated: '{}'",
+                query.query_id
+            ));
         }
 
         let exact = unique_prefix(&query.exact_ids, input.k);
         let ann = unique_prefix(&query.ann_ids, input.k);
         if exact.is_empty() {
-            return Err(format!("Exact result set is empty for query '{}'", query.query_id));
+            return Err(format!(
+                "Exact result set is empty for query '{}'",
+                query.query_id
+            ));
         }
 
         let exact_set: HashSet<&str> = exact.iter().copied().collect();
@@ -202,9 +237,11 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
             .then(|| exact_recall_sum / labeled_query_count as f64),
         ann_retrieval_recall_at_k: (labeled_query_count > 0)
             .then(|| ann_recall_sum / labeled_query_count as f64),
-        exact_mrr_at_k: (labeled_query_count > 0).then(|| exact_mrr_sum / labeled_query_count as f64),
+        exact_mrr_at_k: (labeled_query_count > 0)
+            .then(|| exact_mrr_sum / labeled_query_count as f64),
         ann_mrr_at_k: (labeled_query_count > 0).then(|| ann_mrr_sum / labeled_query_count as f64),
-        exact_ndcg_at_k: (labeled_query_count > 0).then(|| exact_ndcg_sum / labeled_query_count as f64),
+        exact_ndcg_at_k: (labeled_query_count > 0)
+            .then(|| exact_ndcg_sum / labeled_query_count as f64),
         ann_ndcg_at_k: (labeled_query_count > 0).then(|| ann_ndcg_sum / labeled_query_count as f64),
         exact_latency_p50_us,
         exact_latency_p95_us,
@@ -213,21 +250,32 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
         build_duration_ms: input.build_duration_ms,
         resident_memory_bytes: input.resident_memory_bytes,
         artifact_size_bytes: input.artifact_size_bytes,
-        measurement_status: "computed_from_supplied_measurements_not_live_index_execution".to_string(),
+        measurement_status: "computed_from_supplied_measurements_not_live_index_execution"
+            .to_string(),
     })
 }
 
 fn reciprocal_rank(ranked: &[&str], relevant: &HashSet<&str>) -> f64 {
-    ranked.iter().position(|id| relevant.contains(*id)).map(|index| 1.0 / (index + 1) as f64).unwrap_or(0.0)
+    ranked
+        .iter()
+        .position(|id| relevant.contains(*id))
+        .map(|index| 1.0 / (index + 1) as f64)
+        .unwrap_or(0.0)
 }
 
 fn binary_dcg(ranked: &[&str], relevant: &HashSet<&str>) -> f64 {
-    ranked.iter().enumerate().filter(|(_, id)| relevant.contains(**id))
-        .map(|(index, _)| 1.0 / ((index + 2) as f64).log2()).sum()
+    ranked
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| relevant.contains(**id))
+        .map(|(index, _)| 1.0 / ((index + 2) as f64).log2())
+        .sum()
 }
 
 fn ideal_binary_dcg(relevant_count: usize, k: usize) -> f64 {
-    (0..relevant_count.min(k)).map(|index| 1.0 / ((index + 2) as f64).log2()).sum()
+    (0..relevant_count.min(k))
+        .map(|index| 1.0 / ((index + 2) as f64).log2())
+        .sum()
 }
 
 fn unique_prefix<'a>(ids: &'a [String], k: usize) -> Vec<&'a str> {
@@ -269,7 +317,8 @@ mod tests {
             build_duration_ms: Some(500),
             resident_memory_bytes: Some(1024),
             artifact_size_bytes: Some(2048),
-        }).unwrap();
+        })
+        .unwrap();
 
         assert_eq!(report.neighbor_recall_at_k, 0.0);
         assert_eq!(report.exact_retrieval_recall_at_k, Some(1.0));
@@ -281,10 +330,14 @@ mod tests {
     #[test]
     fn computes_mrr_and_ndcg_from_reviewed_relevance_labels() {
         let report = evaluate(AnnBenchmarkInput {
-            generation_id: "gen-1".into(), k: 3,
+            generation_id: "gen-1".into(),
+            k: 3,
             queries: vec![query("q1", &["a", "b", "c"], &["x", "b", "a"], &["a", "b"])],
-            build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
-        }).unwrap();
+            build_duration_ms: None,
+            resident_memory_bytes: None,
+            artifact_size_bytes: None,
+        })
+        .unwrap();
         assert_eq!(report.exact_mrr_at_k, Some(1.0));
         assert_eq!(report.ann_mrr_at_k, Some(0.5));
         assert_eq!(report.exact_ndcg_at_k, Some(1.0));
@@ -300,7 +353,8 @@ mod tests {
             build_duration_ms: None,
             resident_memory_bytes: None,
             artifact_size_bytes: None,
-        }).unwrap();
+        })
+        .unwrap();
 
         assert_eq!(report.exact_retrieval_recall_at_k, Some(1.0));
         assert_eq!(report.ann_retrieval_recall_at_k, Some(0.5));
@@ -315,7 +369,8 @@ mod tests {
             build_duration_ms: None,
             resident_memory_bytes: None,
             artifact_size_bytes: None,
-        }).unwrap();
+        })
+        .unwrap();
 
         assert!((report.neighbor_recall_at_k - (2.0 / 3.0)).abs() < 1e-9);
         assert_eq!(report.ann_retrieval_recall_at_k, None);
@@ -324,32 +379,40 @@ mod tests {
     #[test]
     fn rejects_empty_exact_results_and_duplicate_queries() {
         let empty = AnnBenchmarkInput {
-            generation_id: "gen-1".into(), k: 2,
+            generation_id: "gen-1".into(),
+            k: 2,
             queries: vec![query("q1", &[], &["a"], &[])],
-            build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+            build_duration_ms: None,
+            resident_memory_bytes: None,
+            artifact_size_bytes: None,
         };
         assert!(evaluate(empty).is_err());
 
         let duplicate = AnnBenchmarkInput {
-            generation_id: "gen-1".into(), k: 2,
-            queries: vec![query("q1", &["a"], &["a"], &[]), query("q1", &["b"], &["b"], &[])],
-            build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+            generation_id: "gen-1".into(),
+            k: 2,
+            queries: vec![
+                query("q1", &["a"], &["a"], &[]),
+                query("q1", &["b"], &["b"], &[]),
+            ],
+            build_duration_ms: None,
+            resident_memory_bytes: None,
+            artifact_size_bytes: None,
         };
         assert!(evaluate(duplicate).is_err());
     }
 
-
     #[test]
     fn rebuild_comparison_requires_same_generation_query_order_and_exact_corpus() {
-        let left = vec![query("q1", &["a","b"], &["a","b"], &["a"])];
-        let right = vec![query("q1", &["a","b"], &["b","a"], &["a"])];
-        let report = compare_rebuild_measurements("gen-1",2,left.clone(),right).unwrap();
-        assert_eq!(report.identical_top_k_query_count,0);
-        assert_eq!(report.mean_neighbor_agreement_at_k,1.0);
-        assert_eq!(report.per_query[0].shared_neighbors_at_k,2);
+        let left = vec![query("q1", &["a", "b"], &["a", "b"], &["a"])];
+        let right = vec![query("q1", &["a", "b"], &["b", "a"], &["a"])];
+        let report = compare_rebuild_measurements("gen-1", 2, left.clone(), right).unwrap();
+        assert_eq!(report.identical_top_k_query_count, 0);
+        assert_eq!(report.mean_neighbor_agreement_at_k, 1.0);
+        assert_eq!(report.per_query[0].shared_neighbors_at_k, 2);
 
-        let mismatched = vec![query("q1", &["x","y"], &["a","b"], &["a"])];
-        assert!(compare_rebuild_measurements("gen-1",2,left,mismatched).is_err());
+        let mismatched = vec![query("q1", &["x", "y"], &["a", "b"], &["a"])];
+        assert!(compare_rebuild_measurements("gen-1", 2, left, mismatched).is_err());
     }
 
     #[test]

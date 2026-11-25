@@ -112,17 +112,45 @@ fn as_value(pack: &DomainPack) -> Value {
 
 pub async fn evaluate_routing() -> Json<Value> {
     let cases = [
-        ("windows", "Win32 CreateProcess process internals", "windows-internals"),
+        (
+            "windows",
+            "Win32 CreateProcess process internals",
+            "windows-internals",
+        ),
         ("linux", "Linux systemd syscall scheduling", "linux-systems"),
         ("cpp-rust", "Rust ownership and C++ RAII", "cpp-rust"),
-        ("graphics", "GPU pipeline rendering architecture", "graphics-rendering"),
+        (
+            "graphics",
+            "GPU pipeline rendering architecture",
+            "graphics-rendering",
+        ),
         ("blender", "Blender bpy scene collection", "blender"),
         ("bevy", "Bevy ECS schedule and systems", "bevy-unreal"),
-        ("shader", "WGSL shader resource binding", "shader-engineering"),
-        ("identity", "Active Directory Kerberos replication", "identity-directory"),
-        ("networking", "TCP DNS TLS socket troubleshooting", "networking"),
-        ("security", "OWASP threat model authorization", "security-engineering"),
-        ("ai-knowledge", "RAG embeddings retrieval chunking", "ai-knowledge-systems"),
+        (
+            "shader",
+            "WGSL shader resource binding",
+            "shader-engineering",
+        ),
+        (
+            "identity",
+            "Active Directory Kerberos replication",
+            "identity-directory",
+        ),
+        (
+            "networking",
+            "TCP DNS TLS socket troubleshooting",
+            "networking",
+        ),
+        (
+            "security",
+            "OWASP threat model authorization",
+            "security-engineering",
+        ),
+        (
+            "ai-knowledge",
+            "RAG embeddings retrieval chunking",
+            "ai-knowledge-systems",
+        ),
     ];
     let results: Vec<Value> = cases.iter().map(|(id, question, expected)| {
         let actual = context_for_question(question)
@@ -145,16 +173,26 @@ mod routing_tests {
 
     #[test]
     fn routes_identity_and_directory_questions() {
-        assert!(context_for_question("Active Directory Kerberos replication").unwrap().contains("Identity and Directory Services"));
+        assert!(
+            context_for_question("Active Directory Kerberos replication")
+                .unwrap()
+                .contains("Identity and Directory Services")
+        );
     }
     #[test]
     fn routes_network_and_security_questions() {
-        assert!(context_for_question("TCP DNS TLS sockets").unwrap().contains("Networking"));
-        assert!(context_for_question("OWASP threat model authorization").unwrap().contains("Security Engineering"));
+        assert!(context_for_question("TCP DNS TLS sockets")
+            .unwrap()
+            .contains("Networking"));
+        assert!(context_for_question("OWASP threat model authorization")
+            .unwrap()
+            .contains("Security Engineering"));
     }
     #[test]
     fn routes_ai_knowledge_questions() {
-        assert!(context_for_question("RAG embeddings retrieval chunking").unwrap().contains("AI and Knowledge Systems"));
+        assert!(context_for_question("RAG embeddings retrieval chunking")
+            .unwrap()
+            .contains("AI and Knowledge Systems"));
     }
 }
 
@@ -162,9 +200,15 @@ pub async fn list_domains() -> Json<Value> {
     Json(json!({"domains": PACKS.iter().map(as_value).collect::<Vec<_>>(), "count": PACKS.len()}))
 }
 
-pub async fn get_domain(Path(id): Path<String>) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
-    let pack = PACKS.iter().find(|pack| pack.id == id)
-        .ok_or_else(|| (axum::http::StatusCode::NOT_FOUND, Json(json!({"error":"Domain pack not found"}))))?;
+pub async fn get_domain(
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let pack = PACKS.iter().find(|pack| pack.id == id).ok_or_else(|| {
+        (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({"error":"Domain pack not found"})),
+        )
+    })?;
     Ok(Json(as_value(pack)))
 }
 
@@ -173,23 +217,114 @@ pub async fn get_domain(Path(id): Path<String>) -> Result<Json<Value>, (axum::ht
 pub fn contexts_for_question(question: &str) -> Vec<String> {
     let q = question.to_lowercase();
     let rules: [(&str, &[&str]); 11] = [
-        ("identity-directory", &["active directory", "entra id", "kerberos", "ldap", "domain controller", "repadmin", "rmad", "identity defense", "hybrid identity"]),
-        ("networking", &["tcp", "udp", "dns", "tls", "socket", "routing", "wireshark", "ipv4", "ipv6"]),
-        ("security-engineering", &["threat model", "owasp", "nist", "authorization", "authentication", "cryptography", "security audit", "least privilege"]),
-        ("ai-knowledge-systems", &["rag", "retrieval", "embedding", "llama.cpp", "qwen", "chunking", "reranking", "golden dataset"]),
-        ("windows-internals", &["windows", "win32", "nt kernel", "powershell", "lsass", "ntdll", "ntoskrnl"]),
-        ("linux-systems", &["linux", "systemd", "syscall", "epoll", "posix"]),
-        ("cpp-rust", &["c++", "rust", "cargo", "ownership", "borrow checker", "cmake"]),
+        (
+            "identity-directory",
+            &[
+                "active directory",
+                "entra id",
+                "kerberos",
+                "ldap",
+                "domain controller",
+                "repadmin",
+                "rmad",
+                "identity defense",
+                "hybrid identity",
+            ],
+        ),
+        (
+            "networking",
+            &[
+                "tcp",
+                "udp",
+                "dns",
+                "tls",
+                "socket",
+                "routing",
+                "wireshark",
+                "ipv4",
+                "ipv6",
+            ],
+        ),
+        (
+            "security-engineering",
+            &[
+                "threat model",
+                "owasp",
+                "nist",
+                "authorization",
+                "authentication",
+                "cryptography",
+                "security audit",
+                "least privilege",
+            ],
+        ),
+        (
+            "ai-knowledge-systems",
+            &[
+                "rag",
+                "retrieval",
+                "embedding",
+                "llama.cpp",
+                "qwen",
+                "chunking",
+                "reranking",
+                "golden dataset",
+            ],
+        ),
+        (
+            "windows-internals",
+            &[
+                "windows",
+                "win32",
+                "nt kernel",
+                "powershell",
+                "lsass",
+                "ntdll",
+                "ntoskrnl",
+            ],
+        ),
+        (
+            "linux-systems",
+            &["linux", "systemd", "syscall", "epoll", "posix"],
+        ),
+        (
+            "cpp-rust",
+            &[
+                "c++",
+                "rust",
+                "cargo",
+                "ownership",
+                "borrow checker",
+                "cmake",
+            ],
+        ),
         ("blender", &["blender", "bpy", "mesh", "collection"]),
-        ("bevy-unreal", &["bevy", "unreal", "ue5", "ecs", "actor component"]),
-        ("shader-engineering", &["wgsl", "hlsl", "glsl", "shader", "vulkan", "direct3d", "opengl"]),
-        ("graphics-rendering", &["rendering", "render graph", "gpu pipeline", "graphics api"]),
+        (
+            "bevy-unreal",
+            &["bevy", "unreal", "ue5", "ecs", "actor component"],
+        ),
+        (
+            "shader-engineering",
+            &[
+                "wgsl", "hlsl", "glsl", "shader", "vulkan", "direct3d", "opengl",
+            ],
+        ),
+        (
+            "graphics-rendering",
+            &["rendering", "render graph", "gpu pipeline", "graphics api"],
+        ),
     ];
-    rules.iter()
+    rules
+        .iter()
         .filter(|(_, terms)| terms.iter().any(|term| q.contains(term)))
         .take(3)
         .filter_map(|(id, _)| PACKS.iter().find(|pack| pack.id == *id))
-        .map(|pack| format!("\n\n[CRAI Domain Guidance: {}]\n{}\n", pack.name, pack.instructions))
+        .map(|pack| {
+            format!(
+                "\n\n[CRAI Domain Guidance: {}]\n{}\n",
+                pack.name, pack.instructions
+            )
+        })
         .collect()
 }
 
@@ -206,9 +341,15 @@ mod multi_domain_tests {
         let contexts = contexts_for_question("Rust Vulkan GPU pipeline");
         assert!(contexts.len() >= 2);
         assert!(contexts.len() <= 3);
-        assert!(contexts.iter().any(|context| context.contains("C++ and Rust Engineering")));
-        assert!(contexts.iter().any(|context| context.contains("Shader Engineering")));
-        assert!(contexts.iter().any(|context| context.contains("Graphics and Rendering")));
+        assert!(contexts
+            .iter()
+            .any(|context| context.contains("C++ and Rust Engineering")));
+        assert!(contexts
+            .iter()
+            .any(|context| context.contains("Shader Engineering")));
+        assert!(contexts
+            .iter()
+            .any(|context| context.contains("Graphics and Rendering")));
     }
 
     #[test]
@@ -217,19 +358,33 @@ mod multi_domain_tests {
             ("Win32 CreateProcess process internals", "Windows Internals"),
             ("Linux systemd syscall scheduling", "Linux Systems"),
             ("Rust ownership and C++ RAII", "C++ and Rust Engineering"),
-            ("GPU pipeline rendering architecture", "Graphics and Rendering"),
+            (
+                "GPU pipeline rendering architecture",
+                "Graphics and Rendering",
+            ),
             ("Blender bpy scene collection", "Blender Engineering"),
             ("Bevy ECS schedule and systems", "Bevy and Unreal Engine"),
             ("WGSL shader resource binding", "Shader Engineering"),
-            ("Active Directory Kerberos replication", "Identity and Directory Services"),
-            ("TCP DNS TLS socket troubleshooting", "Networking and Protocol Engineering"),
+            (
+                "Active Directory Kerberos replication",
+                "Identity and Directory Services",
+            ),
+            (
+                "TCP DNS TLS socket troubleshooting",
+                "Networking and Protocol Engineering",
+            ),
             ("OWASP threat model authorization", "Security Engineering"),
-            ("RAG embeddings retrieval chunking", "AI and Knowledge Systems"),
+            (
+                "RAG embeddings retrieval chunking",
+                "AI and Knowledge Systems",
+            ),
         ];
         for (question, expected_name) in cases {
             let contexts = contexts_for_question(question);
             assert!(
-                contexts.iter().any(|context| context.contains(expected_name)),
+                contexts
+                    .iter()
+                    .any(|context| context.contains(expected_name)),
                 "question={question:?} expected domain={expected_name:?} actual={contexts:?}"
             );
         }

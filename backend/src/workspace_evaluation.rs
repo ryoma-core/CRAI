@@ -17,12 +17,30 @@ pub fn score_symbols(expected: &[&str], actual: &[String]) -> SymbolScore {
     let expected_set: BTreeSet<&str> = expected.iter().copied().collect();
     let actual_set: BTreeSet<&str> = actual.iter().map(String::as_str).collect();
     let true_positive = expected_set.intersection(&actual_set).count();
-    let precision = if actual_set.is_empty() { 0.0 } else { true_positive as f64 / actual_set.len() as f64 };
-    let recall = if expected_set.is_empty() { 1.0 } else { true_positive as f64 / expected_set.len() as f64 };
-    let f1 = if precision + recall == 0.0 { 0.0 } else { 2.0 * precision * recall / (precision + recall) };
-    SymbolScore { expected: expected_set.len(), actual: actual_set.len(), true_positive, precision, recall, f1 }
+    let precision = if actual_set.is_empty() {
+        0.0
+    } else {
+        true_positive as f64 / actual_set.len() as f64
+    };
+    let recall = if expected_set.is_empty() {
+        1.0
+    } else {
+        true_positive as f64 / expected_set.len() as f64
+    };
+    let f1 = if precision + recall == 0.0 {
+        0.0
+    } else {
+        2.0 * precision * recall / (precision + recall)
+    };
+    SymbolScore {
+        expected: expected_set.len(),
+        actual: actual_set.len(),
+        true_positive,
+        precision,
+        recall,
+        f1,
+    }
 }
-
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DependencyScore {
@@ -41,20 +59,50 @@ pub fn score_dependencies(
     let expected_set: BTreeSet<(&str, &str, &str, &str)> = expected.iter().copied().collect();
     let actual_set: BTreeSet<(&str, &str, &str, &str)> = actual
         .iter()
-        .map(|(path, source, target, kind)| (path.as_str(), source.as_str(), target.as_str(), kind.as_str()))
+        .map(|(path, source, target, kind)| {
+            (
+                path.as_str(),
+                source.as_str(),
+                target.as_str(),
+                kind.as_str(),
+            )
+        })
         .collect();
     let true_positive = expected_set.intersection(&actual_set).count();
-    let precision = if actual_set.is_empty() { 0.0 } else { true_positive as f64 / actual_set.len() as f64 };
-    let recall = if expected_set.is_empty() { 1.0 } else { true_positive as f64 / expected_set.len() as f64 };
-    let f1 = if precision + recall == 0.0 { 0.0 } else { 2.0 * precision * recall / (precision + recall) };
-    DependencyScore { expected: expected_set.len(), actual: actual_set.len(), true_positive, precision, recall, f1 }
+    let precision = if actual_set.is_empty() {
+        0.0
+    } else {
+        true_positive as f64 / actual_set.len() as f64
+    };
+    let recall = if expected_set.is_empty() {
+        1.0
+    } else {
+        true_positive as f64 / expected_set.len() as f64
+    };
+    let f1 = if precision + recall == 0.0 {
+        0.0
+    } else {
+        2.0 * precision * recall / (precision + recall)
+    };
+    DependencyScore {
+        expected: expected_set.len(),
+        actual: actual_set.len(),
+        true_positive,
+        precision,
+        recall,
+        f1,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    struct Fixture { path: &'static str, source: &'static [u8], expected: &'static [&'static str] }
+    struct Fixture {
+        path: &'static str,
+        source: &'static [u8],
+        expected: &'static [&'static str],
+    }
 
     #[test]
     fn language_fixtures_have_measurable_symbol_recall() {
@@ -77,18 +125,27 @@ mod tests {
         let mut total_found = 0usize;
         let mut parse_success = 0usize;
         for fixture in fixtures {
-            let analysis = analyze_source(fixture.path, fixture.source).unwrap_or_else(|error| panic!("{}: {error}", fixture.path));
+            let analysis = analyze_source(fixture.path, fixture.source)
+                .unwrap_or_else(|error| panic!("{}: {error}", fixture.path));
             parse_success += 1;
-            let actual: Vec<String> = analysis.symbols.iter().map(|symbol| symbol.name.clone()).collect();
+            let actual: Vec<String> = analysis
+                .symbols
+                .iter()
+                .map(|symbol| symbol.name.clone())
+                .collect();
             let score = score_symbols(fixture.expected, &actual);
             total_expected += score.expected;
             total_found += score.true_positive;
-            assert!(score.recall >= 0.5, "{} recall below threshold: {:?}", fixture.path, score);
+            assert!(
+                score.recall >= 0.5,
+                "{} recall below threshold: {:?}",
+                fixture.path,
+                score
+            );
         }
         assert_eq!(parse_success, 12);
         assert!(total_found as f64 / total_expected as f64 >= 0.75);
     }
-
 
     #[test]
     fn dependency_fixtures_score_call_and_module_resolution() {
@@ -103,12 +160,20 @@ mod tests {
         let mut actual = Vec::new();
         for (path, source) in fixtures {
             let analysis = analyze_source(path, source).unwrap();
-            actual.extend(analysis.dependencies.into_iter().filter(|dependency| dependency.dependency_kind != "system_include").map(|dependency| (
-                path.to_string(),
-                dependency.source_module,
-                dependency.target,
-                dependency.dependency_kind,
-            )));
+            actual.extend(
+                analysis
+                    .dependencies
+                    .into_iter()
+                    .filter(|dependency| dependency.dependency_kind != "system_include")
+                    .map(|dependency| {
+                        (
+                            path.to_string(),
+                            dependency.source_module,
+                            dependency.target,
+                            dependency.dependency_kind,
+                        )
+                    }),
+            );
         }
         let expected = [
             ("src/main.c", "", "helper.h", "include"),
@@ -125,8 +190,16 @@ mod tests {
             ("ui/App.tsx", "App", "handleClick", "call"),
         ];
         let score = score_dependencies(&expected, &actual);
-        assert!(score.recall >= 0.75, "dependency recall below threshold: {:?}", score);
-        assert!(score.precision >= 0.75, "dependency precision below threshold: {:?}", score);
+        assert!(
+            score.recall >= 0.75,
+            "dependency recall below threshold: {:?}",
+            score
+        );
+        assert!(
+            score.precision >= 0.75,
+            "dependency precision below threshold: {:?}",
+            score
+        );
     }
 
     #[test]
@@ -136,8 +209,18 @@ mod tests {
             ("src/lib.rs", "run", "shutdown", "call"),
         ];
         let actual = vec![
-            ("src/lib.rs".to_string(), "run".to_string(), "boot".to_string(), "call".to_string()),
-            ("src/lib.rs".to_string(), "run".to_string(), "extra".to_string(), "call".to_string()),
+            (
+                "src/lib.rs".to_string(),
+                "run".to_string(),
+                "boot".to_string(),
+                "call".to_string(),
+            ),
+            (
+                "src/lib.rs".to_string(),
+                "run".to_string(),
+                "extra".to_string(),
+                "call".to_string(),
+            ),
         ];
         let score = score_dependencies(&expected, &actual);
         assert_eq!(score.expected, 2);
@@ -161,7 +244,12 @@ mod tests {
 
     #[test]
     fn empty_expected_dependencies_do_not_hide_unexpected_edges() {
-        let actual = vec![("src/lib.rs".to_string(), "run".to_string(), "unexpected".to_string(), "call".to_string())];
+        let actual = vec![(
+            "src/lib.rs".to_string(),
+            "run".to_string(),
+            "unexpected".to_string(),
+            "call".to_string(),
+        )];
         let score = score_dependencies(&[], &actual);
         assert_eq!(score.expected, 0);
         assert_eq!(score.actual, 1);
@@ -181,7 +269,6 @@ mod tests {
         assert_eq!(score_symbols(&[], &[]).f1, 0.0);
     }
 }
-
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct WorkspaceEvaluationCase {
@@ -210,46 +297,87 @@ pub struct WorkspaceEvaluationRequest {
 pub async fn run_workspace_evaluation(
     axum::extract::State(_state): axum::extract::State<std::sync::Arc<crate::AppState>>,
     axum::Json(request): axum::Json<WorkspaceEvaluationRequest>,
-) -> Result<axum::Json<serde_json::Value>, (axum::http::StatusCode, axum::Json<serde_json::Value>)> {
+) -> Result<axum::Json<serde_json::Value>, (axum::http::StatusCode, axum::Json<serde_json::Value>)>
+{
     use axum::http::StatusCode;
     use serde_json::json;
-    if request.dataset_name.trim().is_empty() || request.dataset_name.len() > 128
-        || request.cases.is_empty() || request.cases.len() > 100
+    if request.dataset_name.trim().is_empty()
+        || request.dataset_name.len() > 128
+        || request.cases.is_empty()
+        || request.cases.len() > 100
     {
-        return Err((StatusCode::BAD_REQUEST, axum::Json(json!({"error":"dataset_name and 1-100 cases are required"}))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":"dataset_name and 1-100 cases are required"})),
+        ));
     }
     let total_bytes: usize = request.cases.iter().map(|case| case.source.len()).sum();
     if total_bytes > 10 * 1024 * 1024
-        || request.cases.iter().any(|case| case.id.trim().is_empty() || case.id.len() > 128
-            || case.path.trim().is_empty() || case.path.len() > 1024
-            || case.source.is_empty() || case.source.len() > 1024 * 1024)
+        || request.cases.iter().any(|case| {
+            case.id.trim().is_empty()
+                || case.id.len() > 128
+                || case.path.trim().is_empty()
+                || case.path.len() > 1024
+                || case.source.is_empty()
+                || case.source.len() > 1024 * 1024
+        })
     {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, axum::Json(json!({"error":"case fields or total source size exceed evaluation limits"}))));
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            axum::Json(
+                json!({"error":"case fields or total source size exceed evaluation limits"}),
+            ),
+        ));
     }
     let mut ids = std::collections::BTreeSet::new();
-    if request.cases.iter().any(|case| !ids.insert(case.id.as_str())) {
-        return Err((StatusCode::BAD_REQUEST, axum::Json(json!({"error":"case IDs must be unique"}))));
+    if request
+        .cases
+        .iter()
+        .any(|case| !ids.insert(case.id.as_str()))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":"case IDs must be unique"})),
+        ));
     }
 
     let mut case_results = Vec::new();
     let mut expected_symbols = Vec::<String>::new();
     let mut actual_symbols = Vec::<String>::new();
-    let mut expected_dependencies = Vec::<(String,String,String,String)>::new();
-    let mut actual_dependencies = Vec::<(String,String,String,String)>::new();
+    let mut expected_dependencies = Vec::<(String, String, String, String)>::new();
+    let mut actual_dependencies = Vec::<(String, String, String, String)>::new();
     let mut parse_failures = 0usize;
     for case in &request.cases {
         match analyze_source(&case.path, case.source.as_bytes()) {
             Ok(analysis) => {
-                let symbols: Vec<String> = analysis.symbols.iter().map(|symbol| symbol.name.clone()).collect();
-                let dependencies: Vec<(String,String,String,String)> = analysis.dependencies.iter()
+                let symbols: Vec<String> = analysis
+                    .symbols
+                    .iter()
+                    .map(|symbol| symbol.name.clone())
+                    .collect();
+                let dependencies: Vec<(String, String, String, String)> = analysis
+                    .dependencies
+                    .iter()
                     .filter(|dependency| dependency.dependency_kind != "system_include")
-                    .map(|dependency| (case.path.clone(), dependency.source_module.clone(),
-                        dependency.target.clone(), dependency.dependency_kind.clone())).collect();
+                    .map(|dependency| {
+                        (
+                            case.path.clone(),
+                            dependency.source_module.clone(),
+                            dependency.target.clone(),
+                            dependency.dependency_kind.clone(),
+                        )
+                    })
+                    .collect();
                 expected_symbols.extend(case.expected_symbols.iter().cloned());
                 actual_symbols.extend(symbols.iter().cloned());
-                expected_dependencies.extend(case.expected_dependencies.iter().map(|dependency| (
-                    case.path.clone(), dependency.source_module.clone(), dependency.target.clone(), dependency.dependency_kind.clone()
-                )));
+                expected_dependencies.extend(case.expected_dependencies.iter().map(|dependency| {
+                    (
+                        case.path.clone(),
+                        dependency.source_module.clone(),
+                        dependency.target.clone(),
+                        dependency.dependency_kind.clone(),
+                    )
+                }));
                 actual_dependencies.extend(dependencies.iter().cloned());
                 case_results.push(json!({"id":case.id,"path":case.path,"status":"parsed",
                     "expected_symbol_count":case.expected_symbols.len(),"actual_symbol_count":symbols.len(),
@@ -263,11 +391,22 @@ pub async fn run_workspace_evaluation(
     }
     let expected_symbol_refs: Vec<&str> = expected_symbols.iter().map(String::as_str).collect();
     let symbol_score = score_symbols(&expected_symbol_refs, &actual_symbols);
-    let expected_dependency_refs: Vec<(&str,&str,&str,&str)> = expected_dependencies.iter()
-        .map(|(path,module,target,kind)|(path.as_str(),module.as_str(),target.as_str(),kind.as_str())).collect();
+    let expected_dependency_refs: Vec<(&str, &str, &str, &str)> = expected_dependencies
+        .iter()
+        .map(|(path, module, target, kind)| {
+            (
+                path.as_str(),
+                module.as_str(),
+                target.as_str(),
+                kind.as_str(),
+            )
+        })
+        .collect();
     let dependency_score = score_dependencies(&expected_dependency_refs, &actual_dependencies);
-    let passed = parse_failures == 0 && symbol_score.recall >= 0.75
-        && dependency_score.recall >= 0.75 && symbol_score.precision >= 0.75
+    let passed = parse_failures == 0
+        && symbol_score.recall >= 0.75
+        && dependency_score.recall >= 0.75
+        && symbol_score.precision >= 0.75
         && dependency_score.precision >= 0.75;
     Ok(axum::Json(json!({
         "report_version":1,"dataset_name":request.dataset_name,

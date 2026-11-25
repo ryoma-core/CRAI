@@ -116,47 +116,71 @@ impl AnnQuerySet {
             embedding_model_id: embedding_model_id.into(),
             dimensions,
             k,
-            cases: STARTER_QUERIES.iter().map(|(id, query, language, domain)| AnnQueryCase {
-                query_id: (*id).into(),
-                query: (*query).into(),
-                language: (*language).into(),
-                domain: (*domain).into(),
-                origin: "synthetic".into(),
-                relevant_chunk_ids: Vec::new(),
-                label_status: RelevanceLabelStatus::Unreviewed,
-                label_rationale: None,
-            }).collect(),
+            cases: STARTER_QUERIES
+                .iter()
+                .map(|(id, query, language, domain)| AnnQueryCase {
+                    query_id: (*id).into(),
+                    query: (*query).into(),
+                    language: (*language).into(),
+                    domain: (*domain).into(),
+                    origin: "synthetic".into(),
+                    relevant_chunk_ids: Vec::new(),
+                    label_status: RelevanceLabelStatus::Unreviewed,
+                    label_rationale: None,
+                })
+                .collect(),
         }
     }
 
-
     /// Persists a validated Query Set as a new immutable JSON artifact.
     /// Existing files are never overwritten.
-    pub fn write_new_atomic(&self, path: &std::path::Path, expected: &AnnQuerySetExpectation<'_>) -> Result<AnnQuerySetValidation, String> {
+    pub fn write_new_atomic(
+        &self,
+        path: &std::path::Path,
+        expected: &AnnQuerySetExpectation<'_>,
+    ) -> Result<AnnQuerySetValidation, String> {
         let validation = self.validate(expected)?;
-        let parent = path.parent().ok_or_else(|| "Query Set path has no parent".to_string())?;
-        std::fs::create_dir_all(parent).map_err(|error| format!("Query Set directory creation failed: {error}"))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "Query Set path has no parent".to_string())?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("Query Set directory creation failed: {error}"))?;
         let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
-            let bytes = serde_json::to_vec_pretty(self).map_err(|error| format!("Query Set serialization failed: {error}"))?;
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+            let bytes = serde_json::to_vec_pretty(self)
+                .map_err(|error| format!("Query Set serialization failed: {error}"))?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
                 .map_err(|error| format!("Query Set temp creation failed: {error}"))?;
             use std::io::Write;
-            file.write_all(&bytes).map_err(|error| format!("Query Set write failed: {error}"))?;
-            file.sync_all().map_err(|error| format!("Query Set sync failed: {error}"))?;
-            std::fs::hard_link(&temp, path).map_err(|error| format!("Query Set no-clobber publish failed: {error}"))?;
-            std::fs::remove_file(&temp).map_err(|error| format!("Query Set temp cleanup failed: {error}"))?;
+            file.write_all(&bytes)
+                .map_err(|error| format!("Query Set write failed: {error}"))?;
+            file.sync_all()
+                .map_err(|error| format!("Query Set sync failed: {error}"))?;
+            std::fs::hard_link(&temp, path)
+                .map_err(|error| format!("Query Set no-clobber publish failed: {error}"))?;
+            std::fs::remove_file(&temp)
+                .map_err(|error| format!("Query Set temp cleanup failed: {error}"))?;
             Ok::<(), String>(())
         })();
-        if result.is_err() { let _ = std::fs::remove_file(&temp); }
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
         result?;
         Ok(validation)
     }
 
     /// Loads a Query Set and validates its provenance and labels before use.
-    pub fn load_validated(path: &std::path::Path, expected: &AnnQuerySetExpectation<'_>) -> Result<(Self, AnnQuerySetValidation), String> {
-        let bytes = std::fs::read(path).map_err(|error| format!("Query Set read failed: {error}"))?;
-        let dataset: Self = serde_json::from_slice(&bytes).map_err(|error| format!("Query Set parse failed: {error}"))?;
+    pub fn load_validated(
+        path: &std::path::Path,
+        expected: &AnnQuerySetExpectation<'_>,
+    ) -> Result<(Self, AnnQuerySetValidation), String> {
+        let bytes =
+            std::fs::read(path).map_err(|error| format!("Query Set read failed: {error}"))?;
+        let dataset: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Query Set parse failed: {error}"))?;
         let validation = dataset.validate(expected)?;
         Ok((dataset, validation))
     }
@@ -171,7 +195,8 @@ impl AnnQuerySet {
                 ANN_QUERY_SET_SCHEMA_VERSION, self.schema_version
             ));
         }
-        if self.dataset_id.trim().is_empty() || self.generation_id.trim().is_empty()
+        if self.dataset_id.trim().is_empty()
+            || self.generation_id.trim().is_empty()
             || self.embedding_model_id.trim().is_empty()
         {
             return Err("ANN Query Set identity fields cannot be empty".into());
@@ -196,24 +221,43 @@ impl AnnQuerySet {
 
         for case in &self.cases {
             if case.query_id.trim().is_empty() || !seen_queries.insert(case.query_id.as_str()) {
-                return Err(format!("ANN Query Set contains an empty or duplicate query ID: '{}'", case.query_id));
+                return Err(format!(
+                    "ANN Query Set contains an empty or duplicate query ID: '{}'",
+                    case.query_id
+                ));
             }
-            if case.query.trim().is_empty() || case.language.trim().is_empty()
+            if case.query.trim().is_empty()
+                || case.language.trim().is_empty()
                 || case.domain.trim().is_empty()
             {
-                return Err(format!("ANN Query Set case '{}' has empty query metadata", case.query_id));
+                return Err(format!(
+                    "ANN Query Set case '{}' has empty query metadata",
+                    case.query_id
+                ));
             }
-            if case.origin != "user_observed" && case.origin != "synthetic" && case.origin != "corpus_curated" {
-                return Err(format!("ANN Query Set case '{}' has unsupported origin '{}'", case.query_id, case.origin));
+            if case.origin != "user_observed"
+                && case.origin != "synthetic"
+                && case.origin != "corpus_curated"
+            {
+                return Err(format!(
+                    "ANN Query Set case '{}' has unsupported origin '{}'",
+                    case.query_id, case.origin
+                ));
             }
 
             let mut seen_labels = HashSet::new();
             for chunk_id in &case.relevant_chunk_ids {
                 if chunk_id.trim().is_empty() || !seen_labels.insert(chunk_id.as_str()) {
-                    return Err(format!("ANN Query Set case '{}' has an empty or duplicate relevance label", case.query_id));
+                    return Err(format!(
+                        "ANN Query Set case '{}' has an empty or duplicate relevance label",
+                        case.query_id
+                    ));
                 }
                 if !expected.available_chunk_ids.contains(chunk_id) {
-                    return Err(format!("ANN Query Set case '{}' references unknown Chunk ID '{}'", case.query_id, chunk_id));
+                    return Err(format!(
+                        "ANN Query Set case '{}' references unknown Chunk ID '{}'",
+                        case.query_id, chunk_id
+                    ));
                 }
             }
 
@@ -221,15 +265,26 @@ impl AnnQuerySet {
                 RelevanceLabelStatus::Unreviewed => {
                     unreviewed_count += 1;
                     if !case.relevant_chunk_ids.is_empty() {
-                        return Err(format!("Unreviewed case '{}' cannot contain relevance labels", case.query_id));
+                        return Err(format!(
+                            "Unreviewed case '{}' cannot contain relevance labels",
+                            case.query_id
+                        ));
                     }
                 }
                 RelevanceLabelStatus::Reviewed => {
                     reviewed_count += 1;
                     if case.relevant_chunk_ids.is_empty()
-                        || case.label_rationale.as_deref().unwrap_or("").trim().is_empty()
+                        || case
+                            .label_rationale
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
                     {
-                        return Err(format!("Reviewed case '{}' requires relevant Chunk IDs and a rationale", case.query_id));
+                        return Err(format!(
+                            "Reviewed case '{}' requires relevant Chunk IDs and a rationale",
+                            case.query_id
+                        ));
                     }
                 }
                 RelevanceLabelStatus::Disputed => disputed_count += 1,
@@ -301,13 +356,16 @@ mod tests {
         let mut curated = case(RelevanceLabelStatus::Reviewed);
         curated.origin = "corpus_curated".into();
         curated.relevant_chunk_ids = vec!["chunk-a".into()];
-        curated.label_rationale = Some("The active corpus chunk contains the exact implementation details.".into());
-        let validation = dataset(curated).validate(&AnnQuerySetExpectation {
-            generation_id: "gen-1",
-            embedding_model_id: "embed-v1",
-            dimensions: 3,
-            available_chunk_ids: &chunks,
-        }).unwrap();
+        curated.label_rationale =
+            Some("The active corpus chunk contains the exact implementation details.".into());
+        let validation = dataset(curated)
+            .validate(&AnnQuerySetExpectation {
+                generation_id: "gen-1",
+                embedding_model_id: "embed-v1",
+                dimensions: 3,
+                available_chunk_ids: &chunks,
+            })
+            .unwrap();
         assert_eq!(validation.reviewed_count, 1);
         assert!(validation.relevance_ready);
     }
@@ -321,7 +379,8 @@ mod tests {
                 embedding_model_id: "embed-v1",
                 dimensions: 3,
                 available_chunk_ids: &chunks,
-            }).unwrap();
+            })
+            .unwrap();
         assert_eq!(result.query_count, 1);
         assert_eq!(result.unreviewed_count, 1);
         assert!(!result.relevance_ready);
@@ -334,20 +393,24 @@ mod tests {
         let mut reviewed = case(RelevanceLabelStatus::Reviewed);
         reviewed.relevant_chunk_ids = vec!["chunk-a".into()];
         reviewed.label_rationale = Some("Contains the ownership rule".into());
-        assert!(dataset(reviewed.clone()).validate(&AnnQuerySetExpectation {
-            generation_id: "gen-1",
-            embedding_model_id: "embed-v1",
-            dimensions: 3,
-            available_chunk_ids: &chunks,
-        }).is_ok());
+        assert!(dataset(reviewed.clone())
+            .validate(&AnnQuerySetExpectation {
+                generation_id: "gen-1",
+                embedding_model_id: "embed-v1",
+                dimensions: 3,
+                available_chunk_ids: &chunks,
+            })
+            .is_ok());
 
         reviewed.relevant_chunk_ids = vec!["missing-chunk".into()];
-        assert!(dataset(reviewed).validate(&AnnQuerySetExpectation {
-            generation_id: "gen-1",
-            embedding_model_id: "embed-v1",
-            dimensions: 3,
-            available_chunk_ids: &chunks,
-        }).is_err());
+        assert!(dataset(reviewed)
+            .validate(&AnnQuerySetExpectation {
+                generation_id: "gen-1",
+                embedding_model_id: "embed-v1",
+                dimensions: 3,
+                available_chunk_ids: &chunks,
+            })
+            .is_err());
     }
 
     #[test]
@@ -355,25 +418,31 @@ mod tests {
         let chunks = expected();
         let mut duplicate = dataset(case(RelevanceLabelStatus::Unreviewed));
         duplicate.cases.push(duplicate.cases[0].clone());
-        assert!(duplicate.validate(&AnnQuerySetExpectation {
-            generation_id: "gen-1",
-            embedding_model_id: "embed-v1",
-            dimensions: 3,
-            available_chunk_ids: &chunks,
-        }).is_err());
+        assert!(duplicate
+            .validate(&AnnQuerySetExpectation {
+                generation_id: "gen-1",
+                embedding_model_id: "embed-v1",
+                dimensions: 3,
+                available_chunk_ids: &chunks,
+            })
+            .is_err());
 
         let valid = dataset(case(RelevanceLabelStatus::Unreviewed));
-        assert!(valid.validate(&AnnQuerySetExpectation {
-            generation_id: "old-gen",
-            embedding_model_id: "embed-v1",
-            dimensions: 3,
-            available_chunk_ids: &chunks,
-        }).is_err());
-        assert!(valid.validate(&AnnQuerySetExpectation {
-            generation_id: "gen-1",
-            embedding_model_id: "other-model",
-            dimensions: 3,
-            available_chunk_ids: &chunks,
-        }).is_err());
+        assert!(valid
+            .validate(&AnnQuerySetExpectation {
+                generation_id: "old-gen",
+                embedding_model_id: "embed-v1",
+                dimensions: 3,
+                available_chunk_ids: &chunks,
+            })
+            .is_err());
+        assert!(valid
+            .validate(&AnnQuerySetExpectation {
+                generation_id: "gen-1",
+                embedding_model_id: "other-model",
+                dimensions: 3,
+                available_chunk_ids: &chunks,
+            })
+            .is_err());
     }
 }

@@ -94,7 +94,6 @@ impl VectorIndex {
         Ok(())
     }
 
-
     /// Searches by cosine similarity. Invalid query vectors return no results.
     pub fn search(&self, query: &[f32], top_k: usize) -> Vec<VectorSearchResult> {
         if top_k == 0
@@ -113,7 +112,8 @@ impl VectorIndex {
         // Keep only the best K candidates while scanning. Materializing and
         // sorting every vector result makes memory usage proportional to the
         // entire corpus (millions of IDs) even though callers need only K.
-        let mut best: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(top_k.min(self.embeddings.len()));
+        let mut best: BinaryHeap<HeapEntry> =
+            BinaryHeap::with_capacity(top_k.min(self.embeddings.len()));
 
         for (document_id, embedding) in &self.embeddings {
             let Some(score) = cosine_similarity(query, query_norm, embedding) else {
@@ -334,8 +334,16 @@ mod tests {
         let results = reciprocal_rank_fusion(&[vec!["a".into(), "a".into(), "b".into()]], 5, 60);
 
         assert_eq!(results.len(), 2);
-        let score_a = results.iter().find(|item| item.document_id == "a").unwrap().score;
-        let score_b = results.iter().find(|item| item.document_id == "b").unwrap().score;
+        let score_a = results
+            .iter()
+            .find(|item| item.document_id == "a")
+            .unwrap()
+            .score;
+        let score_b = results
+            .iter()
+            .find(|item| item.document_id == "b")
+            .unwrap()
+            .score;
         assert!((score_a - (1.0 / 61.0)).abs() < 1e-6);
         assert!((score_b - (1.0 / 62.0)).abs() < 1e-6);
     }

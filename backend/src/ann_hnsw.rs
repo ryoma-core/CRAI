@@ -56,9 +56,14 @@ pub fn build_artifact(
     }
     let started = Instant::now();
     // Pass one validates the complete source and computes its immutable fingerprint.
-    let (vector_count, dimensions, source_hash) = inspect_source(embeddings_path, embedding_model_id)?;
-    if vector_count == 0 { return Err("Cannot build HNSW from an empty embedding source".into()); }
-    if vector_count > u32::MAX as usize { return Err("HNSW point ID capacity exceeded".into()); }
+    let (vector_count, dimensions, source_hash) =
+        inspect_source(embeddings_path, embedding_model_id)?;
+    if vector_count == 0 {
+        return Err("Cannot build HNSW from an empty embedding source".into());
+    }
+    if vector_count > u32::MAX as usize {
+        return Err("HNSW point ID capacity exceeded".into());
+    }
     let vector_payload_bytes = check_hnsw_build_vector_budget(vector_count, dimensions)?;
     eprintln!(
         "HNSW build preflight: vectors={vector_count}, dimensions={dimensions}, raw_vector_payload_lower_bound_bytes={vector_payload_bytes}; graph overhead is additional"
@@ -66,7 +71,10 @@ pub fn build_artifact(
 
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
-    recover_stale_ann_staging(artifact_root, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
+    recover_stale_ann_staging(
+        artifact_root,
+        std::time::Duration::from_secs(7 * 24 * 60 * 60),
+    )?;
     let artifact_name = format!("{}-{}", safe_component(generation_id), uuid::Uuid::new_v4());
     let staging = artifact_root.join(format!(".staging-{artifact_name}"));
     let destination = artifact_root.join(artifact_name);
@@ -74,14 +82,26 @@ pub fn build_artifact(
         .map_err(|error| format!("ANN staging directory creation failed: {error}"))?;
 
     let result = (|| {
-        let hnsw = Hnsw::new(HNSW_M, vector_count, HNSW_MAX_LAYER, HNSW_EF_CONSTRUCTION, DistCosine {});
+        let hnsw = Hnsw::new(
+            HNSW_M,
+            vector_count,
+            HNSW_MAX_LAYER,
+            HNSW_EF_CONSTRUCTION,
+            DistCosine {},
+        );
         // Pass two inserts one embedding at a time. The 45GB JSONL is never
         // materialized as Vec<SourceVector>; only HNSW's build graph is resident.
         let (chunk_ids_sha256, chunk_id_offsets_sha256, streamed_count, streamed_hash) =
-            stream_vectors_into_hnsw(embeddings_path, embedding_model_id, dimensions, &staging, |embedding, point_id| {
-                hnsw.insert((embedding, point_id));
-                Ok(())
-            })?;
+            stream_vectors_into_hnsw(
+                embeddings_path,
+                embedding_model_id,
+                dimensions,
+                &staging,
+                |embedding, point_id| {
+                    hnsw.insert((embedding, point_id));
+                    Ok(())
+                },
+            )?;
         if streamed_count != vector_count || streamed_hash != source_hash {
             return Err(format!("Embedding source changed during HNSW build: inspected {vector_count} records, streamed {streamed_count}"));
         }
@@ -100,7 +120,10 @@ pub fn build_artifact(
         parameters.insert("m".into(), HNSW_M.to_string());
         parameters.insert("ef_construction".into(), HNSW_EF_CONSTRUCTION.to_string());
         parameters.insert("max_layer".into(), HNSW_MAX_LAYER.to_string());
-        parameters.insert("point_id_mapping".into(), "embedding_source_order_v1".into());
+        parameters.insert(
+            "point_id_mapping".into(),
+            "embedding_source_order_v1".into(),
+        );
         let manifest = AnnArtifactManifest {
             schema_version: ANN_ARTIFACT_SCHEMA_VERSION,
             backend: ANN_BACKEND_HNSW.into(),
@@ -114,8 +137,12 @@ pub fn build_artifact(
             parameters,
         };
         let expected = AnnArtifactExpectation {
-            backend: ANN_BACKEND_HNSW, generation_id, embedding_model_id,
-            dimensions, vector_count, source_embedding_sha256: &source_hash,
+            backend: ANN_BACKEND_HNSW,
+            generation_id,
+            embedding_model_id,
+            dimensions,
+            vector_count,
+            source_embedding_sha256: &source_hash,
         };
         manifest.validate(&expected)?;
         manifest.verify_payloads(&graph_path, &data_path)?;
@@ -124,7 +151,9 @@ pub fn build_artifact(
         Ok::<(), String>(())
     })();
 
-    if result.is_err() { let _ = fs::remove_dir_all(&staging); }
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
     result?;
     Ok(AnnBuildReport {
         artifact_path: destination.to_string_lossy().into_owned(),
@@ -149,8 +178,12 @@ fn check_hnsw_build_vector_budget(vector_count: usize, dimensions: usize) -> Res
     let bytes = u64::try_from(bytes).map_err(|_| "HNSW raw vector payload exceeds u64")?;
     let configured = std::env::var("CRAI_MAX_HNSW_BUILD_VECTOR_BYTES")
         .ok()
-        .map(|value| value.trim().parse::<u64>()
-            .map_err(|error| format!("CRAI_MAX_HNSW_BUILD_VECTOR_BYTES is invalid: {error}")))
+        .map(|value| {
+            value
+                .trim()
+                .parse::<u64>()
+                .map_err(|error| format!("CRAI_MAX_HNSW_BUILD_VECTOR_BYTES is invalid: {error}"))
+        })
         .transpose()?
         .unwrap_or(0);
     if configured > 0 && bytes > configured {
@@ -170,44 +203,80 @@ fn stream_vectors_into_hnsw<F>(
     staging: &Path,
     mut insert: F,
 ) -> Result<(String, String, usize, String), String>
-where F: FnMut(&Vec<f32>, usize) -> Result<(), String> {
+where
+    F: FnMut(&Vec<f32>, usize) -> Result<(), String>,
+{
     let file = File::open(embeddings_path)
         .map_err(|error| format!("ANN embedding source open failed: {error}"))?;
     let mut reader = BufReader::new(file);
     let ids_path = staging.join("chunk_ids.jsonl");
     let offsets_path = staging.join("chunk_id_offsets.bin");
-    let mut ids = OpenOptions::new().write(true).create_new(true).open(&ids_path)
+    let mut ids = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&ids_path)
         .map_err(|error| format!("ANN Chunk ID mapping create failed: {error}"))?;
-    let mut offsets = OpenOptions::new().write(true).create_new(true).open(&offsets_path)
+    let mut offsets = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&offsets_path)
         .map_err(|error| format!("ANN Chunk ID offsets create failed: {error}"))?;
     let mut line = String::new();
     let mut point_id = 0usize;
     let mut hasher = Sha256::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line).map_err(|e| format!("ANN embedding source read failed: {e}"))? == 0 { break; }
+        if reader
+            .read_line(&mut line)
+            .map_err(|e| format!("ANN embedding source read failed: {e}"))?
+            == 0
+        {
+            break;
+        }
         hasher.update(line.as_bytes());
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let record: EmbeddingRecord = serde_json::from_str(&line)
             .map_err(|e| format!("ANN embedding record {} invalid: {e}", point_id + 1))?;
-        if record.model_id != embedding_model_id || record.dimensions != dimensions
+        if record.model_id != embedding_model_id
+            || record.dimensions != dimensions
             || record.embedding.len() != dimensions
-            || !record.embedding.iter().all(|value| value.is_finite()) {
-            return Err(format!("ANN embedding record {} failed model/dimension/value validation", point_id + 1));
+            || !record.embedding.iter().all(|value| value.is_finite())
+        {
+            return Err(format!(
+                "ANN embedding record {} failed model/dimension/value validation",
+                point_id + 1
+            ));
         }
-        let offset = ids.stream_position().map_err(|e| format!("ANN ID map position failed: {e}"))?;
-        offsets.write_all(&offset.to_le_bytes()).map_err(|e| format!("ANN offset write failed: {e}"))?;
-        serde_json::to_writer(&mut ids, &record.chunk_id.trim()).map_err(|e| format!("ANN ID serialization failed: {e}"))?;
-        ids.write_all(b"\n").map_err(|e| format!("ANN ID newline write failed: {e}"))?;
+        let offset = ids
+            .stream_position()
+            .map_err(|e| format!("ANN ID map position failed: {e}"))?;
+        offsets
+            .write_all(&offset.to_le_bytes())
+            .map_err(|e| format!("ANN offset write failed: {e}"))?;
+        serde_json::to_writer(&mut ids, &record.chunk_id.trim())
+            .map_err(|e| format!("ANN ID serialization failed: {e}"))?;
+        ids.write_all(b"\n")
+            .map_err(|e| format!("ANN ID newline write failed: {e}"))?;
         insert(&record.embedding, point_id)?;
         point_id += 1;
     }
-    if point_id == 0 { return Err("ANN embedding source is empty".into()); }
-    ids.sync_all().map_err(|e| format!("ANN ID mapping sync failed: {e}"))?;
-    offsets.sync_all().map_err(|e| format!("ANN ID offsets sync failed: {e}"))?;
-    Ok((sha256_file(&ids_path)?, sha256_file(&offsets_path)?, point_id, hex::encode(hasher.finalize())))
+    if point_id == 0 {
+        return Err("ANN embedding source is empty".into());
+    }
+    ids.sync_all()
+        .map_err(|e| format!("ANN ID mapping sync failed: {e}"))?;
+    offsets
+        .sync_all()
+        .map_err(|e| format!("ANN ID offsets sync failed: {e}"))?;
+    Ok((
+        sha256_file(&ids_path)?,
+        sha256_file(&offsets_path)?,
+        point_id,
+        hex::encode(hasher.finalize()),
+    ))
 }
-
 
 /// Extends a validated immutable HNSW artifact with only the newly added
 /// embedding records. The active artifact is never modified; the updated graph
@@ -249,14 +318,23 @@ pub fn build_incremental_artifact(
     if suffix_hash != delta_hash {
         return Err("Incremental HNSW update rejected: delta embeddings do not exactly match the current source suffix".into());
     }
-    if current_count != base_count.checked_add(delta_count).ok_or("Incremental HNSW vector count overflow")?
-        || current_dimensions != base_manifest.dimensions {
-        return Err("Incremental HNSW current source count/dimensions do not match base plus delta".into());
+    if current_count
+        != base_count
+            .checked_add(delta_count)
+            .ok_or("Incremental HNSW vector count overflow")?
+        || current_dimensions != base_manifest.dimensions
+    {
+        return Err(
+            "Incremental HNSW current source count/dimensions do not match base plus delta".into(),
+        );
     }
     let _ = check_hnsw_build_vector_budget(delta_count, delta_dimensions)?;
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
-    recover_stale_ann_staging(artifact_root, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
+    recover_stale_ann_staging(
+        artifact_root,
+        std::time::Duration::from_secs(7 * 24 * 60 * 60),
+    )?;
     let artifact_name = format!("{}-{}", safe_component(generation_id), uuid::Uuid::new_v4());
     let staging = artifact_root.join(format!(".staging-{artifact_name}"));
     let destination = artifact_root.join(artifact_name);
@@ -264,13 +342,20 @@ pub fn build_incremental_artifact(
         .map_err(|error| format!("ANN staging directory creation failed: {error}"))?;
 
     let result = (|| {
-        fs::copy(base_artifact.join("chunk_ids.jsonl"), staging.join("chunk_ids.jsonl"))
-            .map_err(|error| format!("Copy base Chunk ID mapping failed: {error}"))?;
-        fs::copy(base_artifact.join("chunk_id_offsets.bin"), staging.join("chunk_id_offsets.bin"))
-            .map_err(|error| format!("Copy base Chunk ID offsets failed: {error}"))?;
+        fs::copy(
+            base_artifact.join("chunk_ids.jsonl"),
+            staging.join("chunk_ids.jsonl"),
+        )
+        .map_err(|error| format!("Copy base Chunk ID mapping failed: {error}"))?;
+        fs::copy(
+            base_artifact.join("chunk_id_offsets.bin"),
+            staging.join("chunk_id_offsets.bin"),
+        )
+        .map_err(|error| format!("Copy base Chunk ID offsets failed: {error}"))?;
 
         let mut io_owner = HnswIo::new(base_artifact, "index");
-        let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+        let hnsw = io_owner
+            .load_hnsw::<f32, DistCosine>()
             .map_err(|error| format!("Incremental HNSW base reload failed: {error}"))?;
         if hnsw.get_nb_point() != base_count {
             return Err("Incremental HNSW base graph point count changed after validation".into());
@@ -287,7 +372,9 @@ pub fn build_incremental_artifact(
             },
         )?;
         if streamed_delta != delta_count || streamed_hash != delta_hash {
-            return Err("Incremental HNSW delta source changed while the graph was being updated".into());
+            return Err(
+                "Incremental HNSW delta source changed while the graph was being updated".into(),
+            );
         }
         if hnsw.get_nb_point() != current_count {
             return Err(format!(
@@ -306,10 +393,19 @@ pub fn build_incremental_artifact(
         let offsets_path = staging.join("chunk_id_offsets.bin");
         let mut parameters = base_manifest.parameters.clone();
         parameters.insert("chunk_ids_sha256".into(), sha256_file(&ids_path)?);
-        parameters.insert("chunk_id_offsets_sha256".into(), sha256_file(&offsets_path)?);
-        parameters.insert("incremental_parent_generation".into(), base_manifest.generation_id.clone());
+        parameters.insert(
+            "chunk_id_offsets_sha256".into(),
+            sha256_file(&offsets_path)?,
+        );
+        parameters.insert(
+            "incremental_parent_generation".into(),
+            base_manifest.generation_id.clone(),
+        );
         parameters.insert("incremental_delta_sha256".into(), delta_hash.clone());
-        parameters.insert("incremental_delta_vector_count".into(), delta_count.to_string());
+        parameters.insert(
+            "incremental_delta_vector_count".into(),
+            delta_count.to_string(),
+        );
         let manifest = AnnArtifactManifest {
             schema_version: ANN_ARTIFACT_SCHEMA_VERSION,
             backend: ANN_BACKEND_HNSW.into(),
@@ -355,8 +451,9 @@ pub fn build_incremental_artifact(
 fn read_manifest(artifact: &Path) -> Result<AnnArtifactManifest, String> {
     serde_json::from_slice(
         &fs::read(artifact.join("manifest.json"))
-            .map_err(|error| format!("ANN manifest read failed: {error}"))?
-    ).map_err(|error| format!("ANN manifest parse failed: {error}"))
+            .map_err(|error| format!("ANN manifest read failed: {error}"))?,
+    )
+    .map_err(|error| format!("ANN manifest parse failed: {error}"))
 }
 
 fn inspect_source_prefix_suffix(
@@ -375,32 +472,52 @@ fn inspect_source_prefix_suffix(
     let mut line_number = 0usize;
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line).map_err(|error| format!("Current embedding source read failed: {error}"))? == 0 {
+        if reader
+            .read_line(&mut line)
+            .map_err(|error| format!("Current embedding source read failed: {error}"))?
+            == 0
+        {
             break;
         }
         line_number += 1;
         full_hasher.update(line.as_bytes());
         if line.trim().is_empty() {
-            if count < prefix_records { prefix_hasher.update(line.as_bytes()); }
-            else { suffix_hasher.update(line.as_bytes()); }
+            if count < prefix_records {
+                prefix_hasher.update(line.as_bytes());
+            } else {
+                suffix_hasher.update(line.as_bytes());
+            }
             continue;
         }
         let record: EmbeddingRecord = serde_json::from_str(&line)
             .map_err(|error| format!("Current embedding record {line_number} invalid: {error}"))?;
-        if record.chunk_id.trim().is_empty() || record.model_id != expected_model
-            || record.embedding.is_empty() || record.dimensions != record.embedding.len()
-            || !record.embedding.iter().all(|value| value.is_finite()) {
-            return Err(format!("Current embedding record {line_number} failed validation"));
+        if record.chunk_id.trim().is_empty()
+            || record.model_id != expected_model
+            || record.embedding.is_empty()
+            || record.dimensions != record.embedding.len()
+            || !record.embedding.iter().all(|value| value.is_finite())
+        {
+            return Err(format!(
+                "Current embedding record {line_number} failed validation"
+            ));
         }
         match dimensions {
-            Some(expected) if expected != record.dimensions =>
-                return Err(format!("Current embedding dimension mismatch at line {line_number}")),
+            Some(expected) if expected != record.dimensions => {
+                return Err(format!(
+                    "Current embedding dimension mismatch at line {line_number}"
+                ))
+            }
             None => dimensions = Some(record.dimensions),
             _ => {}
         }
-        if count < prefix_records { prefix_hasher.update(line.as_bytes()); }
-        else { suffix_hasher.update(line.as_bytes()); }
-        count = count.checked_add(1).ok_or("Current embedding record count overflow")?;
+        if count < prefix_records {
+            prefix_hasher.update(line.as_bytes());
+        } else {
+            suffix_hasher.update(line.as_bytes());
+        }
+        count = count
+            .checked_add(1)
+            .ok_or("Current embedding record count overflow")?;
     }
     if count <= prefix_records {
         return Err("Current embedding source does not contain a non-empty delta suffix".into());
@@ -425,43 +542,68 @@ fn append_delta_vectors<F>(
 where
     F: FnMut(&Vec<f32>, usize) -> Result<(), String>,
 {
-    let file = File::open(delta_path)
-        .map_err(|error| format!("ANN delta source open failed: {error}"))?;
+    let file =
+        File::open(delta_path).map_err(|error| format!("ANN delta source open failed: {error}"))?;
     let mut reader = BufReader::new(file);
-    let mut ids = OpenOptions::new().read(true).append(true).open(staging.join("chunk_ids.jsonl"))
+    let mut ids = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(staging.join("chunk_ids.jsonl"))
         .map_err(|error| format!("ANN delta ID mapping open failed: {error}"))?;
-    let mut offsets = OpenOptions::new().append(true).open(staging.join("chunk_id_offsets.bin"))
+    let mut offsets = OpenOptions::new()
+        .append(true)
+        .open(staging.join("chunk_id_offsets.bin"))
         .map_err(|error| format!("ANN delta offsets open failed: {error}"))?;
     let mut line = String::new();
     let mut count = 0usize;
     let mut hasher = Sha256::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line).map_err(|error| format!("ANN delta source read failed: {error}"))? == 0 {
+        if reader
+            .read_line(&mut line)
+            .map_err(|error| format!("ANN delta source read failed: {error}"))?
+            == 0
+        {
             break;
         }
         hasher.update(line.as_bytes());
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let record: EmbeddingRecord = serde_json::from_str(&line)
             .map_err(|error| format!("ANN delta record {} invalid: {error}", count + 1))?;
-        if record.model_id != model_id || record.dimensions != dimensions
-            || record.embedding.len() != dimensions || record.chunk_id.trim().is_empty()
-            || !record.embedding.iter().all(|value| value.is_finite()) {
-            return Err(format!("ANN delta record {} failed model/dimension/value validation", count + 1));
+        if record.model_id != model_id
+            || record.dimensions != dimensions
+            || record.embedding.len() != dimensions
+            || record.chunk_id.trim().is_empty()
+            || !record.embedding.iter().all(|value| value.is_finite())
+        {
+            return Err(format!(
+                "ANN delta record {} failed model/dimension/value validation",
+                count + 1
+            ));
         }
-        let point_id = first_point_id.checked_add(count).ok_or("ANN delta point ID overflow")?;
-        let offset = ids.seek(SeekFrom::End(0))
+        let point_id = first_point_id
+            .checked_add(count)
+            .ok_or("ANN delta point ID overflow")?;
+        let offset = ids
+            .seek(SeekFrom::End(0))
             .map_err(|error| format!("ANN delta ID mapping seek failed: {error}"))?;
-        offsets.write_all(&offset.to_le_bytes())
+        offsets
+            .write_all(&offset.to_le_bytes())
             .map_err(|error| format!("ANN delta offset write failed: {error}"))?;
         serde_json::to_writer(&mut ids, &record.chunk_id.trim())
             .map_err(|error| format!("ANN delta ID serialization failed: {error}"))?;
-        ids.write_all(b"\n").map_err(|error| format!("ANN delta ID newline write failed: {error}"))?;
+        ids.write_all(b"\n")
+            .map_err(|error| format!("ANN delta ID newline write failed: {error}"))?;
         insert(&record.embedding, point_id)?;
         count += 1;
     }
-    ids.sync_all().map_err(|error| format!("ANN delta ID mapping sync failed: {error}"))?;
-    offsets.sync_all().map_err(|error| format!("ANN delta offsets sync failed: {error}"))?;
+    ids.sync_all()
+        .map_err(|error| format!("ANN delta ID mapping sync failed: {error}"))?;
+    offsets
+        .sync_all()
+        .map_err(|error| format!("ANN delta offsets sync failed: {error}"))?;
     Ok((count, hex::encode(hasher.finalize())))
 }
 
@@ -471,18 +613,35 @@ pub fn recover_stale_ann_staging(
     artifact_root: &Path,
     max_age: std::time::Duration,
 ) -> Result<usize, String> {
-    if !artifact_root.is_dir() { return Ok(0); }
+    if !artifact_root.is_dir() {
+        return Ok(0);
+    }
     let mut recovered = 0usize;
-    for entry in fs::read_dir(artifact_root)
-        .map_err(|error| format!("ANN recovery scan failed: {error}"))? {
+    for entry in
+        fs::read_dir(artifact_root).map_err(|error| format!("ANN recovery scan failed: {error}"))?
+    {
         let entry = entry.map_err(|error| format!("ANN recovery entry failed: {error}"))?;
-        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() { continue; }
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue; };
-        if !name.starts_with(".staging-") { continue; }
-        let modified = entry.metadata().and_then(|metadata| metadata.modified())
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(".staging-") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
             .map_err(|error| format!("ANN staging timestamp unavailable: {error}"))?;
-        if modified.elapsed().unwrap_or_default() < max_age { continue; }
+        if modified.elapsed().unwrap_or_default() < max_age {
+            continue;
+        }
         fs::remove_dir_all(entry.path())
             .map_err(|error| format!("Stale ANN staging cleanup failed: {error}"))?;
         recovered += 1;
@@ -491,21 +650,37 @@ pub fn recover_stale_ann_staging(
 }
 
 /// Finds an immutable HNSW artifact for a Generation/model pair.
-pub fn find_generation_artifact(root: &Path, generation_id: &str, model_id: &str) -> Result<Option<PathBuf>, String> {
-    if !root.is_dir() { return Ok(None); }
+pub fn find_generation_artifact(
+    root: &Path,
+    generation_id: &str,
+    model_id: &str,
+) -> Result<Option<PathBuf>, String> {
+    if !root.is_dir() {
+        return Ok(None);
+    }
     let mut matches = Vec::new();
     for entry in fs::read_dir(root).map_err(|e| format!("ANN artifact root read failed: {e}"))? {
         let entry = entry.map_err(|e| format!("ANN artifact entry read failed: {e}"))?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() { continue; }
+        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            continue;
+        }
         let path = entry.path();
         let manifest_path = path.join("manifest.json");
-        if !manifest_path.is_file() { continue; }
+        if !manifest_path.is_file() {
+            continue;
+        }
         let manifest: AnnArtifactManifest = match fs::read(&manifest_path)
-            .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
-                Some(value) => value, None => continue
-            };
-        if manifest.generation_id == generation_id && manifest.embedding_model_id == model_id
-            && manifest.backend == ANN_BACKEND_HNSW && manifest.schema_version == ANN_ARTIFACT_SCHEMA_VERSION {
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        {
+            Some(value) => value,
+            None => continue,
+        };
+        if manifest.generation_id == generation_id
+            && manifest.embedding_model_id == model_id
+            && manifest.backend == ANN_BACKEND_HNSW
+            && manifest.schema_version == ANN_ARTIFACT_SCHEMA_VERSION
+        {
             matches.push(path);
         }
     }
@@ -515,12 +690,21 @@ pub fn find_generation_artifact(root: &Path, generation_id: &str, model_id: &str
 
 /// Performs the expensive integrity checks once when a Generation is loaded,
 /// not on every user query.
-pub fn validate_artifact(artifact_path: &Path, generation_id: &str, model_id: &str) -> Result<usize, String> {
+pub fn validate_artifact(
+    artifact_path: &Path,
+    generation_id: &str,
+    model_id: &str,
+) -> Result<usize, String> {
     let manifest: AnnArtifactManifest = serde_json::from_slice(
-        &fs::read(artifact_path.join("manifest.json")).map_err(|e| format!("ANN manifest read failed: {e}"))?
-    ).map_err(|e| format!("ANN manifest parse failed: {e}"))?;
-    if manifest.schema_version != ANN_ARTIFACT_SCHEMA_VERSION || manifest.backend != ANN_BACKEND_HNSW
-        || manifest.generation_id != generation_id || manifest.embedding_model_id != model_id {
+        &fs::read(artifact_path.join("manifest.json"))
+            .map_err(|e| format!("ANN manifest read failed: {e}"))?,
+    )
+    .map_err(|e| format!("ANN manifest parse failed: {e}"))?;
+    if manifest.schema_version != ANN_ARTIFACT_SCHEMA_VERSION
+        || manifest.backend != ANN_BACKEND_HNSW
+        || manifest.generation_id != generation_id
+        || manifest.embedding_model_id != model_id
+    {
         return Err("ANN artifact Generation/model/schema identity mismatch".into());
     }
     let expected_parameters = [
@@ -536,11 +720,20 @@ pub fn validate_artifact(artifact_path: &Path, generation_id: &str, model_id: &s
             return Err(format!("ANN artifact parameter mismatch for '{key}'"));
         }
     }
-    manifest.verify_payloads(&artifact_path.join("index.hnsw.graph"), &artifact_path.join("index.hnsw.data"))?;
+    manifest.verify_payloads(
+        &artifact_path.join("index.hnsw.graph"),
+        &artifact_path.join("index.hnsw.data"),
+    )?;
     let ids_path = artifact_path.join("chunk_ids.jsonl");
     let offsets_path = artifact_path.join("chunk_id_offsets.bin");
-    let ids_hash = manifest.parameters.get("chunk_ids_sha256").ok_or("ANN Chunk ID mapping checksum missing")?;
-    let offsets_hash = manifest.parameters.get("chunk_id_offsets_sha256").ok_or("ANN Chunk ID offsets checksum missing")?;
+    let ids_hash = manifest
+        .parameters
+        .get("chunk_ids_sha256")
+        .ok_or("ANN Chunk ID mapping checksum missing")?;
+    let offsets_hash = manifest
+        .parameters
+        .get("chunk_id_offsets_sha256")
+        .ok_or("ANN Chunk ID offsets checksum missing")?;
     if sha256_file(&ids_path)? != *ids_hash || sha256_file(&offsets_path)? != *offsets_hash {
         return Err("ANN Chunk ID mapping checksum mismatch".into());
     }
@@ -560,11 +753,13 @@ pub fn validate_artifact_against_source(
     let vector_count = validate_artifact(artifact_path, generation_id, model_id)?;
     let manifest: AnnArtifactManifest = serde_json::from_slice(
         &fs::read(artifact_path.join("manifest.json"))
-            .map_err(|error| format!("ANN manifest read failed: {error}"))?
-    ).map_err(|error| format!("ANN manifest parse failed: {error}"))?;
+            .map_err(|error| format!("ANN manifest read failed: {error}"))?,
+    )
+    .map_err(|error| format!("ANN manifest parse failed: {error}"))?;
     if vector_count != source_count
         || manifest.dimensions != dimensions
-        || manifest.source_embedding_sha256 != source_hash {
+        || manifest.source_embedding_sha256 != source_hash
+    {
         return Err("ANN artifact does not match the current Embeddings JSONL source".into());
     }
     Ok(vector_count)
@@ -579,23 +774,35 @@ pub fn search_batch_from_validated_artifact(
     query_vectors: &[Vec<f32>],
     k: usize,
 ) -> Result<Vec<Vec<AnnSearchHit>>, String> {
-    if k == 0 { return Err("HNSW top-k must be greater than zero".into()); }
+    if k == 0 {
+        return Err("HNSW top-k must be greater than zero".into());
+    }
     let manifest: AnnArtifactManifest = serde_json::from_slice(
-        &fs::read(artifact_path.join("manifest.json")).map_err(|e| format!("ANN manifest read failed: {e}"))?
-    ).map_err(|e| format!("ANN manifest parse failed: {e}"))?;
-    if manifest.generation_id != generation_id || manifest.embedding_model_id != model_id
-        || manifest.backend != ANN_BACKEND_HNSW || manifest.schema_version != ANN_ARTIFACT_SCHEMA_VERSION {
+        &fs::read(artifact_path.join("manifest.json"))
+            .map_err(|e| format!("ANN manifest read failed: {e}"))?,
+    )
+    .map_err(|e| format!("ANN manifest parse failed: {e}"))?;
+    if manifest.generation_id != generation_id
+        || manifest.embedding_model_id != model_id
+        || manifest.backend != ANN_BACKEND_HNSW
+        || manifest.schema_version != ANN_ARTIFACT_SCHEMA_VERSION
+    {
         return Err("Validated ANN artifact identity changed".into());
     }
-    if query_vectors.iter().any(|q| q.len() != manifest.dimensions || !q.iter().all(|v| v.is_finite())) {
+    if query_vectors
+        .iter()
+        .any(|q| q.len() != manifest.dimensions || !q.iter().all(|v| v.is_finite()))
+    {
         return Err("Query embedding contains invalid values or wrong dimensions".into());
     }
     let mut offsets_file = File::open(artifact_path.join("chunk_id_offsets.bin"))
         .map_err(|e| format!("ANN Chunk ID offsets open failed: {e}"))?;
     let ids_path = artifact_path.join("chunk_ids.jsonl");
-    let mut ids_file = File::open(&ids_path).map_err(|e| format!("ANN Chunk ID mapping open failed: {e}"))?;
+    let mut ids_file =
+        File::open(&ids_path).map_err(|e| format!("ANN Chunk ID mapping open failed: {e}"))?;
     let mut io_owner = HnswIo::new(artifact_path, "index");
-    let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+    let hnsw = io_owner
+        .load_hnsw::<f32, DistCosine>()
         .map_err(|e| format!("HNSW mmap reload failed: {e}"))?;
     if hnsw.get_nb_point() != manifest.vector_count {
         return Err("HNSW point count changed after artifact validation".into());
@@ -607,7 +814,11 @@ pub fn search_batch_from_validated_artifact(
         for neighbour in neighbours {
             if neighbour.d_id < manifest.vector_count {
                 hits.push(AnnSearchHit {
-                    chunk_id: read_chunk_id_for_point(&mut offsets_file, &mut ids_file, neighbour.d_id)?,
+                    chunk_id: read_chunk_id_for_point(
+                        &mut offsets_file,
+                        &mut ids_file,
+                        neighbour.d_id,
+                    )?,
                     distance: neighbour.distance,
                 });
             }
@@ -636,11 +847,13 @@ pub fn search_batch_after_reload(
     // Query-time ANN must not deserialize the multi-gigabyte embedding JSONL.
     // Inspect it sequentially for provenance, then resolve only the returned
     // HNSW point IDs through the compact on-disk Chunk ID mapping.
-    let (vector_count, dimensions, source_hash) = inspect_source(embeddings_path, embedding_model_id)?;
+    let (vector_count, dimensions, source_hash) =
+        inspect_source(embeddings_path, embedding_model_id)?;
     let manifest: AnnArtifactManifest = serde_json::from_slice(
         &fs::read(artifact_path.join("manifest.json"))
             .map_err(|error| format!("ANN manifest read failed: {error}"))?,
-    ).map_err(|error| format!("ANN manifest parse failed: {error}"))?;
+    )
+    .map_err(|error| format!("ANN manifest parse failed: {error}"))?;
     let expected = AnnArtifactExpectation {
         backend: ANN_BACKEND_HNSW,
         generation_id,
@@ -656,28 +869,38 @@ pub fn search_batch_after_reload(
     )?;
     let ids_path = artifact_path.join("chunk_ids.jsonl");
     let offsets_path = artifact_path.join("chunk_id_offsets.bin");
-    let expected_ids_hash = manifest.parameters.get("chunk_ids_sha256")
+    let expected_ids_hash = manifest
+        .parameters
+        .get("chunk_ids_sha256")
         .ok_or("ANN artifact is missing Chunk ID mapping checksum")?;
-    let expected_offsets_hash = manifest.parameters.get("chunk_id_offsets_sha256")
+    let expected_offsets_hash = manifest
+        .parameters
+        .get("chunk_id_offsets_sha256")
         .ok_or("ANN artifact is missing Chunk ID offset checksum")?;
     if sha256_file(&ids_path)? != *expected_ids_hash
-        || sha256_file(&offsets_path)? != *expected_offsets_hash {
+        || sha256_file(&offsets_path)? != *expected_offsets_hash
+    {
         return Err("ANN Chunk ID mapping checksum mismatch".into());
     }
     validate_chunk_id_offsets(&offsets_path, vector_count)?;
-    let mut offsets_file = File::open(&offsets_path)
-        .map_err(|e| format!("ANN Chunk ID offsets open failed: {e}"))?;
-    if query_vectors.iter().any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite())) {
+    let mut offsets_file =
+        File::open(&offsets_path).map_err(|e| format!("ANN Chunk ID offsets open failed: {e}"))?;
+    if query_vectors
+        .iter()
+        .any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite()))
+    {
         return Err("Query embedding contains invalid values or wrong dimensions".into());
     }
 
     let mut io_owner = HnswIo::new(artifact_path, "index");
-    let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+    let hnsw = io_owner
+        .load_hnsw::<f32, DistCosine>()
         .map_err(|error| format!("HNSW reload failed: {error}"))?;
     if hnsw.get_nb_point() != vector_count {
         return Err(format!(
             "Reloaded HNSW point count mismatch: expected {}, got {}",
-            vector_count, hnsw.get_nb_point()
+            vector_count,
+            hnsw.get_nb_point()
         ));
     }
     let mut ids_file = File::open(&ids_path)
@@ -688,8 +911,12 @@ pub fn search_batch_after_reload(
         let mut hits = Vec::with_capacity(neighbours.len());
         for neighbour in neighbours {
             if neighbour.d_id < vector_count {
-                let chunk_id = read_chunk_id_for_point(&mut offsets_file, &mut ids_file, neighbour.d_id)?;
-                hits.push(AnnSearchHit { chunk_id, distance: neighbour.distance });
+                let chunk_id =
+                    read_chunk_id_for_point(&mut offsets_file, &mut ids_file, neighbour.d_id)?;
+                hits.push(AnnSearchHit {
+                    chunk_id,
+                    distance: neighbour.distance,
+                });
             }
         }
         all.push(hits);
@@ -699,7 +926,6 @@ pub fn search_batch_after_reload(
     drop(io_owner);
     Ok(all)
 }
-
 
 /// Paired exact-vs-HNSW execution. Every query vector is consumed unchanged by
 /// both indexes; query embedding is deliberately outside this function.
@@ -714,19 +940,27 @@ pub fn paired_search_after_reload(
 ) -> Result<Vec<crate::ann_evaluation::AnnQueryMeasurement>, String> {
     use crate::vector_search::{VectorDocument, VectorIndex};
     if query_ids.len() != query_vectors.len() || query_ids.is_empty() || k == 0 {
-        return Err("Paired benchmark requires matching non-empty query IDs/vectors and k > 0".into());
+        return Err(
+            "Paired benchmark requires matching non-empty query IDs/vectors and k > 0".into(),
+        );
     }
     let (mut vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
     vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
-    if vectors.is_empty() { return Err("Embedding source is empty".into()); }
+    if vectors.is_empty() {
+        return Err("Embedding source is empty".into());
+    }
     let dimensions = vectors[0].embedding.len();
-    if query_vectors.iter().any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite())) {
+    if query_vectors
+        .iter()
+        .any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite()))
+    {
         return Err("Paired benchmark query vector dimension/value validation failed".into());
     }
     let manifest: AnnArtifactManifest = serde_json::from_slice(
         &fs::read(artifact_path.join("manifest.json"))
-            .map_err(|error| format!("ANN manifest read failed: {error}"))?
-    ).map_err(|error| format!("ANN manifest parse failed: {error}"))?;
+            .map_err(|error| format!("ANN manifest read failed: {error}"))?,
+    )
+    .map_err(|error| format!("ANN manifest parse failed: {error}"))?;
     let expected = AnnArtifactExpectation {
         backend: ANN_BACKEND_HNSW,
         generation_id,
@@ -736,15 +970,25 @@ pub fn paired_search_after_reload(
         source_embedding_sha256: &source_hash,
     };
     manifest.validate(&expected)?;
-    manifest.verify_payloads(&artifact_path.join("index.hnsw.graph"), &artifact_path.join("index.hnsw.data"))?;
+    manifest.verify_payloads(
+        &artifact_path.join("index.hnsw.graph"),
+        &artifact_path.join("index.hnsw.data"),
+    )?;
 
     let mut exact = VectorIndex::new();
-    exact.add_documents(vectors.iter().map(|v| VectorDocument {
-        id: v.chunk_id.clone(), embedding: v.embedding.clone()
-    }).collect())?;
+    exact.add_documents(
+        vectors
+            .iter()
+            .map(|v| VectorDocument {
+                id: v.chunk_id.clone(),
+                embedding: v.embedding.clone(),
+            })
+            .collect(),
+    )?;
 
     let mut io_owner = HnswIo::new(artifact_path, "index");
-    let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+    let hnsw = io_owner
+        .load_hnsw::<f32, DistCosine>()
         .map_err(|error| format!("HNSW reload failed: {error}"))?;
     if hnsw.get_nb_point() != vectors.len() {
         return Err("Reloaded HNSW point count does not match source embeddings".into());
@@ -753,11 +997,17 @@ pub fn paired_search_after_reload(
     let mut measurements = Vec::with_capacity(query_vectors.len());
     for (index, query) in query_vectors.iter().enumerate() {
         let exact_started = Instant::now();
-        let exact_ids = exact.search(query, k).into_iter().map(|hit| hit.document_id).collect();
+        let exact_ids = exact
+            .search(query, k)
+            .into_iter()
+            .map(|hit| hit.document_id)
+            .collect();
         let exact_latency_us = exact_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
 
         let ann_started = Instant::now();
-        let ann_ids = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1))).into_iter()
+        let ann_ids = hnsw
+            .search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)))
+            .into_iter()
             .filter_map(|hit| vectors.get(hit.d_id).map(|vector| vector.chunk_id.clone()))
             .collect();
         let ann_latency_us = ann_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
@@ -775,7 +1025,6 @@ pub fn paired_search_after_reload(
     Ok(measurements)
 }
 
-
 /// Embeds each Query Set entry exactly once, then feeds the resulting vectors
 /// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
 /// benchmark metrics; unreviewed synthetic questions contribute agreement only.
@@ -792,13 +1041,24 @@ pub async fn run_query_set_benchmark(
     if query_set.embedding_model_id != provider.model_id() {
         return Err("Query Set Embedding Model ID does not match configured provider".into());
     }
-    let query_ids = query_set.cases.iter().map(|case| case.query_id.clone()).collect::<Vec<_>>();
-    let query_texts = query_set.cases.iter().map(|case| case.query.clone()).collect::<Vec<_>>();
+    let query_ids = query_set
+        .cases
+        .iter()
+        .map(|case| case.query_id.clone())
+        .collect::<Vec<_>>();
+    let query_texts = query_set
+        .cases
+        .iter()
+        .map(|case| case.query.clone())
+        .collect::<Vec<_>>();
     let query_vectors = provider.embed(&query_texts).await?;
     if query_vectors.len() != query_texts.len() {
         return Err("Embedding provider returned a mismatched query vector count".into());
     }
-    if query_vectors.iter().any(|vector| vector.len() != query_set.dimensions) {
+    if query_vectors
+        .iter()
+        .any(|vector| vector.len() != query_set.dimensions)
+    {
         return Err("Query embedding dimensions do not match Query Set metadata".into());
     }
     let mut measurements = paired_search_after_reload(
@@ -845,20 +1105,41 @@ pub async fn compare_incremental_with_full_rebuild(
     if query_set.k == 0 || query_set.cases.is_empty() {
         return Err("Rebuild comparison requires a non-empty Query Set and k > 0".into());
     }
-    let query_ids = query_set.cases.iter().map(|case| case.query_id.clone()).collect::<Vec<_>>();
-    let query_texts = query_set.cases.iter().map(|case| case.query.clone()).collect::<Vec<_>>();
+    let query_ids = query_set
+        .cases
+        .iter()
+        .map(|case| case.query_id.clone())
+        .collect::<Vec<_>>();
+    let query_texts = query_set
+        .cases
+        .iter()
+        .map(|case| case.query.clone())
+        .collect::<Vec<_>>();
     let query_vectors = provider.embed(&query_texts).await?;
     if query_vectors.len() != query_texts.len()
-        || query_vectors.iter().any(|vector| vector.len() != query_set.dimensions) {
+        || query_vectors
+            .iter()
+            .any(|vector| vector.len() != query_set.dimensions)
+    {
         return Err("Query embeddings do not match Query Set count/dimensions".into());
     }
     let mut incremental = paired_search_after_reload(
-        incremental_artifact, embeddings_path, generation_id, provider.model_id(),
-        &query_ids, &query_vectors, query_set.k,
+        incremental_artifact,
+        embeddings_path,
+        generation_id,
+        provider.model_id(),
+        &query_ids,
+        &query_vectors,
+        query_set.k,
     )?;
     let mut full_rebuild = paired_search_after_reload(
-        full_rebuild_artifact, embeddings_path, generation_id, provider.model_id(),
-        &query_ids, &query_vectors, query_set.k,
+        full_rebuild_artifact,
+        embeddings_path,
+        generation_id,
+        provider.model_id(),
+        &query_ids,
+        &query_vectors,
+        query_set.k,
     )?;
     for (measurements, case) in [
         (&mut incremental, query_set.cases.as_slice()),
@@ -871,12 +1152,18 @@ pub async fn compare_incremental_with_full_rebuild(
         }
     }
     crate::ann_evaluation::compare_rebuild_measurements(
-        generation_id, query_set.k, incremental, full_rebuild,
+        generation_id,
+        query_set.k,
+        incremental,
+        full_rebuild,
     )
 }
 
 /// Reads source metadata without modifying the embedding artifact.
-pub fn inspect_source(embeddings_path: &Path, expected_model: &str) -> Result<(usize, usize, String), String> {
+pub fn inspect_source(
+    embeddings_path: &Path,
+    expected_model: &str,
+) -> Result<(usize, usize, String), String> {
     // Status/bootstrap inspection is streaming: never retain the complete
     // embedding corpus in RAM just to report dimensions, count and fingerprint.
     let file = File::open(embeddings_path)
@@ -888,34 +1175,52 @@ pub fn inspect_source(embeddings_path: &Path, expected_model: &str) -> Result<(u
     let mut line_number = 0usize;
     loop {
         let mut line = String::new();
-        let bytes = reader.read_line(&mut line)
+        let bytes = reader
+            .read_line(&mut line)
             .map_err(|error| format!("Embedding source read failed: {error}"))?;
-        if bytes == 0 { break; }
+        if bytes == 0 {
+            break;
+        }
         hasher.update(line.as_bytes());
         line_number += 1;
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let record: EmbeddingRecord = serde_json::from_str(&line)
             .map_err(|error| format!("Invalid embedding JSON at line {line_number}: {error}"))?;
-        if record.chunk_id.trim().is_empty() || record.model_id != expected_model
-            || record.embedding.is_empty() || !record.embedding.iter().all(|value| value.is_finite())
-            || record.dimensions != record.embedding.len() {
-            return Err(format!("Invalid embedding identity/model/vector at line {line_number}"));
+        if record.chunk_id.trim().is_empty()
+            || record.model_id != expected_model
+            || record.embedding.is_empty()
+            || !record.embedding.iter().all(|value| value.is_finite())
+            || record.dimensions != record.embedding.len()
+        {
+            return Err(format!(
+                "Invalid embedding identity/model/vector at line {line_number}"
+            ));
         }
         match dimensions {
-            Some(expected) if expected != record.dimensions =>
-                return Err(format!("Embedding dimension mismatch at line {line_number}")),
+            Some(expected) if expected != record.dimensions => {
+                return Err(format!(
+                    "Embedding dimension mismatch at line {line_number}"
+                ))
+            }
             None => dimensions = Some(record.dimensions),
             _ => {}
         }
-        count = count.checked_add(1).ok_or("Embedding record count overflow")?;
+        count = count
+            .checked_add(1)
+            .ok_or("Embedding record count overflow")?;
     }
     let dimensions = dimensions.ok_or("Embedding source is empty")?;
     Ok((count, dimensions, hex::encode(hasher.finalize())))
 }
 
-fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceVector>, String), String> {
-    let file = File::open(path)
-        .map_err(|error| format!("Embedding source open failed: {error}"))?;
+fn read_source_vectors(
+    path: &Path,
+    expected_model: &str,
+) -> Result<(Vec<SourceVector>, String), String> {
+    let file =
+        File::open(path).map_err(|error| format!("Embedding source open failed: {error}"))?;
     let mut hasher = Sha256::new();
     let mut reader = BufReader::new(file);
     let mut vectors = Vec::new();
@@ -923,16 +1228,23 @@ fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceV
     let mut line_number = 0usize;
     loop {
         let mut line = String::new();
-        let bytes = reader.read_line(&mut line)
+        let bytes = reader
+            .read_line(&mut line)
             .map_err(|error| format!("Embedding source read failed: {error}"))?;
-        if bytes == 0 { break; }
+        if bytes == 0 {
+            break;
+        }
         hasher.update(line.as_bytes());
         line_number += 1;
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let record: EmbeddingRecord = serde_json::from_str(&line)
             .map_err(|error| format!("Invalid embedding JSON at line {line_number}: {error}"))?;
         if record.chunk_id.trim().is_empty() || record.model_id != expected_model {
-            return Err(format!("Embedding identity/model mismatch at line {line_number}"));
+            return Err(format!(
+                "Embedding identity/model mismatch at line {line_number}"
+            ));
         }
         // Match Retriever's canonical ID rule: trim surrounding Unicode whitespace,
         // but preserve case and all interior characters.
@@ -941,55 +1253,80 @@ fn read_source_vectors(path: &Path, expected_model: &str) -> Result<(Vec<SourceV
             return Err(format!("Invalid embedding vector at line {line_number}"));
         }
         if record.dimensions != record.embedding.len() {
-            return Err(format!("Declared embedding dimension mismatch at line {line_number}"));
+            return Err(format!(
+                "Declared embedding dimension mismatch at line {line_number}"
+            ));
         }
         match dimensions {
-            Some(expected) if expected != record.dimensions =>
-                return Err(format!("Embedding dimension mismatch at line {line_number}")),
+            Some(expected) if expected != record.dimensions => {
+                return Err(format!(
+                    "Embedding dimension mismatch at line {line_number}"
+                ))
+            }
             None => dimensions = Some(record.dimensions),
             _ => {}
         }
-        vectors.push(SourceVector { chunk_id, embedding: record.embedding });
+        vectors.push(SourceVector {
+            chunk_id,
+            embedding: record.embedding,
+        });
     }
     vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
     for pair in vectors.windows(2) {
         if pair[0].chunk_id == pair[1].chunk_id {
-            return Err(format!("Duplicate embedding Chunk ID: {}", pair[0].chunk_id));
+            return Err(format!(
+                "Duplicate embedding Chunk ID: {}",
+                pair[0].chunk_id
+            ));
         }
     }
     Ok((vectors, hex::encode(hasher.finalize())))
 }
 
-
 fn validate_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<(), String> {
     let metadata = fs::metadata(path)
         .map_err(|error| format!("ANN Chunk ID offsets metadata failed: {error}"))?;
-    let expected_bytes = (expected_count as u64).checked_mul(8)
+    let expected_bytes = (expected_count as u64)
+        .checked_mul(8)
         .ok_or("ANN Chunk ID offsets size overflow")?;
     if metadata.len() != expected_bytes {
-        return Err(format!("ANN Chunk ID offsets size mismatch: expected {expected_bytes}, got {}", metadata.len()));
+        return Err(format!(
+            "ANN Chunk ID offsets size mismatch: expected {expected_bytes}, got {}",
+            metadata.len()
+        ));
     }
     Ok(())
 }
 
-fn read_chunk_id_for_point(offsets: &mut File, ids: &mut File, point_id: usize) -> Result<String, String> {
-    let byte_offset = (point_id as u64).checked_mul(8).ok_or("ANN point offset overflow")?;
-    offsets.seek(SeekFrom::Start(byte_offset))
+fn read_chunk_id_for_point(
+    offsets: &mut File,
+    ids: &mut File,
+    point_id: usize,
+) -> Result<String, String> {
+    let byte_offset = (point_id as u64)
+        .checked_mul(8)
+        .ok_or("ANN point offset overflow")?;
+    offsets
+        .seek(SeekFrom::Start(byte_offset))
         .map_err(|e| format!("ANN point offset seek failed: {e}"))?;
     let mut bytes = [0u8; 8];
-    offsets.read_exact(&mut bytes).map_err(|e| format!("ANN point offset read failed: {e}"))?;
+    offsets
+        .read_exact(&mut bytes)
+        .map_err(|e| format!("ANN point offset read failed: {e}"))?;
     read_chunk_id_at(ids, u64::from_le_bytes(bytes))
 }
 
-
 fn read_chunk_id_at(file: &mut File, offset: u64) -> Result<String, String> {
-    let cloned = file.try_clone()
+    let cloned = file
+        .try_clone()
         .map_err(|error| format!("ANN Chunk ID file clone failed: {error}"))?;
     let mut reader = BufReader::new(cloned);
-    reader.seek(SeekFrom::Start(offset))
+    reader
+        .seek(SeekFrom::Start(offset))
         .map_err(|error| format!("ANN Chunk ID seek failed: {error}"))?;
     let mut line = Vec::new();
-    reader.read_until(b'\n', &mut line)
+    reader
+        .read_until(b'\n', &mut line)
         .map_err(|error| format!("ANN Chunk ID read failed: {error}"))?;
     serde_json::from_slice(&line)
         .map_err(|error| format!("ANN Chunk ID mapping JSON invalid: {error}"))
@@ -1000,15 +1337,28 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
     loop {
-        let read = file.read(&mut buffer).map_err(|error| format!("ANN payload read failed: {error}"))?;
-        if read == 0 { break; }
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("ANN payload read failed: {error}"))?;
+        if read == 0 {
+            break;
+        }
         hash.update(&buffer[..read]);
     }
     Ok(hex::encode(hash.finalize()))
 }
 
 fn safe_component(value: &str) -> String {
-    value.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1031,7 +1381,10 @@ mod tests {
         fs::write(staging.join("partial"), "partial").unwrap();
         fs::write(published.join("manifest.json"), "{}").unwrap();
 
-        assert_eq!(recover_stale_ann_staging(&root, std::time::Duration::ZERO).unwrap(), 1);
+        assert_eq!(
+            recover_stale_ann_staging(&root, std::time::Duration::ZERO).unwrap(),
+            1
+        );
         assert!(!staging.exists());
         assert!(published.join("manifest.json").exists());
         fs::remove_dir_all(root).unwrap();
@@ -1039,7 +1392,8 @@ mod tests {
 
     #[test]
     fn hnsw_reverse_edge_fix_retrieves_every_inserted_vector() {
-        let root = std::env::temp_dir().join(format!("crai-ann-reverse-edge-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-ann-reverse-edge-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let source = root.join("embeddings.jsonl");
         let artifact_root = root.join("ann");
@@ -1065,16 +1419,26 @@ mod tests {
         }
         fs::write(&source, bytes).unwrap();
 
-        let report = build_artifact(&source, &artifact_root, "reverse-edge-generation", "reverse-edge-test").unwrap();
+        let report = build_artifact(
+            &source,
+            &artifact_root,
+            "reverse-edge-generation",
+            "reverse-edge-test",
+        )
+        .unwrap();
         let artifact = PathBuf::from(report.artifact_path);
-        let queries = records.iter().map(|record| record.embedding.clone()).collect::<Vec<_>>();
+        let queries = records
+            .iter()
+            .map(|record| record.embedding.clone())
+            .collect::<Vec<_>>();
         let results = search_batch_from_validated_artifact(
             &artifact,
             "reverse-edge-generation",
             "reverse-edge-test",
             &queries,
             1,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(results.len(), records.len());
         for (index, (hits, record)) in results.iter().zip(records.iter()).enumerate() {
@@ -1090,15 +1454,18 @@ mod tests {
 
     #[test]
     fn incremental_build_appends_only_delta_vectors_and_preserves_base_artifact() {
-        let root = std::env::temp_dir().join(format!("crai-ann-incremental-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-ann-incremental-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let base_source = root.join("base.jsonl");
         let delta_source = root.join("delta.jsonl");
         let current_source = root.join("current.jsonl");
         let artifact_root = root.join("ann");
         let make_record = |id: &str, embedding: Vec<f32>| EmbeddingRecord {
-            chunk_id: id.into(), model_id: "incremental-model".into(),
-            dimensions: embedding.len(), embedding,
+            chunk_id: id.into(),
+            model_id: "incremental-model".into(),
+            dimensions: embedding.len(),
+            embedding,
         };
         let base = vec![
             make_record("base-a", vec![1.0, 0.0, 0.0]),
@@ -1126,23 +1493,43 @@ mod tests {
         fs::write(&current_source, &current_bytes).unwrap();
 
         let base_report = build_artifact(
-            &base_source, &artifact_root, "incremental-base", "incremental-model"
-        ).unwrap();
+            &base_source,
+            &artifact_root,
+            "incremental-base",
+            "incremental-model",
+        )
+        .unwrap();
         let base_path = PathBuf::from(&base_report.artifact_path);
         let incremental = build_incremental_artifact(
-            &base_path, &current_source, &delta_source, &artifact_root,
-            "incremental-next", "incremental-model",
-        ).unwrap();
+            &base_path,
+            &current_source,
+            &delta_source,
+            &artifact_root,
+            "incremental-next",
+            "incremental-model",
+        )
+        .unwrap();
         let updated_path = PathBuf::from(incremental.artifact_path);
         assert_eq!(incremental.vector_count, 5);
-        assert_eq!(validate_artifact_against_source(
-            &updated_path, &current_source, "incremental-next", "incremental-model"
-        ).unwrap(), 5);
+        assert_eq!(
+            validate_artifact_against_source(
+                &updated_path,
+                &current_source,
+                "incremental-next",
+                "incremental-model"
+            )
+            .unwrap(),
+            5
+        );
         assert!(base_path.join("manifest.json").is_file());
         let hits = search_batch_from_validated_artifact(
-            &updated_path, "incremental-next", "incremental-model",
-            &[delta[0].embedding.clone()], 1,
-        ).unwrap();
+            &updated_path,
+            "incremental-next",
+            "incremental-model",
+            &[delta[0].embedding.clone()],
+            1,
+        )
+        .unwrap();
         assert_eq!(hits[0][0].chunk_id, "delta-a");
 
         fs::remove_dir_all(root).unwrap();
@@ -1155,9 +1542,24 @@ mod tests {
         let source = root.join("embeddings.jsonl");
         let artifact_root = root.join("ann");
         let records = [
-            EmbeddingRecord { chunk_id: "chunk-a".into(), model_id: "test-model".into(), dimensions: 3, embedding: vec![1.0, 0.0, 0.0] },
-            EmbeddingRecord { chunk_id: "chunk-b".into(), model_id: "test-model".into(), dimensions: 3, embedding: vec![0.0, 1.0, 0.0] },
-            EmbeddingRecord { chunk_id: "chunk-c".into(), model_id: "test-model".into(), dimensions: 3, embedding: vec![0.0, 0.0, 1.0] },
+            EmbeddingRecord {
+                chunk_id: "chunk-a".into(),
+                model_id: "test-model".into(),
+                dimensions: 3,
+                embedding: vec![1.0, 0.0, 0.0],
+            },
+            EmbeddingRecord {
+                chunk_id: "chunk-b".into(),
+                model_id: "test-model".into(),
+                dimensions: 3,
+                embedding: vec![0.0, 1.0, 0.0],
+            },
+            EmbeddingRecord {
+                chunk_id: "chunk-c".into(),
+                model_id: "test-model".into(),
+                dimensions: 3,
+                embedding: vec![0.0, 0.0, 1.0],
+            },
         ];
         let mut bytes = Vec::new();
         for record in &records {
@@ -1167,26 +1569,48 @@ mod tests {
         fs::write(&source, &bytes).unwrap();
         let original = fs::read(&source).unwrap();
 
-        let report = build_artifact(&source, &artifact_root, "generation-test", "test-model").unwrap();
+        let report =
+            build_artifact(&source, &artifact_root, "generation-test", "test-model").unwrap();
         assert_eq!(fs::read(&source).unwrap(), original);
         let artifact = PathBuf::from(report.artifact_path);
         let results = search_batch_after_reload(
-            &artifact, &source, "generation-test", "test-model", &[vec![1.0, 0.0, 0.0]], 2
-        ).unwrap();
-        assert_eq!(validate_artifact(&artifact, "generation-test", "test-model").unwrap(), 3);
+            &artifact,
+            &source,
+            "generation-test",
+            "test-model",
+            &[vec![1.0, 0.0, 0.0]],
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_artifact(&artifact, "generation-test", "test-model").unwrap(),
+            3
+        );
         let validated_results = search_batch_from_validated_artifact(
-            &artifact, "generation-test", "test-model", &[vec![1.0, 0.0, 0.0]], 2
-        ).unwrap();
+            &artifact,
+            "generation-test",
+            "test-model",
+            &[vec![1.0, 0.0, 0.0]],
+            2,
+        )
+        .unwrap();
         assert_eq!(validated_results[0][0].chunk_id, "chunk-a");
         let paired = paired_search_after_reload(
-            &artifact, &source, "generation-test", "test-model",
-            &["q1".into()], &[vec![1.0, 0.0, 0.0]], 2
-        ).unwrap();
+            &artifact,
+            &source,
+            "generation-test",
+            "test-model",
+            &["q1".into()],
+            &[vec![1.0, 0.0, 0.0]],
+            2,
+        )
+        .unwrap();
         assert_eq!(paired.len(), 1);
         assert_eq!(paired[0].exact_ids[0], "chunk-a");
         assert_eq!(paired[0].ann_ids[0], "chunk-a");
         assert_eq!(
-            validate_artifact_against_source(&artifact, &source, "generation-test", "test-model").unwrap(),
+            validate_artifact_against_source(&artifact, &source, "generation-test", "test-model")
+                .unwrap(),
             3
         );
         let mut changed = records[0].clone();
@@ -1198,8 +1622,12 @@ mod tests {
         }
         fs::write(&source, changed_bytes).unwrap();
         assert!(validate_artifact_against_source(
-            &artifact, &source, "generation-test", "test-model"
-        ).is_err());
+            &artifact,
+            &source,
+            "generation-test",
+            "test-model"
+        )
+        .is_err());
         assert_eq!(results.len(), 1);
         assert_eq!(results[0][0].chunk_id, "chunk-a");
 

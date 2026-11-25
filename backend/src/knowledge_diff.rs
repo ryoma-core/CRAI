@@ -14,26 +14,40 @@ fn section_key(section: &Section<'_>, occurrence: usize) -> String {
         .heading
         .filter(|value| !value.trim().is_empty())
         .map(|value| format!("heading:{}", normalize_identity(value)))
-        .or_else(|| section.anchor.filter(|value| !value.trim().is_empty())
-            .map(|value| format!("anchor:{}", normalize_identity(value))))
+        .or_else(|| {
+            section
+                .anchor
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| format!("anchor:{}", normalize_identity(value)))
+        })
         .unwrap_or_else(|| format!("index:{}", section.index));
     format!("{identity}#{occurrence}")
 }
 
 fn normalize_identity(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn sections(artifact: &Value) -> Vec<Section<'_>> {
     artifact
         .get("sections")
         .and_then(Value::as_array)
-        .map(|items| items.iter().enumerate().map(|(index, item)| Section {
-            index,
-            heading: item.get("heading").and_then(Value::as_str),
-            anchor: item.get("anchor").and_then(Value::as_str),
-            text: item.get("text").and_then(Value::as_str).unwrap_or(""),
-        }).collect())
+        .map(|items| {
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| Section {
+                    index,
+                    heading: item.get("heading").and_then(Value::as_str),
+                    anchor: item.get("anchor").and_then(Value::as_str),
+                    text: item.get("text").and_then(Value::as_str).unwrap_or(""),
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -47,22 +61,32 @@ pub fn compare_artifacts(previous: &Value, latest: &Value) -> Value {
     let mut latest_by_key = HashMap::new();
 
     for section in &previous_sections {
-        let base = section.heading
+        let base = section
+            .heading
             .filter(|value| !value.trim().is_empty())
             .map(|value| format!("heading:{}", normalize_identity(value)))
-            .or_else(|| section.anchor.filter(|value| !value.trim().is_empty())
-                .map(|value| format!("anchor:{}", normalize_identity(value))))
+            .or_else(|| {
+                section
+                    .anchor
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| format!("anchor:{}", normalize_identity(value)))
+            })
             .unwrap_or_else(|| format!("index:{}", section.index));
         let occurrence = previous_occurrences.entry(base).or_insert(0);
         previous_by_key.insert(section_key(section, *occurrence), section);
         *occurrence += 1;
     }
     for section in &latest_sections {
-        let base = section.heading
+        let base = section
+            .heading
             .filter(|value| !value.trim().is_empty())
             .map(|value| format!("heading:{}", normalize_identity(value)))
-            .or_else(|| section.anchor.filter(|value| !value.trim().is_empty())
-                .map(|value| format!("anchor:{}", normalize_identity(value))))
+            .or_else(|| {
+                section
+                    .anchor
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| format!("anchor:{}", normalize_identity(value)))
+            })
             .unwrap_or_else(|| format!("index:{}", section.index));
         let occurrence = latest_occurrences.entry(base).or_insert(0);
         latest_by_key.insert(section_key(section, *occurrence), section);

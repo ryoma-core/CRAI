@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::Path,
 };
-use sha2::{Digest, Sha256};
 
 pub const ANN_ARTIFACT_SCHEMA_VERSION: u32 = 2;
 pub const ANN_BACKEND_HNSW: &str = "hnsw";
@@ -47,7 +47,10 @@ impl AnnArtifactManifest {
             ));
         }
         if self.backend != expected.backend {
-            return Err(format!("ANN backend mismatch: expected {}, got {}", expected.backend, self.backend));
+            return Err(format!(
+                "ANN backend mismatch: expected {}, got {}",
+                expected.backend, self.backend
+            ));
         }
         if self.generation_id != expected.generation_id {
             return Err("ANN artifact Generation ID mismatch".into());
@@ -56,16 +59,24 @@ impl AnnArtifactManifest {
             return Err("ANN artifact Embedding Model ID mismatch".into());
         }
         if self.dimensions != expected.dimensions || self.dimensions == 0 {
-            return Err(format!("ANN artifact dimension mismatch: expected {}, got {}", expected.dimensions, self.dimensions));
+            return Err(format!(
+                "ANN artifact dimension mismatch: expected {}, got {}",
+                expected.dimensions, self.dimensions
+            ));
         }
         if self.vector_count != expected.vector_count || self.vector_count == 0 {
-            return Err(format!("ANN artifact vector count mismatch: expected {}, got {}", expected.vector_count, self.vector_count));
+            return Err(format!(
+                "ANN artifact vector count mismatch: expected {}, got {}",
+                expected.vector_count, self.vector_count
+            ));
         }
         if !is_sha256_hex(&self.source_embedding_sha256)
             || !is_sha256_hex(expected.source_embedding_sha256)
             || self.source_embedding_sha256 != expected.source_embedding_sha256
         {
-            return Err("ANN artifact source embedding fingerprint mismatch or invalid SHA-256".into());
+            return Err(
+                "ANN artifact source embedding fingerprint mismatch or invalid SHA-256".into(),
+            );
         }
         if !is_sha256_hex(&self.graph_sha256) || !is_sha256_hex(&self.data_sha256) {
             return Err("ANN graph/data payload checksum is missing or invalid".into());
@@ -95,18 +106,26 @@ impl AnnArtifactManifest {
     /// before publishing the containing artifact directory.
     pub fn write_new_atomic(&self, path: &Path) -> Result<(), String> {
         self.validate_shape()?;
-        let parent = path.parent().ok_or_else(|| "ANN manifest path has no parent".to_string())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "ANN manifest path has no parent".to_string())?;
         fs::create_dir_all(parent)
             .map_err(|error| format!("ANN manifest parent creation failed: {error}"))?;
         if path.exists() {
-            return Err(format!("Refusing to overwrite existing ANN manifest: {}", path.display()));
+            return Err(format!(
+                "Refusing to overwrite existing ANN manifest: {}",
+                path.display()
+            ));
         }
 
         let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
             let bytes = serde_json::to_vec_pretty(self)
                 .map_err(|error| format!("ANN manifest serialization failed: {error}"))?;
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
                 .map_err(|error| format!("ANN manifest temp creation failed: {error}"))?;
             file.write_all(&bytes)
                 .map_err(|error| format!("ANN manifest write failed: {error}"))?;
@@ -142,26 +161,37 @@ impl AnnArtifactManifest {
     }
 }
 
-
 /// Atomically publishes a complete staged artifact directory without replacing
 /// an existing immutable artifact. The staging directory must be a sibling of
 /// destination so rename stays on one filesystem.
 pub fn publish_staged_directory(staging: &Path, destination: &Path) -> Result<(), String> {
     if !staging.is_dir() {
-        return Err(format!("ANN staging directory does not exist: {}", staging.display()));
+        return Err(format!(
+            "ANN staging directory does not exist: {}",
+            staging.display()
+        ));
     }
     if destination.exists() {
-        return Err(format!("Refusing to replace immutable ANN artifact: {}", destination.display()));
+        return Err(format!(
+            "Refusing to replace immutable ANN artifact: {}",
+            destination.display()
+        ));
     }
-    let staging_parent = staging.parent().ok_or_else(|| "ANN staging path has no parent".to_string())?;
-    let destination_parent = destination.parent().ok_or_else(|| "ANN destination path has no parent".to_string())?;
+    let staging_parent = staging
+        .parent()
+        .ok_or_else(|| "ANN staging path has no parent".to_string())?;
+    let destination_parent = destination
+        .parent()
+        .ok_or_else(|| "ANN destination path has no parent".to_string())?;
     if staging_parent != destination_parent {
         return Err("ANN staging and destination directories must share the same parent for atomic publication".into());
     }
     let manifest_path = staging.join("manifest.json");
     let manifest: AnnArtifactManifest = serde_json::from_slice(
-        &fs::read(&manifest_path).map_err(|error| format!("ANN staged manifest read failed: {error}"))?
-    ).map_err(|error| format!("ANN staged manifest parse failed: {error}"))?;
+        &fs::read(&manifest_path)
+            .map_err(|error| format!("ANN staged manifest read failed: {error}"))?,
+    )
+    .map_err(|error| format!("ANN staged manifest parse failed: {error}"))?;
     let graph_path = staging.join("index.hnsw.graph");
     let data_path = staging.join("index.hnsw.data");
     manifest.verify_payloads(&graph_path, &data_path)?;
@@ -176,9 +206,12 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
     loop {
-        let read = file.read(&mut buffer)
+        let read = file
+            .read(&mut buffer)
             .map_err(|error| format!("ANN payload read failed ({}): {error}", path.display()))?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         hasher.update(&buffer[..read]);
     }
     Ok(hex::encode(hasher.finalize()))

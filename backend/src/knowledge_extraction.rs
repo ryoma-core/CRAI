@@ -19,21 +19,27 @@ pub struct ExtractedDocument {
 }
 
 fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len()<4 { return None; }
-    let mut even_zero=0usize;
-    let mut odd_zero=0usize;
-    for (index,byte) in bytes.iter().enumerate() {
-        if *byte==0 {
-            if index%2==0 { even_zero+=1; } else { odd_zero+=1; }
+    if bytes.len() < 4 {
+        return None;
+    }
+    let mut even_zero = 0usize;
+    let mut odd_zero = 0usize;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == 0 {
+            if index % 2 == 0 {
+                even_zero += 1;
+            } else {
+                odd_zero += 1;
+            }
         }
     }
-    let even_count=(bytes.len()+1)/2;
-    let odd_count=bytes.len()/2;
-    let even_ratio=even_zero as f64/even_count.max(1) as f64;
-    let odd_ratio=odd_zero as f64/odd_count.max(1) as f64;
-    if odd_ratio>0.25 && even_ratio<0.10 {
+    let even_count = (bytes.len() + 1) / 2;
+    let odd_count = bytes.len() / 2;
+    let even_ratio = even_zero as f64 / even_count.max(1) as f64;
+    let odd_ratio = odd_zero as f64 / odd_count.max(1) as f64;
+    if odd_ratio > 0.25 && even_ratio < 0.10 {
         Some("possible UTF-16LE without BOM")
-    } else if even_ratio>0.25 && odd_ratio<0.10 {
+    } else if even_ratio > 0.25 && odd_ratio < 0.10 {
         Some("possible UTF-16BE without BOM")
     } else {
         None
@@ -42,42 +48,65 @@ fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
 
 pub fn decode_text_source(bytes: &[u8]) -> Result<String, String> {
     if let Some(payload) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return std::str::from_utf8(payload).map(|value|value.to_owned()).map_err(|error|
-            format!("invalid UTF-8 after BOM at byte offset {} (error_len={:?})", error.valid_up_to()+3, error.error_len())
-        );
+        return std::str::from_utf8(payload)
+            .map(|value| value.to_owned())
+            .map_err(|error| {
+                format!(
+                    "invalid UTF-8 after BOM at byte offset {} (error_len={:?})",
+                    error.valid_up_to() + 3,
+                    error.error_len()
+                )
+            });
     }
     let utf16 = if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         Some((payload, true, "UTF-16LE"))
     } else if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         Some((payload, false, "UTF-16BE"))
-    } else { None };
+    } else {
+        None
+    };
     if let Some((payload, little_endian, label)) = utf16 {
-        if payload.len()%2 != 0 {
-            return Err(format!("{label} has an incomplete code unit at byte offset {}", bytes.len()-1));
+        if payload.len() % 2 != 0 {
+            return Err(format!(
+                "{label} has an incomplete code unit at byte offset {}",
+                bytes.len() - 1
+            ));
         }
-        let units: Vec<u16> = payload.chunks_exact(2).map(|pair| {
-            if little_endian { u16::from_le_bytes([pair[0],pair[1]]) }
-            else { u16::from_be_bytes([pair[0],pair[1]]) }
-        }).collect();
+        let units: Vec<u16> = payload
+            .chunks_exact(2)
+            .map(|pair| {
+                if little_endian {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect();
         return String::from_utf16(&units).map_err(|_| {
-            let mut index=0usize;
+            let mut index = 0usize;
             let invalid = loop {
-                if index>=units.len() { break payload.len(); }
-                let unit=units[index];
+                if index >= units.len() {
+                    break payload.len();
+                }
+                let unit = units[index];
                 if (0xD800..=0xDBFF).contains(&unit) {
-                    if index+1>=units.len() || !(0xDC00..=0xDFFF).contains(&units[index+1]) {
-                        break index*2;
+                    if index + 1 >= units.len() || !(0xDC00..=0xDFFF).contains(&units[index + 1]) {
+                        break index * 2;
                     }
-                    index+=2;
+                    index += 2;
                 } else if (0xDC00..=0xDFFF).contains(&unit) {
-                    break index*2;
-                } else { index+=1; }
+                    break index * 2;
+                } else {
+                    index += 1;
+                }
             };
-            format!("invalid {label} surrogate at byte offset {}", invalid+2)
+            format!("invalid {label} surrogate at byte offset {}", invalid + 2)
         });
     }
     if let Some(hint) = bomless_utf16_hint(bytes) {
-        return Err(format!("{hint}; no BOM is present, so the encoding was not guessed or auto-decoded"));
+        return Err(format!(
+            "{hint}; no BOM is present, so the encoding was not guessed or auto-decoded"
+        ));
     }
     std::str::from_utf8(bytes).map(|value|value.to_owned()).map_err(|error|
         format!("invalid UTF-8 at byte offset {} (error_len={:?}); legacy code page was not guessed",
@@ -101,7 +130,12 @@ pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDoc
     }
     let decoded_text = decode_text_source(bytes)?;
     let text = decoded_text.as_str();
-    let declared_media_type = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let declared_media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     let media_type = if declared_media_type.is_empty()
         || declared_media_type == "application/octet-stream"
         || declared_media_type == "binary/octet-stream"
@@ -122,7 +156,9 @@ pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDoc
 
     let sections = match media_type.as_str() {
         "text/plain" | "text/markdown" | "text/x-markdown" => extract_plain_text(text)?,
-        "text/html" | "application/xhtml+xml" | "text/xml" | "application/xml" => extract_html(text)?,
+        "text/html" | "application/xhtml+xml" | "text/xml" | "application/xml" => {
+            extract_html(text)?
+        }
         "application/json" | "text/json" => {
             let value: serde_json::Value = serde_json::from_str(text)
                 .map_err(|error| format!("JSON source is invalid: {error}"))?;
@@ -133,14 +169,26 @@ pub fn extract_document(bytes: &[u8], content_type: &str) -> Result<ExtractedDoc
                     .map_err(|error| format!("JSON source could not be normalized: {error}"))?,
             }]
         }
-        _ => return Err(format!("Unsupported source content type for extraction: {media_type}")),
+        _ => {
+            return Err(format!(
+                "Unsupported source content type for extraction: {media_type}"
+            ))
+        }
     };
 
-    let character_count = sections.iter().map(|section| section.text.chars().count()).sum();
+    let character_count = sections
+        .iter()
+        .map(|section| section.text.chars().count())
+        .sum();
     if character_count > MAX_EXTRACTED_CHARS {
-        return Err(format!("Extracted text exceeds the {MAX_EXTRACTED_CHARS}-character limit"));
+        return Err(format!(
+            "Extracted text exceeds the {MAX_EXTRACTED_CHARS}-character limit"
+        ));
     }
-    if sections.iter().all(|section| section.text.trim().is_empty()) {
+    if sections
+        .iter()
+        .all(|section| section.text.trim().is_empty())
+    {
         return Err("No readable text was found in the source document".to_string());
     }
 
@@ -239,7 +287,11 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
         }
         if let Some(open) = rest.find('<') {
             if skip_tag.is_none() {
-                append_html_text(&mut current_text, &mut heading_buffer, &decode_entities(&rest[..open]));
+                append_html_text(
+                    &mut current_text,
+                    &mut heading_buffer,
+                    &decode_entities(&rest[..open]),
+                );
             }
             position += open;
             let Some(close) = input[position..].find('>') else {
@@ -267,13 +319,19 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
             }
 
             if !closing {
-                let is_heading = matches!(tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+                let is_heading =
+                    matches!(tag_name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
                 if is_heading {
-                    flush_html_section(&mut sections, &mut current_text, current_heading.take(), current_anchor.take());
+                    flush_html_section(
+                        &mut sections,
+                        &mut current_text,
+                        current_heading.take(),
+                        current_anchor.take(),
+                    );
                     heading_buffer = Some(String::new());
                 }
-                if let Some(anchor) = attribute_value(tag_body, "id")
-                    .or_else(|| attribute_value(tag_body, "name"))
+                if let Some(anchor) =
+                    attribute_value(tag_body, "id").or_else(|| attribute_value(tag_body, "name"))
                 {
                     current_anchor = Some(anchor);
                 }
@@ -284,18 +342,30 @@ fn extract_html(input: &str) -> Result<Vec<ExtractedSection>, String> {
                         current_heading = Some(value);
                     }
                 }
-            } else if matches!(tag_name.as_str(), "p" | "div" | "li" | "pre" | "br" | "tr" | "section" | "article") {
+            } else if matches!(
+                tag_name.as_str(),
+                "p" | "div" | "li" | "pre" | "br" | "tr" | "section" | "article"
+            ) {
                 current_text.push('\n');
             }
         } else {
             if skip_tag.is_none() {
-                append_html_text(&mut current_text, &mut heading_buffer, &decode_entities(rest));
+                append_html_text(
+                    &mut current_text,
+                    &mut heading_buffer,
+                    &decode_entities(rest),
+                );
             }
             break;
         }
     }
 
-    flush_html_section(&mut sections, &mut current_text, current_heading, current_anchor);
+    flush_html_section(
+        &mut sections,
+        &mut current_text,
+        current_heading,
+        current_anchor,
+    );
     if sections.is_empty() {
         return Err("No readable text was found in the HTML source".to_string());
     }
@@ -335,7 +405,11 @@ fn attribute_value(tag: &str, name: &str) -> Option<String> {
             index += 1;
         }
         let start = index;
-        while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'-' || bytes[index] == b'_') {
+        while index < bytes.len()
+            && (bytes[index].is_ascii_alphanumeric()
+                || bytes[index] == b'-'
+                || bytes[index] == b'_')
+        {
             index += 1;
         }
         if start == index {
@@ -395,27 +469,36 @@ fn decode_entities(input: &str) -> String {
 mod tests {
     #[test]
     fn decodes_utf8_and_utf16_bom_sources() {
-        assert_eq!(decode_text_source(&[0xEF,0xBB,0xBF,b'h',b'i']).unwrap(),"hi");
-        assert_eq!(decode_text_source(&[0xFF,0xFE,b'h',0,b'i',0]).unwrap(),"hi");
-        assert_eq!(decode_text_source(&[0xFE,0xFF,0,b'h',0,b'i']).unwrap(),"hi");
+        assert_eq!(
+            decode_text_source(&[0xEF, 0xBB, 0xBF, b'h', b'i']).unwrap(),
+            "hi"
+        );
+        assert_eq!(
+            decode_text_source(&[0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap(),
+            "hi"
+        );
+        assert_eq!(
+            decode_text_source(&[0xFE, 0xFF, 0, b'h', 0, b'i']).unwrap(),
+            "hi"
+        );
     }
 
     #[test]
     fn refuses_to_silently_treat_bomless_utf16_as_utf8() {
-        let little = decode_text_source(&[b'h',0,b'i',0,b'!',0]).unwrap_err();
-        let big = decode_text_source(&[0,b'h',0,b'i',0,b'!']).unwrap_err();
+        let little = decode_text_source(&[b'h', 0, b'i', 0, b'!', 0]).unwrap_err();
+        let big = decode_text_source(&[0, b'h', 0, b'i', 0, b'!']).unwrap_err();
         assert!(little.contains("UTF-16LE without BOM"));
         assert!(big.contains("UTF-16BE without BOM"));
     }
 
     #[test]
     fn reports_invalid_encoding_byte_offsets_without_guessing_legacy_pages() {
-        let utf8 = decode_text_source(&[b'a',0xFF,b'b']).unwrap_err();
+        let utf8 = decode_text_source(&[b'a', 0xFF, b'b']).unwrap_err();
         assert!(utf8.contains("byte offset 1"));
         assert!(utf8.contains("legacy code page was not guessed"));
-        let odd_utf16 = decode_text_source(&[0xFF,0xFE,b'a',0,b'b']).unwrap_err();
+        let odd_utf16 = decode_text_source(&[0xFF, 0xFE, b'a', 0, b'b']).unwrap_err();
         assert!(odd_utf16.contains("byte offset 4"));
-        let invalid_surrogate = decode_text_source(&[0xFF,0xFE,0x00,0xD8]).unwrap_err();
+        let invalid_surrogate = decode_text_source(&[0xFF, 0xFE, 0x00, 0xD8]).unwrap_err();
         assert!(invalid_surrogate.contains("surrogate"));
     }
 
@@ -439,7 +522,8 @@ mod tests {
         let result = extract_document(
             b"# Overview\nIntro text.\n\n## Details\nMore text.",
             "text/markdown; charset=utf-8",
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(result.sections.len(), 2);
         assert_eq!(result.sections[0].heading.as_deref(), Some("Overview"));
         assert_eq!(result.sections[1].heading.as_deref(), Some("Details"));
@@ -450,8 +534,12 @@ mod tests {
         let result = extract_document(
             b"# Active Directory / Kerberos\nTickets are used.",
             "text/markdown",
-        ).unwrap();
-        assert_eq!(result.sections[0].anchor.as_deref(), Some("active-directory-kerberos"));
+        )
+        .unwrap();
+        assert_eq!(
+            result.sections[0].anchor.as_deref(),
+            Some("active-directory-kerberos")
+        );
     }
 
     #[test]
@@ -472,7 +560,8 @@ mod tests {
         let result = extract_document(
             b"<html><body><p>Detected HTML</p></body></html>",
             "application/octet-stream",
-        ).unwrap();
+        )
+        .unwrap();
         assert!(result.sections[0].text.contains("Detected HTML"));
     }
 
@@ -481,7 +570,8 @@ mod tests {
         let result = extract_document(
             br#"{ "service": "CRAI", "enabled": true }"#,
             "application/json",
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(result.sections[0].heading.as_deref(), Some("JSON document"));
         assert!(result.sections[0].text.contains("\"service\""));
     }

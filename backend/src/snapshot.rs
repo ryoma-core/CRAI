@@ -1228,15 +1228,30 @@ pub async fn restore_snapshot(
         .collect();
 
     if manifest.version != 1 {
-        return Err(api_error(StatusCode::CONFLICT, format!("Unsupported Snapshot manifest version: {}", manifest.version)));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            format!(
+                "Unsupported Snapshot manifest version: {}",
+                manifest.version
+            ),
+        ));
     }
     if manifest.files.len() > MAX_FILES {
-        return Err(api_error(StatusCode::CONFLICT, "Snapshot manifest exceeds the restore file-count limit"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest exceeds the restore file-count limit",
+        ));
     }
     let mut manifest_files = manifest.files.clone();
     manifest_files.sort_by(|left, right| left.path.cmp(&right.path));
-    if manifest_files.windows(2).any(|pair| pair[0].path == pair[1].path) {
-        return Err(api_error(StatusCode::CONFLICT, "Snapshot manifest contains duplicate paths"));
+    if manifest_files
+        .windows(2)
+        .any(|pair| pair[0].path == pair[1].path)
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest contains duplicate paths",
+        ));
     }
     for file in &manifest_files {
         safe_relative_path(&file.path).map_err(|error| api_error(StatusCode::CONFLICT, error))?;
@@ -1262,7 +1277,15 @@ pub async fn restore_snapshot(
     })?
     .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
 
-    let audit_recorded = agent_control::record_event(&state, &project_id, "snapshot.restored", Some(&snapshot_id), json!({"restored_files":restored_files,"mode":"overlay","preserved_untracked_files":true})).await.is_ok();
+    let audit_recorded = agent_control::record_event(
+        &state,
+        &project_id,
+        "snapshot.restored",
+        Some(&snapshot_id),
+        json!({"restored_files":restored_files,"mode":"overlay","preserved_untracked_files":true}),
+    )
+    .await
+    .is_ok();
     Ok(Json(json!({
         "success": true,
         "snapshot_id": snapshot_id,

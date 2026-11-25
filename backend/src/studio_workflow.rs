@@ -1,11 +1,23 @@
-use axum::{extract::{Path, State}, http::StatusCode, Json};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
-use std::{collections::BTreeMap, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use uuid::Uuid;
 
-use crate::{agent_control, workspace::{allowed_task_transitions, TASK_STATUSES}, AppState};
+use crate::{
+    agent_control,
+    workspace::{allowed_task_transitions, TASK_STATUSES},
+    AppState,
+};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -28,39 +40,175 @@ const PROFILES: &[WorkflowProfile] = &[
     WorkflowProfile {
         id: "minimal",
         description: "Brief, next task, focused implementation and smoke verification",
-        required: &["project_discovery", "acceptance_criteria", "change_review", "smoke_verification"],
-        optional: &["full_gdd", "adr", "cross_domain_review", "performance_profile"],
+        required: &[
+            "project_discovery",
+            "acceptance_criteria",
+            "change_review",
+            "smoke_verification",
+        ],
+        optional: &[
+            "full_gdd",
+            "adr",
+            "cross_domain_review",
+            "performance_profile",
+        ],
     },
     WorkflowProfile {
         id: "standard",
         description: "Architecture-aware production workflow",
-        required: &["project_discovery", "acceptance_criteria", "architecture_notes", "dependency_plan", "code_review", "automated_tests", "runtime_evidence"],
-        optional: &["cross_domain_review", "performance_profile", "security_review"],
+        required: &[
+            "project_discovery",
+            "acceptance_criteria",
+            "architecture_notes",
+            "dependency_plan",
+            "code_review",
+            "automated_tests",
+            "runtime_evidence",
+        ],
+        optional: &[
+            "cross_domain_review",
+            "performance_profile",
+            "security_review",
+        ],
     },
     WorkflowProfile {
         id: "full",
         description: "Cross-domain workflow with evidence and release gates",
-        required: &["project_discovery", "acceptance_criteria", "architecture_notes", "adr", "dependency_plan", "cross_domain_review", "code_review", "automated_tests", "regression_evidence", "runtime_evidence", "release_review"],
+        required: &[
+            "project_discovery",
+            "acceptance_criteria",
+            "architecture_notes",
+            "adr",
+            "dependency_plan",
+            "cross_domain_review",
+            "code_review",
+            "automated_tests",
+            "regression_evidence",
+            "runtime_evidence",
+            "release_review",
+        ],
         optional: &[],
     },
 ];
 
 const STAGES: &[WorkflowStage] = &[
-    WorkflowStage { id: "discover", label: "Discover", outputs: &["project_manifest", "repository_scan", "constraints", "open_questions"] },
-    WorkflowStage { id: "define", label: "Define", outputs: &["game_brief", "systems_map", "acceptance_criteria"] },
-    WorkflowStage { id: "architect", label: "Architect", outputs: &["architecture_notes", "architecture_decisions", "dependency_map"] },
-    WorkflowStage { id: "prepare", label: "Prepare", outputs: &["tasks", "dependencies", "test_plan", "asset_specs"] },
-    WorkflowStage { id: "implement", label: "Implement", outputs: &["patch_proposals", "code_review"] },
-    WorkflowStage { id: "verify", label: "Verify", outputs: &["test_results", "runtime_evidence", "regression_report"] },
-    WorkflowStage { id: "release", label: "Release", outputs: &["release_checklist", "changelog", "rollback_plan"] },
+    WorkflowStage {
+        id: "discover",
+        label: "Discover",
+        outputs: &[
+            "project_manifest",
+            "repository_scan",
+            "constraints",
+            "open_questions",
+        ],
+    },
+    WorkflowStage {
+        id: "define",
+        label: "Define",
+        outputs: &["game_brief", "systems_map", "acceptance_criteria"],
+    },
+    WorkflowStage {
+        id: "architect",
+        label: "Architect",
+        outputs: &[
+            "architecture_notes",
+            "architecture_decisions",
+            "dependency_map",
+        ],
+    },
+    WorkflowStage {
+        id: "prepare",
+        label: "Prepare",
+        outputs: &["tasks", "dependencies", "test_plan", "asset_specs"],
+    },
+    WorkflowStage {
+        id: "implement",
+        label: "Implement",
+        outputs: &["patch_proposals", "code_review"],
+    },
+    WorkflowStage {
+        id: "verify",
+        label: "Verify",
+        outputs: &["test_results", "runtime_evidence", "regression_report"],
+    },
+    WorkflowStage {
+        id: "release",
+        label: "Release",
+        outputs: &["release_checklist", "changelog", "rollback_plan"],
+    },
 ];
 
 const ROLE_GROUPS: &[(&str, &[&str])] = &[
-    ("leadership", &["creative-director", "technical-director", "producer"]),
-    ("department_leads", &["game-designer", "lead-programmer", "art-director", "audio-director", "narrative-director", "qa-lead", "release-manager", "localization-lead"]),
-    ("engineering_specialists", &["gameplay-programmer", "engine-programmer", "ai-programmer", "network-programmer", "tools-programmer", "ui-programmer", "systems-designer", "performance-analyst", "devops-engineer", "security-engineer", "accessibility-specialist", "technical-artist", "sound-designer", "level-designer", "world-builder", "prototyper"]),
-    ("engine_families", &["unreal-specialist", "ue-blueprint-specialist", "ue-gas-specialist", "ue-replication-specialist", "ue-umg-specialist", "unity-specialist", "unity-dots-specialist", "unity-shader-specialist", "unity-addressables-specialist", "unity-ui-specialist", "godot-specialist", "godot-gdscript-specialist", "godot-csharp-specialist", "godot-gdextension-specialist", "godot-shader-specialist"]),
-    ("production_specialists", &["ux-designer", "economy-designer", "live-ops-designer", "analytics-engineer", "community-manager", "writer", "qa-tester"]),
+    (
+        "leadership",
+        &["creative-director", "technical-director", "producer"],
+    ),
+    (
+        "department_leads",
+        &[
+            "game-designer",
+            "lead-programmer",
+            "art-director",
+            "audio-director",
+            "narrative-director",
+            "qa-lead",
+            "release-manager",
+            "localization-lead",
+        ],
+    ),
+    (
+        "engineering_specialists",
+        &[
+            "gameplay-programmer",
+            "engine-programmer",
+            "ai-programmer",
+            "network-programmer",
+            "tools-programmer",
+            "ui-programmer",
+            "systems-designer",
+            "performance-analyst",
+            "devops-engineer",
+            "security-engineer",
+            "accessibility-specialist",
+            "technical-artist",
+            "sound-designer",
+            "level-designer",
+            "world-builder",
+            "prototyper",
+        ],
+    ),
+    (
+        "engine_families",
+        &[
+            "unreal-specialist",
+            "ue-blueprint-specialist",
+            "ue-gas-specialist",
+            "ue-replication-specialist",
+            "ue-umg-specialist",
+            "unity-specialist",
+            "unity-dots-specialist",
+            "unity-shader-specialist",
+            "unity-addressables-specialist",
+            "unity-ui-specialist",
+            "godot-specialist",
+            "godot-gdscript-specialist",
+            "godot-csharp-specialist",
+            "godot-gdextension-specialist",
+            "godot-shader-specialist",
+        ],
+    ),
+    (
+        "production_specialists",
+        &[
+            "ux-designer",
+            "economy-designer",
+            "live-ops-designer",
+            "analytics-engineer",
+            "community-manager",
+            "writer",
+            "qa-tester",
+        ],
+    ),
 ];
 
 pub async fn catalog() -> Json<Value> {
@@ -125,7 +273,10 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
     } else {
         "description"
     };
-    let intent = if details.get(intent_key).is_some_and(|value| !value.is_null()) {
+    let intent = if details
+        .get(intent_key)
+        .is_some_and(|value| !value.is_null())
+    {
         bounded_detail_value(&details, intent_key, 4096)
     } else {
         task.get("title").cloned().unwrap_or(Value::Null)
@@ -164,8 +315,6 @@ fn build_work_package(project_id: &str, project_name: &str, task: Option<&Value>
     })
 }
 
-
-
 #[derive(Debug)]
 struct TaskRecord {
     id: String,
@@ -176,14 +325,23 @@ struct TaskRecord {
 }
 
 fn task_dependencies(details: &Value) -> Vec<String> {
-    details.get("depends_on")
+    details
+        .get("depends_on")
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn task_priority(details: &Value) -> i64 {
-    details.get("priority").and_then(Value::as_i64)
+    details
+        .get("priority")
+        .and_then(Value::as_i64)
         .filter(|priority| (1..=5).contains(priority))
         .unwrap_or(3)
 }
@@ -198,10 +356,15 @@ fn task_priority_from_json(task: &Value) -> i64 {
 
 /// Count direct pending dependents as a bounded critical-path priority signal.
 fn task_unlock_impact(task_id: &str, tasks: &[TaskRecord]) -> usize {
-    tasks.iter()
+    tasks
+        .iter()
         .filter(|candidate| candidate.id != task_id)
         .filter(|candidate| matches!(candidate.status.as_str(), "planned" | "in_progress"))
-        .filter(|candidate| task_dependencies(&candidate.details).iter().any(|dependency| dependency == task_id))
+        .filter(|candidate| {
+            task_dependencies(&candidate.details)
+                .iter()
+                .any(|dependency| dependency == task_id)
+        })
         .count()
 }
 
@@ -222,52 +385,72 @@ fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
 }
 
 fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
-    let by_id: BTreeMap<&str, &TaskRecord> = tasks.iter()
-        .map(|task| (task.id.as_str(), task)).collect();
+    let by_id: BTreeMap<&str, &TaskRecord> =
+        tasks.iter().map(|task| (task.id.as_str(), task)).collect();
     let mut dependents = BTreeMap::<String, Vec<String>>::new();
     let mut edges = Vec::new();
-    let mut invalid_nodes: std::collections::BTreeSet<String> = tasks.iter()
+    let mut invalid_nodes: std::collections::BTreeSet<String> = tasks
+        .iter()
         .filter(|task| {
             let dependencies = task_dependencies(&task.details);
             let mut seen = std::collections::BTreeSet::new();
             task.details_parse_error
-                || dependencies.iter().any(|dependency| !seen.insert(dependency.clone()))
-                || dependencies.iter().any(|dependency| !by_id.contains_key(dependency.as_str()))
+                || dependencies
+                    .iter()
+                    .any(|dependency| !seen.insert(dependency.clone()))
+                || dependencies
+                    .iter()
+                    .any(|dependency| !by_id.contains_key(dependency.as_str()))
         })
         .map(|task| task.id.clone())
         .collect();
 
     // A task depending on malformed metadata cannot be scheduled either.
     loop {
-        let newly_invalid: Vec<String> = tasks.iter()
+        let newly_invalid: Vec<String> = tasks
+            .iter()
             .filter(|task| !invalid_nodes.contains(&task.id))
-            .filter(|task| task_dependencies(&task.details).iter()
-                .any(|dependency| invalid_nodes.contains(dependency)))
+            .filter(|task| {
+                task_dependencies(&task.details)
+                    .iter()
+                    .any(|dependency| invalid_nodes.contains(dependency))
+            })
             .map(|task| task.id.clone())
             .collect();
-        if newly_invalid.is_empty() { break; }
+        if newly_invalid.is_empty() {
+            break;
+        }
         invalid_nodes.extend(newly_invalid);
     }
 
-    let mut lifecycle_blocked_nodes: std::collections::BTreeSet<String> = tasks.iter()
+    let mut lifecycle_blocked_nodes: std::collections::BTreeSet<String> = tasks
+        .iter()
         .filter(|task| !invalid_nodes.contains(&task.id))
-        .filter(|task| task_dependencies(&task.details).iter().any(|dependency| {
-            by_id.get(dependency.as_str()).is_some_and(|record| {
-                !is_dependency_satisfied(Some(record.status.as_str()))
-                    && !matches!(record.status.as_str(), "planned" | "in_progress")
+        .filter(|task| {
+            task_dependencies(&task.details).iter().any(|dependency| {
+                by_id.get(dependency.as_str()).is_some_and(|record| {
+                    !is_dependency_satisfied(Some(record.status.as_str()))
+                        && !matches!(record.status.as_str(), "planned" | "in_progress")
+                })
             })
-        }))
+        })
         .map(|task| task.id.clone())
         .collect();
     loop {
-        let newly_blocked: Vec<String> = tasks.iter()
+        let newly_blocked: Vec<String> = tasks
+            .iter()
             .filter(|task| !invalid_nodes.contains(&task.id))
             .filter(|task| !lifecycle_blocked_nodes.contains(&task.id))
-            .filter(|task| task_dependencies(&task.details).iter()
-                .any(|dependency| lifecycle_blocked_nodes.contains(dependency)))
+            .filter(|task| {
+                task_dependencies(&task.details)
+                    .iter()
+                    .any(|dependency| lifecycle_blocked_nodes.contains(dependency))
+            })
             .map(|task| task.id.clone())
             .collect();
-        if newly_blocked.is_empty() { break; }
+        if newly_blocked.is_empty() {
+            break;
+        }
         lifecycle_blocked_nodes.extend(newly_blocked);
     }
 
@@ -284,12 +467,16 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         for dependency in task_dependencies(&task.details) {
             edges.push(json!({"from":dependency,"to":task.id}));
             *indegree.entry(task.id.clone()).or_default() += 1;
-            dependents.entry(dependency).or_default().push(task.id.clone());
+            dependents
+                .entry(dependency)
+                .or_default()
+                .push(task.id.clone());
         }
     }
 
     let mut remaining = indegree.clone();
-    let mut frontier: Vec<String> = remaining.iter()
+    let mut frontier: Vec<String> = remaining
+        .iter()
         .filter_map(|(id, degree)| (*degree == 0).then_some(id.clone()))
         .collect();
     let mut waves = Vec::new();
@@ -322,8 +509,14 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         wave.sort_by(|left, right| {
             let left_task = left["task_id"].as_str().and_then(|id| by_id.get(id));
             let right_task = right["task_id"].as_str().and_then(|id| by_id.get(id));
-            right_task.map(|task| task_priority(&task.details)).unwrap_or(3)
-                .cmp(&left_task.map(|task| task_priority(&task.details)).unwrap_or(3))
+            right_task
+                .map(|task| task_priority(&task.details))
+                .unwrap_or(3)
+                .cmp(
+                    &left_task
+                        .map(|task| task_priority(&task.details))
+                        .unwrap_or(3),
+                )
                 .then_with(|| {
                     let left_id = left["task_id"].as_str().unwrap_or_default();
                     let right_id = right["task_id"].as_str().unwrap_or_default();
@@ -349,7 +542,8 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         }
     }
 
-    let cycle_or_downstream: Vec<String> = remaining.into_iter()
+    let cycle_or_downstream: Vec<String> = remaining
+        .into_iter()
         .filter_map(|(id, degree)| (degree > 0).then_some(id))
         .collect();
     let mut immediate_ready: Vec<Value> = tasks.iter()
@@ -380,10 +574,16 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
 
     // Prefer high-priority work, then work that unlocks more downstream tasks.
     immediate_ready.sort_by(|left, right| {
-        right["priority"].as_i64().unwrap_or(3)
+        right["priority"]
+            .as_i64()
+            .unwrap_or(3)
             .cmp(&left["priority"].as_i64().unwrap_or(3))
-            .then_with(|| right["unlock_impact"].as_u64().unwrap_or(0)
-                .cmp(&left["unlock_impact"].as_u64().unwrap_or(0)))
+            .then_with(|| {
+                right["unlock_impact"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .cmp(&left["unlock_impact"].as_u64().unwrap_or(0))
+            })
             .then_with(|| left["task_id"].as_str().cmp(&right["task_id"].as_str()))
     });
 
@@ -449,23 +649,26 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
         *counts.entry(task.status.as_str()).or_default() += 1;
         let dependencies = task_dependencies(&task.details);
         let mut seen_dependencies = std::collections::BTreeSet::new();
-        let duplicate_dependencies: Vec<String> = dependencies.iter()
+        let duplicate_dependencies: Vec<String> = dependencies
+            .iter()
             .filter(|dependency| !seen_dependencies.insert(dependency.as_str()))
             .cloned()
             .collect();
-        let missing_dependencies: Vec<String> = dependencies.iter()
+        let missing_dependencies: Vec<String> = dependencies
+            .iter()
             .filter(|dependency| !states.contains_key(dependency.as_str()))
             .cloned()
             .collect();
         let blocked_by: Vec<String> = dependencies
             .iter()
-            .filter(|dependency| {
-                !is_dependency_satisfied(states.get(dependency.as_str()).copied())
-            })
+            .filter(|dependency| !is_dependency_satisfied(states.get(dependency.as_str()).copied()))
             .cloned()
             .collect();
 
-        if task.details_parse_error || !missing_dependencies.is_empty() || !duplicate_dependencies.is_empty() {
+        if task.details_parse_error
+            || !missing_dependencies.is_empty()
+            || !duplicate_dependencies.is_empty()
+        {
             dependency_errors.push(json!({
                 "task_id": task.id,
                 "invalid_task_details": task.details_parse_error,
@@ -537,8 +740,13 @@ fn analyze_tasks(tasks: &[TaskRecord]) -> Value {
     ready.sort_by(|a, b| {
         let a_in_progress = a["status"] == "in_progress";
         let b_in_progress = b["status"] == "in_progress";
-        b_in_progress.cmp(&a_in_progress)
-            .then_with(|| b["unblocks_count"].as_u64().cmp(&a["unblocks_count"].as_u64()))
+        b_in_progress
+            .cmp(&a_in_progress)
+            .then_with(|| {
+                b["unblocks_count"]
+                    .as_u64()
+                    .cmp(&a["unblocks_count"].as_u64())
+            })
             .then_with(|| task_priority_from_json(a).cmp(&task_priority_from_json(b)))
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
@@ -628,7 +836,8 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
         return json!({"stage":"prepare","action":"resolve_task_dependencies","reason":"Unfinished tasks are waiting on dependencies that are not yet verified or completed"});
     }
     if summary["in_progress_count"].as_u64().unwrap_or(0) > 0 {
-        let active = task_analysis["ready_tasks"].as_array()
+        let active = task_analysis["ready_tasks"]
+            .as_array()
             .and_then(|items| items.iter().find(|item| item["status"] == "in_progress"));
         return json!({
             "stage":"implement",
@@ -638,7 +847,9 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
         });
     }
     if summary["ready_count"].as_u64().unwrap_or(0) > 0 {
-        let selected = task_analysis["ready_tasks"].as_array().and_then(|items| items.first());
+        let selected = task_analysis["ready_tasks"]
+            .as_array()
+            .and_then(|items| items.first());
         return json!({
             "stage":"implement",
             "action":"start_ready_task",
@@ -655,40 +866,40 @@ async fn load_task_records(
 ) -> Result<Vec<TaskRecord>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, title, status, details_json FROM project_tasks
-         WHERE project_id = ? ORDER BY updated_at DESC, id"
+         WHERE project_id = ? ORDER BY updated_at DESC, id",
     )
     .bind(project_id)
     .fetch_all(db)
     .await?;
 
-    Ok(rows.into_iter().map(|row| {
-        let raw: Option<String> = row.get("details_json");
-        let (details, details_parse_error) = match raw {
-            Some(value) => match serde_json::from_str::<Value>(&value) {
-                Ok(details) => (details, false),
-                Err(_) => (json!({}), true),
-            },
-            None => (json!({}), false),
-        };
-        TaskRecord {
-            id: row.get("id"),
-            title: row.get("title"),
-            status: row.get("status"),
-            details,
-            details_parse_error,
-        }
-    }).collect())
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let raw: Option<String> = row.get("details_json");
+            let (details, details_parse_error) = match raw {
+                Some(value) => match serde_json::from_str::<Value>(&value) {
+                    Ok(details) => (details, false),
+                    Err(_) => (json!({}), true),
+                },
+                None => (json!({}), false),
+            };
+            TaskRecord {
+                id: row.get("id"),
+                title: row.get("title"),
+                status: row.get("status"),
+                details,
+                details_parse_error,
+            }
+        })
+        .collect())
 }
 
-async fn load_latest_scan(
-    db: &SqlitePool,
-    project_id: &str,
-) -> Result<Option<Value>, sqlx::Error> {
+async fn load_latest_scan(db: &SqlitePool, project_id: &str) -> Result<Option<Value>, sqlx::Error> {
     let scan = sqlx::query(
         "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
          FROM workspace_scan_runs
          WHERE project_id = ?
-         ORDER BY scanned_at_unix DESC, id DESC LIMIT 1"
+         ORDER BY scanned_at_unix DESC, id DESC LIMIT 1",
     )
     .bind(project_id)
     .fetch_optional(db)
@@ -715,7 +926,7 @@ pub(crate) async fn build_task_work_package(
     project_name: &str,
     task_id: &str,
 ) -> Result<Option<Value>, sqlx::Error> {
-    let tasks = load_task_records(db,project_id).await?;
+    let tasks = load_task_records(db, project_id).await?;
     let Some(task) = tasks.iter().find(|task| task.id == task_id) else {
         return Ok(None);
     };
@@ -725,7 +936,11 @@ pub(crate) async fn build_task_work_package(
         "depends_on":task_dependencies(&task.details),
         "details":task.details
     });
-    Ok(Some(build_work_package(project_id,project_name,Some(&value))))
+    Ok(Some(build_work_package(
+        project_id,
+        project_name,
+        Some(&value),
+    )))
 }
 
 pub(crate) async fn build_agent_work_context(
@@ -740,17 +955,20 @@ pub(crate) async fn build_agent_work_context(
     let next = recommend_next(root_path, scan_summary.as_ref(), &analysis);
     let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
     let work_package = build_work_package(project_id, project_name, selected_task.as_ref());
-    let queue: Vec<Value> = analysis["execution_queue"].as_array()
+    let queue: Vec<Value> = analysis["execution_queue"]
+        .as_array()
         .into_iter()
         .flatten()
         .take(5)
-        .map(|task| json!({
-            "id": task["id"],
-            "title": task["title"],
-            "status": task["status"],
-            "priority": task["priority"],
-            "unblocks_count": task["unblocks_count"]
-        }))
+        .map(|task| {
+            json!({
+                "id": task["id"],
+                "title": task["title"],
+                "status": task["status"],
+                "priority": task["priority"],
+                "unblocks_count": task["unblocks_count"]
+            })
+        })
         .collect();
 
     Ok(json!({
@@ -787,10 +1005,17 @@ async fn renew_dispatch_lease(
            AND lease_owner=?
            AND lease_epoch=?
            AND lease_expires_at_unix>=?
-            AND lease_expires_at_unix<9223372036854775807"
-    ).bind(renewed_until).bind(now).bind(dispatch_id)
-     .bind(project_id).bind(lease_owner).bind(lease_epoch).bind(now)
-     .execute(pool).await?;
+            AND lease_expires_at_unix<9223372036854775807",
+    )
+    .bind(renewed_until)
+    .bind(now)
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(now)
+    .execute(pool)
+    .await?;
     Ok(renewed.rows_affected() == 1)
 }
 
@@ -809,31 +1034,55 @@ async fn claim_ready_tasks_impl(
     enforce_user_permission: bool,
 ) -> ApiResult {
     if enforce_user_permission {
-        agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+        agent_control::require_permission(&state, &project_id, "workspace.write", "project")
+            .await?;
     }
-    let requested_raw = payload.get("max_parallelism").and_then(Value::as_u64).unwrap_or(3);
+    let requested_raw = payload
+        .get("max_parallelism")
+        .and_then(Value::as_u64)
+        .unwrap_or(3);
     if !(1..=4).contains(&requested_raw) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "max_parallelism must be between 1 and 4"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "max_parallelism must be between 1 and 4",
+        ));
     }
     let requested = requested_raw as usize;
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
-        .bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND,"Project not found"))?;
-    let worker_id = payload.get("worker_id").and_then(Value::as_str)
-        .map(str::trim).filter(|value| !value.is_empty() && value.len() <= 128)
-        .unwrap_or("crai-project-engineering").to_string();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        .bind(&project_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let worker_id = payload
+        .get("worker_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .unwrap_or("crai-project-engineering")
+        .to_string();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let expires = now.saturating_add(2 * 60 * 60);
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !enforce_user_permission {
         let enabled: Option<i64> = sqlx::query_scalar(
-            "SELECT enabled FROM agent_project_dag_schedulers WHERE project_id=?"
-        ).bind(&project_id).fetch_optional(&mut *tx).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            "SELECT enabled FROM agent_project_dag_schedulers WHERE project_id=?",
+        )
+        .bind(&project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if enabled != Some(1) {
-            tx.rollback().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            tx.rollback()
+                .await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
             return Ok(Json(json!({
                 "project_id":project_id,
                 "scheduler":"durable_dag_parallel_agent_v1",
@@ -852,10 +1101,16 @@ async fn claim_ready_tasks_impl(
              VALUES(?,1,?,?,?,?)
              ON CONFLICT(project_id) DO UPDATE SET
                 enabled=1,max_parallelism=excluded.max_parallelism,
-                worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix"
-        ).bind(&project_id).bind(requested as i64).bind(&worker_id)
-         .bind(now).bind(now).execute(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+                worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix",
+        )
+        .bind(&project_id)
+        .bind(requested as i64)
+        .bind(&worker_id)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
     // Expired leases are not silently replayed. Their task is returned to planned
@@ -863,26 +1118,43 @@ async fn claim_ready_tasks_impl(
     let expired_dispatches = sqlx::query(
         "SELECT id,attempt,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
          WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?
-         ORDER BY created_at_unix,id"
-    ).bind(&project_id).bind(now).fetch_all(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+         ORDER BY created_at_unix,id",
+    )
+    .bind(&project_id)
+    .bind(now)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     for dispatch in &expired_dispatches {
         let dispatch_id: String = dispatch.get("id");
         let attempt: i64 = dispatch.get("attempt");
         let lease_owner: String = dispatch.get("lease_owner");
         let lease_epoch: i64 = dispatch.get("lease_epoch");
         let agent_run_id: Option<String> = dispatch.get("agent_run_id");
-        let next_status = if agent_run_id.is_some() { "failed" } else { "expired" };
+        let next_status = if agent_run_id.is_some() {
+            "failed"
+        } else {
+            "expired"
+        };
         let retry_after = now.saturating_add(scheduler_retry_backoff_seconds(attempt));
         sqlx::query(
             "UPDATE agent_task_dispatches SET status=?,
              retry_after_unix=CASE WHEN agent_run_id IS NULL THEN ? ELSE retry_after_unix END,
              updated_at_unix=?
              WHERE id=? AND project_id=? AND status IN ('claimed','running')
-               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?"
-        ).bind(next_status).bind(retry_after).bind(now).bind(&dispatch_id)
-         .bind(&project_id).bind(&lease_owner).bind(lease_epoch).bind(now).execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?",
+        )
+        .bind(next_status)
+        .bind(retry_after)
+        .bind(now)
+        .bind(&dispatch_id)
+        .bind(&project_id)
+        .bind(&lease_owner)
+        .bind(lease_epoch)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
     if !expired_dispatches.is_empty() {
         // A claim that never reached Agent Run creation has no external side
@@ -896,9 +1168,14 @@ async fn claim_ready_tasks_impl(
                  SELECT task_id FROM agent_task_dispatches
                  WHERE project_id=? AND status='expired'
                    AND agent_run_id IS NULL AND attempt<3 AND updated_at_unix=?
-               )"
-        ).bind(&project_id).bind(&project_id).bind(now).execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+               )",
+        )
+        .bind(&project_id)
+        .bind(&project_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         sqlx::query(
             "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
              WHERE project_id=? AND status='in_progress'
@@ -906,9 +1183,14 @@ async fn claim_ready_tasks_impl(
                  SELECT task_id FROM agent_task_dispatches
                  WHERE project_id=? AND updated_at_unix=?
                    AND (status='failed' OR (status='expired' AND attempt>=3))
-               )"
-        ).bind(&project_id).bind(&project_id).bind(now).execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+               )",
+        )
+        .bind(&project_id)
+        .bind(&project_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
     let active_count: i64 = sqlx::query_scalar(
@@ -920,13 +1202,19 @@ async fn claim_ready_tasks_impl(
             +
             (SELECT COUNT(*) FROM agent_task_dispatches
              WHERE project_id=? AND status='failed' AND agent_run_id IS NOT NULL
-               AND attempt<3 AND retry_after_unix<=?)"
-    ).bind(&project_id).bind(now).bind(&project_id).bind(now)
-     .fetch_one(&mut *tx).await
-     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+               AND attempt<3 AND retry_after_unix<=?)",
+    )
+    .bind(&project_id)
+    .bind(now)
+    .bind(&project_id)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
-    let available_capacity = scheduler_available_capacity(PROJECT_MAX_PARALLEL_AGENT_TASKS,active_count);
-    let effective_parallelism = scheduler_available_capacity(requested,active_count);
+    let available_capacity =
+        scheduler_available_capacity(PROJECT_MAX_PARALLEL_AGENT_TASKS, active_count);
+    let effective_parallelism = scheduler_available_capacity(requested, active_count);
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM project_tasks
          WHERE project_id=?
@@ -937,42 +1225,67 @@ async fn claim_ready_tasks_impl(
                  AND d.status IN ('expired','failed')
                  AND d.retry_after_unix>?
            )
-         ORDER BY updated_at,id"
-    ).bind(&project_id).bind(now).fetch_all(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let tasks: Vec<TaskRecord> = rows.into_iter().map(|row| {
-        let raw: Option<String> = row.get("details_json");
-        let (details, details_parse_error) = match raw {
-            Some(value) => match serde_json::from_str::<Value>(&value) {
-                Ok(value) => (value,false),
-                Err(_) => (json!({}),true)
-            },
-            None => (json!({}),false)
-        };
-        TaskRecord {
-            id:row.get("id"), title:row.get("title"), status:row.get("status"),
-            details, details_parse_error
-        }
-    }).collect();
+         ORDER BY updated_at,id",
+    )
+    .bind(&project_id)
+    .bind(now)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let tasks: Vec<TaskRecord> = rows
+        .into_iter()
+        .map(|row| {
+            let raw: Option<String> = row.get("details_json");
+            let (details, details_parse_error) = match raw {
+                Some(value) => match serde_json::from_str::<Value>(&value) {
+                    Ok(value) => (value, false),
+                    Err(_) => (json!({}), true),
+                },
+                None => (json!({}), false),
+            };
+            TaskRecord {
+                id: row.get("id"),
+                title: row.get("title"),
+                status: row.get("status"),
+                details,
+                details_parse_error,
+            }
+        })
+        .collect();
     let dag = build_agent_task_dag(&tasks);
-    let ready = dag["immediately_runnable_parallel_group"].as_array()
-        .cloned().unwrap_or_default();
+    let ready = dag["immediately_runnable_parallel_group"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let mut claimed = Vec::new();
     for candidate in ready {
-        if claimed.len() >= effective_parallelism { break; }
+        if claimed.len() >= effective_parallelism {
+            break;
+        }
         let task_id = candidate["task_id"].as_str().unwrap_or_default();
-        let Some(task) = tasks.iter().find(|task| task.id == task_id) else { continue; };
-        let role = task.details.get("agent_role").and_then(Value::as_str)
-            .filter(|role| matches!(*role,"Architect"|"Developer"|"Reviewer"|"Tester"))
+        let Some(task) = tasks.iter().find(|task| task.id == task_id) else {
+            continue;
+        };
+        let role = task
+            .details
+            .get("agent_role")
+            .and_then(Value::as_str)
+            .filter(|role| matches!(*role, "Architect" | "Developer" | "Reviewer" | "Tester"))
             .unwrap_or("Developer");
         // Unique per dispatch, even when a worker reuses its stable worker_id.
-        let lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
+        let lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
         let updated = sqlx::query(
             "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
-             WHERE id=? AND project_id=? AND status='planned'"
-        ).bind(task_id).bind(&project_id).execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if updated.rows_affected() != 1 { continue; }
+             WHERE id=? AND project_id=? AND status='planned'",
+        )
+        .bind(task_id)
+        .bind(&project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if updated.rows_affected() != 1 {
+            continue;
+        }
         let prior_attempt: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE project_id=? AND task_id=?"
         ).bind(&project_id).bind(task_id).fetch_one(&mut *tx).await
@@ -982,11 +1295,20 @@ async fn claim_ready_tasks_impl(
             "INSERT INTO agent_task_dispatches(
                 id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
                 lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
-             ) VALUES(?,?,?,?,'claimed',?,1,?,?,NULL,?,?)"
-        ).bind(&dispatch_id).bind(&project_id).bind(task_id).bind(role)
-         .bind(prior_attempt.saturating_add(1)).bind(&lease_owner).bind(expires)
-         .bind(now).bind(now).execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+             ) VALUES(?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
+        )
+        .bind(&dispatch_id)
+        .bind(&project_id)
+        .bind(task_id)
+        .bind(role)
+        .bind(prior_attempt.saturating_add(1))
+        .bind(&lease_owner)
+        .bind(expires)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         agent_control::record_event_in_transaction(
             &mut *tx,&project_id,"agent_task.dispatched",Some(task_id),
             json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":prior_attempt+1,"lease_expires_at_unix":expires})
@@ -1008,7 +1330,9 @@ async fn claim_ready_tasks_impl(
             "work_package":build_work_package(&project_id,&project_name,Some(&task_value))
         }));
     }
-    tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     // Each ready task gets an independent /api/chat invocation and therefore its
     // own Agent Run, role-state history, action checkpoints and approval gates.
@@ -1016,15 +1340,36 @@ async fn claim_ready_tasks_impl(
     let launched_count = claimed.len();
     for claim in claimed.iter().cloned() {
         let task_id = claim["task_id"].as_str().unwrap_or_default().to_string();
-        let dispatch_id = claim["dispatch_id"].as_str().unwrap_or_default().to_string();
-        let task_role = claim["agent_role"].as_str().unwrap_or("Developer").to_string();
-        let lease_owner = claim["lease_owner"].as_str().unwrap_or_default().to_string();
+        let dispatch_id = claim["dispatch_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let task_role = claim["agent_role"]
+            .as_str()
+            .unwrap_or("Developer")
+            .to_string();
+        let lease_owner = claim["lease_owner"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let lease_epoch = claim["lease_epoch"].as_i64().unwrap_or(1);
-        let task_title = claim.pointer("/work_package/task/title").and_then(Value::as_str)
-            .unwrap_or("Untitled task").to_string();
-        let task_intent = claim.pointer("/work_package/intent").cloned().unwrap_or(Value::Null);
-        let acceptance = claim.pointer("/work_package/acceptance_criteria").cloned().unwrap_or(Value::Null);
-        let constraints = claim.pointer("/work_package/constraints").cloned().unwrap_or(Value::Null);
+        let task_title = claim
+            .pointer("/work_package/task/title")
+            .and_then(Value::as_str)
+            .unwrap_or("Untitled task")
+            .to_string();
+        let task_intent = claim
+            .pointer("/work_package/intent")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let acceptance = claim
+            .pointer("/work_package/acceptance_criteria")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let constraints = claim
+            .pointer("/work_package/constraints")
+            .cloned()
+            .unwrap_or(Value::Null);
         let state_for_task = state.clone();
         let project_for_task = project_id.clone();
         tokio::spawn(async move {
@@ -1053,8 +1398,10 @@ async fn claim_ready_tasks_impl(
             let heartbeat = tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH)
-                        .unwrap_or_default().as_secs() as i64;
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64;
                     let renewed_until = now.saturating_add(2 * 60 * 60);
                     if !matches!(
                         renew_dispatch_lease(
@@ -1065,38 +1412,54 @@ async fn claim_ready_tasks_impl(
                             heartbeat_epoch,
                             now,
                             renewed_until
-                        ).await,
+                        )
+                        .await,
                         Ok(true)
                     ) {
                         break;
                     }
                 }
             });
-            let chat_result = crate::chat(
-                State(state_for_task.clone()),Json(request)
-            ).await;
+            let chat_result = crate::chat(State(state_for_task.clone()), Json(request)).await;
             heartbeat.abort();
-            if let Err((status,Json(error))) = chat_result {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH)
-                    .unwrap_or_default().as_secs() as i64;
-                let message = error.get("error").and_then(Value::as_str)
+            if let Err((status, Json(error))) = chat_result {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64;
+                let message = error
+                    .get("error")
+                    .and_then(Value::as_str)
                     .unwrap_or("DAG task Agent Run failed before a terminal response");
                 let mut failure_tx = match state_for_task.agent_db.begin().await {
                     Ok(tx) => tx,
-                    Err(_) => return
+                    Err(_) => return,
                 };
                 let updated = sqlx::query(
                     "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
                      WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
-                       AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
-                ).bind(now).bind(&dispatch_id).bind(&project_for_task).bind(&lease_owner).bind(lease_epoch).bind(now)
-                 .execute(&mut *failure_tx).await;
-                if updated.as_ref().is_ok_and(|result| result.rows_affected()==1) {
+                       AND status IN ('claimed','running') AND lease_expires_at_unix>=?",
+                )
+                .bind(now)
+                .bind(&dispatch_id)
+                .bind(&project_for_task)
+                .bind(&lease_owner)
+                .bind(lease_epoch)
+                .bind(now)
+                .execute(&mut *failure_tx)
+                .await;
+                if updated
+                    .as_ref()
+                    .is_ok_and(|result| result.rows_affected() == 1)
+                {
                     let _ = sqlx::query(
                         "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                         WHERE id=? AND project_id=? AND status='in_progress'"
-                    ).bind(&task_id).bind(&project_for_task)
-                     .execute(&mut *failure_tx).await;
+                         WHERE id=? AND project_id=? AND status='in_progress'",
+                    )
+                    .bind(&task_id)
+                    .bind(&project_for_task)
+                    .execute(&mut *failure_tx)
+                    .await;
                     let _ = agent_control::record_event_in_transaction(
                         &mut *failure_tx,&project_for_task,"agent_task.dispatch_failed",Some(&task_id),
                         json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message})
@@ -1123,7 +1486,6 @@ async fn claim_ready_tasks_impl(
     })))
 }
 
-
 /// Starts the durable project DAG worker. It periodically discovers projects
 /// with planned tasks and claims work through the same transactional lease path
 /// used by the explicit API. Repeated scans are safe: task status transitions
@@ -1131,7 +1493,12 @@ async fn claim_ready_tasks_impl(
 pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
     if std::env::var("CRAI_DAG_WORKER_ENABLED")
         .ok()
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off"
+            )
+        })
     {
         eprintln!("Persistent DAG worker disabled by CRAI_DAG_WORKER_ENABLED");
         return;
@@ -1157,14 +1524,21 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                       AND agent_task_dispatches.status='failed'
                       AND agent_task_dispatches.agent_run_id IS NOT NULL
                       AND agent_task_dispatches.attempt<3
-                 )"
-            ).bind(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64)
-             .execute(&state.agent_db).await;
-            let projects = sqlx::query_as::<_,(String,i64)>(
+                 )",
+            )
+            .bind(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64,
+            )
+            .execute(&state.agent_db)
+            .await;
+            let projects = sqlx::query_as::<_, (String, i64)>(
                 "SELECT scheduler.project_id,scheduler.max_parallelism
                  FROM agent_project_dag_schedulers AS scheduler
                  WHERE scheduler.enabled=1
-                 ORDER BY scheduler.updated_at_unix LIMIT 256"
+                 ORDER BY scheduler.updated_at_unix LIMIT 256",
             )
             .fetch_all(&state.agent_db)
             .await;
@@ -1177,28 +1551,31 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 }
             };
 
-            for (project_id,max_parallelism) in projects {
-                if let Err(error) = crate::agent_execution::recover_stale_agent_runs(
-                    &state.agent_db,&project_id
-                ).await {
-                    eprintln!("Persistent DAG worker stale-run recovery failed for {project_id}: {error}");
+            for (project_id, max_parallelism) in projects {
+                if let Err(error) =
+                    crate::agent_execution::recover_stale_agent_runs(&state.agent_db, &project_id)
+                        .await
+                {
+                    eprintln!(
+                        "Persistent DAG worker stale-run recovery failed for {project_id}: {error}"
+                    );
                     continue;
                 }
                 let payload = json!({
                     "max_parallelism": max_parallelism,
                     "worker_id": worker_id
                 });
-                if let Err((status, Json(error))) = claim_ready_tasks_impl(
-                    state.clone(),
-                    project_id.clone(),
-                    payload,
-                    false,
-                ).await {
+                if let Err((status, Json(error))) =
+                    claim_ready_tasks_impl(state.clone(), project_id.clone(), payload, false).await
+                {
                     eprintln!(
                         "Persistent DAG worker could not dispatch project {}: HTTP {}: {}",
                         project_id,
                         status.as_u16(),
-                        error.get("error").and_then(Value::as_str).unwrap_or("unknown error")
+                        error
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown error")
                     );
                 }
             }
@@ -1206,7 +1583,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             // Recover stale Agent Runs only after their durable dispatch lease expires.
             // The resume path re-checks approval gates and persisted run state before
             // doing any more work; a pending user approval is never bypassed.
-            let resumable = sqlx::query_as::<_,(String,String,i64,i64)>(
+            let resumable = sqlx::query_as::<_, (String, String, i64, i64)>(
                 "SELECT dispatch.id,dispatch.project_id,dispatch.attempt,scheduler.max_parallelism
                  FROM agent_task_dispatches AS dispatch
                  JOIN agent_project_dag_schedulers AS scheduler
@@ -1215,10 +1592,16 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                    AND dispatch.agent_run_id IS NOT NULL
                    AND dispatch.attempt<3
                    AND dispatch.retry_after_unix<=?
-                 ORDER BY dispatch.updated_at_unix LIMIT 16"
-            ).bind(SystemTime::now().duration_since(UNIX_EPOCH)
-                .unwrap_or_default().as_secs() as i64)
-             .fetch_all(&state.agent_db).await;
+                 ORDER BY dispatch.updated_at_unix LIMIT 16",
+            )
+            .bind(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64,
+            )
+            .fetch_all(&state.agent_db)
+            .await;
             let resumable = match resumable {
                 Ok(rows) => rows,
                 Err(error) => {
@@ -1226,17 +1609,24 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
             };
-            for (dispatch_id,project_id,attempt,max_parallelism) in resumable {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH)
-                    .unwrap_or_default().as_secs() as i64;
-                let active_count:i64 = match sqlx::query_scalar(
+            for (dispatch_id, project_id, attempt, max_parallelism) in resumable {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64;
+                let active_count: i64 = match sqlx::query_scalar(
                     "SELECT COUNT(*) FROM agent_task_dispatches
                      WHERE project_id=? AND status IN ('claimed','running')
                        AND lease_expires_at_unix>=?
-                       AND lease_expires_at_unix<9223372036854775807"
-                ).bind(&project_id).bind(now).fetch_one(&state.agent_db).await {
-                    Ok(count)=>count,
-                    Err(error)=>{
+                       AND lease_expires_at_unix<9223372036854775807",
+                )
+                .bind(&project_id)
+                .bind(now)
+                .fetch_one(&state.agent_db)
+                .await
+                {
+                    Ok(count) => count,
+                    Err(error) => {
                         eprintln!("Persistent DAG worker could not read active capacity for {project_id}: {error}");
                         continue;
                     }
@@ -1244,7 +1634,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 if active_count >= max_parallelism.max(1) {
                     continue;
                 }
-                let recovery_lease_owner = format!("{}:{}",worker_id,Uuid::new_v4());
+                let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
                 let claimed = sqlx::query(
                     "UPDATE agent_task_dispatches
                      SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
@@ -1259,11 +1649,19 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                            AND active.status IN ('claimed','running')
                            AND active.lease_expires_at_unix>=?
                            AND active.lease_expires_at_unix<9223372036854775807
-                       ) < ?"
-                ).bind(&recovery_lease_owner).bind(now.saturating_add(2*60*60)).bind(now)
-                 .bind(&dispatch_id).bind(attempt).bind(now).bind(&project_id)
-                 .bind(now).bind(max_parallelism.max(1))
-                 .execute(&state.agent_db).await;
+                       ) < ?",
+                )
+                .bind(&recovery_lease_owner)
+                .bind(now.saturating_add(2 * 60 * 60))
+                .bind(now)
+                .bind(&dispatch_id)
+                .bind(attempt)
+                .bind(now)
+                .bind(&project_id)
+                .bind(now)
+                .bind(max_parallelism.max(1))
+                .execute(&state.agent_db)
+                .await;
                 if !matches!(claimed,Ok(result) if result.rows_affected()==1) {
                     continue;
                 }
@@ -1278,8 +1676,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 ).bind(&dispatch_id).bind(&recovery_lease_owner).bind(recovery_epoch)
                  .fetch_optional(&state.agent_db).await.unwrap_or(None);
                 let Some(run_id) = run_id else {
-                    let reset_now = SystemTime::now().duration_since(UNIX_EPOCH)
-                        .unwrap_or_default().as_secs() as i64;
+                    let reset_now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64;
                     let _ = sqlx::query(
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                          retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
@@ -1288,11 +1688,19 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                      .bind(&recovery_lease_owner).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
                     continue;
                 };
-                if let Err((status,Json(error))) = crate::agent_execution::resume_run_impl(
-                    state.clone(),project_id.clone(),run_id,false,Some(recovery_lease_owner.clone())
-                ).await {
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH)
-                        .unwrap_or_default().as_secs() as i64;
+                if let Err((status, Json(error))) = crate::agent_execution::resume_run_impl(
+                    state.clone(),
+                    project_id.clone(),
+                    run_id,
+                    false,
+                    Some(recovery_lease_owner.clone()),
+                )
+                .await
+                {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64;
                     let failed = sqlx::query(
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                          retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
@@ -1303,13 +1711,20 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         let _ = sqlx::query(
                             "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                              WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
-                               AND status='in_progress'"
-                        ).bind(&dispatch_id).execute(&state.agent_db).await;
+                               AND status='in_progress'",
+                        )
+                        .bind(&dispatch_id)
+                        .execute(&state.agent_db)
+                        .await;
                     }
                     eprintln!(
                         "Persistent DAG worker could not resume dispatch {}: HTTP {}: {}",
-                        dispatch_id,status.as_u16(),
-                        error.get("error").and_then(Value::as_str).unwrap_or("unknown error")
+                        dispatch_id,
+                        status.as_u16(),
+                        error
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown error")
                     );
                 }
             }
@@ -1321,21 +1736,30 @@ pub async fn get_dag_scheduler_status(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let row = sqlx::query(
         "SELECT enabled,max_parallelism,worker_id,updated_at_unix
-         FROM agent_project_dag_schedulers WHERE project_id=?"
-    ).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+         FROM agent_project_dag_schedulers WHERE project_id=?",
+    )
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
-         AND status IN ('claimed','running') AND lease_expires_at_unix<9223372036854775807"
-    ).bind(&project_id).fetch_one(&state.agent_db).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+         AND status IN ('claimed','running') AND lease_expires_at_unix<9223372036854775807",
+    )
+    .bind(&project_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let planned_tasks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'"
-    ).bind(&project_id).fetch_one(&state.agent_db).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'",
+    )
+    .bind(&project_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "project_id":project_id,
         "enabled":row.as_ref().is_some_and(|row|row.get::<i64,_>("enabled")==1),
@@ -1351,18 +1775,28 @@ pub async fn stop_dag_scheduler(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let updated = sqlx::query(
         "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
-         WHERE project_id=?"
-    ).bind(now).bind(&project_id).execute(&state.agent_db).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+         WHERE project_id=?",
+    )
+    .bind(now)
+    .bind(&project_id)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
-         AND status IN ('claimed','running')"
-    ).bind(&project_id).fetch_one(&state.agent_db).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+         AND status IN ('claimed','running')",
+    )
+    .bind(&project_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "project_id":project_id,
         "enabled":false,
@@ -1400,15 +1834,23 @@ pub async fn next_step(
     let next = recommend_next(root_path.as_deref(), scan_summary.as_ref(), &task_analysis);
 
     let mut response = task_analysis;
-    let object = response.as_object_mut().expect("task analysis returns an object");
+    let object = response
+        .as_object_mut()
+        .expect("task analysis returns an object");
     object.insert("project_id".to_string(), json!(project_id));
     object.insert("project_name".to_string(), json!(name));
     object.insert("profile".to_string(), json!("standard"));
-    object.insert("roadmap_phase_policy".to_string(), json!("Existing CRAI Phase 0-18 numbering is unchanged."));
+    object.insert(
+        "roadmap_phase_policy".to_string(),
+        json!("Existing CRAI Phase 0-18 numbering is unchanged."),
+    );
     let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
     let work_package = build_work_package(&project_id, &name, selected_task.as_ref());
     object.insert("next".to_string(), next);
-    object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
+    object.insert(
+        "latest_scan".to_string(),
+        scan_summary.unwrap_or(Value::Null),
+    );
     object.insert("task_lifecycle".to_string(), task_lifecycle_catalog());
     object.insert("work_package".to_string(), work_package);
     object.insert("workflow_stages".to_string(), json!(STAGES));
@@ -1448,7 +1890,9 @@ mod tests {
             task("dependent-low", "planned", &["low"], 3),
         ];
         let dag = build_agent_task_dag(&tasks);
-        let ready = dag["immediately_runnable_parallel_group"].as_array().unwrap();
+        let ready = dag["immediately_runnable_parallel_group"]
+            .as_array()
+            .unwrap();
         assert_eq!(ready[0]["task_id"], "high");
         assert_eq!(ready[0]["priority"], 5);
         assert_eq!(ready[0]["unlock_impact"], 1);
@@ -1468,14 +1912,20 @@ mod tests {
         assert!(blocked.iter().any(|id| id == "a"));
         assert!(blocked.iter().any(|id| id == "b"));
         assert!(blocked.iter().any(|id| id == "downstream"));
-        assert_eq!(dag["immediately_runnable_parallel_group"][0]["task_id"], "independent");
+        assert_eq!(
+            dag["immediately_runnable_parallel_group"][0]["task_id"],
+            "independent"
+        );
     }
 
     #[tokio::test]
     async fn scheduler_recovery_claim_enforces_capacity_inside_the_atomic_update() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE agent_project_dag_schedulers(project_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL);
              CREATE TABLE agent_task_dispatches(
@@ -1503,52 +1953,89 @@ mod tests {
                   AND active.lease_expires_at_unix>=?
                   AND active.lease_expires_at_unix<9223372036854775807
               ) < ?";
-        let blocked=sqlx::query(claim_sql)
-            .bind("owner-b").bind(500i64).bind(300i64)
-            .bind("recover-a").bind(1i64).bind(300i64).bind("p")
-            .bind(300i64).bind(1i64)
-            .execute(&db).await.unwrap();
-        assert_eq!(blocked.rows_affected(),0,"an existing active lease consumes the only slot");
+        let blocked = sqlx::query(claim_sql)
+            .bind("owner-b")
+            .bind(500i64)
+            .bind(300i64)
+            .bind("recover-a")
+            .bind(1i64)
+            .bind(300i64)
+            .bind("p")
+            .bind(300i64)
+            .bind(1i64)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            blocked.rows_affected(),
+            0,
+            "an existing active lease consumes the only slot"
+        );
 
         sqlx::query("UPDATE agent_task_dispatches SET status='completed' WHERE id='active'")
-            .execute(&db).await.unwrap();
-        let first=sqlx::query(claim_sql)
-            .bind("owner-a").bind(500i64).bind(300i64)
-            .bind("recover-a").bind(1i64).bind(300i64).bind("p")
-            .bind(300i64).bind(1i64)
-            .execute(&db).await.unwrap();
-        assert_eq!(first.rows_affected(),1);
-        let second=sqlx::query(claim_sql)
-            .bind("owner-b").bind(500i64).bind(300i64)
-            .bind("recover-b").bind(1i64).bind(300i64).bind("p")
-            .bind(300i64).bind(1i64)
-            .execute(&db).await.unwrap();
-        assert_eq!(second.rows_affected(),0,"the first recovery claim atomically consumes the slot");
+            .execute(&db)
+            .await
+            .unwrap();
+        let first = sqlx::query(claim_sql)
+            .bind("owner-a")
+            .bind(500i64)
+            .bind(300i64)
+            .bind("recover-a")
+            .bind(1i64)
+            .bind(300i64)
+            .bind("p")
+            .bind(300i64)
+            .bind(1i64)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(first.rows_affected(), 1);
+        let second = sqlx::query(claim_sql)
+            .bind("owner-b")
+            .bind(500i64)
+            .bind(300i64)
+            .bind("recover-b")
+            .bind(1i64)
+            .bind(300i64)
+            .bind("p")
+            .bind(300i64)
+            .bind(1i64)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            second.rows_affected(),
+            0,
+            "the first recovery claim atomically consumes the slot"
+        );
         db.close().await;
     }
 
     #[test]
     fn scheduler_retry_backoff_grows_and_is_bounded() {
-        assert_eq!(scheduler_retry_backoff_seconds(1),30);
-        assert_eq!(scheduler_retry_backoff_seconds(2),60);
-        assert_eq!(scheduler_retry_backoff_seconds(3),120);
-        assert_eq!(scheduler_retry_backoff_seconds(99),120);
+        assert_eq!(scheduler_retry_backoff_seconds(1), 30);
+        assert_eq!(scheduler_retry_backoff_seconds(2), 60);
+        assert_eq!(scheduler_retry_backoff_seconds(3), 120);
+        assert_eq!(scheduler_retry_backoff_seconds(99), 120);
     }
 
     #[test]
     fn scheduler_capacity_is_bounded_across_repeated_dispatch_requests() {
-        assert_eq!(scheduler_available_capacity(3,0),3);
-        assert_eq!(scheduler_available_capacity(4,2),2);
-        assert_eq!(scheduler_available_capacity(4,4),0);
-        assert_eq!(scheduler_available_capacity(2,9),0);
-        assert_eq!(scheduler_available_capacity(4,-1),4);
+        assert_eq!(scheduler_available_capacity(3, 0), 3);
+        assert_eq!(scheduler_available_capacity(4, 2), 2);
+        assert_eq!(scheduler_available_capacity(4, 4), 0);
+        assert_eq!(scheduler_available_capacity(2, 9), 0);
+        assert_eq!(scheduler_available_capacity(4, -1), 4);
     }
 
     #[tokio::test]
     async fn scheduler_capacity_excludes_non_expiring_approval_waits() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches(
                 project_id TEXT NOT NULL,status TEXT NOT NULL,lease_expires_at_unix INTEGER NOT NULL
@@ -1558,23 +2045,32 @@ mod tests {
                 ('p','running',250),
                 ('p','running',9223372036854775807),
                 ('p','running',99),
-                ('p','claimed',9223372036854775807);"
-        ).execute(&db).await.unwrap();
-        let active:i64=sqlx::query_scalar(
+                ('p','claimed',9223372036854775807);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let active: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_task_dispatches
              WHERE project_id='p' AND status IN ('claimed','running')
                AND lease_expires_at_unix>=150
-               AND lease_expires_at_unix<9223372036854775807"
-        ).fetch_one(&db).await.unwrap();
-        assert_eq!(active,2);
+               AND lease_expires_at_unix<9223372036854775807",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(active, 2);
         db.close().await;
     }
 
     #[tokio::test]
     async fn scheduler_reserves_slots_for_ready_agent_run_recovery() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches(
                 project_id TEXT,status TEXT,lease_expires_at_unix INTEGER,
@@ -1586,9 +2082,12 @@ mod tests {
                 ('p','failed',0,'recover-2',2,0),
                 ('p','failed',0,'backoff-run',1,500),
                 ('p','failed',0,'exhausted-run',3,0),
-                ('p','running',9223372036854775807,'approval-wait',1,0);"
-        ).execute(&db).await.unwrap();
-        let reserved:i64=sqlx::query_scalar(
+                ('p','running',9223372036854775807,'approval-wait',1,0);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let reserved: i64 = sqlx::query_scalar(
             "SELECT
                 (SELECT COUNT(*) FROM agent_task_dispatches
                  WHERE project_id='p' AND status IN ('claimed','running')
@@ -1597,25 +2096,34 @@ mod tests {
                 +
                 (SELECT COUNT(*) FROM agent_task_dispatches
                  WHERE project_id='p' AND status='failed' AND agent_run_id IS NOT NULL
-                   AND attempt<3 AND retry_after_unix<=100)"
-        ).fetch_one(&db).await.unwrap();
-        assert_eq!(reserved,3);
-        assert_eq!(scheduler_available_capacity(4,reserved),1);
+                   AND attempt<3 AND retry_after_unix<=100)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(reserved, 3);
+        assert_eq!(scheduler_available_capacity(4, reserved), 1);
         db.close().await;
     }
 
     #[tokio::test]
     async fn active_dispatch_constraint_prevents_duplicate_task_claims() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches(
                 id TEXT PRIMARY KEY,task_id TEXT NOT NULL,status TEXT NOT NULL
              );
              CREATE UNIQUE INDEX idx_active_task ON agent_task_dispatches(task_id)
-             WHERE status IN ('claimed','running');"
-        ).execute(&db).await.unwrap();
+             WHERE status IN ('claimed','running');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO agent_task_dispatches(id,task_id,status) VALUES('first','task-1','claimed')")
             .execute(&db).await.unwrap();
         let duplicate=sqlx::query(
@@ -1623,7 +2131,9 @@ mod tests {
         ).execute(&db).await;
         assert!(duplicate.is_err());
         sqlx::query("UPDATE agent_task_dispatches SET status='failed' WHERE id='first'")
-            .execute(&db).await.unwrap();
+            .execute(&db)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO agent_task_dispatches(id,task_id,status) VALUES('second','task-1','claimed')")
             .execute(&db).await.unwrap();
         db.close().await;
@@ -1632,17 +2142,24 @@ mod tests {
     #[tokio::test]
     async fn failed_dispatch_recovery_claim_is_compare_and_swap() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE agent_task_dispatches(
                 id TEXT PRIMARY KEY,status TEXT NOT NULL,attempt INTEGER NOT NULL,
                 lease_owner TEXT NOT NULL,retry_after_unix INTEGER NOT NULL
-             )"
-        ).execute(&db).await.unwrap();
-        sqlx::query(
-            "INSERT INTO agent_task_dispatches VALUES('d1','failed',1,'old-owner',0)"
-        ).execute(&db).await.unwrap();
+             )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO agent_task_dispatches VALUES('d1','failed',1,'old-owner',0)")
+            .execute(&db)
+            .await
+            .unwrap();
         let first=sqlx::query(
             "UPDATE agent_task_dispatches SET status='claimed',attempt=attempt+1,lease_owner='worker-a'
              WHERE id='d1' AND status='failed' AND attempt=1 AND retry_after_unix<=100"
@@ -1651,19 +2168,25 @@ mod tests {
             "UPDATE agent_task_dispatches SET status='claimed',attempt=attempt+1,lease_owner='worker-b'
              WHERE id='d1' AND status='failed' AND attempt=1 AND retry_after_unix<=100"
         ).execute(&db).await.unwrap();
-        assert_eq!(first.rows_affected(),1);
-        assert_eq!(second.rows_affected(),0);
-        let owner:String=sqlx::query_scalar("SELECT lease_owner FROM agent_task_dispatches WHERE id='d1'")
-            .fetch_one(&db).await.unwrap();
-        assert_eq!(owner,"worker-a");
+        assert_eq!(first.rows_affected(), 1);
+        assert_eq!(second.rows_affected(), 0);
+        let owner: String =
+            sqlx::query_scalar("SELECT lease_owner FROM agent_task_dispatches WHERE id='d1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(owner, "worker-a");
         db.close().await;
     }
 
     #[tokio::test]
     async fn dispatch_attempt_history_is_scoped_to_its_project() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db = SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches(
                 project_id TEXT NOT NULL, task_id TEXT NOT NULL, attempt INTEGER NOT NULL
@@ -1671,24 +2194,36 @@ mod tests {
              INSERT INTO agent_task_dispatches VALUES
                 ('project-a','shared-task-id',2),
                 ('project-a','shared-task-id',3),
-                ('project-b','shared-task-id',9);"
-        ).execute(&db).await.unwrap();
+                ('project-b','shared-task-id',9);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
         let prior_attempt: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches
-             WHERE project_id=? AND task_id=?"
-        ).bind("project-a").bind("shared-task-id")
-            .fetch_one(&db).await.unwrap();
-        assert_eq!(prior_attempt,3,
-            "another project's dispatch history must not inflate this task's retry attempt");
+             WHERE project_id=? AND task_id=?",
+        )
+        .bind("project-a")
+        .bind("shared-task-id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            prior_attempt, 3,
+            "another project's dispatch history must not inflate this task's retry attempt"
+        );
         db.close().await;
     }
 
     #[tokio::test]
     async fn dispatch_lease_renewal_only_extends_live_claims() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db = SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
@@ -1699,17 +2234,39 @@ mod tests {
                 ('live','p1','running','worker-a',1,200,100),
                 ('expired','p1','running','worker-a',1,99,90),
                 ('paused','p1','running','worker-a',1,9223372036854775807,100),
-                ('stolen','p1','running','worker-b',2,200,100);"
-        ).execute(&db).await.unwrap();
+                ('stolen','p1','running','worker-b',2,200,100);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
-        assert!(renew_dispatch_lease(&db,"live","p1","worker-a",1,150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"expired","p1","worker-a",1,150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"paused","p1","worker-a",1,150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"stolen","p1","worker-a",1,150,900).await.unwrap());
+        assert!(
+            renew_dispatch_lease(&db, "live", "p1", "worker-a", 1, 150, 900)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_dispatch_lease(&db, "expired", "p1", "worker-a", 1, 150, 900)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_dispatch_lease(&db, "paused", "p1", "worker-a", 1, 150, 900)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_dispatch_lease(&db, "stolen", "p1", "worker-a", 1, 150, 900)
+                .await
+                .unwrap()
+        );
         let renewed_until: i64 = sqlx::query_scalar(
-            "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='live'"
-        ).fetch_one(&db).await.unwrap();
-        assert_eq!(renewed_until,900);
+            "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='live'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(renewed_until, 900);
         db.close().await;
     }
 
@@ -1717,11 +2274,30 @@ mod tests {
     async fn catalog_preserves_roadmap_and_conservative_gate_states() {
         let Json(value) = catalog().await;
         assert_eq!(value["roadmap"], "CRAI Phase 0-18 remains unchanged");
-        assert_eq!(value["task_lifecycle"]["statuses"].as_array().unwrap().len(), 9);
-        assert_eq!(value["task_lifecycle"]["transitions"]["planned"][0], "in_progress");
-        assert_eq!(value["task_lifecycle"]["transitions"]["completed"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            value["task_lifecycle"]["statuses"]
+                .as_array()
+                .unwrap()
+                .len(),
+            9
+        );
+        assert_eq!(
+            value["task_lifecycle"]["transitions"]["planned"][0],
+            "in_progress"
+        );
+        assert_eq!(
+            value["task_lifecycle"]["transitions"]["completed"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
         assert_eq!(value["gate_verdicts"].as_array().unwrap().len(), 4);
-        assert!(value["gate_verdicts"].as_array().unwrap().iter().any(|v| v == "not_assessed"));
+        assert!(value["gate_verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "not_assessed"));
     }
 
     #[tokio::test]
@@ -1743,8 +2319,11 @@ mod tests {
                 total_bytes INTEGER NOT NULL,
                 scan_errors INTEGER NOT NULL,
                 truncated INTEGER NOT NULL
-            )"
-        ).execute(&db).await.unwrap();
+            )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
         sqlx::query(
             "CREATE TABLE project_tasks (
@@ -1754,14 +2333,20 @@ mod tests {
                 status TEXT NOT NULL,
                 details_json TEXT,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )"
-        ).execute(&db).await.unwrap();
+            )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
         sqlx::query(
             "INSERT INTO workspace_scan_runs
              (id, project_id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated)
-             VALUES ('scan-1', 'project-1', 100, 12, 4096, 0, 0)"
-        ).execute(&db).await.unwrap();
+             VALUES ('scan-1', 'project-1', 100, 12, 4096, 0, 0)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
         sqlx::query(
             "INSERT INTO project_tasks (id, project_id, title, status, details_json)
@@ -1769,20 +2354,26 @@ mod tests {
                      '{\"goal\":\"Persist player progress\",\"acceptance_criteria\":[\"Save survives restart\"],\"priority\":2}')"
         ).execute(&db).await.unwrap();
 
-        let context = build_agent_work_context(
-            &db,
-            "project-1",
-            "Example Game",
-            Some("/project"),
-        ).await.unwrap();
+        let context = build_agent_work_context(&db, "project-1", "Example Game", Some("/project"))
+            .await
+            .unwrap();
 
         assert_eq!(context["next"]["action"], "start_ready_task");
         assert_eq!(context["work_package"]["task"]["id"], "task-1");
         assert_eq!(context["work_package"]["intent"], "Persist player progress");
-        assert_eq!(context["work_package"]["acceptance_criteria"][0], "Save survives restart");
+        assert_eq!(
+            context["work_package"]["acceptance_criteria"][0],
+            "Save survives restart"
+        );
         assert_eq!(context["execution_queue"][0]["id"], "task-1");
-        assert_eq!(context["agent_task_dag"]["mode"], "lease_based_parallel_execution");
-        assert_eq!(context["agent_task_dag"]["immediately_runnable_parallel_group"][0]["task_id"], "task-1");
+        assert_eq!(
+            context["agent_task_dag"]["mode"],
+            "lease_based_parallel_execution"
+        );
+        assert_eq!(
+            context["agent_task_dag"]["immediately_runnable_parallel_group"][0]["task_id"],
+            "task-1"
+        );
         assert_eq!(context["latest_scan"]["coverage_status"], "complete");
     }
 
@@ -1795,7 +2386,10 @@ mod tests {
         });
         let package = build_work_package("p", "Project", Some(&task));
         assert_eq!(package["acceptance_criteria"]["omitted"], true);
-        assert_eq!(package["acceptance_criteria"]["reason"], "field_exceeds_work_package_limit");
+        assert_eq!(
+            package["acceptance_criteria"]["reason"],
+            "field_exceeds_work_package_limit"
+        );
     }
 
     #[test]
@@ -1823,7 +2417,13 @@ mod tests {
     #[test]
     fn workflow_profiles_have_non_empty_required_checks() {
         assert!(PROFILES.iter().all(|profile| !profile.required.is_empty()));
-        assert_eq!(PROFILES.iter().map(|profile| profile.id).collect::<Vec<_>>(), vec!["minimal", "standard", "full"]);
+        assert_eq!(
+            PROFILES
+                .iter()
+                .map(|profile| profile.id)
+                .collect::<Vec<_>>(),
+            vec!["minimal", "standard", "full"]
+        );
     }
 
     #[test]
@@ -1870,10 +2470,19 @@ mod tests {
     #[test]
     fn next_step_requires_project_scan_and_respects_scan_quality() {
         let tasks = analyze_tasks(&[]);
-        assert_eq!(recommend_next(None, None, &tasks)["action"], "connect_project_directory");
-        assert_eq!(recommend_next(Some("/project"), None, &tasks)["action"], "scan_project");
+        assert_eq!(
+            recommend_next(None, None, &tasks)["action"],
+            "connect_project_directory"
+        );
+        assert_eq!(
+            recommend_next(Some("/project"), None, &tasks)["action"],
+            "scan_project"
+        );
         let partial = json!({"scan_errors":1,"truncated":false});
-        assert_eq!(recommend_next(Some("/project"), Some(&partial), &tasks)["action"], "review_incomplete_scan");
+        assert_eq!(
+            recommend_next(Some("/project"), Some(&partial), &tasks)["action"],
+            "review_incomplete_scan"
+        );
     }
 
     #[test]
@@ -1883,7 +2492,10 @@ mod tests {
             task("done-code", "implemented", &[], 3),
         ]);
         let scan = json!({"scan_errors":0,"truncated":false});
-        assert_eq!(recommend_next(Some("/project"), Some(&scan), &tasks)["action"], "verify_implemented_tasks");
+        assert_eq!(
+            recommend_next(Some("/project"), Some(&scan), &tasks)["action"],
+            "verify_implemented_tasks"
+        );
     }
 
     #[test]
@@ -1932,7 +2544,10 @@ mod tests {
         let analysis = analyze_tasks(&[task("future", "queued_for_review", &[], 3)]);
         assert_eq!(analysis["summary"]["unknown_status_count"], 1);
         assert_eq!(analysis["summary"]["known_status_count"], 0);
-        assert_eq!(analysis["unknown_status_tasks"][0]["status"], "queued_for_review");
+        assert_eq!(
+            analysis["unknown_status_tasks"][0]["status"],
+            "queued_for_review"
+        );
         let scan = json!({"scan_errors":0,"truncated":false});
         assert_eq!(
             recommend_next(Some("/project"), Some(&scan), &analysis)["action"],
@@ -1955,19 +2570,23 @@ mod tests {
 
     #[test]
     fn malformed_task_details_never_enter_the_execution_queue() {
-        let analysis = analyze_tasks(&[
-            TaskRecord {
-                id: "broken".to_string(),
-                title: "Broken task metadata".to_string(),
-                status: "planned".to_string(),
-                details: json!({}),
-                details_parse_error: true,
-            }
-        ]);
+        let analysis = analyze_tasks(&[TaskRecord {
+            id: "broken".to_string(),
+            title: "Broken task metadata".to_string(),
+            status: "planned".to_string(),
+            details: json!({}),
+            details_parse_error: true,
+        }]);
         assert_eq!(analysis["summary"]["ready_count"], 0);
         assert_eq!(analysis["summary"]["dependency_error_count"], 1);
-        assert_eq!(analysis["dependency_errors"][0]["invalid_task_details"], true);
-        assert_eq!(analysis["attention_tasks"][0]["attention_reason"], "invalid_task_details");
+        assert_eq!(
+            analysis["dependency_errors"][0]["invalid_task_details"],
+            true
+        );
+        assert_eq!(
+            analysis["attention_tasks"][0]["attention_reason"],
+            "invalid_task_details"
+        );
         assert_eq!(analysis["execution_queue"].as_array().unwrap().len(), 0);
     }
 
@@ -1991,65 +2610,115 @@ mod tests {
     fn agent_task_dag_builds_parallel_waves_and_validates_role_assignments() {
         let tasks = vec![
             TaskRecord {
-                id:"a".into(), title:"Architecture".into(), status:"planned".into(),
-                details:json!({"depends_on":[],"agent_role":"Architect"}), details_parse_error:false
+                id: "a".into(),
+                title: "Architecture".into(),
+                status: "planned".into(),
+                details: json!({"depends_on":[],"agent_role":"Architect"}),
+                details_parse_error: false,
             },
             TaskRecord {
-                id:"b".into(), title:"Gameplay".into(), status:"planned".into(),
-                details:json!({"depends_on":[],"agent_role":"Developer"}), details_parse_error:false
+                id: "b".into(),
+                title: "Gameplay".into(),
+                status: "planned".into(),
+                details: json!({"depends_on":[],"agent_role":"Developer"}),
+                details_parse_error: false,
             },
             TaskRecord {
-                id:"c".into(), title:"Integration".into(), status:"planned".into(),
-                details:json!({"depends_on":["a","b"],"agent_role":"UntrustedRole"}), details_parse_error:false
+                id: "c".into(),
+                title: "Integration".into(),
+                status: "planned".into(),
+                details: json!({"depends_on":["a","b"],"agent_role":"UntrustedRole"}),
+                details_parse_error: false,
             },
         ];
-        let dag=build_agent_task_dag(&tasks);
-        assert_eq!(dag["topological_waves"].as_array().unwrap().len(),2);
-        assert_eq!(dag["topological_waves"][0].as_array().unwrap().len(),2);
-        assert_eq!(dag["topological_waves"][1][0]["task_id"],"c");
-        assert_eq!(dag["topological_waves"][1][0]["agent_role"],"Developer");
-        assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),2);
-        assert_eq!(dag["mode"],"lease_based_parallel_execution");
+        let dag = build_agent_task_dag(&tasks);
+        assert_eq!(dag["topological_waves"].as_array().unwrap().len(), 2);
+        assert_eq!(dag["topological_waves"][0].as_array().unwrap().len(), 2);
+        assert_eq!(dag["topological_waves"][1][0]["task_id"], "c");
+        assert_eq!(dag["topological_waves"][1][0]["agent_role"], "Developer");
+        assert_eq!(
+            dag["immediately_runnable_parallel_group"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(dag["mode"], "lease_based_parallel_execution");
     }
 
     #[test]
     fn agent_task_dag_does_not_unlock_dependents_of_failed_or_cancelled_tasks() {
         let tasks = vec![
-            task("failed","failed",&[],3),
-            task("cancelled","cancelled",&[],3),
-            task("wait-failed","planned",&["failed"],3),
-            task("wait-cancelled","planned",&["cancelled"],3),
-            task("downstream","planned",&["wait-failed"],3),
-            task("ready","planned",&[],3),
-            task("already-running","in_progress",&[],3),
+            task("failed", "failed", &[], 3),
+            task("cancelled", "cancelled", &[], 3),
+            task("wait-failed", "planned", &["failed"], 3),
+            task("wait-cancelled", "planned", &["cancelled"], 3),
+            task("downstream", "planned", &["wait-failed"], 3),
+            task("ready", "planned", &[], 3),
+            task("already-running", "in_progress", &[], 3),
         ];
-        let dag=build_agent_task_dag(&tasks);
-        let blocked=dag["lifecycle_blocked_task_ids"].as_array().unwrap();
-        assert_eq!(blocked.len(),3);
-        assert!(blocked.iter().any(|id|id=="wait-failed"));
-        assert!(blocked.iter().any(|id|id=="wait-cancelled"));
-        assert!(blocked.iter().any(|id|id=="downstream"));
-        assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),1);
-        assert_eq!(dag["immediately_runnable_parallel_group"][0]["task_id"],"ready");
-        assert!(!dag["immediately_runnable_parallel_group"].as_array().unwrap().iter()
+        let dag = build_agent_task_dag(&tasks);
+        let blocked = dag["lifecycle_blocked_task_ids"].as_array().unwrap();
+        assert_eq!(blocked.len(), 3);
+        assert!(blocked.iter().any(|id| id == "wait-failed"));
+        assert!(blocked.iter().any(|id| id == "wait-cancelled"));
+        assert!(blocked.iter().any(|id| id == "downstream"));
+        assert_eq!(
+            dag["immediately_runnable_parallel_group"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            dag["immediately_runnable_parallel_group"][0]["task_id"],
+            "ready"
+        );
+        assert!(!dag["immediately_runnable_parallel_group"]
+            .as_array()
+            .unwrap()
+            .iter()
             .any(|item| item["task_id"] == "already-running"));
     }
 
     #[test]
     fn agent_task_dag_surfaces_cycles_and_missing_dependencies_without_dispatch() {
         let tasks = vec![
-            task("a","planned",&["b"],3),
-            task("b","planned",&["a"],3),
-            task("c","planned",&["missing"],3),
-            task("d","planned",&["c"],3),
+            task("a", "planned", &["b"], 3),
+            task("b", "planned", &["a"], 3),
+            task("c", "planned", &["missing"], 3),
+            task("d", "planned", &["c"], 3),
         ];
-        let dag=build_agent_task_dag(&tasks);
-        assert_eq!(dag["cycle_or_cycle_dependent_task_ids"].as_array().unwrap().len(),2);
-        assert_eq!(dag["invalid_task_ids"].as_array().unwrap().len(),2);
-        assert!(dag["invalid_task_ids"].as_array().unwrap().iter().any(|id| id == "c"));
-        assert!(dag["invalid_task_ids"].as_array().unwrap().iter().any(|id| id == "d"));
-        assert_eq!(dag["immediately_runnable_parallel_group"].as_array().unwrap().len(),0);
-        assert_eq!(dag["execution_policy"]["patch_application"],"existing_user_approval_required");
+        let dag = build_agent_task_dag(&tasks);
+        assert_eq!(
+            dag["cycle_or_cycle_dependent_task_ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(dag["invalid_task_ids"].as_array().unwrap().len(), 2);
+        assert!(dag["invalid_task_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "c"));
+        assert!(dag["invalid_task_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "d"));
+        assert_eq!(
+            dag["immediately_runnable_parallel_group"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            dag["execution_policy"]["patch_application"],
+            "existing_user_approval_required"
+        );
     }
 
     #[test]
@@ -2061,25 +2730,36 @@ mod tests {
             task("blocked-dependent", "blocked", &["candidate"], 3),
             task("failed-dependent", "failed", &["candidate"], 3),
         ]);
-        let candidate = analysis["execution_queue"].as_array().unwrap().iter()
-            .find(|item| item["id"] == "candidate").unwrap();
+        let candidate = analysis["execution_queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "candidate")
+            .unwrap();
         assert_eq!(candidate["unblocks_count"], 1);
     }
 
     #[test]
     fn malformed_dependency_metadata_is_reported_not_silently_ignored() {
-        let analysis = analyze_tasks(&[
-            TaskRecord {
-                id: "task-a".to_string(),
-                title: "Task A".to_string(),
-                status: "planned".to_string(),
-                details: json!({"depends_on":["missing","missing"]}),
-                details_parse_error: false,
-            }
-        ]);
+        let analysis = analyze_tasks(&[TaskRecord {
+            id: "task-a".to_string(),
+            title: "Task A".to_string(),
+            status: "planned".to_string(),
+            details: json!({"depends_on":["missing","missing"]}),
+            details_parse_error: false,
+        }]);
         assert_eq!(analysis["summary"]["dependency_error_count"], 1);
-        assert_eq!(analysis["dependency_errors"][0]["missing_dependencies"][0], "missing");
-        assert_eq!(analysis["dependency_errors"][0]["duplicate_dependencies"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            analysis["dependency_errors"][0]["missing_dependencies"][0],
+            "missing"
+        );
+        assert_eq!(
+            analysis["dependency_errors"][0]["duplicate_dependencies"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -2098,12 +2778,14 @@ mod tests {
         assert_eq!(analysis["summary"]["dependency_blocked_count"], 2);
     }
 
-
     #[tokio::test]
     async fn scheduler_lease_epoch_rejects_stale_worker_after_reclaim() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
@@ -2111,37 +2793,51 @@ mod tests {
                 lease_expires_at_unix INTEGER NOT NULL,agent_run_id TEXT
              );
              INSERT INTO agent_task_dispatches VALUES
-                ('d1','p','running','worker-a:old',1,100,'run-1');"
-        ).execute(&db).await.unwrap();
+                ('d1','p','running','worker-a:old',1,100,'run-1');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
         // Simulate expiry/reclaim: owner and epoch advance atomically.
-        let reclaimed=sqlx::query(
+        let reclaimed = sqlx::query(
             "UPDATE agent_task_dispatches
              SET lease_owner='worker-b:new',lease_epoch=lease_epoch+1,
                  lease_expires_at_unix=300
              WHERE id='d1' AND status='running'
                AND lease_owner='worker-a:old' AND lease_epoch=1
-               AND lease_expires_at_unix<200"
-        ).execute(&db).await.unwrap();
-        assert_eq!(reclaimed.rows_affected(),1);
+               AND lease_expires_at_unix<200",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(reclaimed.rows_affected(), 1);
 
         // A delayed completion from the previous worker must be fenced out.
-        let stale=sqlx::query(
+        let stale = sqlx::query(
             "UPDATE agent_task_dispatches SET status='completed'
              WHERE id='d1' AND project_id='p' AND status='running'
-               AND lease_owner='worker-a:old' AND lease_epoch=1"
-        ).execute(&db).await.unwrap();
-        assert_eq!(stale.rows_affected(),0);
+               AND lease_owner='worker-a:old' AND lease_epoch=1",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(stale.rows_affected(), 0);
 
-        let current=sqlx::query(
+        let current = sqlx::query(
             "UPDATE agent_task_dispatches SET status='completed'
              WHERE id='d1' AND project_id='p' AND status='running'
-               AND lease_owner='worker-b:new' AND lease_epoch=2"
-        ).execute(&db).await.unwrap();
-        assert_eq!(current.rows_affected(),1);
-        let epoch:i64=sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
-            .fetch_one(&db).await.unwrap();
-        assert_eq!(epoch,2);
+               AND lease_owner='worker-b:new' AND lease_epoch=2",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(current.rows_affected(), 1);
+        let epoch: i64 =
+            sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(epoch, 2);
     }
-
 }

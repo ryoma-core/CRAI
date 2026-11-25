@@ -93,31 +93,50 @@ pub fn evaluate(
 
     let mut response_by_id = HashMap::new();
     for response in responses {
-        if response_by_id.insert(response.case_id.clone(), response).is_some() {
+        if response_by_id
+            .insert(response.case_id.clone(), response)
+            .is_some()
+        {
             return Err("Duplicate response case_id".to_string());
         }
     }
 
-    let expected_ids = dataset.cases.iter().map(|case| case.id.as_str()).collect::<HashSet<_>>();
-    if response_by_id.keys().any(|id| !expected_ids.contains(id.as_str())) {
+    let expected_ids = dataset
+        .cases
+        .iter()
+        .map(|case| case.id.as_str())
+        .collect::<HashSet<_>>();
+    if response_by_id
+        .keys()
+        .any(|id| !expected_ids.contains(id.as_str()))
+    {
         return Err("Response contains a case_id not present in the dataset".to_string());
     }
 
     let mut cases = Vec::with_capacity(dataset.cases.len());
     for case in &dataset.cases {
-        let response = response_by_id.get(&case.id)
+        let response = response_by_id
+            .get(&case.id)
             .ok_or_else(|| format!("Missing response for case {}", case.id))?;
         cases.push(evaluate_case(case, response)?);
     }
 
     let count = cases.len() as f64;
-    let expected_claim_coverage = cases.iter().map(|case| case.expected_claim_coverage).sum::<f64>() / count;
-    let citation_source_precision = mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
+    let expected_claim_coverage = cases
+        .iter()
+        .map(|case| case.expected_claim_coverage)
+        .sum::<f64>()
+        / count;
+    let citation_source_precision =
+        mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
     let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
-    let unsupported_claim_rate = mean_non_empty(cases.iter().map(|case| case.unsupported_claim_rate));
+    let unsupported_claim_rate =
+        mean_non_empty(cases.iter().map(|case| case.unsupported_claim_rate));
 
-    let created_at_unix = SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?.as_secs();
+    let created_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+        .as_secs();
 
     Ok(AnswerEvaluationReport {
         run_id: Uuid::new_v4().to_string(),
@@ -141,11 +160,16 @@ fn evaluate_case(
     expected: &AnswerEvaluationCase,
     response: &AnswerResponse,
 ) -> Result<AnswerCaseResult, String> {
-    let citation_map = response.citation_sources.iter()
+    let citation_map = response
+        .citation_sources
+        .iter()
         .map(|source| (source.id.as_str(), source.source_path.as_str()))
         .collect::<HashMap<_, _>>();
     if citation_map.len() != response.citation_sources.len() {
-        return Err(format!("Case {} contains duplicate citation source IDs", expected.id));
+        return Err(format!(
+            "Case {} contains duplicate citation source IDs",
+            expected.id
+        ));
     }
 
     let mut invalid_citation_ids = Vec::new();
@@ -157,21 +181,28 @@ fn evaluate_case(
     let mut unsupported_claim_count = 0usize;
 
     for claim in &response.claims {
-        let cited_sources = claim.citation_ids.iter().filter_map(|id| {
-            total_citation_count += 1;
-            match citation_map.get(id.as_str()) {
-                Some(path) => {
-                    valid_citation_count += 1;
-                    Some(normalize(path))
+        let cited_sources = claim
+            .citation_ids
+            .iter()
+            .filter_map(|id| {
+                total_citation_count += 1;
+                match citation_map.get(id.as_str()) {
+                    Some(path) => {
+                        valid_citation_count += 1;
+                        Some(normalize(path))
+                    }
+                    None => {
+                        invalid_citation_ids.push(id.clone());
+                        None
+                    }
                 }
-                None => {
-                    invalid_citation_ids.push(id.clone());
-                    None
-                }
-            }
-        }).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
 
-        let best = expected.expected_claims.iter().enumerate()
+        let best = expected
+            .expected_claims
+            .iter()
+            .enumerate()
             .map(|(index, reference)| (index, lexical_similarity(&claim.text, &reference.text)))
             .max_by(|left, right| left.1.total_cmp(&right.1));
 
@@ -179,7 +210,11 @@ fn evaluate_case(
         if let Some((index, _)) = matched {
             matched_expected.insert(index);
             let reference = &expected.expected_claims[index];
-            let required = reference.required_sources.iter().map(|path| normalize(path)).collect::<HashSet<_>>();
+            let required = reference
+                .required_sources
+                .iter()
+                .map(|path| normalize(path))
+                .collect::<HashSet<_>>();
             let supported_for_claim = cited_sources
                 .iter()
                 .filter(|source| required.contains(*source))
@@ -198,13 +233,19 @@ fn evaluate_case(
     let expected_count = expected.expected_claims.len();
     let observed_count = response.claims.len();
     let expected_claim_coverage = matched_expected.len() as f64 / expected_count as f64;
-    let citation_source_precision = if total_citation_count == 0 { 0.0 } else {
+    let citation_source_precision = if total_citation_count == 0 {
+        0.0
+    } else {
         supported_citation_count as f64 / total_citation_count as f64
     };
-    let citation_id_validity = if total_citation_count == 0 { 0.0 } else {
+    let citation_id_validity = if total_citation_count == 0 {
+        0.0
+    } else {
         valid_citation_count as f64 / total_citation_count as f64
     };
-    let unsupported_claim_rate = if observed_count == 0 { 0.0 } else {
+    let unsupported_claim_rate = if observed_count == 0 {
+        0.0
+    } else {
         unsupported_claim_count as f64 / observed_count as f64
     };
 
@@ -228,15 +269,25 @@ fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
     }
     let mut case_ids = HashSet::new();
     for case in &dataset.cases {
-        if case.id.trim().is_empty() || !case_ids.insert(case.id.as_str()) || case.question.trim().is_empty() {
-            return Err(format!("Invalid or duplicate answer evaluation case: {}", case.id));
+        if case.id.trim().is_empty()
+            || !case_ids.insert(case.id.as_str())
+            || case.question.trim().is_empty()
+        {
+            return Err(format!(
+                "Invalid or duplicate answer evaluation case: {}",
+                case.id
+            ));
         }
         if case.expected_claims.is_empty() {
             return Err(format!("Case {} has no expected claims", case.id));
         }
         let mut claim_ids = HashSet::new();
         for claim in &case.expected_claims {
-            if claim.id.trim().is_empty() || !claim_ids.insert(claim.id.as_str()) || claim.text.trim().is_empty() || claim.required_sources.is_empty() {
+            if claim.id.trim().is_empty()
+                || !claim_ids.insert(claim.id.as_str())
+                || claim.text.trim().is_empty()
+                || claim.required_sources.is_empty()
+            {
                 return Err(format!("Case {} has an invalid expected claim", case.id));
             }
         }
@@ -251,13 +302,17 @@ fn normalize(value: &str) -> String {
 fn lexical_similarity(left: &str, right: &str) -> f64 {
     let left = tokens(left);
     let right = tokens(right);
-    if left.is_empty() || right.is_empty() { return 0.0; }
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
     let intersection = left.intersection(&right).count() as f64;
     intersection / left.union(&right).count() as f64
 }
 
 fn tokens(value: &str) -> HashSet<String> {
-    value.to_lowercase().split(|character: char| !character.is_alphanumeric())
+    value
+        .to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
         .filter(|token| token.chars().count() > 1)
         .map(str::to_string)
         .collect()
@@ -266,7 +321,9 @@ fn tokens(value: &str) -> HashSet<String> {
 fn mean_non_empty(values: impl Iterator<Item = f64>) -> f64 {
     let values = values.collect::<Vec<_>>();
     let non_zero_cases = values.iter().filter(|value| **value != 0.0).count();
-    if values.is_empty() || non_zero_cases == 0 { 0.0 } else {
+    if values.is_empty() || non_zero_cases == 0 {
+        0.0
+    } else {
         values.iter().sum::<f64>() / values.len() as f64
     }
 }
@@ -324,7 +381,10 @@ mod tests {
         assert_eq!(report.metrics.expected_claim_coverage, 1.0);
         assert_eq!(report.metrics.citation_id_validity, 0.5);
         assert_eq!(report.metrics.citation_source_precision, 0.5);
-        assert_eq!(report.metrics.semantic_correctness, "not_evaluated_requires_human_review_or_independent_judge");
+        assert_eq!(
+            report.metrics.semantic_correctness,
+            "not_evaluated_requires_human_review_or_independent_judge"
+        );
         assert_eq!(report.cases[0].invalid_citation_ids, vec!["K9"]);
     }
 

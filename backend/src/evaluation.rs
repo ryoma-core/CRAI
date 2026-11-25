@@ -114,7 +114,11 @@ pub fn save_dataset(
         .write(true)
         .create_new(true)
         .open(&target)
-        .map_err(|error| format!("Dataset file could not be created without overwriting an existing file: {error}"))?;
+        .map_err(|error| {
+            format!(
+                "Dataset file could not be created without overwriting an existing file: {error}"
+            )
+        })?;
     use std::io::Write;
     if let Err(error) = file.write_all(&bytes) {
         drop(file);
@@ -414,15 +418,22 @@ pub async fn run(
             RetrievalMode::Bm25 => retriever.search(&case.question, candidate_k),
             RetrievalMode::VectorOnly => {
                 if !retriever.vector_index_usable() {
-                    return Err("Vector-only evaluation requires a model-compatible ready ANN index".to_string());
+                    return Err(
+                        "Vector-only evaluation requires a model-compatible ready ANN index"
+                            .to_string(),
+                    );
                 }
-                retriever.search_vector_only(&case.question, candidate_k).await?
+                retriever
+                    .search_vector_only(&case.question, candidate_k)
+                    .await?
             }
             RetrievalMode::Hybrid => retriever.search_hybrid(&case.question, candidate_k).await,
             RetrievalMode::PlannedHybrid => {
                 let plan = crate::query_planner::QueryPlan::from_question(&case.question);
-                retriever.search_hybrid_queries(&plan.queries, candidate_k).await
-            },
+                retriever
+                    .search_hybrid_queries(&plan.queries, candidate_k)
+                    .await
+            }
         };
         let retrieved_sources = unique_sources(&candidates, top_k);
         cases.push(evaluate_case(case, retrieved_sources, top_k));
@@ -588,12 +599,16 @@ mod tests {
     struct FixtureEmbeddingProvider;
 
     impl crate::embedding::EmbeddingProvider for FixtureEmbeddingProvider {
-        fn model_id(&self) -> &str { "evaluation-test-model" }
+        fn model_id(&self) -> &str {
+            "evaluation-test-model"
+        }
 
         fn embed<'a>(
             &'a self,
             texts: &'a [String],
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>,
+        > {
             Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
         }
     }
@@ -642,17 +657,30 @@ mod tests {
         )).unwrap();
 
         let mut store = EmbeddingStore::new("evaluation-test-model").unwrap();
-        store.upsert([
-            EmbeddingRecord { chunk_id: "alpha".into(), model_id: "evaluation-test-model".into(), dimensions: 2, embedding: vec![0.0, 1.0] },
-            EmbeddingRecord { chunk_id: "beta".into(), model_id: "evaluation-test-model".into(), dimensions: 2, embedding: vec![1.0, 0.0] },
-        ]).unwrap();
+        store
+            .upsert([
+                EmbeddingRecord {
+                    chunk_id: "alpha".into(),
+                    model_id: "evaluation-test-model".into(),
+                    dimensions: 2,
+                    embedding: vec![0.0, 1.0],
+                },
+                EmbeddingRecord {
+                    chunk_id: "beta".into(),
+                    model_id: "evaluation-test-model".into(),
+                    dimensions: 2,
+                    embedding: vec![1.0, 0.0],
+                },
+            ])
+            .unwrap();
         store.save(&embeddings_path).unwrap();
 
         let retriever = Retriever::load_generation(
             &chunks_path,
             &embeddings_path,
             Some(Arc::new(FixtureEmbeddingProvider)),
-        ).unwrap();
+        )
+        .unwrap();
         let dataset = EvaluationDataset {
             version: "same-golden-fixture-v1".into(),
             cases: vec![EvaluationCase {
@@ -678,7 +706,13 @@ mod tests {
             assert_eq!(report.retrieval_mode, expected_mode);
             assert_eq!(&report.dataset_fingerprint, fingerprint);
             assert_eq!(report.dataset_version, "same-golden-fixture-v1");
-            assert_eq!(report.generation_id.as_deref(), chunks_path.parent().and_then(|path| path.file_name()).and_then(|name| name.to_str()));
+            assert_eq!(
+                report.generation_id.as_deref(),
+                chunks_path
+                    .parent()
+                    .and_then(|path| path.file_name())
+                    .and_then(|name| name.to_str())
+            );
             assert_eq!(report.case_count, 1);
         }
 

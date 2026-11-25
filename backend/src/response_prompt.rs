@@ -101,7 +101,6 @@ pub fn apply_to_payload(payload: &mut Value, plan: &ResponsePlan) -> Result<(), 
         );
     }
 
-
     response_prompt.push_str(
         r#"
 
@@ -224,7 +223,16 @@ mod tests {
                     {"role":"user","content":question}
                 ]
             });
-            apply_to_payload(&mut payload, &ResponsePlan { mode: ResponseMode::Technical, max_tokens: 4096, require_structure: true, require_completeness_check: false }).unwrap();
+            apply_to_payload(
+                &mut payload,
+                &ResponsePlan {
+                    mode: ResponseMode::Technical,
+                    max_tokens: 4096,
+                    require_structure: true,
+                    require_completeness_check: false,
+                },
+            )
+            .unwrap();
             let prompt = payload["messages"][0]["content"].as_str().unwrap();
             assert!(prompt.contains("READABLE OUTPUT CONTRACT"));
             assert!(!prompt.contains("\\\n"));

@@ -67,7 +67,10 @@ pub async fn build_generation_embeddings(
     eprintln!(
         "Knowledge embedding cache restore started: model={}, checkpoint_root={}",
         model_id,
-        knowledge_root.join("State").join("EmbeddingCheckpoints").display()
+        knowledge_root
+            .join("State")
+            .join("EmbeddingCheckpoints")
+            .display()
     );
 
     // Checkpoint restoration performs blocking filesystem I/O over potentially
@@ -424,8 +427,7 @@ fn load_checkpoint_store(
         let total_files = paths
             .iter()
             .filter(|path| {
-                path.extension().and_then(|value| value.to_str()) == Some("jsonl")
-                    && path.is_file()
+                path.extension().and_then(|value| value.to_str()) == Some("jsonl") && path.is_file()
             })
             .count();
         let directory_started = Instant::now();
@@ -635,7 +637,9 @@ mod tests {
         let restored = load_checkpoint_store(&knowledge_root, "test-model", &mut resumed).unwrap();
         assert_eq!(restored, 3);
         assert_eq!(resumed.len(), 3);
-        assert!(resumed.missing_ids(["chunk-a", "chunk-b", "chunk-c"]).is_empty());
+        assert!(resumed
+            .missing_ids(["chunk-a", "chunk-b", "chunk-c"])
+            .is_empty());
         assert_eq!(resumed.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
         assert_eq!(resumed.get("chunk-c").unwrap().embedding, vec![0.5, 0.6]);
 
@@ -669,8 +673,7 @@ mod tests {
         save_checkpoint_batch(&old_checkpoint_dir, &old_model_id, &records).unwrap();
 
         let mut resumed = EmbeddingStore::new(new_model_id.clone()).unwrap();
-        let restored =
-            load_checkpoint_store(&knowledge_root, &new_model_id, &mut resumed).unwrap();
+        let restored = load_checkpoint_store(&knowledge_root, &new_model_id, &mut resumed).unwrap();
         assert_eq!(restored, 1);
         assert_eq!(resumed.len(), 1);
         let record = resumed.get("preserved-chunk").unwrap();

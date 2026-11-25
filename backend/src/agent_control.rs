@@ -1,11 +1,18 @@
-use axum::{extract::{Path, State}, http::StatusCode, Json};
+use crate::AppState;
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
-use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use uuid::Uuid;
-use crate::AppState;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -13,10 +20,16 @@ fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) 
     (status, Json(json!({"error": message.to_string()})))
 }
 fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 fn valid_capability(value: &str) -> bool {
-    matches!(value, "workspace.read" | "workspace.write" | "process.execute")
+    matches!(
+        value,
+        "workspace.read" | "workspace.write" | "process.execute"
+    )
 }
 
 const CODE_EXECUTION_WARNING: &str = "코드 실행 허용: cargo check는 서버 계정 권한으로 프로젝트의 build.rs, proc-macro 및 Cargo 설정에 지정된 빌드 도구를 실행할 수 있습니다.";
@@ -35,7 +48,7 @@ fn validate_grant_policy(
     if !valid_capability(capability) {
         return Err("Unsupported capability");
     }
-    if !code_execution_acknowledged(capability,acknowledged) {
+    if !code_execution_acknowledged(capability, acknowledged) {
         return Err(CODE_EXECUTION_WARNING);
     }
     if capability == "process.execute" {
@@ -53,8 +66,11 @@ fn validate_grant_policy(
 }
 
 fn scope_matches(scope: &str, resource: &str) -> bool {
-    scope == "project" || resource == scope
-        || resource.strip_prefix(scope).is_some_and(|suffix| suffix.starts_with('/'))
+    scope == "project"
+        || resource == scope
+        || resource
+            .strip_prefix(scope)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 #[cfg(test)]
@@ -86,11 +102,24 @@ mod capability_tests {
         assert!(code_execution_acknowledged("process.execute", Some(true)));
         assert!(code_execution_acknowledged("workspace.read", None));
         assert!(!valid_capability("unknown"));
-        assert!(super::validate_grant_policy("process.execute","project",300,true,Some(true)).is_ok());
-        assert!(super::validate_grant_policy("process.execute","project",300,false,Some(true)).is_err());
-        assert!(super::validate_grant_policy("process.execute","src",300,true,Some(true)).is_err());
-        assert!(super::validate_grant_policy("process.execute","project",3601,true,Some(true)).is_err());
-        assert!(super::validate_grant_policy("process.execute","project",300,true,None).is_err());
+        assert!(
+            super::validate_grant_policy("process.execute", "project", 300, true, Some(true))
+                .is_ok()
+        );
+        assert!(
+            super::validate_grant_policy("process.execute", "project", 300, false, Some(true))
+                .is_err()
+        );
+        assert!(
+            super::validate_grant_policy("process.execute", "src", 300, true, Some(true)).is_err()
+        );
+        assert!(
+            super::validate_grant_policy("process.execute", "project", 3601, true, Some(true))
+                .is_err()
+        );
+        assert!(
+            super::validate_grant_policy("process.execute", "project", 300, true, None).is_err()
+        );
     }
 
     #[test]
@@ -113,8 +142,11 @@ pub async fn record_event_in_transaction(
 }
 
 async fn append_audit(
-    conn: &mut SqliteConnection, project_id: &str, event_type: &str,
-    resource_id: Option<&str>, details: Value,
+    conn: &mut SqliteConnection,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    details: Value,
 ) -> Result<(), sqlx::Error> {
     let previous: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
@@ -122,7 +154,15 @@ async fn append_audit(
     let created_at = now();
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
-    let canonical = format!("{}|{}|{}|{}|{}|{}", project_id, event_type, resource_id.unwrap_or(""), previous.as_deref().unwrap_or(""), created_at, details_json);
+    let canonical = format!(
+        "{}|{}|{}|{}|{}|{}",
+        project_id,
+        event_type,
+        resource_id.unwrap_or(""),
+        previous.as_deref().unwrap_or(""),
+        created_at,
+        details_json
+    );
     let event_hash = hex::encode(Sha256::digest(canonical.as_bytes()));
     sqlx::query("INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
         .bind(id).bind(project_id).bind(event_type).bind(resource_id)
@@ -139,7 +179,10 @@ pub struct CreateGrant {
     pub one_time: Option<bool>,
     pub code_execution_acknowledged: Option<bool>,
 }
-pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
+pub async fn list_grants(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
     let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let grants:Vec<Value>=rows.into_iter().map(|r|{
@@ -155,51 +198,119 @@ pub async fn list_grants(State(state): State<Arc<AppState>>, Path(project_id): P
             "warning":if capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }
         })
     }).collect();
-    Ok(Json(json!({"project_id":project_id,"grants":grants,"default_policy":"deny"})))
+    Ok(Json(
+        json!({"project_id":project_id,"grants":grants,"default_policy":"deny"}),
+    ))
 }
-pub async fn create_grant(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<CreateGrant>)->ApiResult{
-    let scope=p.resource_scope.as_deref().unwrap_or("project").trim();
-    if scope!="project" && (scope.is_empty() || scope.starts_with('/') || scope.contains('\\')
-        || scope.as_bytes().get(1)==Some(&b':') || scope.len()>512
-        || scope.split('/').any(|part| part.is_empty() || part=="." || part=="..")){
-        return Err(err(StatusCode::BAD_REQUEST,"resource_scope must be project or a normalized relative path prefix"));
+pub async fn create_grant(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(p): Json<CreateGrant>,
+) -> ApiResult {
+    let scope = p.resource_scope.as_deref().unwrap_or("project").trim();
+    if scope != "project"
+        && (scope.is_empty()
+            || scope.starts_with('/')
+            || scope.contains('\\')
+            || scope.as_bytes().get(1) == Some(&b':')
+            || scope.len() > 512
+            || scope
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == ".."))
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "resource_scope must be project or a normalized relative path prefix",
+        ));
     }
-    let ttl=p.expires_in_seconds.unwrap_or(3600);
-    if !(60..=2_592_000).contains(&ttl){return Err(err(StatusCode::BAD_REQUEST,"Grant expiry must be between 60 seconds and 30 days"));}
-    if let Err(message)=validate_grant_policy(
-        &p.capability,scope,ttl,p.one_time.unwrap_or(false),p.code_execution_acknowledged
+    let ttl = p.expires_in_seconds.unwrap_or(3600);
+    if !(60..=2_592_000).contains(&ttl) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Grant expiry must be between 60 seconds and 30 days",
+        ));
+    }
+    if let Err(message) = validate_grant_policy(
+        &p.capability,
+        scope,
+        ttl,
+        p.one_time.unwrap_or(false),
+        p.code_execution_acknowledged,
     ) {
-        return Err(err(StatusCode::BAD_REQUEST,message));
+        return Err(err(StatusCode::BAD_REQUEST, message));
     }
-    let id=Uuid::new_v4().to_string();let created=now();let expires=created+ttl;
-    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Project not found"));}
+    let id = Uuid::new_v4().to_string();
+    let created = now();
+    let expires = created + ttl;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?")
+        .bind(&project_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if exists == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "Project not found"));
+    }
     sqlx::query("INSERT INTO project_permission_grants(id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix) VALUES(?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(&p.capability).bind(scope).bind(expires).bind(if p.one_time.unwrap_or(false){1}else{0}).bind(created)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     append_audit(&mut tx,&project_id,"permission.granted",Some(&id),json!({"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"code_execution_acknowledged":p.code_execution_acknowledged.unwrap_or(false)}))
         .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"warning":if p.capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }})))
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"warning":if p.capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }}),
+    ))
 }
-pub async fn revoke_grant(State(state):State<Arc<AppState>>,Path((project_id,grant_id)):Path<(String,String)>)->ApiResult{
-    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+pub async fn revoke_grant(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, grant_id)): Path<(String, String)>,
+) -> ApiResult {
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let result=sqlx::query("UPDATE project_permission_grants SET revoked_at_unix=? WHERE id=? AND project_id=? AND revoked_at_unix IS NULL")
         .bind(now()).bind(&grant_id).bind(&project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if result.rows_affected()!=1{return Err(err(StatusCode::NOT_FOUND,"Active permission grant not found"));}
-    append_audit(&mut tx,&project_id,"permission.revoked",Some(&grant_id),json!({})).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if result.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "Active permission grant not found",
+        ));
+    }
+    append_audit(
+        &mut tx,
+        &project_id,
+        "permission.revoked",
+        Some(&grant_id),
+        json!({}),
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
 }
-pub async fn verify_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult {
+pub async fn verify_audit(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
     require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
         "SELECT id,event_type,resource_id,details_json,previous_hash,event_hash,created_at_unix
-         FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC"
-    ).bind(&project_id).fetch_all(&state.agent_db).await
-     .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut expected_previous: Option<String> = None;
     let mut invalid_event: Option<String> = None;
     for row in &rows {
@@ -210,9 +321,15 @@ pub async fn verify_audit(State(state):State<Arc<AppState>>,Path(project_id):Pat
         let previous_hash: Option<String> = row.get("previous_hash");
         let event_hash: String = row.get("event_hash");
         let created_at: i64 = row.get("created_at_unix");
-        let canonical = format!("{}|{}|{}|{}|{}|{}", project_id, event_type,
-            resource_id.as_deref().unwrap_or(""), expected_previous.as_deref().unwrap_or(""),
-            created_at, details_json);
+        let canonical = format!(
+            "{}|{}|{}|{}|{}|{}",
+            project_id,
+            event_type,
+            resource_id.as_deref().unwrap_or(""),
+            expected_previous.as_deref().unwrap_or(""),
+            created_at,
+            details_json
+        );
         let computed = hex::encode(Sha256::digest(canonical.as_bytes()));
         if previous_hash != expected_previous || event_hash != computed {
             invalid_event = Some(id);
@@ -220,23 +337,38 @@ pub async fn verify_audit(State(state):State<Arc<AppState>>,Path(project_id):Pat
         }
         expected_previous = Some(event_hash);
     }
-    Ok(Json(json!({"project_id":project_id,"valid":invalid_event.is_none(),
+    Ok(Json(
+        json!({"project_id":project_id,"valid":invalid_event.is_none(),
         "checked_events":rows.len(),"first_invalid_event_id":invalid_event,
-        "algorithm":"SHA-256 chained event digest"})))
+        "algorithm":"SHA-256 chained event digest"}),
+    ))
 }
 
 pub async fn record_event(
-    state:&AppState, project_id:&str, event_type:&str,
-    resource_id:Option<&str>, details:Value
-)->Result<(),(StatusCode,Json<Value>)>{
-    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    append_audit(&mut tx,project_id,event_type,resource_id,details).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    state: &AppState,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    details: Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    append_audit(&mut tx, project_id, event_type, resource_id, details)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(())
 }
 
-pub async fn list_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
+pub async fn list_audit(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
     require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 500")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -247,48 +379,93 @@ pub async fn list_audit(State(state):State<Arc<AppState>>,Path(project_id):Path<
         "previous_hash":r.get::<Option<String>,_>("previous_hash"),"event_hash":r.get::<String,_>("event_hash"),
         "created_at_unix":r.get::<i64,_>("created_at_unix")
     })}).collect();
-    Ok(Json(json!({"project_id":project_id,"events":events,"append_only":true,"hash_chain":"per-project SHA-256"})))
+    Ok(Json(
+        json!({"project_id":project_id,"events":events,"append_only":true,"hash_chain":"per-project SHA-256"}),
+    ))
 }
 
 /// Enforces default-deny workspace write permission and appends its audit event
 /// in the same transaction as one-time grant consumption.
-pub async fn require_permission(state:&AppState,project_id:&str,capability:&str,resource:&str)->Result<(),(StatusCode,Json<Value>)>{
-    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+pub async fn require_permission(
+    state: &AppState,
+    project_id: &str,
+    capability: &str,
+    resource: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) AND (resource_scope='project' OR resource_scope=? OR (length(?)>length(resource_scope) AND substr(?,1,length(resource_scope)+1)=resource_scope || '/')) ORDER BY created_at_unix DESC LIMIT 1")
         .bind(project_id).bind(capability).bind(now()).bind(resource).bind(resource).bind(resource)
         .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let Some(row)=row else{return Err(err(StatusCode::FORBIDDEN,format!("Permission denied: {capability} grant required")));};
-    let grant_id:String=row.get("id");let scope:String=row.get("resource_scope");let one_time:i64=row.get("one_time");
+    let Some(row) = row else {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!("Permission denied: {capability} grant required"),
+        ));
+    };
+    let grant_id: String = row.get("id");
+    let scope: String = row.get("resource_scope");
+    let one_time: i64 = row.get("one_time");
     if !scope_matches(&scope, resource) {
-        return Err(err(StatusCode::FORBIDDEN,"Permission grant does not cover this resource"));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Permission grant does not cover this resource",
+        ));
     }
-    if one_time!=0 {
+    if one_time != 0 {
         let updated=sqlx::query("UPDATE project_permission_grants SET consumed_at_unix=? WHERE id=? AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
             .bind(now()).bind(&grant_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"One-time permission grant was already consumed"));}
+        if updated.rows_affected() != 1 {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "One-time permission grant was already consumed",
+            ));
+        }
     }
-    append_audit(&mut tx,project_id,"permission.consumed",Some(&grant_id),json!({"capability":capability,"resource":resource,"one_time":one_time!=0}))
-        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    append_audit(
+        &mut tx,
+        project_id,
+        "permission.consumed",
+        Some(&grant_id),
+        json!({"capability":capability,"resource":resource,"one_time":one_time!=0}),
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(())
 }
-
 
 #[cfg(test)]
 mod audit_order_tests {
     use super::append_audit;
+    use serde_json::json;
     use sha2::{Digest, Sha256};
     use sqlx::Connection;
-    use serde_json::json;
 
-    fn event_hash(project_id: &str, event_type: &str, previous: Option<&str>, created_at: i64, details: &str) -> String {
-        let canonical = format!("{project_id}|{event_type}||{}|{created_at}|{details}", previous.unwrap_or(""));
+    fn event_hash(
+        project_id: &str,
+        event_type: &str,
+        previous: Option<&str>,
+        created_at: i64,
+        details: &str,
+    ) -> String {
+        let canonical = format!(
+            "{project_id}|{event_type}||{}|{created_at}|{details}",
+            previous.unwrap_or("")
+        );
         hex::encode(Sha256::digest(canonical.as_bytes()))
     }
 
     #[tokio::test]
     async fn audit_chain_uses_insertion_order_when_wall_clock_moves_backwards() {
-        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE project_execution_audit (
                 id TEXT PRIMARY KEY,
@@ -300,8 +477,11 @@ mod audit_order_tests {
                 previous_hash TEXT,
                 event_hash TEXT NOT NULL,
                 created_at_unix INTEGER NOT NULL
-            )"
-        ).execute(&mut conn).await.unwrap();
+            )",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
         let project_id = "audit-clock-project";
         let details = "{}";
@@ -323,18 +503,27 @@ mod audit_order_tests {
             .execute(&mut conn).await.unwrap();
 
         append_audit(&mut conn, project_id, "third", None, json!({}))
-            .await.expect("append must chain from the most recently inserted event");
+            .await
+            .expect("append must chain from the most recently inserted event");
 
         let (previous,): (Option<String>,) = sqlx::query_as(
             "SELECT previous_hash FROM project_execution_audit
-             WHERE project_id=? ORDER BY rowid DESC LIMIT 1"
-        ).bind(project_id).fetch_one(&mut conn).await.unwrap();
+             WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .bind(project_id)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
         assert_eq!(previous.as_deref(), Some(second_hash.as_str()));
 
         let rows = sqlx::query(
             "SELECT event_type,details_json,previous_hash,event_hash,created_at_unix
-             FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC"
-        ).bind(project_id).fetch_all(&mut conn).await.unwrap();
+             FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC",
+        )
+        .bind(project_id)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
         let mut expected_previous: Option<String> = None;
         for row in rows {
             use sqlx::Row;
@@ -344,7 +533,13 @@ mod audit_order_tests {
             let stored_hash: String = row.get("event_hash");
             let created_at: i64 = row.get("created_at_unix");
             assert_eq!(previous_hash, expected_previous);
-            let computed = event_hash(project_id, &event_type, expected_previous.as_deref(), created_at, &details_json);
+            let computed = event_hash(
+                project_id,
+                &event_type,
+                expected_previous.as_deref(),
+                created_at,
+                &details_json,
+            );
             assert_eq!(stored_hash, computed);
             expected_previous = Some(stored_hash);
         }

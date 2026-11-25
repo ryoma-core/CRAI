@@ -59,7 +59,6 @@ impl Bm25Index {
         }
     }
 
-
     pub fn add_documents(&mut self, documents: Vec<Bm25Document>) {
         self.clear();
         for document in documents {
@@ -92,10 +91,13 @@ impl Bm25Index {
 
         for (term, frequency) in &term_frequencies {
             *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
-            self.inverted_index.entry(term.clone()).or_default().push(Posting {
-                document_index,
-                term_frequency: *frequency,
-            });
+            self.inverted_index
+                .entry(term.clone())
+                .or_default()
+                .push(Posting {
+                    document_index,
+                    term_frequency: *frequency,
+                });
         }
 
         let normalized_content = Some(normalize_phrase(&document.content));
@@ -263,7 +265,9 @@ impl Bm25Index {
 
             // Reward exact contiguous phrase matches.
             if normalized_query.len() >= 3
-                && indexed.normalized_content.as_ref()
+                && indexed
+                    .normalized_content
+                    .as_ref()
                     .is_some_and(|content| content.contains(&normalized_query))
             {
                 score += EXACT_PHRASE_WEIGHT;

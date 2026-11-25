@@ -14,14 +14,25 @@ pub struct PatchProposal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PatchError { InvalidPath, TooLarge, InvalidUtf8, StaleContent, InvalidProposal, ApprovalRequired }
+pub enum PatchError {
+    InvalidPath,
+    TooLarge,
+    InvalidUtf8,
+    StaleContent,
+    InvalidProposal,
+    ApprovalRequired,
+}
 
 impl std::fmt::Display for PatchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
 }
 impl std::error::Error for PatchError {}
 
-pub fn sha256_hex(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
 
 pub fn valid_patch_path(path: &str) -> bool {
     !path.trim().is_empty()
@@ -29,7 +40,9 @@ pub fn valid_patch_path(path: &str) -> bool {
         && !path.contains('\0')
         && !path.starts_with('/')
         && path.as_bytes().get(1) != Some(&b':')
-        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
         && std::path::Path::new(path).is_relative()
 }
 
@@ -58,13 +71,22 @@ fn coarse_diff_ops(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
 
     let mut ops = Vec::with_capacity(old.len() + new.len());
     for index in 0..prefix {
-        ops.push(DiffOp::Equal { old: index, new: index });
+        ops.push(DiffOp::Equal {
+            old: index,
+            new: index,
+        });
     }
     for index in prefix..(old.len() - suffix) {
-        ops.push(DiffOp::Delete { old: index, new_pos: prefix });
+        ops.push(DiffOp::Delete {
+            old: index,
+            new_pos: prefix,
+        });
     }
     for index in prefix..(new.len() - suffix) {
-        ops.push(DiffOp::Insert { old_pos: old.len() - suffix, new: index });
+        ops.push(DiffOp::Insert {
+            old_pos: old.len() - suffix,
+            new: index,
+        });
     }
     for offset in 0..suffix {
         ops.push(DiffOp::Equal {
@@ -262,8 +284,16 @@ fn unified_diff(path: &str, before: &str, after: &str) -> String {
             .iter()
             .filter(|op| !matches!(op, DiffOp::Delete { .. }))
             .count();
-        let old_start = if old_count == 0 { old_position } else { old_position + 1 };
-        let new_start = if new_count == 0 { new_position } else { new_position + 1 };
+        let old_start = if old_count == 0 {
+            old_position
+        } else {
+            old_position + 1
+        };
+        let new_start = if new_count == 0 {
+            new_position
+        } else {
+            new_position + 1
+        };
 
         out.push_str(&format!(
             "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
@@ -285,24 +315,44 @@ fn unified_diff(path: &str, before: &str, after: &str) -> String {
 
     out
 }
-pub fn create_proposal(path: &str, current: &[u8], proposed: &[u8]) -> Result<PatchProposal, PatchError> {
-    if !valid_patch_path(path) { return Err(PatchError::InvalidPath); }
-    if current.len() > MAX_PATCH_BYTES || proposed.len() > MAX_PATCH_BYTES { return Err(PatchError::TooLarge); }
+pub fn create_proposal(
+    path: &str,
+    current: &[u8],
+    proposed: &[u8],
+) -> Result<PatchProposal, PatchError> {
+    if !valid_patch_path(path) {
+        return Err(PatchError::InvalidPath);
+    }
+    if current.len() > MAX_PATCH_BYTES || proposed.len() > MAX_PATCH_BYTES {
+        return Err(PatchError::TooLarge);
+    }
     let original_content = std::str::from_utf8(current).map_err(|_| PatchError::InvalidUtf8)?;
     let proposed_content = std::str::from_utf8(proposed).map_err(|_| PatchError::InvalidUtf8)?;
     Ok(PatchProposal {
-        path: path.to_string(), expected_sha256: sha256_hex(current), proposed_sha256: sha256_hex(proposed),
-        original_content: original_content.to_string(), proposed_content: proposed_content.to_string(),
+        path: path.to_string(),
+        expected_sha256: sha256_hex(current),
+        proposed_sha256: sha256_hex(proposed),
+        original_content: original_content.to_string(),
+        proposed_content: proposed_content.to_string(),
         unified_diff: unified_diff(path, original_content, proposed_content),
     })
 }
 
 /// Produces bytes only after explicit approval and an optimistic hash check.
-pub fn approved_patch_bytes(proposal: &PatchProposal, current: &[u8], explicitly_approved: bool) -> Result<Vec<u8>, PatchError> {
-    if !explicitly_approved { return Err(PatchError::ApprovalRequired); }
-    if sha256_hex(current) != proposal.expected_sha256 { return Err(PatchError::StaleContent); }
+pub fn approved_patch_bytes(
+    proposal: &PatchProposal,
+    current: &[u8],
+    explicitly_approved: bool,
+) -> Result<Vec<u8>, PatchError> {
+    if !explicitly_approved {
+        return Err(PatchError::ApprovalRequired);
+    }
+    if sha256_hex(current) != proposal.expected_sha256 {
+        return Err(PatchError::StaleContent);
+    }
     if sha256_hex(proposal.original_content.as_bytes()) != proposal.expected_sha256
-        || sha256_hex(proposal.proposed_content.as_bytes()) != proposal.proposed_sha256 {
+        || sha256_hex(proposal.proposed_content.as_bytes()) != proposal.proposed_sha256
+    {
         return Err(PatchError::InvalidProposal);
     }
     Ok(proposal.proposed_content.as_bytes().to_vec())
@@ -321,11 +371,17 @@ mod tests {
     }
     #[test]
     fn unified_diff_emits_separate_hunks_for_distant_changes() {
-        let before = "one\nkeep-a\nkeep-b\nkeep-c\nkeep-d\nkeep-e\nkeep-f\nkeep-g\nkeep-h\nkeep-i\nten\n";
-        let after = "ONE\nkeep-a\nkeep-b\nkeep-c\nkeep-d\nkeep-e\nkeep-f\nkeep-g\nkeep-h\nkeep-i\nTEN\n";
-        let proposal = create_proposal("src/large.rs", before.as_bytes(), after.as_bytes()).unwrap();
+        let before =
+            "one\nkeep-a\nkeep-b\nkeep-c\nkeep-d\nkeep-e\nkeep-f\nkeep-g\nkeep-h\nkeep-i\nten\n";
+        let after =
+            "ONE\nkeep-a\nkeep-b\nkeep-c\nkeep-d\nkeep-e\nkeep-f\nkeep-g\nkeep-h\nkeep-i\nTEN\n";
+        let proposal =
+            create_proposal("src/large.rs", before.as_bytes(), after.as_bytes()).unwrap();
         let hunks = proposal.unified_diff.matches("@@ ").count();
-        assert_eq!(hunks, 2, "distant edits should remain separate reviewable hunks");
+        assert_eq!(
+            hunks, 2,
+            "distant edits should remain separate reviewable hunks"
+        );
         assert!(proposal.unified_diff.contains("-one\n"));
         assert!(proposal.unified_diff.contains("+ONE\n"));
         assert!(proposal.unified_diff.contains("-ten\n"));
@@ -337,7 +393,8 @@ mod tests {
     fn unified_diff_keeps_unchanged_context_without_replacing_the_whole_file() {
         let before = "line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\n";
         let after = "line-1\nline-2\nline-3\nchanged\nline-5\nline-6\nline-7\nline-8\n";
-        let proposal = create_proposal("src/context.rs", before.as_bytes(), after.as_bytes()).unwrap();
+        let proposal =
+            create_proposal("src/context.rs", before.as_bytes(), after.as_bytes()).unwrap();
         assert!(proposal.unified_diff.contains(" line-2\n"));
         assert!(proposal.unified_diff.contains(" line-5\n"));
         assert!(!proposal.unified_diff.contains("-line-1\n"));
@@ -362,8 +419,12 @@ mod tests {
     #[test]
     fn unified_diff_preserves_missing_final_newline() {
         let proposal = create_proposal("src/no-newline.rs", b"old", b"new").unwrap();
-        assert!(proposal.unified_diff.contains("-old\n\\ No newline at end of file"));
-        assert!(proposal.unified_diff.contains("+new\n\\ No newline at end of file"));
+        assert!(proposal
+            .unified_diff
+            .contains("-old\n\\ No newline at end of file"));
+        assert!(proposal
+            .unified_diff
+            .contains("+new\n\\ No newline at end of file"));
     }
 
     #[test]
@@ -376,12 +437,21 @@ mod tests {
     #[test]
     fn approval_and_hash_are_required() {
         let p = create_proposal("src/lib.rs", b"old", b"new").unwrap();
-        assert_eq!(approved_patch_bytes(&p, b"old", false), Err(PatchError::ApprovalRequired));
-        assert_eq!(approved_patch_bytes(&p, b"changed", true), Err(PatchError::StaleContent));
+        assert_eq!(
+            approved_patch_bytes(&p, b"old", false),
+            Err(PatchError::ApprovalRequired)
+        );
+        assert_eq!(
+            approved_patch_bytes(&p, b"changed", true),
+            Err(PatchError::StaleContent)
+        );
         assert_eq!(approved_patch_bytes(&p, b"old", true).unwrap(), b"new");
         let mut tampered = p.clone();
         tampered.proposed_content = "tampered".to_string();
-        assert_eq!(approved_patch_bytes(&tampered, b"old", true), Err(PatchError::InvalidProposal));
+        assert_eq!(
+            approved_patch_bytes(&tampered, b"old", true),
+            Err(PatchError::InvalidProposal)
+        );
     }
     #[test]
     fn rejects_unsafe_paths_and_large_payloads() {
@@ -391,6 +461,9 @@ mod tests {
         assert!(!valid_patch_path("."));
         assert!(!valid_patch_path("src/./file.rs"));
         assert!(!valid_patch_path("src//file.rs"));
-        assert_eq!(create_proposal("src/file.rs", &vec![0; MAX_PATCH_BYTES + 1], b"x").unwrap_err(), PatchError::TooLarge);
+        assert_eq!(
+            create_proposal("src/file.rs", &vec![0; MAX_PATCH_BYTES + 1], b"x").unwrap_err(),
+            PatchError::TooLarge
+        );
     }
 }

@@ -37,7 +37,8 @@ type ApiError = (StatusCode, Json<Value>);
 type ApiResult = Result<Json<Value>, ApiError>;
 
 static CHECK_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-static PROJECT_LIFECYCLE_SEMAPHORES: OnceLock<Mutex<HashMap<String,Arc<Semaphore>>>> = OnceLock::new();
+static PROJECT_LIFECYCLE_SEMAPHORES: OnceLock<Mutex<HashMap<String, Arc<Semaphore>>>> =
+    OnceLock::new();
 
 fn check_semaphore() -> Arc<Semaphore> {
     CHECK_SEMAPHORE
@@ -46,18 +47,26 @@ fn check_semaphore() -> Arc<Semaphore> {
 }
 
 fn project_lifecycle_semaphore(project_id: &str) -> Arc<Semaphore> {
-    let semaphores=PROJECT_LIFECYCLE_SEMAPHORES.get_or_init(||Mutex::new(HashMap::new()));
-    let mut map=semaphores.lock().unwrap_or_else(|poisoned|poisoned.into_inner());
-    if map.len()>=512 {
-        map.retain(|_,semaphore|Arc::strong_count(semaphore)>1 || semaphore.available_permits()==0);
+    let semaphores = PROJECT_LIFECYCLE_SEMAPHORES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = semaphores
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if map.len() >= 512 {
+        map.retain(|_, semaphore| {
+            Arc::strong_count(semaphore) > 1 || semaphore.available_permits() == 0
+        });
     }
     map.entry(project_id.to_string())
-        .or_insert_with(||Arc::new(Semaphore::new(1)))
+        .or_insert_with(|| Arc::new(Semaphore::new(1)))
         .clone()
 }
 
-pub(crate) fn try_acquire_project_lifecycle_permit(project_id: &str) -> Result<OwnedSemaphorePermit, ()> {
-    project_lifecycle_semaphore(project_id).try_acquire_owned().map_err(|_| ())
+pub(crate) fn try_acquire_project_lifecycle_permit(
+    project_id: &str,
+) -> Result<OwnedSemaphorePermit, ()> {
+    project_lifecycle_semaphore(project_id)
+        .try_acquire_owned()
+        .map_err(|_| ())
 }
 
 fn api_error(status: StatusCode, message: impl ToString) -> ApiError {
@@ -143,17 +152,16 @@ impl GrantFailure {
     }
 }
 
-fn evaluate_grants(
-    grants: &[GrantCandidate],
-    now: i64,
-) -> Result<&GrantCandidate, GrantFailure> {
+fn evaluate_grants(grants: &[GrantCandidate], now: i64) -> Result<&GrantCandidate, GrantFailure> {
     for grant in grants {
         if grant.revoked_at_unix.is_some()
             || grant.expires_at_unix.is_some_and(|expires| expires <= now)
             || (grant.one_time && grant.consumed_at_unix.is_some())
             || grant.resource_scope != "project"
             || !grant.one_time
-            || grant.expires_at_unix.is_none_or(|expires| expires.saturating_sub(grant.created_at_unix) > 3600)
+            || grant
+                .expires_at_unix
+                .is_none_or(|expires| expires.saturating_sub(grant.created_at_unix) > 3600)
         {
             continue;
         }
@@ -175,9 +183,11 @@ fn evaluate_grants(
     if latest.resource_scope != "project" {
         return Err(GrantFailure::OutOfScope);
     }
-    if !latest.one_time || latest.expires_at_unix.is_none_or(|expires|
-        expires.saturating_sub(latest.created_at_unix) > 3600
-    ) {
+    if !latest.one_time
+        || latest
+            .expires_at_unix
+            .is_none_or(|expires| expires.saturating_sub(latest.created_at_unix) > 3600)
+    {
         return Err(GrantFailure::InvalidPolicy);
     }
     Err(GrantFailure::Missing)
@@ -248,11 +258,12 @@ async fn authorize_and_record_start(
     project_id: &str,
     check_id: &str,
 ) -> Result<PathBuf, ApiError> {
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not begin permission transaction"))?;
+    let mut tx = state.agent_db.begin().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not begin permission transaction",
+        )
+    })?;
 
     let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(project_id)
@@ -269,10 +280,18 @@ async fn authorize_and_record_start(
             json!({ "reason": "project_not_found", "command": COMMAND_DISPLAY }),
         )
         .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
-        tx.commit()
-            .await
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not audit denied compiler check",
+            )
+        })?;
+        tx.commit().await.map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not commit denial audit",
+            )
+        })?;
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     };
 
@@ -286,10 +305,18 @@ async fn authorize_and_record_start(
             json!({ "reason": "project_root_missing", "command": COMMAND_DISPLAY }),
         )
         .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
-        tx.commit()
-            .await
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not audit denied compiler check",
+            )
+        })?;
+        tx.commit().await.map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not commit denial audit",
+            )
+        })?;
         return Err(api_error(
             StatusCode::CONFLICT,
             "Project directory is not connected",
@@ -307,10 +334,18 @@ async fn authorize_and_record_start(
                 json!({ "reason": "project_root_unavailable", "command": COMMAND_DISPLAY }),
             )
             .await
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
-            tx.commit()
-                .await
-                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not audit denied compiler check",
+                )
+            })?;
+            tx.commit().await.map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not commit denial audit",
+                )
+            })?;
             return Err(api_error(
                 StatusCode::CONFLICT,
                 "Connected project directory is unavailable",
@@ -327,10 +362,18 @@ async fn authorize_and_record_start(
             json!({ "reason": "project_root_not_directory", "command": COMMAND_DISPLAY }),
         )
         .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
-        tx.commit()
-            .await
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not audit denied compiler check",
+            )
+        })?;
+        tx.commit().await.map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not commit denial audit",
+            )
+        })?;
         return Err(api_error(
             StatusCode::CONFLICT,
             "Connected project root is not a directory",
@@ -377,10 +420,18 @@ async fn authorize_and_record_start(
                 }),
             )
             .await
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
-            tx.commit()
-                .await
-                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not audit denied compiler check",
+                )
+            })?;
+            tx.commit().await.map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not commit denial audit",
+                )
+            })?;
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 format!("Compiler check denied: {}", reason.as_str()),
@@ -402,7 +453,12 @@ async fn authorize_and_record_start(
         .bind(now_unix())
         .execute(&mut *tx)
         .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not consume execution grant"))?;
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not consume execution grant",
+            )
+        })?;
 
         if updated.rows_affected() != 1 {
             append_audit_in_transaction(
@@ -414,9 +470,12 @@ async fn authorize_and_record_start(
             )
             .await
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
-            tx.commit()
-                .await
-                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit denial audit"))?;
+            tx.commit().await.map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not commit denial audit",
+                )
+            })?;
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "Compiler check denied: execution grant is no longer valid",
@@ -437,11 +496,19 @@ async fn authorize_and_record_start(
         }),
     )
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not persist execution audit; command was not started"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not persist execution audit; command was not started",
+        )
+    })?;
 
-    tx.commit()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not commit execution audit; command was not started"))?;
+    tx.commit().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not commit execution audit; command was not started",
+        )
+    })?;
 
     Ok(canonical_root)
 }
@@ -620,7 +687,12 @@ extern "C" {
 
 #[cfg(windows)]
 mod windows_job {
-    use std::{ffi::c_void, io, os::windows::io::AsRawHandle, process::{Child, Command, Stdio}};
+    use std::{
+        ffi::c_void,
+        io,
+        os::windows::io::AsRawHandle,
+        process::{Child, Command, Stdio},
+    };
 
     type Handle = *mut c_void;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
@@ -660,19 +732,32 @@ mod windows_job {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
-        fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, length: u32) -> i32;
+        fn SetInformationJobObject(
+            job: Handle,
+            class: u32,
+            info: *const c_void,
+            length: u32,
+        ) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
     }
 
-    pub struct JobGuard { handle: Handle, assigned: bool }
+    pub struct JobGuard {
+        handle: Handle,
+        assigned: bool,
+    }
 
     impl JobGuard {
         pub fn attach(child: &Child) -> io::Result<Self> {
             let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
-            if handle.is_null() { return Err(io::Error::last_os_error()); }
-            let mut guard = Self { handle, assigned: false };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut guard = Self {
+                handle,
+                assigned: false,
+            };
             let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
                     per_process_user_time_limit: 0,
@@ -686,11 +771,17 @@ mod windows_job {
                     scheduling_class: 0,
                 },
                 io_info: IoCounters {
-                    read_operation_count: 0, write_operation_count: 0, other_operation_count: 0,
-                    read_transfer_count: 0, write_transfer_count: 0, other_transfer_count: 0,
+                    read_operation_count: 0,
+                    write_operation_count: 0,
+                    other_operation_count: 0,
+                    read_transfer_count: 0,
+                    write_transfer_count: 0,
+                    other_transfer_count: 0,
                 },
-                process_memory_limit: 0, job_memory_limit: 0,
-                peak_process_memory_used: 0, peak_job_memory_used: 0,
+                process_memory_limit: 0,
+                job_memory_limit: 0,
+                peak_process_memory_used: 0,
+                peak_job_memory_used: 0,
             };
             let configured = unsafe {
                 SetInformationJobObject(
@@ -700,21 +791,34 @@ mod windows_job {
                     std::mem::size_of::<ExtendedLimitInformation>() as u32,
                 )
             };
-            if configured == 0 { return Err(io::Error::last_os_error()); }
-            let assigned = unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as Handle) };
-            if assigned == 0 { return Err(io::Error::last_os_error()); }
+            if configured == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let assigned =
+                unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as Handle) };
+            if assigned == 0 {
+                return Err(io::Error::last_os_error());
+            }
             guard.assigned = true;
             Ok(guard)
         }
 
         pub fn terminate(&self) {
-            if self.assigned { unsafe { let _ = TerminateJobObject(self.handle, 1); } }
+            if self.assigned {
+                unsafe {
+                    let _ = TerminateJobObject(self.handle, 1);
+                }
+            }
         }
     }
 
     impl Drop for JobGuard {
         fn drop(&mut self) {
-            if !self.handle.is_null() { unsafe { let _ = CloseHandle(self.handle); } }
+            if !self.handle.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.handle);
+                }
+            }
         }
     }
 
@@ -722,7 +826,9 @@ mod windows_job {
         let pid = child.id().to_string();
         let _ = Command::new("taskkill.exe")
             .args(["/PID", &pid, "/T", "/F"])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status();
     }
 }
@@ -736,11 +842,19 @@ struct ProcessTreeGuard;
 
 fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
     #[cfg(windows)]
-    { windows_job::JobGuard::attach(child).ok() }
+    {
+        windows_job::JobGuard::attach(child).ok()
+    }
     #[cfg(unix)]
-    { let _ = child; Some(ProcessTreeGuard) }
+    {
+        let _ = child;
+        Some(ProcessTreeGuard)
+    }
     #[cfg(not(any(unix, windows)))]
-    { let _ = child; None }
+    {
+        let _ = child;
+        None
+    }
 }
 
 fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
@@ -935,55 +1049,53 @@ pub async fn create_check(
     AxumPath(project_id): AxumPath<String>,
     payload: Option<Json<CreateCheckRequest>>,
 ) -> ApiResult {
-    ensure_schema(&state.agent_db)
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check schema is unavailable"))?;
+    ensure_schema(&state.agent_db).await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Compiler check schema is unavailable",
+        )
+    })?;
 
     let requested_command = payload.as_ref().and_then(|value| value.command.as_deref());
     if !requested_command_is_allowed(requested_command) {
-        return Err(
-            reject_with_audit(
-                &state,
-                &project_id,
-                "command_not_allowed",
-                StatusCode::BAD_REQUEST,
-                "Only cargo check --locked --message-format=json is allowed",
-                json!({ "requested_command": requested_command }),
-            )
-            .await,
-        );
+        return Err(reject_with_audit(
+            &state,
+            &project_id,
+            "command_not_allowed",
+            StatusCode::BAD_REQUEST,
+            "Only cargo check --locked --message-format=json is allowed",
+            json!({ "requested_command": requested_command }),
+        )
+        .await);
     }
 
     let permit: OwnedSemaphorePermit = match check_semaphore().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
-            return Err(
-                reject_with_audit(
-                    &state,
-                    &project_id,
-                    "concurrency_limit",
-                    StatusCode::CONFLICT,
-                    "Another compiler check is already running",
-                    json!({}),
-                )
-                .await,
-            );
+            return Err(reject_with_audit(
+                &state,
+                &project_id,
+                "concurrency_limit",
+                StatusCode::CONFLICT,
+                "Another compiler check is already running",
+                json!({}),
+            )
+            .await);
         }
     };
 
     let _project_permit = match try_acquire_project_lifecycle_permit(&project_id) {
         Ok(permit) => permit,
         Err(_) => {
-            return Err(
-                reject_with_audit(
-                    &state,
-                    &project_id,
-                    "project_lifecycle_busy",
-                    StatusCode::CONFLICT,
-                    "Project root is being connected or deleted",
-                    json!({}),
-                ).await,
-            );
+            return Err(reject_with_audit(
+                &state,
+                &project_id,
+                "project_lifecycle_busy",
+                StatusCode::CONFLICT,
+                "Project root is being connected or deleted",
+                json!({}),
+            )
+            .await);
         }
     };
 
@@ -1094,9 +1206,12 @@ pub async fn list_checks(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
 ) -> ApiResult {
-    ensure_schema(&state.agent_db)
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check schema is unavailable"))?;
+    ensure_schema(&state.agent_db).await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Compiler check schema is unavailable",
+        )
+    })?;
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
 
     let rows = sqlx::query(
@@ -1108,7 +1223,12 @@ pub async fn list_checks(
     .bind(&project_id)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not list compiler checks"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not list compiler checks",
+        )
+    })?;
 
     let checks: Vec<Value> = rows.iter().map(check_summary).collect();
     Ok(Json(json!({ "project_id": project_id, "checks": checks })))
@@ -1118,9 +1238,12 @@ pub async fn get_check(
     State(state): State<Arc<AppState>>,
     AxumPath((project_id, check_id)): AxumPath<(String, String)>,
 ) -> ApiResult {
-    ensure_schema(&state.agent_db)
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check schema is unavailable"))?;
+    ensure_schema(&state.agent_db).await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Compiler check schema is unavailable",
+        )
+    })?;
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
 
     let row = sqlx::query(
@@ -1133,11 +1256,17 @@ pub async fn get_check(
     .bind(&check_id)
     .fetch_optional(&state.agent_db)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read compiler check"))?
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not read compiler check",
+        )
+    })?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found"))?;
 
     let diagnostics_json: String = row.get("diagnostics_json");
-    let diagnostics = serde_json::from_str::<Value>(&diagnostics_json).unwrap_or_else(|_| json!([]));
+    let diagnostics =
+        serde_json::from_str::<Value>(&diagnostics_json).unwrap_or_else(|_| json!([]));
     let mut result = check_summary(&row);
     if let Some(object) = result.as_object_mut() {
         object.insert("stdout".to_string(), json!(row.get::<String, _>("stdout")));
@@ -1226,7 +1355,9 @@ mod tests {
         .execute(&pool)
         .await
         .expect("create temporary test schema");
-        ensure_schema(&pool).await.expect("create compiler check schema");
+        ensure_schema(&pool)
+            .await
+            .expect("create compiler check schema");
         (temp, pool)
     }
 
@@ -1262,7 +1393,10 @@ mod tests {
     fn permission_evaluation_denies_missing_and_expired_grants() {
         assert_eq!(evaluate_grants(&[], 100), Err(GrantFailure::Missing));
         assert_eq!(
-            evaluate_grants(&[grant("expired", "project", Some(99), false, None, None)], 100),
+            evaluate_grants(
+                &[grant("expired", "project", Some(99), false, None, None)],
+                100
+            ),
             Err(GrantFailure::Expired)
         );
     }
@@ -1270,7 +1404,10 @@ mod tests {
     #[test]
     fn permission_evaluation_denies_revoked_consumed_and_out_of_scope_grants() {
         assert_eq!(
-            evaluate_grants(&[grant("revoked", "project", None, false, None, Some(1))], 100),
+            evaluate_grants(
+                &[grant("revoked", "project", None, false, None, Some(1))],
+                100
+            ),
             Err(GrantFailure::Revoked)
         );
         assert_eq!(
@@ -1292,15 +1429,24 @@ mod tests {
     #[test]
     fn compiler_execution_rejects_legacy_reusable_or_long_lived_grants() {
         assert_eq!(
-            evaluate_grants(&[grant("reusable","project",Some(1000),false,None,None)],100),
+            evaluate_grants(
+                &[grant("reusable", "project", Some(1000), false, None, None)],
+                100
+            ),
             Err(GrantFailure::InvalidPolicy)
         );
         assert_eq!(
-            evaluate_grants(&[grant("no-expiry","project",None,true,None,None)],100),
+            evaluate_grants(
+                &[grant("no-expiry", "project", None, true, None, None)],
+                100
+            ),
             Err(GrantFailure::InvalidPolicy)
         );
         assert_eq!(
-            evaluate_grants(&[grant("long-lived","project",Some(4000),true,None,None)],100),
+            evaluate_grants(
+                &[grant("long-lived", "project", Some(4000), true, None, None)],
+                100
+            ),
             Err(GrantFailure::InvalidPolicy)
         );
     }
@@ -1350,19 +1496,42 @@ mod tests {
             .get_args()
             .map(|value| value.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, COMMAND_ARGS.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            args,
+            COMMAND_ARGS
+                .iter()
+                .map(|arg| arg.to_string())
+                .collect::<Vec<_>>()
+        );
 
         let allowed = [
-            "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "CARGO_HOME",
-            "RUSTUP_HOME", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
-            "CARGO_TERM_COLOR", "CARGO_TERM_PROGRESS_WHEN",
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "CARGO_TERM_COLOR",
+            "CARGO_TERM_PROGRESS_WHEN",
         ];
         for (key, _) in command.get_envs() {
             let key = key.to_string_lossy();
-            assert!(allowed.contains(&key.as_ref()), "unexpected environment key: {key}");
+            assert!(
+                allowed.contains(&key.as_ref()),
+                "unexpected environment key: {key}"
+            );
         }
-        assert!(!command.get_envs().any(|(key, _)| key == std::ffi::OsStr::new("OPENAI_API_KEY")));
-        assert!(!command.get_envs().any(|(key, _)| key == std::ffi::OsStr::new("CRAI_EMBEDDING_API_KEY")));
+        assert!(!command
+            .get_envs()
+            .any(|(key, _)| key == std::ffi::OsStr::new("OPENAI_API_KEY")));
+        assert!(!command
+            .get_envs()
+            .any(|(key, _)| key == std::ffi::OsStr::new("CRAI_EMBEDDING_API_KEY")));
     }
 
     #[test]
@@ -1391,7 +1560,9 @@ mod tests {
             }
             #[cfg(unix)]
             Ok("orphan-descendant") => {
-                let _ = Command::new("sh").args(["-c","sleep 30"]).spawn()
+                let _ = Command::new("sh")
+                    .args(["-c", "sleep 30"])
+                    .spawn()
                     .expect("spawn pipe-inheriting descendant");
             }
             _ => {}
@@ -1402,7 +1573,11 @@ mod tests {
         let executable = env::current_exe().expect("current test executable");
         let mut command = Command::new(executable);
         command
-            .args(["--exact", "compiler_check::tests::process_runner_child_mode", "--nocapture"])
+            .args([
+                "--exact",
+                "compiler_check::tests::process_runner_child_mode",
+                "--nocapture",
+            ])
             .env_clear()
             .env("CRAI_COMPILER_TEST_CHILD_MODE", mode)
             .stdin(Stdio::null())
@@ -1438,10 +1613,13 @@ mod tests {
             Duration::from_secs(3),
             64 * 1024,
             64 * 1024,
-        ).expect("run descendant cleanup test");
-        assert_eq!(output.status,"succeeded");
-        assert!(started.elapsed() < Duration::from_secs(2),
-            "orphaned descendant kept compiler output pipes open");
+        )
+        .expect("run descendant cleanup test");
+        assert_eq!(output.status, "succeeded");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "orphaned descendant kept compiler output pipes open"
+        );
     }
 
     #[test]
@@ -1457,7 +1635,6 @@ mod tests {
         assert_eq!(output.stdout.len(), 1024);
         assert_eq!(output.status, "output_limited");
     }
-
 
     #[test]
     fn process_runner_enforces_stderr_limit() {
@@ -1538,12 +1715,11 @@ mod tests {
         .await;
         assert!(result.is_err());
 
-        let checks: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM compiler_checks WHERE id = 'check-atomic'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let checks: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM compiler_checks WHERE id = 'check-atomic'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let events: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit
              WHERE resource_id = 'check-atomic' AND event_type = 'compiler_check.completed'",
@@ -1551,8 +1727,14 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(checks, 0, "check result must roll back when audit append fails");
-        assert_eq!(events, 0, "completion audit must not be partially committed");
+        assert_eq!(
+            checks, 0,
+            "check result must roll back when audit append fails"
+        );
+        assert_eq!(
+            events, 0,
+            "completion audit must not be partially committed"
+        );
         pool.close().await;
     }
 
