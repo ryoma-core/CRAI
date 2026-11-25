@@ -2563,7 +2563,10 @@ async fn run_tool_followup_inner(
         );
     }
     drop(messages);
-    let task_intent = crate::cognitive_core::CognitivePlan::from_question(&current_question).intent;
+    let task_intent = request_payload.get("crai_cognitive_intent")
+        .and_then(Value::as_str)
+        .and_then(crate::cognitive_core::TaskIntent::from_str)
+        .unwrap_or_else(|| crate::cognitive_core::CognitivePlan::from_question(&current_question).intent);
     let policy_stage = if matches!(role, AgentRole::Reviewer | AgentRole::Tester) && !allow_one_more_action_round {
         "parallel_consultation"
     } else if role == AgentRole::Developer && previous_answer.contains("[Independent Reviewer findings]") {

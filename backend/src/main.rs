@@ -4667,6 +4667,11 @@ async fn chat(
             "citation_reviewer":std::env::var("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256")
                 .or_else(|_|std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256")).unwrap_or_default()
         });
+        // Preserve the exact Cognitive Core decision for every Agent follow-up.
+        // This is control-plane metadata and is added only after the model request.
+        payload["crai_cognitive_intent"] = json!(cognitive_plan.as_ref()
+            .map(|plan| plan.intent.as_str())
+            .unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(&question).intent.as_str()));
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         agent_execution::process_chat_response(&state, &project_id, conversation_id, &question, &payload, &mut body).await?;
         // Tool-feedback completions replace the first model answer. Re-run all

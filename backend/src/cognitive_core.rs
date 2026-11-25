@@ -23,6 +23,17 @@ impl TaskIntent {
             Self::GeneralConversation => "general_conversation",
         }
     }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "troubleshooting" => Some(Self::Troubleshooting),
+            "code_engineering" => Some(Self::CodeEngineering),
+            "technical_analysis" => Some(Self::TechnicalAnalysis),
+            "knowledge_lookup" => Some(Self::KnowledgeLookup),
+            "general_conversation" => Some(Self::GeneralConversation),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +139,20 @@ impl CognitivePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intent_string_round_trips_for_policy_metadata() {
+        for intent in [
+            TaskIntent::Troubleshooting,
+            TaskIntent::CodeEngineering,
+            TaskIntent::TechnicalAnalysis,
+            TaskIntent::KnowledgeLookup,
+            TaskIntent::GeneralConversation,
+        ] {
+            assert_eq!(TaskIntent::from_str(intent.as_str()), Some(intent));
+        }
+        assert_eq!(TaskIntent::from_str("unknown"), None);
+    }
 
     #[test]
     fn classifies_troubleshooting_requests() {
