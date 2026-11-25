@@ -3,6 +3,7 @@ import math
 import os
 import bpy
 from asset_quality_metrics import uv_overlap_metrics, skin_weight_metrics, foot_sliding_metrics
+from asset_geometry_budget import estimate_geometry_payload
 
 def action_fcurves(action, slot=None):
     # Blender 5.0 removed Action.fcurves. Blender 4.4/4.5 already has
@@ -257,6 +258,8 @@ def inspect_scene(require_rig=False, require_animation=False):
     texture_resolutions = []
     uv_overlap_reports = []
     topology_reports = []
+    mesh_geometry_reports = []
+    unique_mesh_payloads = {}
     skin_weight_reports = []
     missing_texture_files = []
     for material in bpy.data.materials:
@@ -296,8 +299,25 @@ def inspect_scene(require_rig=False, require_animation=False):
         for polygon in obj.data.polygons:
             if not math.isfinite(float(polygon.area)) or polygon.area <= 1e-12:
                 degenerate_polygon_count += 1
-        if obj.data.polygons:
-            triangle_count += sum(max(1, len(poly.vertices) - 2) for poly in obj.data.polygons)
+        obj.data.calc_loop_triangles()
+        mesh_triangle_count = len(obj.data.loop_triangles)
+        triangle_count += mesh_triangle_count
+        geometry_payload = estimate_geometry_payload(
+            vertex_count=len(obj.data.vertices),
+            loop_count=len(obj.data.loops),
+            triangle_count=mesh_triangle_count,
+            has_uv0=len(obj.data.uv_layers) > 0,
+        )
+        mesh_geometry_reports.append({
+            "mesh": obj.name,
+            "mesh_data": obj.data.name,
+            "vertex_count": len(obj.data.vertices),
+            "edge_count": len(obj.data.edges),
+            "polygon_count": len(obj.data.polygons),
+            "loop_triangle_count": mesh_triangle_count,
+            **geometry_payload,
+        })
+        unique_mesh_payloads[obj.data.as_pointer()] = geometry_payload
         if len(obj.data.uv_layers) > 0:
             uv_meshes += 1
             obj.data.calc_loop_triangles()
@@ -323,7 +343,7 @@ def inspect_scene(require_rig=False, require_animation=False):
             "vertex_count": len(obj.data.vertices),
             "edge_count": len(obj.data.edges),
             "polygon_count": len(obj.data.polygons),
-            "triangle_count": sum(max(1, len(poly.vertices) - 2) for poly in obj.data.polygons),
+            "triangle_count": mesh_triangle_count,
             "boundary_edge_count": sum(1 for count in edge_uses.values() if count == 1),
             "non_manifold_edge_count": sum(1 for count in edge_uses.values() if count > 2),
             "loose_edge_count": sum(1 for edge in obj.data.edges if tuple(sorted(edge.vertices)) not in edge_uses),
@@ -469,6 +489,14 @@ def inspect_scene(require_rig=False, require_animation=False):
         "texture_resolutions": texture_resolutions,
         "uv_overlap": uv_overlap_reports,
         "mesh_topology": topology_reports,
+        "mesh_geometry_cost": mesh_geometry_reports,
+        "geometry_payload_estimate": {
+            "unique_mesh_datablock_count": len(unique_mesh_payloads),
+            "estimated_source_payload_bytes": sum(
+                item["estimated_source_payload_bytes"] for item in unique_mesh_payloads.values()
+            ),
+            "scope": "estimate only; not exported GLB size or measured VRAM",
+        },
         "skin_weight_quality": skin_weight_reports,
         "missing_texture_files": missing_texture_files,
         "material_slot_count": material_slots,

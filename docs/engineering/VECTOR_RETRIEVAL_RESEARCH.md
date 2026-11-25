@@ -1,0 +1,53 @@
+# CRAI Vector Retrieval Research and Verification
+
+## Current implementation map
+
+The repository already contains:
+- embedding provider and persistent embedding store in \`backend/src/embedding.rs\`;
+- generation embedding reuse/checkpoint pipeline in \`backend/src/embedding_pipeline.rs\`;
+- ANN artifact metadata and integrity handling in \`backend/src/ann_artifact.rs\`;
+- HNSW build/search implementation in \`backend/src/ann_hnsw.rs\`;
+- ANN API and evaluation paths in \`backend/src/ann_api.rs\` and \`backend/src/ann_evaluation.rs\`;
+- exact cosine and reciprocal-rank-fusion helpers in \`backend/src/vector_search.rs\`;
+- retrieval orchestration in \`backend/src/retriever.rs\`.
+
+Presence of these modules does not by itself prove that production Knowledge Search uses the ANN index or that the configured embedding service is connected correctly. Verify the live path before declaring Vector Retrieval operational.
+
+## Required end-to-end path
+
+1. Confirm the configured embedding endpoint and model ID.
+2. Submit a known text and verify a finite vector with the expected dimension.
+3. Persist the vector against the stable chunk ID and content/model identity.
+4. Confirm unchanged chunks reuse existing vectors; changed content or model identity invalidates only the affected vectors.
+5. Build or load an ANN artifact tied to the active generation, embedding model, dimensions and source checksum.
+6. Execute a real query through the production retrieval API, not only a low-level unit test.
+7. Verify returned IDs map to active-generation chunks and text.
+8. Exercise hybrid retrieval with lexical and vector results and verify deterministic fusion.
+9. Restart the backend and verify the persisted index is loaded or safely rebuilt according to policy.
+10. Measure query latency, recall, index build duration, artifact size and peak memory.
+
+## Quality and performance metrics
+
+- Recall@K against exact nearest-neighbor ground truth.
+- Precision@K / MRR / nDCG where relevance labels exist.
+- p50/p95/p99 query latency and throughput under concurrency.
+- Embedding generation throughput and cache reuse ratio.
+- ANN build time, index load time and artifact bytes.
+- Memory use during build and search.
+- Incremental update cost and restart/recovery behavior.
+
+HNSW is approximate. A fast response is not proof of correct retrieval. Tune M, efConstruction and efSearch against representative CRAI corpora and relevance labels. Record recall and latency together. Do not optimize latency by silently accepting an unacceptable recall loss.
+
+## Safe optimization
+
+- Keep exact search as a correctness baseline and fallback where appropriate.
+- Do not materialize and sort all candidates when only top-K is required.
+- Avoid loading duplicate complete vector stores during checkpoint restoration.
+- Stream large input files when retaining all raw records would exceed the working-set budget, but do not repeatedly split and reassemble records.
+- Reuse embeddings only when chunk content identity and model identity match.
+- Preserve immutable ANN artifacts and validate checksums before activation.
+- Do not change index parameters or vector precision without a measured recall/latency/memory comparison.
+
+## Required evidence before "connected"
+
+Record endpoint, model ID, dimensions, active generation, vector count, ANN artifact ID, exact-vs-ANN recall, production query response, hybrid query response, restart result and benchmark environment. Unit tests and an ANN artifact build alone are not production end-to-end verification.
