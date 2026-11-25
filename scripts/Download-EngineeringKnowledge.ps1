@@ -37,9 +37,9 @@ function Invoke-SparseRepository {
         }
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
         Write-Host "Cloning $Name (shallow + blob-filtered sparse checkout)"
-        git clone --depth 1 --filter=blob:none --sparse $Url $Destination
+        git clone --depth 1 --filter=blob:none --sparse $Url $Destination | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Git clone failed for $Name" }
-        git -C $Destination sparse-checkout set --cone -- $Paths
+        git -C $Destination sparse-checkout set --cone -- $Paths | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Sparse checkout failed for $Name" }
         $Action = 'cloned'
     } else {

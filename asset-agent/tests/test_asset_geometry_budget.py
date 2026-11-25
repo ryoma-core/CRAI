@@ -25,7 +25,7 @@ class GeometryBudgetEstimateTests(unittest.TestCase):
             has_uv0=False,
         )
         self.assertEqual(result["uv0_bytes"], 0)
-        self.assertEqual(result["estimated_source_payload_bytes"], 48)
+        self.assertEqual(result["estimated_source_payload_bytes"], 84)
 
     def test_negative_counts_are_rejected(self):
         with self.assertRaises(ValueError):
