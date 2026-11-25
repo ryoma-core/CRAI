@@ -75,6 +75,37 @@ fn remove_context_block(payload: &mut Value, name: &'static str) -> usize {
     removed
 }
 
+fn section_chars(content: &str, start: &str, end: Option<&str>) -> usize {
+    let Some(position) = content.find(start) else { return 0; };
+    let tail = &content[position..];
+    let end_position = end.and_then(|marker| tail[start.len()..].find(marker).map(|offset| start.len() + offset))
+        .unwrap_or(tail.len());
+    tail[..end_position].chars().count()
+}
+
+fn prompt_section_char_counts(payload: &Value) -> Value {
+    let system = payload.get("messages").and_then(Value::as_array)
+        .into_iter().flatten()
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+        .filter_map(|message| message.get("content").and_then(Value::as_str))
+        .collect::<Vec<_>>().join("\n");
+
+    json!({
+        "total_system_prompt": system.chars().count(),
+        "core_policy": section_chars(&system, "[CRAI CORE POLICY]", Some("[RESPONSE DEFAULTS]")),
+        "response_defaults": section_chars(&system, "[RESPONSE DEFAULTS]", Some("[CODING PROFILE]")),
+        "coding_profile": section_chars(&system, "[CODING PROFILE]", Some("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"))
+            .max(section_chars(&system, "[CODING PROFILE]", Some("[REQUEST-SPECIFIC INSTRUCTIONS]"))),
+        "engineering_policy": section_chars(&system, "[CRAI ENGINEERING POLICY: IMPLEMENTATION]", Some("[REQUEST-SPECIFIC INSTRUCTIONS]")),
+        "request_specific_instructions": section_chars(&system, "[REQUEST-SPECIFIC INSTRUCTIONS]", Some("[CRAI RESPONSE PLANNER]")),
+        "response_planner": section_chars(&system, "[CRAI RESPONSE PLANNER]", None),
+        "knowledge_context": section_chars(&system, "[CRAI_CONTEXT:KNOWLEDGE]", Some("[/CRAI_CONTEXT:KNOWLEDGE]")),
+        "project_evidence_context": section_chars(&system, "[CRAI_CONTEXT:PROJECT_EVIDENCE]", Some("[/CRAI_CONTEXT:PROJECT_EVIDENCE]")),
+        "domain_context": section_chars(&system, "[CRAI_CONTEXT:DOMAIN]", Some("[/CRAI_CONTEXT:DOMAIN]")),
+        "profile_context": section_chars(&system, "[CRAI_CONTEXT:PROFILE]", Some("[/CRAI_CONTEXT:PROFILE]"))
+    })
+}
+
 /// Enforce prompt + response reserve <= n_ctx without lowering the max_tokens policy.
 pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_tokens: u64) -> Value {
     let model_id = payload.get("model").and_then(Value::as_str);
@@ -110,6 +141,7 @@ pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_
         "n_ctx_source": if runtime_n_ctx.is_some() { "llama.cpp /props" } else { "fallback" },
         "prompt_tokens_estimated": prompt_tokens,
         "prompt_token_estimator": estimate_method,
+        "section_char_counts": prompt_section_char_counts(payload),
         "response_reserve_tokens": response_reserve,
         "max_tokens_policy": max_tokens,
         "effective_max_tokens": response_reserve,
@@ -179,6 +211,19 @@ mod tests {
         assert_eq!(metadata["trimmed_blocks"][0]["block"], "PROJECT_EVIDENCE");
         assert!(metadata["within_budget"].as_bool().unwrap());
         assert!(!payload["messages"][0]["content"].as_str().unwrap().contains("large-project-evidence"));
+    }
+
+    #[test]
+    fn reports_prompt_section_character_counts_without_exposing_prompt_content() {
+        let payload = json!({"messages":[{"role":"system","content":
+            "[CRAI CORE POLICY]core[RESPONSE DEFAULTS]defaults[CODING PROFILE]code[CRAI ENGINEERING POLICY: IMPLEMENTATION]policy[REQUEST-SPECIFIC INSTRUCTIONS]user[CRAI RESPONSE PLANNER]response[CRAI_CONTEXT:KNOWLEDGE]knowledge[/CRAI_CONTEXT:KNOWLEDGE]"
+        }]});
+        let counts = prompt_section_char_counts(&payload);
+        assert!(counts["total_system_prompt"].as_u64().unwrap() > 0);
+        assert!(counts["core_policy"].as_u64().unwrap() > 0);
+        assert!(counts["engineering_policy"].as_u64().unwrap() > 0);
+        assert!(counts["knowledge_context"].as_u64().unwrap() > 0);
+        assert!(counts.get("policy").is_none());
     }
 
     #[test]
