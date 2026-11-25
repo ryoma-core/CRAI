@@ -259,7 +259,7 @@ def clear_previous_retarget(target):
                 obj.animation_data_clear()
             bpy.data.objects.remove(obj, do_unlink=True)
     for action in list(bpy.data.actions):
-        if action.name.startswith("CRAI_Retarget_") and action.users == 0:
+        if action.name.startswith(("CRAI_Retarget_", "CRAI_FootLock_")) and action.users == 0:
             bpy.data.actions.remove(action)
 
 
