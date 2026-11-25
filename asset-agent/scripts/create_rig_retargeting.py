@@ -57,7 +57,7 @@ def canonical_bone_name(value):
         "hips": "hips", "pelvis": "hips",
     }
     canonical = aliases.get(canonical, canonical)
-    canonical = re.sub(r"([a-z]+)0+(\\d+)$", r"\\1\\2", canonical)
+    canonical = re.sub(r"([a-z]+)0+(\d+)$", r"\1\2", canonical)
     return canonical + (side or "")
 
 
