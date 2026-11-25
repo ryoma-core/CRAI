@@ -126,9 +126,9 @@ async fn run_vision_qa(
         Err(error) => return base_report("failed", false, &format!("Could not query preview artifact: {error}")),
     };
 
-    let storage_path: String = sqlx::Row::get(&artifact, "storage_path");
-    let preview_sha256: String = sqlx::Row::get(&artifact, "sha256");
-    let preview_size: i64 = sqlx::Row::get(&artifact, "size_bytes");
+    let storage_path: String = artifact.get("storage_path");
+    let preview_sha256: String = artifact.get("sha256");
+    let preview_size: i64 = artifact.get("size_bytes");
     if preview_size <= 0 || preview_size > 8 * 1024 * 1024 {
         return base_report("blocked", false, "Preview image must be between 1 byte and 8 MiB.");
     }
