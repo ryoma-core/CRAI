@@ -19,7 +19,7 @@ class GeometryBudgetEstimateTests(unittest.TestCase):
         self.assertEqual(result["normal_bytes"], 1800)
         self.assertEqual(result["uv0_bytes"], 1200)
         self.assertEqual(result["index_bytes"], 600)
-        self.assertEqual(result["estimated_source_payload_bytes"], 4800)
+        self.assertEqual(result["estimated_geometry_payload_bytes"], 4800)
 
     def test_uv_bytes_are_zero_without_uv_layer(self):
         result = estimate_geometry_payload(
@@ -29,7 +29,7 @@ class GeometryBudgetEstimateTests(unittest.TestCase):
             has_uv0=False,
         )
         self.assertEqual(result["uv0_bytes"], 0)
-        self.assertEqual(result["estimated_source_payload_bytes"], 84)
+        self.assertEqual(result["estimated_geometry_payload_bytes"], 84)
 
     def test_negative_counts_are_rejected(self):
         with self.assertRaises(ValueError):

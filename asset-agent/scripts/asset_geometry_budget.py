@@ -24,7 +24,7 @@ def estimate_geometry_payload(
         "normal_bytes": normal_bytes,
         "uv0_bytes": uv0_bytes,
         "index_bytes": index_buffer_bytes,
-        "estimated_source_payload_bytes": (
+        "estimated_geometry_payload_bytes": (
             position_bytes + normal_bytes + uv0_bytes + index_buffer_bytes
         ),
         "assumptions": {
@@ -33,7 +33,7 @@ def estimate_geometry_payload(
             "uv_component_bytes": 4,
             "index_component_bytes": index_bytes,
             "normal_storage": "one float32 vec3 per mesh loop (split-normal conservative estimate)",
-            "scope": "source mesh estimate only; excludes exporter vertex splits, tangents, colors, skinning attributes, compression, allocator overhead, staging buffers and GPU residency",
+            "scope": "mesh geometry estimate only; excludes exporter vertex splits, tangents, colors, skinning attributes, compression, allocator overhead, staging buffers and GPU residency",
         },
     }
 

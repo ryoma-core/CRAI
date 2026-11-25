@@ -447,7 +447,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         edges_per_instance = evaluated_report["evaluated_edge_count_per_instance"]
         polygons_per_instance = evaluated_report["evaluated_polygon_count_per_instance"]
         triangles_per_instance = evaluated_report["evaluated_triangle_count_per_instance"]
-        payload_per_instance = evaluated_report["evaluated_geometry_payload"]["estimated_source_payload_bytes"]
+        payload_per_instance = evaluated_report["evaluated_geometry_payload"]["estimated_geometry_payload_bytes"]
 
         evaluated_vertex_count_total += vertices_per_instance * instance_count
         evaluated_edge_count_total += edges_per_instance * instance_count
@@ -645,7 +645,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         "geometry_payload_estimate": {
             "unique_mesh_datablock_count": len(unique_mesh_payloads),
             "estimated_source_payload_bytes": sum(
-                item["estimated_source_payload_bytes"] for item in unique_mesh_payloads.values()
+                item["estimated_geometry_payload_bytes"] for item in unique_mesh_payloads.values()
             ),
             "evaluated_unique_object_payload_bytes": evaluated_geometry_payload_unique_total,
             "evaluated_per_instance_payload_bytes": evaluated_geometry_payload_total,

@@ -16,7 +16,7 @@ These rules are permanent implementation constraints, not optional style suggest
 - Prefer material/texture detail for appearance-only features when it is cheaper and visually adequate.
 - Never blindly decimate or overwrite the source mesh. Preserve source assets and validate a separate LOD candidate.
 - Do not invent universal triangle limits. Apply only project-configured `geometry_budget` values for evaluated triangles, evaluated vertices and material slots; report over-budget conditions as warnings, never automatic decimation.
-- Measure unique mesh data separately from per-instance rendering work. When using Blender's dependency graph, evaluate each unique object once and multiply by its instance count rather than rebuilding the same evaluated mesh per instance. Never report source estimates as measured GLB size or VRAM.
+- Measure unique mesh data separately from per-instance rendering work. When using Blender's dependency graph, evaluate each unique object once and multiply by its instance count rather than rebuilding the same evaluated mesh per instance. Never report source or evaluated geometry estimates as measured GLB size or VRAM.
 
 ## Required engineering behavior
 State workload, hot path, data scale, correctness constraints and candidate trade-offs before a substantial optimization. Run correctness tests first; report benchmark evidence separately. If measurements are unavailable, label the optimization as unverified.
