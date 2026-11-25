@@ -409,6 +409,10 @@ def main():
     target_data = target.animation_data_create()
     previous_target_action = target_data.action
     previous_target_slot = getattr(target_data, "action_slot", None)
+    source_track_mutes = [(track, track.mute) for track in source_data.nla_tracks]
+    target_track_mutes = [(track, track.mute) for track in target_data.nla_tracks]
+    for track, _ in source_track_mutes + target_track_mutes:
+        track.mute = True
     target_data.action = None
     root_motion = create_root_motion_object() if root_motion_policy == "extract" else None
     created = []
@@ -532,6 +536,13 @@ def main():
         target_data.action = previous_target_action
         if previous_target_slot is not None and hasattr(target_data, "action_slot"):
             target_data.action_slot = previous_target_slot
+        for track, was_muted in source_track_mutes:
+            track.mute = was_muted
+        for track, was_muted in target_track_mutes:
+            track.mute = was_muted
+        for track in target_data.nla_tracks:
+            if any(strip.action is not None and strip.action.name.startswith("CRAI_Retarget_") for strip in track.strips):
+                track.mute = False
         scene.frame_set(original_frame)
         bpy.context.view_layer.update()
 
