@@ -10,8 +10,12 @@ struct TrimRecord {
     removed_chars: usize,
 }
 
-async fn runtime_context_size(client: &Client, runtime_url: &str) -> Option<u64> {
-    let response = client.get(format!("{}/props", runtime_url.trim_end_matches('/'))).send().await.ok()?;
+async fn runtime_context_size(client: &Client, runtime_url: &str, model_id: Option<&str>) -> Option<u64> {
+    let mut url = reqwest::Url::parse(&format!("{}/props", runtime_url.trim_end_matches('/'))).ok()?;
+    if let Some(model_id) = model_id.filter(|value| !value.is_empty()) {
+        url.query_pairs_mut().append_pair("model", model_id);
+    }
+    let response = client.get(url).send().await.ok()?;
     if !response.status().is_success() { return None; }
     let props = response.json::<Value>().await.ok()?;
     props.pointer("/default_generation_settings/n_ctx")
@@ -24,8 +28,12 @@ async fn estimate_prompt_tokens(client: &Client, runtime_url: &str, payload: &Va
     let prompt = messages.iter()
         .map(|message| message.get("content").and_then(Value::as_str).unwrap_or_default())
         .collect::<Vec<_>>().join("\n");
+    let mut request_payload = json!({"content": prompt});
+    if let Some(model_id) = payload.get("model").and_then(Value::as_str) {
+        request_payload["model"] = json!(model_id);
+    }
     let response = client.post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
-        .json(&json!({"content": prompt})).send().await;
+        .json(&request_payload).send().await;
     if let Ok(response) = response {
         if response.status().is_success() {
             if let Ok(body) = response.json::<Value>().await {
@@ -69,7 +77,8 @@ fn remove_context_block(payload: &mut Value, name: &'static str) -> usize {
 
 /// Enforce prompt + response reserve <= n_ctx without lowering the max_tokens policy.
 pub async fn apply(client: &Client, runtime_url: &str, payload: &mut Value, max_tokens: u64) -> Value {
-    let runtime_n_ctx = runtime_context_size(client, runtime_url).await;
+    let model_id = payload.get("model").and_then(Value::as_str);
+    let runtime_n_ctx = runtime_context_size(client, runtime_url, model_id).await;
     let n_ctx = runtime_n_ctx.unwrap_or_else(|| {
         eprintln!("WARNING: llama.cpp /props n_ctx unavailable; using fallback n_ctx={FALLBACK_CONTEXT_TOKENS}");
         FALLBACK_CONTEXT_TOKENS
