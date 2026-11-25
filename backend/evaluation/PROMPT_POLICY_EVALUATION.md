@@ -2,16 +2,16 @@
 
 ## Scope
 
-The resolver reuses `CognitivePlan::from_question` and selects policy fragments using the existing intent, the actual Agent role, and the current execution stage. It does not introduce a second intent classifier.
+The resolver reuses `CognitivePlan::from_question` and selects policy fragments using the existing intent, the actual Agent role, and the current execution stage. The initial intent is persisted as bounded control-plane metadata and reused by Agent follow-ups and resumed runs. The policy version, role, stage, and selected policy IDs are recorded in the Agent role-state audit output. Control-plane metadata is stripped before follow-up model requests. No second intent classifier is introduced.
 
 Policy metadata is attached to `crai_context_budget.prompt_policy`:
 
 - `policy_version`: resolver contract version.
 - `intent`, `role`, `stage`: the resolved execution context.
-- `policy_ids`: stable identifiers for the fragments injected into the request.
+- `policy_ids`: stable identifiers for the policy fragments selected for the request.
 - `detailed_engineering_policy`: whether the full engineering rule document was included.
 
-The regression fixtures are in `prompt-policy-regression-v1.json`. Rust tests assert expected intent, required policy IDs, and forbidden policy IDs for ordinary chat and Architect/Developer/Reviewer/Tester stages.
+Existing AgentRole instructions remain the canonical role behavior; the resolver avoids duplicating those long instructions and adds only stage-specific constraints not already covered. The regression fixtures are in `prompt-policy-regression-v1.json`. Rust tests assert expected intent, required policy IDs, and forbidden policy IDs for ordinary chat and Architect/Developer/Reviewer/Tester stages.
 
 ## Compare actual runtime tokens
 
