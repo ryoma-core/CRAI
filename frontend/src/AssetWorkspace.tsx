@@ -5,6 +5,7 @@ import './AssetWorkspace.css'
 const API = '/api'
 type AssetAgent = { id: string; name: string; status: string; blender_version: string | null; last_seen_unix: number | null }
 type AssetProject = { id: string; name: string; description: string | null; target_project_id: string | null; created_at: string; agent: AssetAgent | null }
+type GameProject = { id: string; name: string; description: string | null; root_path: string | null }
 type AssetArtifact = { filename: string; size_bytes: number; sha256: string; url: string }
 type AssetJob = { id: string; title: string; brief: string; status: string; job_type: string; created_at_unix: number; result: { output_files?: string[]; error?: string | null; blender_version?: string | null } | null; artifacts?: AssetArtifact[] }
 
@@ -32,9 +33,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export default function AssetWorkspace() {
   const [projects, setProjects] = useState<AssetProject[]>([])
+  const [gameProjects, setGameProjects] = useState<GameProject[]>([])
   const [jobs, setJobs] = useState<Record<string, AssetJob[]>>({})
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [targetProjectId, setTargetProjectId] = useState('')
   const [briefs, setBriefs] = useState<Record<string, string>>({})
   const [shape, setShape] = useState('crate')
   const [jobType, setJobType] = useState('static_prop')
@@ -78,8 +81,12 @@ export default function AssetWorkspace() {
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
-    const response = await request<{ items: AssetProject[] }>('/asset-projects')
+    const [response, gameProjectResponse] = await Promise.all([
+      request<{ items: AssetProject[] }>('/asset-projects'),
+      request<GameProject[]>('/projects'),
+    ])
     setProjects(response.items ?? [])
+    setGameProjects(gameProjectResponse ?? [])
     const jobResults = await Promise.all((response.items ?? []).map(async (project) => {
       const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
       return [project.id, result.items ?? []] as const
@@ -91,7 +98,10 @@ export default function AssetWorkspace() {
     let cancelled = false
     const refresh = async () => {
       try {
-        const response = await request<{ items: AssetProject[] }>('/asset-projects')
+        const [response, gameProjectResponse] = await Promise.all([
+          request<{ items: AssetProject[] }>('/asset-projects'),
+          request<GameProject[]>('/projects'),
+        ])
         const nextProjects = response.items ?? []
         const jobResults = await Promise.all(nextProjects.map(async (project) => {
           const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
@@ -99,6 +109,7 @@ export default function AssetWorkspace() {
         }))
         if (cancelled) return
         setProjects(nextProjects)
+        setGameProjects(gameProjectResponse ?? [])
         setJobs(Object.fromEntries(jobResults))
       } catch (error) {
         if (!cancelled) setNotice(error instanceof Error ? error.message : 'Asset Project load failed')
@@ -117,12 +128,38 @@ export default function AssetWorkspace() {
     if (!name.trim() || busy) return
     setBusy(true); setNotice('')
     try {
-      await request('/asset-projects', { method: 'POST', body: JSON.stringify({ name: name.trim(), description: description.trim() || null }) })
-      setName(''); setDescription('')
+      await request('/asset-projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          description: description.trim() || null,
+          target_project_id: targetProjectId || null,
+        }),
+      })
+      setName(''); setDescription(''); setTargetProjectId('')
       await load()
       setNotice('Asset Project를 생성했습니다.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Asset Project creation failed') }
     finally { setBusy(false) }
+  }
+
+  const linkTargetProject = async (project: AssetProject, targetId: string | null) => {
+    if (busy || targetId === project.target_project_id) return
+    setBusy(true); setNotice('')
+    try {
+      await request('/asset-projects/' + encodeURIComponent(project.id) + '/target-project', {
+        method: 'PUT',
+        body: JSON.stringify({ target_project_id: targetId }),
+      })
+      await load()
+      setNotice(targetId
+        ? 'Asset Project를 선택한 Game Project에 연결했습니다.'
+        : 'Asset Project와 Game Project의 연결을 해제했습니다.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Game Project 연결을 변경하지 못했습니다.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   const pair = async (project: AssetProject) => {
@@ -260,6 +297,7 @@ export default function AssetWorkspace() {
         <h2>새 Asset Project</h2>
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder="프로젝트 이름 (예: TEA TIME Characters)" maxLength={120} required />
         <input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="설명 (선택)" maxLength={2000} />
+        <label className="asset-project-link"><span>연결할 Game Project</span><select value={targetProjectId} onChange={(event) => setTargetProjectId(event.target.value)} disabled={busy}><option value="">나중에 연결</option>{gameProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
         <button className="new-chat-button" disabled={busy || !name.trim()}>{busy ? '처리 중…' : 'Asset Project 생성'}</button>
       </form>
       {projects.length === 0 ? <div className="workspace-empty"><h2>Asset Project가 없습니다</h2><p>먼저 Asset Project를 만들고 Windows Agent를 연결하세요.</p></div> : (
@@ -268,6 +306,7 @@ export default function AssetWorkspace() {
             <article className="asset-project-card" key={project.id}>
               <div className="asset-project-header"><div><span className="welcome-eyebrow">ASSET PROJECT</span><h2>{project.name}</h2><p>{project.description || '설명 없음'}</p></div><span className={`asset-status ${project.agent?.status === 'online' ? 'online' : ''}`}>{project.agent?.status ?? 'Agent 미연결'}</span></div>
               {project.agent && <p className="asset-agent-meta">Device: {project.agent.name} · Blender: {project.agent.blender_version || '버전 미확인'} · Last seen: {project.agent.last_seen_unix ? new Date(project.agent.last_seen_unix * 1000).toLocaleString() : 'N/A'}</p>}
+              <label className="asset-project-link"><span>연결된 Game Project</span><select value={project.target_project_id ?? ''} onChange={(event) => void linkTargetProject(project, event.target.value || null)} disabled={busy}><option value="">연결 안 함</option>{gameProjects.map((gameProject) => <option key={gameProject.id} value={gameProject.id}>{gameProject.name}</option>)}</select></label>
               <div className="asset-actions">
                 <button className="secondary-button" disabled={busy} onClick={() => void pair(project)}>Pair Windows Agent</button>
                 <button className="secondary-button" disabled={busy || !project.agent || project.agent.status !== 'online'} onClick={() => void registerDirectory(project)}>Register local directory</button>

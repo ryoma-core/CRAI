@@ -2,7 +2,9 @@
 .asset-create-form,.asset-project-card{display:flex;flex-direction:column;gap:12px;padding:18px;margin:16px 0;border:2px solid var(--lego-black);border-radius:12px;background:#fffdf4;box-shadow:0 4px 0 var(--lego-black)}
 .asset-create-form{width:min(720px,100%);box-sizing:border-box}
 .asset-create-form h2,.asset-project-card h2,.asset-job-create h3,.asset-job-list h3{margin:0;font-size:16px;font-weight:900}
-.asset-create-form input,.asset-job-create textarea,.asset-job-controls select{min-height:40px;padding:10px 12px;border:1px solid #b8ae91;border-radius:8px;background:white;color:#171717;font:inherit}
+.asset-create-form input,.asset-create-form select,.asset-project-link select,.asset-job-create textarea,.asset-job-controls select{min-height:40px;padding:10px 12px;border:1px solid #b8ae91;border-radius:8px;background:white;color:#171717;font:inherit}
+.asset-project-link{display:grid;gap:6px;font-size:11px;font-weight:850}
+.asset-project-link select{width:100%;min-height:40px;padding:10px 12px;border:1px solid #b8ae91;border-radius:8px;background:white;color:#171717;font:inherit}
 .asset-project-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:16px}
 .asset-project-card{min-width:0;margin:0}
 .asset-project-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}

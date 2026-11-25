@@ -250,6 +250,26 @@ async fn run_vision_qa(
 fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error": message.to_string()})))
 }
+async fn validate_target_project(
+    state: &AppState,
+    target_project_id: Option<String>,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let target_project_id = target_project_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(target_id) = target_project_id.as_deref() {
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?")
+            .bind(target_id)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists == 0 {
+            return Err(err(StatusCode::NOT_FOUND, "Linked game project was not found"));
+        }
+    }
+    Ok(target_project_id)
+}
+
 fn agent_token(headers: &HeaderMap) -> Result<String, (StatusCode, Json<Value>)> {
     headers.get("x-crai-agent-token").and_then(|v| v.to_str().ok())
         .filter(|v| v.len() >= 32 && v.len() <= 256)
@@ -274,11 +294,12 @@ pub struct CreateAssetProject { name: String, description: Option<String>, targe
 pub async fn create_project(State(state): State<Arc<AppState>>, Json(p): Json<CreateAssetProject>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
     let name=p.name.trim();
     if name.is_empty() || name.len()>120 { return Err(err(StatusCode::BAD_REQUEST,"Project name must contain 1 to 120 characters")); }
+    let target_project_id = validate_target_project(&state, p.target_project_id).await?;
     let id=Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)")
-        .bind(&id).bind(name).bind(p.description).bind(p.target_project_id)
+        .bind(&id).bind(name).bind(p.description).bind(&target_project_id)
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id,"name":name,"project_type":"asset","agent_status":"not_paired"})))
+    Ok(Json(json!({"id":id,"name":name,"target_project_id":target_project_id,"project_type":"asset","agent_status":"not_paired"})))
 }
 pub async fn list_projects(State(state):State<Arc<AppState>>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
     let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at, a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
@@ -297,6 +318,38 @@ pub async fn list_projects(State(state):State<Arc<AppState>>) -> Result<Json<Val
     })).collect();
     Ok(Json(json!({"items":items})))
 }
+
+#[derive(Deserialize)]
+pub struct UpdateAssetProjectTarget {
+    target_project_id: Option<String>,
+}
+
+pub async fn update_target_project(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateAssetProjectTarget>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let target_project_id = validate_target_project(&state, request.target_project_id).await?;
+    let changed = sqlx::query(
+        "UPDATE asset_projects
+         SET target_project_id=?, updated_at=CURRENT_TIMESTAMP
+         WHERE id=?"
+    )
+    .bind(&target_project_id)
+    .bind(&id)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
+    }
+    Ok(Json(json!({
+        "asset_project_id": id,
+        "target_project_id": target_project_id,
+        "linked": target_project_id.is_some()
+    })))
+}
+
 pub async fn create_pairing_code(State(state):State<Arc<AppState>>,Path(id):Path<String>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
     let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if exists==0{return Err(err(StatusCode::NOT_FOUND,"Asset Project not found"));}

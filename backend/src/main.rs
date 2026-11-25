@@ -53,7 +53,7 @@ use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::{header, HeaderValue, Method, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use reqwest::Client;
@@ -372,6 +372,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/cognitive/experiences", get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience))
         .route("/api/chat", post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_BODY_BYTES)))
         .route("/api/asset-projects", get(asset::list_projects).post(asset::create_project))
+        .route("/api/asset-projects/{id}/target-project", put(asset::update_target_project))
         .route("/api/asset-projects/{id}/pairing-code", post(asset::create_pairing_code))
         .route("/api/asset-projects/{id}/directory-registration", post(asset::request_directory_registration))
         .route("/api/asset-projects/{id}/jobs", get(asset::list_jobs).post(asset::create_job))
