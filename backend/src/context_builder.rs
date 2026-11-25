@@ -157,7 +157,7 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
         && matches!(context.role, "assistant" | "Developer" | "developer" | "Reviewer" | "reviewer");
     if coding_profile.is_some() && matches!(context.intent,
         TaskIntent::Troubleshooting | TaskIntent::CodeEngineering | TaskIntent::TechnicalAnalysis)
-        && matches!(context.role, "assistant" | "Developer" | "developer" | "Reviewer" | "reviewer") {
+        && matches!(context.role, "assistant" | "Architect" | "architect" | "Developer" | "developer" | "Reviewer" | "reviewer" | "Tester" | "tester") {
         ids.push("profile.language-conventions@1".into());
     }
     if detailed_engineering {
@@ -866,6 +866,20 @@ mod prompt_policy_tests {
             assert_eq!(metadata["detailed_engineering_policy"], true);
             assert!(block.contains("CPU, memory, I/O, data movement and synchronization"));
         }
+    }
+
+    #[test]
+    fn legacy_baseline_replaces_resolved_policy_and_preserves_request_context() {
+        let mut payload = json!({"messages":[{"role":"system","content":
+            "base [CRAI_POLICY:BEGIN]old policy[CRAI_POLICY:END] [REQUEST-SPECIFIC INSTRUCTIONS]keep me"
+        }]});
+        apply_legacy_full_policy_baseline(&mut payload, "permanent\n[CODING PROFILE]\nRust: ownership").unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(prompt.matches("[LEGACY FULL POLICY BASELINE]").count(), 1);
+        assert!(prompt.contains("Rust: ownership"));
+        assert!(prompt.contains("Never blindly decimate or overwrite source meshes."));
+        assert!(prompt.contains("[REQUEST-SPECIFIC INSTRUCTIONS]keep me"));
+        assert!(!prompt.contains("[CRAI_POLICY:BEGIN]"));
     }
 
     #[test]
