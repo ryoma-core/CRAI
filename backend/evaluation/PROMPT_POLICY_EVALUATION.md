@@ -23,7 +23,7 @@ $env:CRAI_PROMPT_POLICY_COMPARE = "1"
 
 For each chat request and Agent follow-up, CRAI builds two copies of the same assembled request:
 
-1. A legacy full-policy baseline containing the complete Coding Profile and Engineering Rules.
+1. The previous keyword-routed behavior from the pre-resolver revision, including its original decision about whether Coding Profile and Engineering Rules were injected.
 2. The role/intent/stage-resolved policy.
 
 Both are sent to the active runtime's `POST /tokenize` endpoint. The comparison is returned in:
@@ -41,7 +41,7 @@ The comparison is opt-in because it adds two tokenizer requests per chat or Agen
 
 Use the replay runner to send the same question fixtures to two isolated Backend instances, one built from the baseline revision and one from the candidate revision. Both instances must use the same model, tokenizer, decoding settings, Knowledge generation, and tool availability. Keep their writable CRAI data roots isolated. Requests are sent sequentially to avoid concurrent GPU load.
 
-Enable `CRAI_PROMPT_POLICY_COMPARE=1` on the candidate Backend to capture the legacy-full-policy versus resolved-policy tokenizer counts in each candidate response.
+Enable `CRAI_PROMPT_POLICY_COMPARE=1` on the candidate Backend to capture the previous keyword-routed versus resolved policy tokenizer counts in each candidate response.
 
 ```powershell
 .\backend\evaluation\run-prompt-policy-regression.ps1 -BaselineBaseUrl http://127.0.0.1:8080 -CandidateBaseUrl http://127.0.0.1:8090 -OutputPath .\prompt-policy-regression-report.json

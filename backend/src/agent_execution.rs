@@ -2675,7 +2675,7 @@ async fn run_tool_followup_inner(
         .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false) {
         let mut baseline_payload = payload.clone();
-        match crate::context_builder::apply_legacy_full_policy_to_existing_payload(&mut baseline_payload) {
+        match crate::context_builder::apply_legacy_policy_to_existing_payload(&mut baseline_payload, legacy_policy_would_include) {
             Ok(()) => {
                 let baseline = crate::context_budget::measure_prompt_tokens(
                     &state.client, &runtime_url, &baseline_payload

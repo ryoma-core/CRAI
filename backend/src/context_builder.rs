@@ -964,7 +964,7 @@ mod prompt_policy_tests {
     #[test]
     fn legacy_baseline_keeps_non_engineering_questions_compact() {
         let mut payload = json!({"messages":[
-            {"role":"system","content":"base [CRAI_POLICY:BEGIN]compact[CRAI_POLICY:END] [REQUEST-SPECIFIC INSTRUCTIONS]keep me"},
+            {"role":"system","content":"base\\n\\n[CRAI_POLICY:BEGIN]compact[CRAI_POLICY:END]\\n\\n[REQUEST-SPECIFIC INSTRUCTIONS]keep me"},
             {"role":"user","content":"Give me the latest jazz playlist"}
         ]});
         apply_legacy_policy_baseline(&mut payload, "permanent\n[CODING PROFILE]\nRust: ownership").unwrap();
