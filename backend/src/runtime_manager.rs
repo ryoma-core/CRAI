@@ -334,6 +334,112 @@ mod tests {
         );
     }
 
+
+    use super::RuntimeManager;
+    use axum::{extract::State, http::StatusCode, routing::{get, post}, Json, Router};
+    use reqwest::Client;
+    use serde_json::{json, Value};
+    use std::{collections::HashSet, net::SocketAddr, sync::{Arc, Mutex}};
+    use tokio::net::TcpListener;
+
+    #[derive(Clone)]
+    struct MockRouterState {
+        loaded: Arc<Mutex<HashSet<String>>>,
+        fail_load: Option<String>,
+    }
+
+    async fn mock_models(State(state): State<MockRouterState>) -> Json<Value> {
+        let loaded = state.loaded.lock().unwrap();
+        let data = ["text-model", "vision-model"].into_iter().map(|id| {
+            json!({
+                "id": id,
+                "status": {"value": if loaded.contains(id) {"loaded"} else {"unloaded"}}
+            })
+        }).collect::<Vec<_>>();
+        Json(json!({"data": data}))
+    }
+
+    async fn mock_load(
+        State(state): State<MockRouterState>,
+        Json(payload): Json<Value>,
+    ) -> StatusCode {
+        let Some(model) = payload.get("model").and_then(Value::as_str) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        if state.fail_load.as_deref() == Some(model) {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        state.loaded.lock().unwrap().insert(model.to_string());
+        StatusCode::OK
+    }
+
+    async fn mock_unload(
+        State(state): State<MockRouterState>,
+        Json(payload): Json<Value>,
+    ) -> StatusCode {
+        let Some(model) = payload.get("model").and_then(Value::as_str) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        state.loaded.lock().unwrap().remove(model);
+        StatusCode::OK
+    }
+
+    async fn start_mock_router(fail_load: Option<&str>) -> (String, tokio::task::JoinHandle<()>) {
+        let state = MockRouterState {
+            loaded: Arc::new(Mutex::new(HashSet::from(["text-model".to_string()]))),
+            fail_load: fail_load.map(str::to_string),
+        };
+        let app = Router::new()
+            .route("/models", get(mock_models))
+            .route("/models/load", post(mock_load))
+            .route("/models/unload", post(mock_unload))
+            .with_state(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address: SocketAddr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{address}"), task)
+    }
+
+    #[tokio::test]
+    async fn active_lease_drains_before_profile_switch() {
+        let (url, server) = start_mock_router(None).await;
+        let manager = Arc::new(RuntimeManager::new(
+            Client::new(), url, "text-model".into(), "vision-model".into()
+        ));
+
+        let lease = manager.lease(RuntimeProfile::General).await.unwrap();
+        let switching_manager = manager.clone();
+        let mut switch = tokio::spawn(async move {
+            switching_manager.switch_to(RuntimeProfile::Asset).await
+        });
+
+        assert!(tokio::time::timeout(Duration::from_millis(75), &mut switch).await.is_err());
+        assert_eq!(manager.active_profile().await, RuntimeProfile::General);
+
+        drop(lease);
+        let result = tokio::time::timeout(Duration::from_secs(3), switch)
+            .await.unwrap().unwrap().unwrap();
+        assert_eq!(result["active_profile"], "asset");
+        assert_eq!(manager.active_profile().await, RuntimeProfile::Asset);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_target_load_keeps_previous_profile_after_rollback() {
+        let (url, server) = start_mock_router(Some("vision-model")).await;
+        let manager = RuntimeManager::new(
+            Client::new(), url, "text-model".into(), "vision-model".into()
+        );
+
+        let error = manager.switch_to(RuntimeProfile::Asset).await.unwrap_err();
+        assert!(error.contains("rollback: restored"));
+        assert_eq!(manager.active_profile().await, RuntimeProfile::General);
+        server.abort();
+    }
+
+
     #[test]
     fn rejects_failed_router_model_status() {
         let error = parse_model_status(
