@@ -358,9 +358,9 @@ function App() {
     runtimeProfileQueueRef.current = runtimeProfileQueueRef.current
       .catch(() => undefined)
       .then(async () => {
-        const current = await apiRequest<RuntimeProfileStatus>(\${API_BASE + '/runtime/profile'}, { cache: 'no-store' })
+        const current = await apiRequest<RuntimeProfileStatus>(API_BASE + '/runtime/profile', { cache: 'no-store' })
         if (!current.switching_supported) return
-        await apiRequest(\${API_BASE + '/runtime/profile'}, {
+        await apiRequest(API_BASE + '/runtime/profile', {
           method: 'POST',
           body: JSON.stringify({ profile: desiredProfile }),
         })
