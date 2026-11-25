@@ -531,7 +531,7 @@ async fn generate_image_to_3d(
         request = request.header("X-CRAI-Provider-Token", token);
     }
     let mut send_future = Box::pin(request.send());
-    let mut response = loop {
+    let response = loop {
         tokio::select! {
             result = &mut send_future => {
                 break result.map_err(|e| format!("3D generation request failed: {e}"))?;
@@ -1433,7 +1433,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let report = json!({
         "schema_version": 3,
         "job_id": job.id.clone(),
-        "asset_path": relative.clone(),
+        "asset_path": relative,
         "blender_version": blender_version.clone(),
         "quality_report": quality_report.clone(),
         "require_animation": require_animation,

@@ -443,22 +443,23 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const messageIdRef = useRef(0)
 
-  const fetchRuntimeStatus = useCallback(async (): Promise<'connected' | 'disconnected'> => {
+  const fetchRuntimeStatus = useCallback(async (): Promise<RuntimeStatus | null> => {
     try {
-      const data = await apiRequest<RuntimeStatus>(`${API_BASE}/runtime/status`, { cache: 'no-store' })
-      setRuntimeInfo(data)
-      setRuntimeModel(data.model ?? null)
-      return data.status === 'connected' ? 'connected' : 'disconnected'
+      return await apiRequest<RuntimeStatus>(`${API_BASE}/runtime/status`, { cache: 'no-store' })
     } catch {
-      setRuntimeInfo(null)
-      setRuntimeModel(null)
-      return 'disconnected'
+      return null
     }
   }, [])
 
+  const applyRuntimeStatus = useCallback((status: RuntimeStatus | null) => {
+    setRuntimeInfo(status)
+    setRuntimeModel(status?.model ?? null)
+    setRuntime(status?.status === 'connected' ? 'connected' : 'disconnected')
+  }, [])
+
   const checkRuntime = useCallback(async () => {
-    setRuntime(await fetchRuntimeStatus())
-  }, [fetchRuntimeStatus])
+    applyRuntimeStatus(await fetchRuntimeStatus())
+  }, [applyRuntimeStatus, fetchRuntimeStatus])
 
   const fetch프로젝트 = useCallback(async (): Promise<ProjectEntry[]> => {
     const data = await apiRequest<ProjectApiResponse[]>(`${API_BASE}/projects`, { cache: 'no-store' })
@@ -784,22 +785,22 @@ function App() {
       })
 
     void fetchRuntimeStatus().then((status) => {
-      if (!cancelled) setRuntime(status)
+      if (!cancelled) applyRuntimeStatus(status)
     })
 
     return () => {
       cancelled = true
       if (requestSequence === projectListRequestSequenceRef.current) projectListRequestSequenceRef.current += 1
     }
-  }, [backendStatus, fetch프로젝트, fetchRuntimeStatus])
+  }, [backendStatus, applyRuntimeStatus, fetch프로젝트, fetchRuntimeStatus])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
     const timer = window.setInterval(() => {
-      void fetchRuntimeStatus().then((status) => setRuntime(status))
+      void fetchRuntimeStatus().then(applyRuntimeStatus)
     }, 15000)
     return () => window.clearInterval(timer)
-  }, [backendStatus, fetchRuntimeStatus])
+  }, [backendStatus, applyRuntimeStatus, fetchRuntimeStatus])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
