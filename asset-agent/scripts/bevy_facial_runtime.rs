@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// Maps exported glTF morph-target names to their zero-based target indices.
 /// Indices are emitted by CRAI's Facial Animation QA report.
@@ -50,6 +51,26 @@ pub struct CraiFacialBlendState {
     current: HashMap<String, f32>,
 }
 
+#[derive(Resource)]
+pub struct CraiFacialProbeRequest {
+    pub morph_index: usize,
+    started: Instant,
+    attached: bool,
+}
+
+impl CraiFacialProbeRequest {
+    pub fn new(morph_index: usize) -> Self {
+        Self { morph_index, started: Instant::now(), attached: false }
+    }
+}
+
+#[derive(Component)]
+struct CraiFacialRuntimeProbe {
+    morph_index: usize,
+    started: Instant,
+    verified: bool,
+}
+
 impl Default for CraiFacialBlendState {
     fn default() -> Self {
         Self {
@@ -65,7 +86,59 @@ impl Plugin for CraiFacialRuntimePlugin {
     fn build(&self, app: &mut App) {
         // Run after animation evaluation so direct facial controls can coexist
         // with body AnimationPlayer clips in the same frame.
+        app.add_systems(Update, (attach_crai_facial_probe, verify_crai_facial_probe).chain());
         app.add_systems(Last, update_crai_facial_morph_weights);
+    }
+}
+
+fn attach_crai_facial_probe(
+    mut commands: Commands,
+    mut request: Option<ResMut<CraiFacialProbeRequest>>,
+    morphs: Query<(Entity, &MorphWeights)>,
+) {
+    let Some(mut request) = request else { return; };
+    if request.attached {
+        return;
+    }
+    if let Some((entity, _)) = morphs.iter().find(|(_, weights)| request.morph_index < weights.weights().len()) {
+        let mut input = CraiFacialExpressionInput::default();
+        input.set("__crai_probe", 0.75);
+        commands.entity(entity).insert((
+            CraiFacialMorphMap::from_pairs([("__crai_probe", request.morph_index)]),
+            input,
+            CraiFacialBlendState { blend_speed: 0.0, ..default() },
+            CraiFacialRuntimeProbe {
+                morph_index: request.morph_index,
+                started: Instant::now(),
+                verified: false,
+            },
+        ));
+        request.attached = true;
+        println!("CRAI_BEVY_FACIAL_PROBE_STARTED entity={entity:?} morph_index={}", request.morph_index);
+    } else if request.started.elapsed() > Duration::from_secs(30) {
+        eprintln!("CRAI_BEVY_FACIAL_FAILED: no imported MorphWeights component contains the expected target index");
+        std::process::exit(1);
+    }
+}
+
+fn verify_crai_facial_probe(
+    mut probes: Query<(&MorphWeights, &mut CraiFacialRuntimeProbe)>,
+) {
+    for (weights, mut probe) in &mut probes {
+        if probe.verified {
+            continue;
+        }
+        let Some(value) = weights.weights().get(probe.morph_index) else {
+            eprintln!("CRAI_BEVY_FACIAL_FAILED: morph target index is outside imported weights");
+            std::process::exit(1);
+        };
+        if *value >= 0.70 {
+            println!("CRAI_BEVY_FACIAL_RUNTIME_OK index={} weight={:.3}", probe.morph_index, value);
+            probe.verified = true;
+        } else if probe.started.elapsed() > Duration::from_secs(5) {
+            eprintln!("CRAI_BEVY_FACIAL_FAILED: requested morph weight did not reach the runtime component");
+            std::process::exit(1);
+        }
     }
 }
 
