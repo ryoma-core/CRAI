@@ -294,8 +294,17 @@ def main():
     )
     report["required_animation_clips"] = ["Face_" + name for name in selected]
     report["facial_control_rig"] = facial_control_rig
+    morph_target_names = [
+        key.name for key in key_data.key_blocks
+        if key.name != "Basis"
+    ]
+    morph_target_indices = {
+        name: index for index, name in enumerate(morph_target_names)
+    }
     report["facial_animation"] = {
         "mesh": mesh.name,
+        "morph_target_names": morph_target_names,
+        "morph_target_indices": morph_target_indices,
         "expressions": selected,
         "shape_keys": generated,
         "action_count": len(facial_actions),

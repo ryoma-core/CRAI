@@ -1494,6 +1494,10 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         fs::write(work.join("bevy_animation_controller.rs"), include_str!("../scripts/bevy_animation_controller.rs"))
             .map_err(|e|format!("Write embedded Bevy animation controller: {e}"))?;
     }
+    if job.job_type=="facial_animation" {
+        fs::write(work.join("bevy_facial_runtime.rs"), include_str!("../scripts/bevy_facial_runtime.rs"))
+            .map_err(|e|format!("Write embedded Bevy facial runtime module: {e}"))?;
+    }
     if job.job_type=="lod_generation" {
         fs::write(work.join("bevy_asset_runtime.rs"), include_str!("../scripts/bevy_asset_runtime.rs"))
             .map_err(|e|format!("Write embedded Bevy LOD runtime module: {e}"))?;

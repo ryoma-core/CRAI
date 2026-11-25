@@ -176,3 +176,8 @@ Rig Retargeting accepts optional bone_map JSON (source bone name → target bone
 
 
 Facial Animation also adds a Blender object named CRAI_FacialControls with one custom property per generated blend shape (for example face_blink_l, face_smile, and face_jaw_open). Shape-key drivers are created but muted by default so the exported GLB's authored shape-key Actions remain authoritative. In the editable .blend, an artist can unmute the relevant driver to use the custom property as a manual control.
+
+
+### Bevy facial morph runtime
+
+The bevy_facial_runtime.rs module exposes CraiFacialRuntimePlugin, CraiFacialMorphMap, CraiFacialExpressionInput, and CraiFacialBlendState. Attach these components to the entity carrying Bevy MorphWeights. Build the morph map from facial_animation.morph_target_indices in quality-report.json, for example CraiFacialMorphMap::from_pairs([("Blink_L", 0), ("Blink_R", 1), ("Smile", 2)]). Set expression values through CraiFacialExpressionInput::set("Smile", 0.8). The runtime clamps weights and eases them toward requested values in Last, after animation evaluation, so body animation and direct facial controls can be driven concurrently. The facial module requires Bevy morph-target support to be enabled.
