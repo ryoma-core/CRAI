@@ -502,12 +502,28 @@ pub async fn complete_command(
         if p.promotion_id.as_deref().is_some_and(|value| value != promotion_id) {
             return Err(err(StatusCode::BAD_REQUEST,"Promotion result ID does not match the command"));
         }
-        sqlx::query(
+        let promotion_update = sqlx::query(
             "UPDATE asset_promotions SET status=?,error_text=?,updated_at_unix=?
              WHERE id=? AND asset_project_id=? AND agent_id=? AND status='queued'"
         ).bind(if p.success {"completed"} else {"failed"})
          .bind(p.error.as_deref()).bind(timestamp).bind(promotion_id).bind(&project_id).bind(&device_id)
          .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if promotion_update.rows_affected()==0 {
+            return Err(err(StatusCode::CONFLICT,"Promotion record was not queued for this Agent"));
+        }
+        if let Some(job_id) = payload.get("job_id").and_then(Value::as_str) {
+            let message = if p.success {
+                format!("Asset Promotion 완료: {}", payload.get("destination_relative_path").and_then(Value::as_str).unwrap_or("Assets/CRAI"))
+            } else {
+                format!("Asset Promotion 실패: {}", p.error.as_deref().unwrap_or("Agent promotion failed"))
+            };
+            sqlx::query(
+                "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+                 VALUES(?,?,?,'assistant',?,?)"
+            ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(job_id)
+             .bind(message.chars().take(5000).collect::<String>()).bind(timestamp)
+             .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        }
     }
 
     let updated = sqlx::query(
@@ -925,6 +941,18 @@ pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)-
             json!({"filename":filename,"size_bytes":a.get::<i64,_>("size_bytes"),"sha256":a.get::<String,_>("sha256"),
                 "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")})
         }).collect();
+        let promotion_row = sqlx::query(
+            "SELECT id,status,destination_relative_path,sha256,error_text
+             FROM asset_promotions WHERE job_id=? ORDER BY created_at_unix DESC LIMIT 1"
+        ).bind(&job_id).fetch_optional(&state.agent_db).await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let promotion = promotion_row.map(|row| json!({
+            "id":row.get::<String,_>("id"),
+            "status":row.get::<String,_>("status"),
+            "destination_relative_path":row.get::<String,_>("destination_relative_path"),
+            "sha256":row.get::<String,_>("sha256"),
+            "error":row.get::<Option<String>,_>("error_text")
+        }));
         items.push(json!({"id":job_id,"title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),
             "status":r.get::<String,_>("status"),"job_type":r.get::<String,_>("job_type"),
             "priority":r.get::<i64,_>("priority"),
@@ -932,7 +960,7 @@ pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)-
             "revision_number":r.get::<i64,_>("revision_number"),
             "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),
             "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok()),
-            "artifacts":artifact_values}));
+            "artifacts":artifact_values,"promotion":promotion}));
     }
     Ok(Json(json!({"items":items})))
 }
@@ -1430,7 +1458,8 @@ pub async fn promote_asset(
         "game_project_id":game_project_id,
         "artifact_url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
         "sha256":digest,
-        "destination_relative_path":destination
+        "destination_relative_path":destination,
+        "job_id":job_id
     });
     let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     sqlx::query(
