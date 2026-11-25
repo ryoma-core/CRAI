@@ -273,7 +273,7 @@ mod tests {
 #[cfg(test)]
 mod prompt_token_measurement_tests {
     use super::*;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     #[tokio::test]
