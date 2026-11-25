@@ -301,16 +301,7 @@ pub fn apply_policy_to_existing_payload(
     let existing = system["content"].as_str()
         .ok_or_else(|| "System message content must be a string".to_string())?.to_string();
     let profile = extract_coding_profile(&existing);
-    let without_policy = if let Some(start) = existing.find(POLICY_BEGIN) {
-        if let Some(relative_end) = existing[start..].find(POLICY_END) {
-            let end = start + relative_end + POLICY_END.len();
-            format!("{}{}", &existing[..start], &existing[end..])
-        } else {
-            existing
-        }
-    } else {
-        existing
-    };
+    let without_policy = replace_policy_section(&existing, "")?;
     let (policy, metadata) = policy_block(PromptPolicyContext { intent, role, stage }, profile.as_deref());
     system["content"] = json!(format!("{without_policy}\n\n{policy}"));
     Ok(metadata)
