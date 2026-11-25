@@ -74,18 +74,23 @@ foreach ($case in $dataset.cases) {
         throw "Model mismatch for case $($case.id): baseline='$($baseline.model)', candidate='$($candidate.model)'."
     }
 
+    $candidatePolicy = $candidate.context_budget.prompt_policy
     $results.Add([pscustomobject]@{
         case_id = $case.id
         expected_intent = $case.expected_intent
+        policy_intent = $candidatePolicy.intent
+        policy_intent_matches_expected = ($candidatePolicy.intent -eq $case.expected_intent)
+        candidate_policy_ids = $candidatePolicy.policy_ids
         baseline = $baseline
         candidate = $candidate
         answer_changed = ($baseline.answer -cne $candidate.answer)
-        candidate_policy = $candidate.context_budget.prompt_policy
+        candidate_policy = $candidatePolicy
         prompt_token_comparison = $candidate.context_budget.prompt_policy_comparison
     })
 }
 
 $changed = @($results | Where-Object { $_.answer_changed }).Count
+$intentMismatches = @($results | Where-Object { -not $_.policy_intent_matches_expected }).Count
 $tokenSavings = @($results | ForEach-Object { $_.prompt_token_comparison.token_savings } | Where-Object { $_ -is [ValueType] })
 $meanSavings = if ($tokenSavings.Count -gt 0) { [Math]::Round(($tokenSavings | Measure-Object -Average).Average, 2) } else { $null }
 
@@ -100,6 +105,7 @@ $report = [pscustomobject]@{
     max_tokens = $MaxTokens
     case_count = $results.Count
     answer_changed_count = $changed
+    policy_intent_mismatch_count = $intentMismatches
     mean_candidate_token_savings = $meanSavings
     semantic_quality = "not_automatically_judged"
     review_required = $true
@@ -112,5 +118,5 @@ if ($directory -and -not (Test-Path -LiteralPath $directory)) {
 }
 $report | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $OutputPath -Encoding utf8
 Write-Host "Prompt policy regression report: $OutputPath"
-Write-Host "Cases: $($report.case_count); changed answers: $($report.answer_changed_count); mean token savings: $($report.mean_candidate_token_savings)"
+Write-Host "Cases: $($report.case_count); changed answers: $($report.answer_changed_count); intent mismatches: $($report.policy_intent_mismatch_count); mean token savings: $($report.mean_candidate_token_savings)"
 Write-Warning "Answer changes are not automatically classified as quality improvements or regressions. Review paired outputs and evidence."
