@@ -228,6 +228,7 @@ async fn run_vision_qa(
     let status = if passed { "passed" } else if issue_count.is_some_and(|count| count > 0) { "needs_rework" } else { "review_required" };
     let report = json!({
         "schema_version": 1,
+        "policy_version": "vision-qa-v1",
         "status": status,
         "passed": passed,
         "job_id": job_id,
