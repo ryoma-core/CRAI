@@ -140,7 +140,8 @@ impl RuntimeManager {
             }
 
             let model_id = model_id.expect("checked above");
-            if active == requested && self.model_is_loaded(&model_id).await? {
+            let model_loaded = self.model_is_loaded(&model_id).await.unwrap_or(false);
+            if active == requested && model_loaded {
                 return Ok(RuntimeLease {
                     _guard: guard,
                     model_id: Some(model_id),
@@ -161,7 +162,7 @@ impl RuntimeManager {
             .to_string();
         let previous_model = self.model_id(previous).map(str::to_string);
 
-        if previous == requested && self.model_is_loaded(&target_model).await? {
+        if previous == requested && self.model_is_loaded(&target_model).await.unwrap_or(false) {
             return Ok(json!({
                 "active_profile": requested.as_str(),
                 "model_id": target_model,
@@ -171,7 +172,8 @@ impl RuntimeManager {
         }
 
         if let Some(old_model) = previous_model.as_deref() {
-            if old_model != target_model && self.model_is_loaded(old_model).await? {
+            let old_model_loaded = self.model_is_loaded(old_model).await.unwrap_or(false);
+            if old_model != target_model && old_model_loaded {
                 self.unload_model(old_model).await?;
             }
         }
