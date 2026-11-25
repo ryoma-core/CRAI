@@ -25,40 +25,44 @@ function Invoke-Check {
     Write-Host ("========== {0} ==========" -f $Name) -ForegroundColor Cyan
 
     $exitCode = 1
-    $commandOutputPath = Join-Path $LogDirectory ("check-{0}.tmp.log" -f ([Guid]::NewGuid().ToString('N')))
+    $checkId = [Guid]::NewGuid().ToString('N')
+    $stdoutPath = Join-Path $LogDirectory ("check-{0}.stdout.tmp" -f $checkId)
+    $stderrPath = Join-Path $LogDirectory ("check-{0}.stderr.tmp" -f $checkId)
     $argumentText = $Arguments -join ' '
+
     Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value @(
         ""
         ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Name)
         ("Working directory: {0}" -f $WorkingDirectory)
         ("Command: {0} {1}" -f $Command, $argumentText)
-        ("Output file: {0}" -f $commandOutputPath)
+        ("stdout: {0}" -f $stdoutPath)
+        ("stderr: {0}" -f $stderrPath)
     )
 
-    Push-Location $WorkingDirectory
     try {
-        & $Command @Arguments *> $commandOutputPath
-        if ($null -ne $LASTEXITCODE) {
-            $exitCode = [int]$LASTEXITCODE
-        }
-        else {
-            $exitCode = 0
-        }
+        # Start-Process keeps native stdout/stderr outside PowerShell's error pipeline.
+        # This avoids Windows PowerShell 5.1 treating native stderr as a terminating
+        # PowerShell error when ErrorActionPreference is Stop.
+        $process = Start-Process -FilePath $Command -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        $exitCode = [int]$process.ExitCode
     }
     catch {
-        $_ | Out-String | Add-Content -LiteralPath $commandOutputPath -Encoding UTF8
+        $_ | Out-String | Add-Content -LiteralPath $stderrPath -Encoding UTF8
         $exitCode = 1
     }
-    finally {
-        Pop-Location
-    }
 
-    if (Test-Path -LiteralPath $commandOutputPath) {
-        $capturedOutput = Get-Content -LiteralPath $commandOutputPath -Raw
-        if (-not [string]::IsNullOrEmpty($capturedOutput)) {
-            Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $capturedOutput
+    foreach ($stream in @(
+        @{ Name = 'STDOUT'; Path = $stdoutPath },
+        @{ Name = 'STDERR'; Path = $stderrPath }
+    )) {
+        if (Test-Path -LiteralPath $stream.Path) {
+            $streamOutput = Get-Content -LiteralPath $stream.Path -Raw
+            Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value ("--- {0} ---" -f $stream.Name)
+            if (-not [string]::IsNullOrEmpty($streamOutput)) {
+                Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $streamOutput
+            }
+            Remove-Item -LiteralPath $stream.Path -Force
         }
-        Remove-Item -LiteralPath $commandOutputPath -Force
     }
 
     $status = if ($exitCode -eq 0) { 'PASS' } else { 'FAIL' }
