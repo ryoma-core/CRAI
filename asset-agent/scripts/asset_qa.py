@@ -488,9 +488,6 @@ def inspect_scene(require_rig=False, require_animation=False):
             })
             if image.source == "GENERATED":
                 continue
-            packed_files = list(getattr(image, "packed_files", []))
-            if image.packed_file is not None or packed_files:
-                continue
             if image.source == "TILED":
                 texture_source_warnings.append({
                     "image": image.name,
@@ -498,12 +495,17 @@ def inspect_scene(require_rig=False, require_animation=False):
                     "code": "udim_texture_requires_baking",
                     "message": "UDIM/tiled images are not a portable glTF texture primitive; verify that the asset pipeline bakes or atlases these tiles.",
                 })
+                packed_files = list(getattr(image, "packed_files", []))
+                if image.packed_file is not None or packed_files:
+                    continue
                 tile_numbers = [int(tile.number) for tile in image.tiles]
                 if not image.filepath or not tile_numbers:
                     missing_texture_files.append({"image": image.name, "path": image.filepath})
                     continue
-                for tile_number in tile_numbers:
-                    tile_path = image.filepath.replace("<UDIM>", str(tile_number))
+                for tile in image.tiles:
+                    if getattr(tile, "is_generated_tile", False):
+                        continue
+                    tile_path = image.filepath.replace("<UDIM>", str(int(tile.number)))
                     resolved_path = bpy.path.abspath(tile_path, library=image.library)
                     if not os.path.isfile(resolved_path):
                         missing_texture_files.append({"image": image.name, "path": tile_path})
@@ -515,6 +517,9 @@ def inspect_scene(require_rig=False, require_animation=False):
                     "code": "non_static_texture_source",
                     "message": "Image sequences, movies and viewer buffers require baking to a static image before portable game-asset export.",
                 })
+                continue
+            packed_files = list(getattr(image, "packed_files", []))
+            if image.packed_file is not None or packed_files:
                 continue
             if not image.filepath:
                 missing_texture_files.append({"image": image.name, "path": ""})
