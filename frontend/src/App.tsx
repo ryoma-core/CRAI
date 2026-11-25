@@ -393,7 +393,6 @@ function App() {
         const status = await apiRequest<RuntimeProfileStatus>(API_BASE + '/runtime/profile', { cache: 'no-store' })
         if (cancelled) return
         setRuntimeProfile(status.switching_supported ? status.active_profile : null)
-        if (status.switching_supported) setRuntimeProfileError('')
       } catch {
         // The primary runtime health indicator reports connection failures separately.
       }
