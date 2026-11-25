@@ -193,7 +193,7 @@ impl RuntimeManager {
         }))
     }
 
-    async fn model_is_loaded(&self, model_id: &str) -> Result<bool, String> {
+    async fn model_status(&self, model_id: &str) -> Result<String, String> {
         let response = self.client
             .get(format!("{}/models", self.base_url))
             .timeout(Duration::from_secs(10))
@@ -212,24 +212,34 @@ impl RuntimeManager {
         let Some(entry) = entry else {
             return Err(format!("Model ID '{}' was not discovered by the llama.cpp router", model_id));
         };
+        entry.get("status").and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Model '{}' has no status in llama.cpp /models response", model_id))
+    }
 
-        Ok(entry.get("status").and_then(Value::as_str) == Some("loaded"))
+    async fn model_is_loaded(&self, model_id: &str) -> Result<bool, String> {
+        Ok(self.model_status(model_id).await? == "loaded")
     }
 
     async fn wait_for_model_state(&self, model_id: &str, loaded: bool) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + self.operation_timeout;
         loop {
-            match self.model_is_loaded(model_id).await {
-                Ok(true) if loaded => return Ok(()),
-                Ok(false) if !loaded => return Ok(()),
-                Ok(_) => {}
-                Err(error) => return Err(error),
+            let status = self.model_status(model_id).await?;
+            if loaded && status == "loaded" {
+                return Ok(());
+            }
+            if !loaded && matches!(status.as_str(), "unloaded" | "sleeping") {
+                return Ok(());
+            }
+            if status == "failed" {
+                return Err(format!("llama.cpp reported model '{}' in failed state", model_id));
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(format!(
-                    "Timed out waiting for model '{}' to become {}",
+                    "Timed out waiting for model '{}' to become {} (last state: {})",
                     model_id,
-                    if loaded { "loaded" } else { "unloaded" }
+                    if loaded { "loaded" } else { "unloaded" },
+                    status
                 ));
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
