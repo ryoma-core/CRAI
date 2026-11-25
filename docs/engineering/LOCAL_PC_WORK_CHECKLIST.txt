@@ -1,0 +1,347 @@
+CRAI LOCAL PC WORK CHECKLIST
+================================
+
+Purpose
+-------
+This document tracks work that the user must personally perform or verify on the Windows workstation. It is NOT the complete software-development backlog for the assistant to implement. Code changes and repository implementation tasks are tracked separately.
+
+Workstation baseline
+--------------------
+- OS: Windows 11
+- Repository: D:\SaveProject\AI\CRAI
+- GitLab project: jim186918/CRAI
+- Branch: master
+- Models/data root: C:\RYOMA-AI and D:\RYOMA-AI
+- GPU: NVIDIA RTX 4070 SUPER, 12 GB VRAM
+- RAM: 64 GB
+- CPU: AMD Ryzen 9 7950X3D
+- llama.cpp: 0.9.0-dev, build 12144, commit 69ee2ecc0 (reported 2026-11-25)
+- Blender: 5.0.1; executable previously located at
+  C:\Program Files\Blender Foundation\Blender 5.0\blender.exe
+- Bevy knowledge target: v0.20.1
+
+Status meanings
+---------------
+DONE      = user reported successful execution and evidence is available.
+PENDING   = user action still required.
+VERIFY    = action may have run, but the result/evidence is not sufficient.
+BLOCKED   = do not proceed until the listed dependency is resolved.
+
+1. Gemma 3 Vision model installation
+------------------------------------
+Status: IN PROGRESS / VERIFY
+
+User action already taken:
+- Set HF_HOME to C:\RYOMA-AI\Models\HuggingFace.
+- Started llama-server.exe -hf ggml-org/gemma-3-4b-it-GGUF on
+  127.0.0.1:8083 with ctx-size 8192 and 99 GPU layers.
+- Download log showed both:
+  gemma-3-4b-it-Q4_K_M.gguf
+  mmproj-model-f16.gguf
+- Download was still in progress when this checklist was written.
+
+Important distinction:
+- The direct -hf server on port 8083 is currently an isolated model download/
+  smoke-test path. It is NOT yet proof that CRAI's model router is configured.
+- HF_HOME is a Hugging Face cache root. Do not assume the downloaded GGUF files
+  are already in the router's expected model directory.
+- The repository router script currently defaults to:
+  C:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M\gemma-3-4b-it-Q4_K_M.gguf
+- The matching mmproj file must be discoverable by llama.cpp with the model.
+
+Required local checks:
+[ ] Wait for both model and mmproj downloads to complete without errors.
+[ ] Record the final download log and locate both exact files on disk.
+[ ] Confirm file sizes are non-zero and paths are known.
+[ ] Place/download the files into the router's expected model directory, or
+    pass an explicit compatible model path. Avoid downloading the same large
+    files again unnecessarily.
+[ ] Verify the matching mmproj is loaded and image input is advertised.
+[ ] Run a text inference test and a real image-input test.
+[ ] Run nvidia-smi during inference and record VRAM use, GPU utilization,
+    process PID, and whether the model spills to CPU.
+[ ] Record startup and inference logs.
+
+Repository helper:
+- scripts/Install-CraiGemma3Vision.ps1
+- It uses the Hugging Face CLI (hf) and targets
+  C:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M by default.
+- Before using it, inspect the current cache and avoid an unnecessary duplicate
+  download.
+
+Acceptance:
+- Both GGUF and mmproj files exist at known paths.
+- llama.cpp loads the model and projector successfully.
+- Text and image requests both return valid responses.
+- VRAM usage is measured, not guessed.
+
+2. Qwen / Gemma local Runtime and model switching
+-------------------------------------------------
+Status: PENDING / VERIFY
+
+Intended local behavior:
+- Qwen = General Runtime.
+- Gemma 3 4B IT = Asset Vision Runtime.
+- Only one model should be loaded at a time on the 12 GB GPU unless actual
+  measurements prove a safe alternative. The current router helper defaults
+  MaxLoadedModels=1.
+- This is a runtime switching design, not two independent models permanently
+  resident in VRAM.
+
+Required local checks:
+[ ] Confirm the configured Qwen GGUF path exists. The current helper default is
+    C:\RYOMA-AI\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf;
+    override it if the workstation currently uses a different Qwen model.
+[ ] Confirm llama-server --help exposes router options required by the helper:
+    --models-dir, --models-preset, --models-max, --no-models-autoload.
+[ ] Inspect port 8081 before changing anything. Do not terminate an unknown
+    listener or disrupt a working CRAI Runtime without identifying its PID.
+[ ] Start scripts/Start-CraiModelRouter.ps1 with explicit model paths if the
+    defaults do not match the workstation.
+[ ] Verify GET http://127.0.0.1:8081/health and GET /models.
+[ ] Confirm the Text model ID and Vision model ID are both discovered and that
+    the Vision model advertises image input.
+[ ] Confirm CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID are saved correctly.
+[ ] Restart CRAI Backend after environment-variable changes.
+[ ] Switch General -> Asset -> General and verify model load/unload behavior.
+[ ] Confirm the previous model is unloaded before the next model consumes VRAM.
+[ ] Record VRAM, startup latency, model-switch latency, and failure behavior.
+
+Acceptance:
+- General requests reach Qwen; Asset Vision requests reach Gemma.
+- Model switching works without port conflicts, stale model state, or VRAM OOM.
+- Backend uses the model IDs returned by the router, not guessed IDs.
+
+3. CRAI local service lifecycle
+-------------------------------
+Status: VERIFY
+
+Known prior state:
+- crai start was changed so it does NOT run Knowledge Sync.
+- Knowledge Sync must be invoked separately with crai sync.
+- A prior crai stop attempt failed with Windows service dependency/access
+  errors; port 5173 remained listening.
+- The previous PowerShell session was not elevated (Administrator=False).
+- Service dependency order recorded:
+  CRAI-Web -> Backend -> Runtime and Embedding.
+- A prior status showed all services healthy, but Knowledge Pipeline was not
+  initialized and Active Generation was NONE at that time.
+
+Required local checks:
+[ ] Open an elevated PowerShell when service stop/start operations require it.
+[ ] Run crai status and record service state, PIDs, ports, and Knowledge state.
+[ ] Resolve the crai stop failure safely; identify the process/service owning
+    each port before stopping it.
+[ ] Verify crai stop actually stops all expected services and releases ports.
+[ ] Verify crai start starts services only and does not trigger Sync.
+[ ] Verify crai status reports the expected Runtime, Embedding, Backend, Web,
+    and Knowledge state.
+[ ] Keep crai sync as a separate explicit operation.
+
+Acceptance:
+- Start/stop/status are repeatable and do not leave orphaned listeners.
+- Starting CRAI does not unexpectedly scan, rebuild, or sync Knowledge.
+
+4. Engineering and Bevy source collection
+-----------------------------------------
+Status: SOURCE DOWNLOAD DONE / SYNC VERIFY
+
+User-reported completed collection:
+- Rust Performance Book
+- Rust Reference
+- Rustonomicon
+- Criterion
+- Blender Manual
+- glTF Specification
+- Bevy v0.20.1 source and official learning/docs: 147 files total
+  (107 source files + 40 docs/examples)
+- Bevy PowerShell collector syntax validation passed after the URL interpolation
+  fix. The Bevy standalone download completed successfully.
+
+Local root:
+- D:\RYOMA-AI\Knowledge\Sources
+- Engineering sources: Sources\Engineering
+- Bevy sources: Sources\Bevy\0.20.1
+
+Required local checks:
+[ ] Confirm all expected source directories and generated manifests exist.
+[ ] Confirm the Bevy source index/manifest records v0.20.1 and expected file count.
+[ ] Confirm the full Engineering collector has completed after the Bevy fix;
+    do not infer this solely from the successful standalone Bevy download.
+[ ] Confirm CRAI is running before requesting Sync.
+[ ] Run incremental crai sync only. Do NOT run FullRebuild for this collection.
+[ ] Save the complete Sync response and backend logs.
+[ ] Compare scanned, added, modified, unchanged, and deleted document counts.
+[ ] Confirm the new Bevy/Blender/glTF/Rust sources appear in the active generation.
+[ ] Run a keyword search using a unique phrase from a newly collected document.
+[ ] Run a second identical incremental Sync and confirm unchanged files are
+    reused rather than reprocessed.
+
+Deduplication boundary:
+- Current pipeline identity is normalized relative path + source SHA-256.
+- Same path + same hash should be unchanged/reused.
+- Same path + changed hash should be modified/reprocessed.
+- A new path is a new document, even if another path has identical contents.
+- This is not global semantic or cross-path content deduplication.
+- Embedding reuse/checkpoint is documented as keyed by chunk ID + model ID.
+- Verify actual counters; do not assume no duplicate embeddings merely because
+  the Sync endpoint returned success.
+
+Acceptance:
+- Existing documents are not needlessly reprocessed.
+- New documents are added once and searchable.
+- A second unchanged Sync creates no unnecessary document/chunk/embedding work.
+
+5. Active Generation, Manifest, and existing Knowledge preservation
+--------------------------------------------------------------------
+Status: VERIFY
+
+User-reported current pointer check (2026-11-25):
+- Active Generation:
+  generation-b4911813-860d-4315-933b-11a9df59a89a
+- Manifest: PRESENT
+
+Important:
+- Pointer + manifest existence do not prove that the manifest contains the
+  previous 658,502 chunks.
+- Earlier logs reported a legacy index with 658,502 chunks. That count must not
+  be assumed to describe the current active manifest.
+
+Required local checks:
+[ ] Inspect the active manifest's generation_id, document count, and summed
+    chunk_count.
+[ ] Compare those values with the previously reported legacy index count.
+[ ] Confirm the active generation is the one used by current Knowledge Search.
+[ ] Do not delete Generations, Checkpoints, or legacy index files as a cleanup
+    step without explicit evidence and a recovery plan.
+[ ] Record the manifest summary before and after the next Sync.
+
+Acceptance:
+- The active generation and its contents are understood before further changes.
+- Existing indexed data is preserved unless a verified migration/rebuild plan
+  explicitly requires otherwise.
+
+6. Embedding and Vector / Hybrid Retrieval
+-----------------------------------------
+Status: VERIFY / PENDING
+
+Known previous issue:
+- Earlier backend logs reported Hybrid Retrieval disabled because matching chunk
+  embeddings were not found.
+- Embedding server was configured with Qwen3-Embedding-0.6B Q8_0 GGUF on port
+  8082 in the prior local setup.
+- Earlier Knowledge initialization reported 658,502 legacy chunks; this is not
+  proof that embeddings are currently complete.
+
+Required local checks:
+[ ] Confirm the embedding server is running on its configured port (previously
+    8082) and the configured embedding model path exists.
+[ ] Confirm the embedding model ID/configuration used for the active generation.
+[ ] Run or resume the supported embedding generation/checkpoint workflow.
+[ ] Record generated, reused, skipped, and failed embedding counts.
+[ ] Confirm chunk IDs and embedding model IDs match the active generation.
+[ ] Run a keyword retrieval query.
+[ ] Run a vector retrieval query.
+[ ] Run a hybrid retrieval query.
+[ ] Confirm logs no longer report missing matching chunk embeddings or disabled
+    hybrid retrieval.
+[ ] Restart CRAI and repeat retrieval to verify persistence.
+
+Acceptance:
+- Relevant results are returned by vector and hybrid retrieval.
+- Embeddings are associated with the expected chunk IDs and model ID.
+- No unsupported claim of Vector readiness based only on ANN code/module presence.
+
+7. Blender / Asset local end-to-end verification
+------------------------------------------------
+Status: PENDING
+
+Known local installation:
+- Blender 5.0.1
+- C:\Program Files\Blender Foundation\Blender 5.0\blender.exe
+
+Required user-side checks:
+[ ] Confirm Blender executable and background invocation work.
+[ ] Confirm the Asset Agent can dispatch a job to the local Blender worker.
+[ ] Run a small deterministic Asset generation/preview job.
+[ ] Confirm Gemma Vision can inspect the preview/image.
+[ ] Confirm the Vision QA result and vision-report.json are produced.
+[ ] Confirm the generated GLB exists and is structurally valid.
+[ ] Load the GLB in the target Bevy v0.20.1 application.
+[ ] Verify materials, textures, scale, transforms, and asset references.
+[ ] Exercise rework -> retest -> approval and record each result.
+[ ] Verify approved Asset Promotion into the intended Game Project.
+[ ] Preserve logs and output artifact hashes for reproducibility.
+
+Acceptance:
+- One Asset job passes the complete Blender -> Vision QA -> GLB -> Bevy path.
+- Failed QA does not silently promote an unapproved asset.
+
+8. Local DAG / Multi-Agent / Self-Repair acceptance runs
+-------------------------------------------------------
+Status: PENDING / VERIFY
+
+These are user-run local validation tasks after the relevant implementation is
+available. They are not claims that the features are already complete.
+
+[ ] Run the supported DAG worker crash/restart test.
+[ ] Verify expired lease recovery and fencing against stale workers.
+[ ] Verify duplicate claims do not execute the same non-idempotent operation
+    twice.
+[ ] Verify retry/backoff and terminal failure behavior.
+[ ] Verify no deadlock or stranded job after worker interruption.
+[ ] Run Multi-Agent with genuinely separate model runtimes when configured;
+    record whether calls are parallel or sequential and which model served each
+    role. Do not call role labels alone proof of independent agents.
+[ ] Exercise conflicting Reviewer/Developer decisions and confirm arbitration.
+[ ] Trigger a controlled Self-Repair scenario in a test workspace.
+[ ] Verify repair run records, crash recovery, post-repair tests, and rollback
+    behavior.
+[ ] Do not inject crashes or repair faults into production/user data.
+
+Acceptance:
+- Test evidence demonstrates recovery, idempotency, lease safety, independent
+  model execution, and repair verification rather than merely successful startup.
+
+9. Persistent Experience Memory / Evaluation
+--------------------------------------------
+Status: PENDING / VERIFY
+
+Required local checks:
+[ ] Run the documented memory write/read/restart persistence test.
+[ ] Verify retrieved experiences are relevant to the current task and source.
+[ ] Verify stale or conflicting memories are not blindly applied.
+[ ] Run the Evaluation Harness against the current labeled retrieval corpus.
+[ ] Record exact-vs-ANN recall, latency, and regression results.
+[ ] Record model/runtime version and dataset revision with each evaluation.
+
+Acceptance:
+- Memory survives restart and is retrieved with traceable provenance.
+- Retrieval and agent quality are measured against a repeatable baseline.
+
+Execution order / dependencies
+------------------------------
+1. Finish Gemma download; locate both files and validate the isolated 8083 run.
+2. Configure the model files in the expected CRAI model directory.
+3. Validate the model-router capability and configure Qwen/Gemma routing on
+   port 8081. Restart Backend only after router configuration is verified.
+4. Verify crai status and safe start/stop behavior.
+5. Inspect active Manifest and preserve existing Generations/Checkpoints.
+6. Confirm all Engineering + Bevy source files and manifests.
+7. Run explicit incremental crai sync (never FullRebuild for this workflow).
+8. Verify embedding generation/reuse and keyword/vector/hybrid retrieval.
+9. Run Blender -> Gemma Vision -> GLB -> Bevy E2E.
+10. Run DAG, Multi-Agent, Self-Repair, and Experience Memory acceptance tests.
+11. Run Evaluation Harness and record measurable results.
+
+Operating rules
+---------------
+- crai start must not implicitly run Knowledge Sync. Use explicit crai sync.
+- Do not use FullRebuild for ordinary source collection.
+- Do not delete Generations or Checkpoints to solve a sync problem.
+- Do not stop an unknown process by port alone; identify PID and service first.
+- Do not claim a feature is complete without logs, test output, or artifact proof.
+- Keep this file updated with date, command, result, and evidence after each
+  user-side work session.
+
+Last updated: 2026-11-25
