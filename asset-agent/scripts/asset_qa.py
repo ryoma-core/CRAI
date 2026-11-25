@@ -195,6 +195,12 @@ def inspect_animation_playback(armatures, actions):
                 "non_finite_transform": non_finite_pose,
                 "non_finite_mesh_vertex": non_finite_mesh
             })
+            if clip_name in ("Walk", "Run") and not foot_sliding:
+                issues.append({
+                    "severity": "warning",
+                    "code": "missing_foot_bone_for_sliding_qa",
+                    "message": f"Action {action.name} has no keyed or discoverable foot/ankle bones for foot-sliding evaluation."
+                })
             if clip_name in ("Walk", "Run"):
                 for foot_name, metrics in foot_sliding.items():
                     if metrics["contact_sample_count"] >= 3 and metrics["sliding_ratio"] > 0.35:
@@ -317,6 +323,7 @@ def inspect_scene(require_rig=False, require_animation=False):
             "vertex_count": len(obj.data.vertices),
             "edge_count": len(obj.data.edges),
             "polygon_count": len(obj.data.polygons),
+            "triangle_count": sum(max(1, len(poly.vertices) - 2) for poly in obj.data.polygons),
             "boundary_edge_count": sum(1 for count in edge_uses.values() if count == 1),
             "non_manifold_edge_count": sum(1 for count in edge_uses.values() if count > 2),
             "loose_edge_count": sum(1 for edge in obj.data.edges if tuple(sorted(edge.vertices)) not in edge_uses),
