@@ -37,16 +37,22 @@ fn vision_report_passes(report: &Value) -> bool {
     report.get("status").and_then(Value::as_str) == Some("passed")
         && report.get("passed").and_then(Value::as_bool) == Some(true)
         && report.get("visible_issue_count").and_then(Value::as_u64) == Some(0)
-        && report.get("confidence").and_then(Value::as_f64).is_some_and(|value| value >= 0.75)
+        && report.get("confidence").and_then(Value::as_f64).is_some_and(|value| (0.75..=1.0).contains(&value))
 }
 
 fn visible_issue_count(analysis: &Value) -> Option<usize> {
     let issues = analysis.get("visible_issues")?;
     if let Some(items) = issues.as_array() {
-        Some(items.iter().filter(|item| {
-            item.as_str().is_some_and(|value| !value.trim().is_empty())
-                || item.as_object().is_some_and(|value| !value.is_empty())
-        }).count())
+        let mut count = 0usize;
+        for item in items {
+            match item {
+                Value::String(value) if value.trim().is_empty() => {}
+                Value::String(_) => count += 1,
+                Value::Object(value) if !value.is_empty() => count += 1,
+                _ => return None,
+            }
+        }
+        Some(count)
     } else if let Some(value) = issues.as_str() {
         Some(usize::from(!value.trim().is_empty()))
     } else {
@@ -212,7 +218,7 @@ async fn run_vision_qa(
 
     let issue_count = visible_issue_count(&content);
     let confidence = content.get("confidence").and_then(Value::as_f64).unwrap_or(0.0);
-    let passed = issue_count == Some(0) && confidence >= 0.75;
+    let passed = issue_count == Some(0) && (0.75..=1.0).contains(&confidence);
     let status = if passed { "passed" } else if issue_count.is_some_and(|count| count > 0) { "needs_rework" } else { "review_required" };
     let report = json!({
         "schema_version": 1,
@@ -1046,6 +1052,11 @@ mod job_result_tests {
         });
         assert!(!vision_report_passes(&low_confidence));
 
+        let out_of_range_confidence = json!({
+            "status":"passed","passed":true,"visible_issue_count":0,"confidence":1.2
+        });
+        assert!(!vision_report_passes(&out_of_range_confidence));
+
         let missing_evidence = json!({"passed":true});
         assert!(!vision_report_passes(&missing_evidence));
     }
@@ -1055,6 +1066,8 @@ mod job_result_tests {
         assert_eq!(visible_issue_count(&json!({"visible_issues":[]})), Some(0));
         assert_eq!(visible_issue_count(&json!({"visible_issues":["broken silhouette"]})), Some(1));
         assert_eq!(visible_issue_count(&json!({"visible_issues":[{"issue":"texture seam"}]})), Some(1));
+        assert_eq!(visible_issue_count(&json!({"visible_issues":[null]})), None);
+        assert_eq!(visible_issue_count(&json!({"visible_issues":[{}]})), None);
         assert_eq!(visible_issue_count(&json!({"summary":"looks fine"})), None);
     }
 
