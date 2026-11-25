@@ -112,6 +112,44 @@
         "stage.repair@1",
         "domain.engineering-full@1"
       ]
+    },
+    {
+      "id": "AGENT-REVIEWER-POSTCHANGE-001",
+      "question": "Rust 코드 구현해 줘",
+      "role": "Reviewer",
+      "stage": "post_change_review",
+      "expected_intent": "code_engineering",
+      "required_policy_ids": [
+        "role.reviewer@1",
+        "stage.post-change-review@1",
+        "domain.engineering-full@1"
+      ]
+    },
+    {
+      "id": "AGENT-TESTER-POSTCHANGE-001",
+      "question": "Rust 코드 구현해 줘",
+      "role": "Tester",
+      "stage": "post_change_verification_review",
+      "expected_intent": "code_engineering",
+      "required_policy_ids": [
+        "role.tester@1",
+        "stage.post-change-verification@1"
+      ],
+      "forbidden_policy_ids": [
+        "domain.engineering-full@1"
+      ]
+    },
+    {
+      "id": "AGENT-REVIEWER-SYNTHESIS-001",
+      "question": "Rust 코드 구현해 줘",
+      "role": "Reviewer",
+      "stage": "final_synthesis",
+      "expected_intent": "code_engineering",
+      "required_policy_ids": [
+        "role.reviewer@1",
+        "stage.final-synthesis@1",
+        "domain.engineering-full@1"
+      ]
     }
   ]
 }

@@ -2568,8 +2568,21 @@ async fn run_tool_followup_inner(
         .and_then(Value::as_str)
         .and_then(crate::cognitive_core::TaskIntent::from_str)
         .unwrap_or_else(|| crate::cognitive_core::CognitivePlan::from_question(&current_question).intent);
+    let completed_followup_cycle = action_results.iter().any(|item|
+        item.get("type").and_then(Value::as_str) == Some("agent_followup_cycle")
+            && item.get("status").and_then(Value::as_str) == Some("completed")
+    );
+    let post_change_review_completed = action_results.iter().any(|item|
+        item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
+    );
     let policy_stage = if matches!(role, AgentRole::Reviewer | AgentRole::Tester) && !allow_one_more_action_round {
-        "parallel_consultation"
+        if post_change_review_completed {
+            "final_synthesis"
+        } else if completed_followup_cycle {
+            if role == AgentRole::Reviewer { "post_change_review" } else { "post_change_verification_review" }
+        } else {
+            "parallel_consultation"
+        }
     } else if role == AgentRole::Developer && previous_answer.contains("[Independent Reviewer findings]") {
         "specialist_reconciliation"
     } else if role == AgentRole::Developer && previous_answer.contains("[CRAI Self-Repair Policy Engine]") {
