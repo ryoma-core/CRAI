@@ -117,7 +117,7 @@ def uv_overlap_metrics(triangles, max_triangles=30000, grid_resolution=32):
         "triangle_count": len(triangles),
         "sampled": sampled,
         "overlap_pair_count": overlap_pairs,
-        "overlap_area_ratio": round(min(1.0, overlap_area / total_area), 6),
+        "overlap_area_ratio": round(min(1.0, (2.0 * overlap_area) / total_area), 6),
         "uv_area": round(total_area, 6),
     }
 
