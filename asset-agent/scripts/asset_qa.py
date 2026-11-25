@@ -247,6 +247,9 @@ def inspect_scene(require_rig=False, require_animation=False):
     source_triangle_count = 0
     evaluated_vertex_count_total = 0
     evaluated_edge_count_total = 0
+    evaluated_polygon_count_total = 0
+    evaluated_instance_count_total = 0
+    evaluated_geometry_payload_unique_total = 0
     evaluated_geometry_payload_total = 0
     uv_meshes = 0
     material_slots = 0
@@ -263,45 +266,11 @@ def inspect_scene(require_rig=False, require_animation=False):
     uv_overlap_reports = []
     topology_reports = []
     mesh_geometry_reports = []
+    evaluated_mesh_reports_by_pointer = {}
     unique_mesh_payloads = {}
     skin_weight_reports = []
     missing_texture_files = []
     used_materials = {}
-    for obj in meshes:
-        for slot in obj.material_slots:
-            if slot.material is not None:
-                used_materials[slot.material.as_pointer()] = slot.material
-    for material in used_materials.values():
-        if not material.use_nodes or material.node_tree is None:
-            continue
-        for node in material.node_tree.nodes:
-            if node.type != "TEX_IMAGE" or node.image is None:
-                continue
-            image = node.image
-            if image.name in texture_images:
-                continue
-            texture_images[image.name] = image
-            texture_resolutions.append({
-                "image": image.name,
-                "width": int(image.size[0]),
-                "height": int(image.size[1]),
-                "pixels": int(image.size[0]) * int(image.size[1]),
-                "channels": int(image.channels),
-                "is_float": bool(image.is_float),
-                "file_format": getattr(image, "file_format", None),
-                "source": image.source,
-            })
-            if image.source == "GENERATED":
-                continue
-            packed_files = list(getattr(image, "packed_files", []))
-            if image.packed_file is not None or packed_files:
-                continue
-            if not image.filepath:
-                missing_texture_files.append({"image": image.name, "path": ""})
-                continue
-            resolved_path = bpy.path.abspath(image.filepath, library=image.library)
-            if not os.path.isfile(resolved_path):
-                missing_texture_files.append({"image": image.name, "path": image.filepath})
     depsgraph = bpy.context.evaluated_depsgraph_get()
     for obj in meshes:
         if not all(math.isfinite(float(value)) for row in obj.matrix_world for value in row):
@@ -323,28 +292,6 @@ def inspect_scene(require_rig=False, require_animation=False):
             triangle_count=source_triangle_count_for_mesh,
             has_uv0=len(obj.data.uv_layers) > 0,
         )
-        evaluated_obj = obj.evaluated_get(depsgraph)
-        evaluated_mesh = evaluated_obj.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
-        try:
-            if evaluated_mesh is None:
-                raise RuntimeError("Blender failed to evaluate mesh object " + obj.name)
-            evaluated_vertex_count = len(evaluated_mesh.vertices)
-            evaluated_edge_count = len(evaluated_mesh.edges)
-            evaluated_polygon_count = len(evaluated_mesh.polygons)
-            evaluated_mesh.calc_loop_triangles()
-            evaluated_triangle_count = len(evaluated_mesh.loop_triangles)
-            evaluated_geometry_payload = estimate_geometry_payload(
-                vertex_count=len(evaluated_mesh.vertices),
-                loop_count=len(evaluated_mesh.loops),
-                triangle_count=evaluated_triangle_count,
-                has_uv0=len(evaluated_mesh.uv_layers) > 0,
-            )
-        finally:
-            evaluated_obj.to_mesh_clear()
-        triangle_count += evaluated_triangle_count
-        evaluated_vertex_count_total += evaluated_vertex_count
-        evaluated_edge_count_total += evaluated_edge_count
-        evaluated_geometry_payload_total += evaluated_geometry_payload["estimated_source_payload_bytes"]
         mesh_geometry_reports.append({
             "mesh": obj.name,
             "mesh_data": obj.data.name,
@@ -352,12 +299,7 @@ def inspect_scene(require_rig=False, require_animation=False):
             "source_edge_count": len(obj.data.edges),
             "source_polygon_count": len(obj.data.polygons),
             "source_loop_triangle_count": source_triangle_count_for_mesh,
-            "evaluated_vertex_count": evaluated_vertex_count,
-            "evaluated_edge_count": evaluated_edge_count,
-            "evaluated_polygon_count": evaluated_polygon_count,
-            "evaluated_loop_triangle_count": evaluated_triangle_count,
             "source_geometry_payload": source_geometry_payload,
-            "evaluated_geometry_payload": evaluated_geometry_payload,
         })
         unique_mesh_payloads[obj.data.as_pointer()] = source_geometry_payload
         if len(obj.data.uv_layers) > 0:
@@ -386,12 +328,10 @@ def inspect_scene(require_rig=False, require_animation=False):
             "edge_count": len(obj.data.edges),
             "polygon_count": len(obj.data.polygons),
             "source_triangle_count": source_triangle_count_for_mesh,
-            "evaluated_triangle_count": evaluated_triangle_count,
             "boundary_edge_count": sum(1 for count in edge_uses.values() if count == 1),
             "non_manifold_edge_count": sum(1 for count in edge_uses.values() if count > 2),
             "loose_edge_count": sum(1 for edge in obj.data.edges if tuple(sorted(edge.vertices)) not in edge_uses),
         })
-        material_slots += sum(1 for slot in obj.material_slots if slot.material is not None)
 
         # A vertex group existing is not proof of skinning: Blender exports can
         # contain empty groups, groups unrelated to the armature, or zero weights.
@@ -430,6 +370,134 @@ def inspect_scene(require_rig=False, require_animation=False):
             weighted_vertex_count += mesh_weighted_vertices
             if mesh_weighted_vertices > 0:
                 weighted_meshes += 1
+    # Walk the dependency-graph instance iterator once. Evaluate each unique
+    # evaluated Object once, then multiply its cost by its instance count.
+    # This avoids materializing the same mesh repeatedly for linked instances.
+    for object_instance in depsgraph.object_instances:
+        evaluated_obj = object_instance.object
+        if evaluated_obj is None or evaluated_obj.type != "MESH":
+            continue
+        pointer = evaluated_obj.as_pointer()
+        existing = evaluated_mesh_reports_by_pointer.get(pointer)
+        if existing is not None:
+            existing["instance_count"] += 1
+            continue
+
+        material_slot_count_per_instance = sum(
+            1 for slot in evaluated_obj.material_slots if slot.material is not None
+        )
+        for slot in evaluated_obj.material_slots:
+            if slot.material is not None:
+                used_materials[slot.material.as_pointer()] = slot.material
+
+        evaluated_mesh = evaluated_obj.to_mesh(
+            preserve_all_data_layers=True,
+            depsgraph=depsgraph,
+        )
+        if evaluated_mesh is None:
+            evaluated_mesh_reports_by_pointer[pointer] = {
+                "mesh": evaluated_obj.name,
+                "mesh_data": evaluated_obj.data.name if evaluated_obj.data else None,
+                "instance_count": 1,
+                "material_slot_count_per_instance": material_slot_count_per_instance,
+                "evaluation_error": "to_mesh returned None",
+            }
+            issues.append({
+                "severity": "warning",
+                "code": "evaluated_mesh_unavailable",
+                "message": f"Dependency graph did not provide evaluated mesh geometry for {evaluated_obj.name}.",
+            })
+            continue
+
+        try:
+            evaluated_vertex_count = len(evaluated_mesh.vertices)
+            evaluated_edge_count = len(evaluated_mesh.edges)
+            evaluated_polygon_count = len(evaluated_mesh.polygons)
+            evaluated_mesh.calc_loop_triangles()
+            evaluated_triangle_count = len(evaluated_mesh.loop_triangles)
+            evaluated_geometry_payload = estimate_geometry_payload(
+                vertex_count=evaluated_vertex_count,
+                loop_count=len(evaluated_mesh.loops),
+                triangle_count=evaluated_triangle_count,
+                has_uv0=len(evaluated_mesh.uv_layers) > 0,
+            )
+            evaluated_mesh_reports_by_pointer[pointer] = {
+                "mesh": evaluated_obj.name,
+                "mesh_data": evaluated_obj.data.name if evaluated_obj.data else None,
+                "instance_count": 1,
+                "material_slot_count_per_instance": material_slot_count_per_instance,
+                "evaluated_vertex_count_per_instance": evaluated_vertex_count,
+                "evaluated_edge_count_per_instance": evaluated_edge_count,
+                "evaluated_polygon_count_per_instance": evaluated_polygon_count,
+                "evaluated_triangle_count_per_instance": evaluated_triangle_count,
+                "evaluated_geometry_payload": evaluated_geometry_payload,
+            }
+        finally:
+            evaluated_obj.to_mesh_clear()
+
+    evaluated_mesh_reports = list(evaluated_mesh_reports_by_pointer.values())
+    for evaluated_report in evaluated_mesh_reports:
+        instance_count = evaluated_report["instance_count"]
+        evaluated_instance_count_total += instance_count
+        material_slots += evaluated_report["material_slot_count_per_instance"] * instance_count
+        if "evaluation_error" in evaluated_report:
+            continue
+
+        vertices_per_instance = evaluated_report["evaluated_vertex_count_per_instance"]
+        edges_per_instance = evaluated_report["evaluated_edge_count_per_instance"]
+        polygons_per_instance = evaluated_report["evaluated_polygon_count_per_instance"]
+        triangles_per_instance = evaluated_report["evaluated_triangle_count_per_instance"]
+        payload_per_instance = evaluated_report["evaluated_geometry_payload"]["estimated_source_payload_bytes"]
+
+        evaluated_vertex_count_total += vertices_per_instance * instance_count
+        evaluated_edge_count_total += edges_per_instance * instance_count
+        evaluated_polygon_count_total += polygons_per_instance * instance_count
+        triangle_count += triangles_per_instance * instance_count
+        evaluated_geometry_payload_unique_total += payload_per_instance
+        evaluated_geometry_payload_total += payload_per_instance * instance_count
+
+        evaluated_report["total_instance_vertices"] = vertices_per_instance * instance_count
+        evaluated_report["total_instance_edges"] = edges_per_instance * instance_count
+        evaluated_report["total_instance_polygons"] = polygons_per_instance * instance_count
+        evaluated_report["total_instance_triangles"] = triangles_per_instance * instance_count
+        evaluated_report["total_instance_payload_bytes"] = payload_per_instance * instance_count
+
+    # Texture reporting follows evaluated mesh materials, including instances,
+    # while shared image datablocks are counted only once.
+    for material in used_materials.values():
+        if not material.use_nodes or material.node_tree is None:
+            continue
+        for node in material.node_tree.nodes:
+            if node.type != "TEX_IMAGE" or node.image is None:
+                continue
+            image = node.image
+            if image.name in texture_images:
+                continue
+            texture_images[image.name] = image
+            texture_resolutions.append({
+                "image": image.name,
+                "width": int(image.size[0]),
+                "height": int(image.size[1]),
+                "pixels": int(image.size[0]) * int(image.size[1]),
+                "channels": int(image.channels),
+                "bit_depth": int(image.depth),
+                "is_float": bool(image.is_float),
+                "configured_save_format": getattr(image, "file_format", None),
+                "source_extension": os.path.splitext(image.filepath)[1].lower() if image.filepath else None,
+                "source": image.source,
+            })
+            if image.source == "GENERATED":
+                continue
+            packed_files = list(getattr(image, "packed_files", []))
+            if image.packed_file is not None or packed_files:
+                continue
+            if not image.filepath:
+                missing_texture_files.append({"image": image.name, "path": ""})
+                continue
+            resolved_path = bpy.path.abspath(image.filepath, library=image.library)
+            if not os.path.isfile(resolved_path):
+                missing_texture_files.append({"image": image.name, "path": image.filepath})
+
     if non_finite_vertex_count:
         issues.append({"severity": "error", "code": "non_finite_mesh_vertices",
                        "message": f"{non_finite_vertex_count} mesh vertices contain non-finite coordinates."})
@@ -484,8 +552,8 @@ def inspect_scene(require_rig=False, require_animation=False):
         inspect_animation_playback(armatures, valid_actions) if require_animation else ([], [])
     )
     issues.extend(animation_issues)
-    if not meshes:
-        issues.append({"severity": "error", "code": "no_meshes", "message": "No mesh objects were found."})
+    if not meshes and evaluated_instance_count_total == 0:
+        issues.append({"severity": "error", "code": "no_meshes", "message": "No mesh objects or dependency-graph mesh instances were found."})
     if triangle_count <= 0:
         issues.append({"severity": "error", "code": "empty_geometry", "message": "Mesh geometry has no triangles."})
     if uv_meshes < len(meshes):
@@ -527,6 +595,10 @@ def inspect_scene(require_rig=False, require_animation=False):
         "source_triangle_count": source_triangle_count,
         "evaluated_vertex_count": evaluated_vertex_count_total,
         "evaluated_edge_count": evaluated_edge_count_total,
+        "evaluated_polygon_count": evaluated_polygon_count_total,
+        "evaluated_mesh_instance_count": evaluated_instance_count_total,
+        "geometry_evaluation_mode": depsgraph.mode,
+        "evaluated_mesh_geometry": evaluated_mesh_reports,
         "uv_mesh_count": uv_meshes,
         "non_finite_vertex_count": non_finite_vertex_count,
         "non_finite_object_transform_count": non_finite_object_transform_count,
@@ -542,8 +614,9 @@ def inspect_scene(require_rig=False, require_animation=False):
             "estimated_source_payload_bytes": sum(
                 item["estimated_source_payload_bytes"] for item in unique_mesh_payloads.values()
             ),
-            "evaluated_per_object_instance_payload_bytes": evaluated_geometry_payload_total,
-            "scope": "source unique-mesh estimate and evaluated per-object estimate; neither is exported GLB size or measured VRAM",
+            "evaluated_unique_object_payload_bytes": evaluated_geometry_payload_unique_total,
+            "evaluated_per_instance_payload_bytes": evaluated_geometry_payload_total,
+            "scope": "source unique-mesh estimate plus evaluated unique-object and per-instance estimates; neither is exported GLB size or measured VRAM",
         },
         "skin_weight_quality": skin_weight_reports,
         "missing_texture_files": missing_texture_files,
@@ -562,7 +635,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         "missing_animation_clips": missing_clips,
         "issues": issues,
         "passed": not any(item["severity"] == "error" for item in issues),
-        "scope": "source_and_depsgraph_evaluated_scene_geometry_transform_texture_reference_skin_weights_and_evaluated_armature_pose_and_skinned_mesh_deformation_at_sampled_frames_visual_quality_glb_binary_integrity_and_target_engine_import_not_assessed"
+        "scope": "source_mesh_topology_plus_active_depsgraph_mesh_instances_and_geometry_transform_texture_reference_skin_weights_and_evaluated_armature_pose_and_skinned_mesh_deformation_at_sampled_frames_visual_quality_glb_binary_integrity_and_target_engine_import_not_assessed"
     }
     return report
 
