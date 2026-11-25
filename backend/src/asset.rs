@@ -33,6 +33,13 @@ fn encode_base64(bytes: &[u8]) -> String {
     output
 }
 
+fn vision_report_passes(report: &Value) -> bool {
+    report.get("status").and_then(Value::as_str) == Some("passed")
+        && report.get("passed").and_then(Value::as_bool) == Some(true)
+        && report.get("visible_issue_count").and_then(Value::as_u64) == Some(0)
+        && report.get("confidence").and_then(Value::as_f64).is_some_and(|value| value >= 0.75)
+}
+
 fn visible_issue_count(analysis: &Value) -> Option<usize> {
     let issues = analysis.get("visible_issues")?;
     if let Some(items) = issues.as_array() {
@@ -795,7 +802,14 @@ pub async fn report_job_result(
             }
         }
     }
-    let vision_failed = vision_report.as_ref().is_some_and(|report|report.get("passed").and_then(Value::as_bool)!=Some(true));
+    if let Some(report) = vision_report.as_mut() {
+        if let Err(error) = persist_vision_report(&state,&project_id,&job_id,report).await {
+            report["status"] = json!("failed");
+            report["passed"] = json!(false);
+            report["persistence_error"] = json!(error);
+        }
+    }
+    let vision_failed = vision_report.as_ref().is_some_and(|report| !vision_report_passes(report));
     let mut effective_success = p.success && !quality_failed && !verification_failed && !vision_failed;
     let mut failure_feedback = if !effective_success && p.cancelled != Some(true) {
         let mut parts = Vec::new();
@@ -986,6 +1000,45 @@ pub async fn revoke_agent(State(state):State<Arc<AppState>>,Path(agent_id):Path<
 #[cfg(test)]
 mod job_result_tests {
     use super::*;
+
+
+    #[test]
+    fn base64_encoder_matches_standard_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn vision_report_requires_explicit_pass_zero_issues_and_confidence() {
+        let passing = json!({
+            "status":"passed","passed":true,"visible_issue_count":0,"confidence":0.91
+        });
+        assert!(vision_report_passes(&passing));
+
+        let issues = json!({
+            "status":"passed","passed":true,"visible_issue_count":1,"confidence":0.99
+        });
+        assert!(!vision_report_passes(&issues));
+
+        let low_confidence = json!({
+            "status":"passed","passed":true,"visible_issue_count":0,"confidence":0.60
+        });
+        assert!(!vision_report_passes(&low_confidence));
+
+        let missing_evidence = json!({"passed":true});
+        assert!(!vision_report_passes(&missing_evidence));
+    }
+
+    #[test]
+    fn visible_issue_count_fails_closed_when_model_omits_field() {
+        assert_eq!(visible_issue_count(&json!({"visible_issues":[]})), Some(0));
+        assert_eq!(visible_issue_count(&json!({"visible_issues":["broken silhouette"]})), Some(1));
+        assert_eq!(visible_issue_count(&json!({"visible_issues":[{"issue":"texture seam"}]})), Some(1));
+        assert_eq!(visible_issue_count(&json!({"summary":"looks fine"})), None);
+    }
 
     #[test]
     fn job_result_accepts_structured_blender_and_bevy_reports() {
