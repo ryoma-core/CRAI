@@ -73,21 +73,51 @@ $websiteFiles += $websiteTree.tree | Where-Object {
 } | Sort-Object path | Select-Object -First 40
 $websiteFiles = @($websiteFiles | Sort-Object path -Unique)
 
+$Destination = [IO.Path]::GetFullPath($Destination)
+$manifestPath = Join-Path $Destination "CRAI_SOURCE_MANIFEST.json"
+$previousManifest = $null
+if (Test-Path -LiteralPath $manifestPath) {
+    try {
+        $previousManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    } catch {
+        Write-Warning "Existing Bevy manifest is unreadable; all selected files will be refreshed."
+    }
+}
+$sameBevyCommit = $previousManifest -and $previousManifest.bevy_commit -eq $bevyCommitSha
+$sameWebsiteCommit = $previousManifest -and $previousManifest.website_commit -eq $websiteSha
+$currentManagedFiles = @(
+    @($bevyFiles | ForEach-Object { $_.path }) +
+    @($websiteFiles | ForEach-Object { "website/current/$($_.path)" })
+)
+if ($previousManifest) {
+    foreach ($oldRelative in @($previousManifest.files)) {
+        if ($currentManagedFiles -contains $oldRelative) { continue }
+        $oldTarget = [IO.Path]::GetFullPath((Join-Path $Destination $oldRelative))
+        if ($oldTarget.StartsWith($Destination + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $oldTarget -PathType Leaf)) {
+            Remove-Item -LiteralPath $oldTarget -Force
+        }
+    }
+}
+
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
 foreach ($file in $bevyFiles) {
     $target = Join-Path $Destination $file.path
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
     $uri = "https://raw.githubusercontent.com/bevyengine/bevy/$bevyCommitSha/$($file.path)"
-    Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
-    Write-Host "Downloaded Bevy source: $($file.path)"
+    if (-not ($sameBevyCommit -and (Test-Path -LiteralPath $target -PathType Leaf))) {
+        Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
+        Write-Host "Downloaded Bevy source: $($file.path)"
+    }
 }
 foreach ($file in $websiteFiles) {
-    $relativePath = Join-Path (Join-Path "website" $websiteSha) $file.path
+    $relativePath = Join-Path (Join-Path "website" "current") $file.path
     $target = Join-Path $Destination $relativePath
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
     $uri = "https://raw.githubusercontent.com/bevyengine/bevy-website/$websiteSha/$($file.path)"
-    Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
-    Write-Host "Downloaded Bevy docs: $($file.path)"
+    if (-not ($sameWebsiteCommit -and (Test-Path -LiteralPath $target -PathType Leaf))) {
+        Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
+        Write-Host "Downloaded Bevy docs: $($file.path)"
+    }
 }
 
 $manifest = [ordered]@{
@@ -100,10 +130,10 @@ $manifest = [ordered]@{
     website_file_count = $websiteFiles.Count
     source_repository = $bevyRepo
     docs_repository = $websiteRepo
-    collected_at_utc = [DateTime]::UtcNow.ToString("o")
-    files = @($bevyFiles | ForEach-Object { $_.path }) + @($websiteFiles | ForEach-Object { "website/$websiteSha/$($_.path)" })
+    website_docs_track = "main; latest documentation may target a newer Bevy release"
+    files = @($bevyFiles | ForEach-Object { $_.path }) + @($websiteFiles | ForEach-Object { "website/current/$($_.path)" })
 }
-$manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $Destination "CRAI_SOURCE_MANIFEST.json")
+$manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $manifestPath
 Write-Host "Collected $($bevyFiles.Count) Bevy source files and $($websiteFiles.Count) official docs/examples into $Destination"
 
 if ($Sync) {

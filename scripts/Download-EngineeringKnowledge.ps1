@@ -43,7 +43,22 @@ function Invoke-SparseRepository {
         if ($LASTEXITCODE -ne 0) { throw "Sparse checkout failed for $Name" }
         $Action = 'cloned'
     } else {
-        Write-Host "Existing checkout preserved without reset or pull: $Destination" -ForegroundColor Yellow
+        $TrackedChanges = @(git -C $Destination status --porcelain --untracked-files=no)
+        if ($LASTEXITCODE -ne 0) { throw "Unable to inspect existing checkout: $Destination" }
+        if ($TrackedChanges.Count -eq 0) {
+            git -C $Destination fetch --deepen=100 origin HEAD | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Git fetch failed for $Name" }
+            git -C $Destination merge --ff-only FETCH_HEAD | Out-Host
+            if ($LASTEXITCODE -eq 0) {
+                $Action = 'fast_forwarded_or_current'
+            } else {
+                $Action = 'preserved_non_fast_forward'
+                Write-Warning "Could not fast-forward $Name safely; local checkout was preserved."
+            }
+        } else {
+            $Action = 'preserved_local_changes'
+            Write-Warning "Tracked local changes detected; checkout was not updated: $Destination"
+        }
     }
 
     $Commit = (git -C $Destination rev-parse HEAD).Trim()
@@ -56,8 +71,8 @@ function Invoke-SparseRepository {
         local_path = $Destination
         commit = $Commit
         sparse_paths = @($Paths)
-        action = $Action
     }
+    Write-Host "$Name source state: $Action ($Commit)"
 }
 
 $Repositories = @()
@@ -125,17 +140,11 @@ $PolicyManifest = @($PolicyFiles | ForEach-Object {
 
 $Manifest = [ordered]@{
     schema_version = 1
-    collected_at_utc = [DateTime]::UtcNow.ToString('o')
     knowledge_root = $KnowledgeRoot
     source_root = $SourceRoot
     index_file = $IndexPath
     repositories = @($Repositories)
     policy_documents = @($PolicyManifest)
-    optional_bevy = [ordered]@{
-        included = [bool]$IncludeBevy
-        version = $BevyVersion
-    }
-    sync_requested = [bool]$Sync
 }
 $ManifestPath = Join-Path $EngineeringRoot 'CRAI_ENGINEERING_SOURCE_MANIFEST.json'
 $Manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ManifestPath -Encoding UTF8
@@ -146,11 +155,7 @@ if ($IncludeBevy) {
         throw "Existing Bevy collector was not found: $BevyCollector"
     }
     $BevyDestination = Join-Path $SourceRoot "Bevy\$($BevyVersion.TrimStart('v'))"
-    if (Test-Path -LiteralPath $BevyDestination) {
-        Write-Host "Existing Bevy knowledge destination preserved; skipping collector: $BevyDestination" -ForegroundColor Yellow
-    } else {
-        & $BevyCollector -Version $BevyVersion -Destination $BevyDestination
-    }
+    & $BevyCollector -Version $BevyVersion -Destination $BevyDestination
 }
 
 Write-Host ''
