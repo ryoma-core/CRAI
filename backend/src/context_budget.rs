@@ -103,6 +103,8 @@ fn prompt_section_char_counts(payload: &Value) -> Value {
         Some("[DETAILED ENGINEERING POLICY]")
     } else if system.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]") {
         Some("[CRAI ENGINEERING POLICY: IMPLEMENTATION]")
+    } else if system.contains("[CRAI_POLICY:END]") {
+        Some("[CRAI_POLICY:END]")
     } else {
         Some("[REQUEST-SPECIFIC INSTRUCTIONS]")
     };
