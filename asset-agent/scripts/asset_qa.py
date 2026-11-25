@@ -2,6 +2,7 @@ import json
 import math
 import os
 import bpy
+from asset_quality_metrics import uv_overlap_metrics, skin_weight_metrics, foot_sliding_metrics
 
 def action_fcurves(action, slot=None):
     # Blender 5.0 removed Action.fcurves. Blender 4.4/4.5 already has
@@ -43,6 +44,8 @@ def inspect_animation_playback(armatures, actions):
             int(round(start + (end - start) * 0.75)),
             int(round(end))
         })
+        if clip_name in ("Walk", "Run") and end - start <= 6000:
+            sample_frames = list(range(int(math.floor(start)), int(math.ceil(end)) + 1))
         matched_armatures = 0
         for armature in armatures:
             had_animation_data = armature.animation_data is not None
@@ -56,6 +59,7 @@ def inspect_animation_playback(armatures, actions):
                 track.mute = True
             pose_samples = []
             mesh_samples = []
+            foot_samples = {}
             non_finite_pose = False
             non_finite_mesh = False
             sampled_vertex_count = 0
@@ -98,6 +102,16 @@ def inspect_animation_playback(armatures, actions):
                             non_finite_pose = True
                         pose_snapshot[name] = values
                     pose_samples.append(pose_snapshot)
+                    if clip_name in ("Walk", "Run"):
+                        foot_bones = [
+                            bone for bone in armature.pose.bones
+                            if any(token in bone.name.lower() for token in ("foot", "ankle"))
+                        ]
+                        for foot_bone in foot_bones:
+                            world_position = armature.matrix_world @ evaluated_armature.pose.bones[foot_bone.name].matrix.translation
+                            foot_samples.setdefault(foot_bone.name, []).append(
+                                (float(world_position.x), float(world_position.y), float(world_position.z))
+                            )
 
                     mesh_snapshot = {}
                     frame_sampled_vertex_count = 0
@@ -142,15 +156,24 @@ def inspect_animation_playback(armatures, actions):
                     for index in range(len(first[name]))
                 )
             mesh_deformed = False
+            max_mesh_displacement = 0.0
             if len(mesh_samples) > 1 and mesh_samples[0]:
                 first_mesh = mesh_samples[0]
-                mesh_deformed = any(
-                    abs(first_mesh[name][index] - sample[name][index]) > 1e-5
-                    for sample in mesh_samples[1:]
-                    for name in first_mesh
-                    if name in sample and len(first_mesh[name]) == len(sample[name])
-                    for index in range(len(first_mesh[name]))
-                )
+                for sample in mesh_samples[1:]:
+                    for name in first_mesh:
+                        if name not in sample or len(first_mesh[name]) != len(sample[name]):
+                            continue
+                        for index in range(0, len(first_mesh[name]), 3):
+                            dx = first_mesh[name][index] - sample[name][index]
+                            dy = first_mesh[name][index + 1] - sample[name][index + 1]
+                            dz = first_mesh[name][index + 2] - sample[name][index + 2]
+                            displacement = math.sqrt(dx * dx + dy * dy + dz * dz)
+                            max_mesh_displacement = max(max_mesh_displacement, displacement)
+                            mesh_deformed = mesh_deformed or displacement > 1e-5
+            foot_sliding = {
+                name: foot_sliding_metrics(samples, scene.render.fps / max(scene.render.fps_base, 1e-6))
+                for name, samples in foot_samples.items()
+            }
             playback.append({
                 "action": action.name,
                 "armature": armature.name,
@@ -161,10 +184,22 @@ def inspect_animation_playback(armatures, actions):
                 "skinned_mesh_count": len(skinned_meshes),
                 "sampled_vertex_count": sampled_vertex_count,
                 "mesh_deformed": mesh_deformed,
+                "max_mesh_displacement": round(max_mesh_displacement, 6),
+                "foot_sliding": foot_sliding,
                 "deformation_coordinate_space": "evaluated_mesh_local",
                 "non_finite_transform": non_finite_pose,
                 "non_finite_mesh_vertex": non_finite_mesh
             })
+            if clip_name in ("Walk", "Run"):
+                for foot_name, metrics in foot_sliding.items():
+                    if metrics["contact_sample_count"] >= 3 and metrics["sliding_ratio"] > 0.35:
+                        issues.append({
+                            "severity": "warning",
+                            "code": "foot_sliding_detected",
+                            "message": "{} foot {} slides in {:.1%} of estimated contact samples.".format(
+                                action.name, foot_name, metrics["sliding_ratio"]
+                            )
+                        })
             if non_finite_pose or non_finite_mesh:
                 issues.append({
                     "severity": "error",
