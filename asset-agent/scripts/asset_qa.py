@@ -33,6 +33,8 @@ def inspect_animation_playback(armatures, actions):
     issues = []
     for action in actions:
         clip_name = action.name.removeprefix("CRAI_")
+        if clip_name.startswith("Retarget_"):
+            clip_name = clip_name.removeprefix("Retarget_")
         if clip_name not in ("Idle", "Walk", "Run", "Jump", "Attack", "Hit", "Death", "Attack_1", "Attack_2", "Attack_3", "Hit_Front", "Hit_Back", "Hit_Left", "Hit_Right"):
             continue
         start, end = action.frame_range

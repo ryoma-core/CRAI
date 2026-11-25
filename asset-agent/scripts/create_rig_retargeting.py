@@ -220,6 +220,13 @@ def render_preview(output_path, target):
 
 
 def clear_previous_retarget(target):
+    for pose_bone in target.pose.bones:
+        for constraint in list(pose_bone.constraints):
+            if constraint.name.startswith(("CRAI_IK_", "CRAI_FootLock_")):
+                pose_bone.constraints.remove(constraint)
+    for obj in list(bpy.data.objects):
+        if obj.name.startswith(("CRAI_IK_", "CRAI_FootLock_")):
+            bpy.data.objects.remove(obj, do_unlink=True)
     target_data = target.animation_data_create()
     for track in list(target_data.nla_tracks):
         if any(strip.action is not None and strip.action.name.startswith("CRAI_Retarget_") for strip in track.strips):
