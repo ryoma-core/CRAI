@@ -35,6 +35,7 @@ export default function AssetWorkspace() {
   const [projects, setProjects] = useState<AssetProject[]>([])
   const [gameProjects, setGameProjects] = useState<GameProject[]>([])
   const [jobs, setJobs] = useState<Record<string, AssetJob[]>>({})
+  const [conversations, setConversations] = useState<Record<string, AssetConversationMessage[]>>({})
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [targetProjectId, setTargetProjectId] = useState('')
@@ -87,11 +88,18 @@ export default function AssetWorkspace() {
     ])
     setProjects(response.items ?? [])
     setGameProjects(gameProjectResponse ?? [])
-    const jobResults = await Promise.all((response.items ?? []).map(async (project) => {
-      const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
-      return [project.id, result.items ?? []] as const
-    }))
+    const [jobResults, conversationResults] = await Promise.all([
+      Promise.all((response.items ?? []).map(async (project) => {
+        const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
+        return [project.id, result.items ?? []] as const
+      })),
+      Promise.all((response.items ?? []).map(async (project) => {
+        const result = await request<{ items: AssetConversationMessage[] }>(`/asset-projects/${encodeURIComponent(project.id)}/conversation`)
+        return [project.id, result.items ?? []] as const
+      })),
+    ])
     setJobs(Object.fromEntries(jobResults))
+    setConversations(Object.fromEntries(conversationResults))
   }, [])
 
   useEffect(() => {
@@ -103,14 +111,21 @@ export default function AssetWorkspace() {
           request<GameProject[]>('/projects'),
         ])
         const nextProjects = response.items ?? []
-        const jobResults = await Promise.all(nextProjects.map(async (project) => {
-          const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
-          return [project.id, result.items ?? []] as const
-        }))
+        const [jobResults, conversationResults] = await Promise.all([
+          Promise.all(nextProjects.map(async (project) => {
+            const result = await request<{ items: AssetJob[] }>(`/asset-projects/${encodeURIComponent(project.id)}/jobs`)
+            return [project.id, result.items ?? []] as const
+          })),
+          Promise.all(nextProjects.map(async (project) => {
+            const result = await request<{ items: AssetConversationMessage[] }>(`/asset-projects/${encodeURIComponent(project.id)}/conversation`)
+            return [project.id, result.items ?? []] as const
+          })),
+        ])
         if (cancelled) return
         setProjects(nextProjects)
         setGameProjects(gameProjectResponse ?? [])
         setJobs(Object.fromEntries(jobResults))
+        setConversations(Object.fromEntries(conversationResults))
       } catch (error) {
         if (!cancelled) setNotice(error instanceof Error ? error.message : 'Asset Project load failed')
       }
@@ -300,6 +315,23 @@ export default function AssetWorkspace() {
     finally { setBusy(false) }
   }
 
+  const updatePriority = async (project: AssetProject, job: AssetJob, priority: number) => {
+    if (busy || !Number.isInteger(priority) || priority < 0 || priority > 100) return
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-projects/${encodeURIComponent(project.id)}/jobs/${encodeURIComponent(job.id)}/priority`, {
+        method: 'PUT',
+        body: JSON.stringify({ priority }),
+      })
+      await load()
+      setNotice(`작업 우선순위를 ${priority}로 변경했습니다. 대기열은 높은 우선순위부터 실행합니다.`)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Priority update failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const approve = async (project: AssetProject, job: AssetJob) => {
     setBusy(true); setNotice('')
     try {
@@ -367,9 +399,20 @@ export default function AssetWorkspace() {
                 </div>
                 <p>Static Prop은 고정 스크립트로 생성합니다. MPFB Humanoid는 Blender 4.2+와 MPFB Extension이 필요하며 Combat 프로필에서 콤보 공격과 방향별 피격 클립을 생성합니다. Modular Environment는 PBR 실험실·복도·산업실 모듈과 충돌 메타데이터를 생성합니다. 설치된 MPFB Asset Library의 .mhclo 경로 조각으로 의상·헤어를 장착할 수 있습니다. Image to 3D는 Linux/WSL TRELLIS.2 서비스와 NVIDIA GPU 24 GiB 이상이 필요합니다. Cargo Test와 Cargo Run은 기존 Cargo.lock을 --locked로 보호하며, 프로젝트 코드를 실행하므로 별도 승인 후 실행합니다.</p>
               </div>
+              <div className="asset-conversation">
+                <h3>Asset Conversation</h3>
+                {(conversations[project.id] ?? []).length === 0
+                  ? <small>아직 작업 대화가 없습니다. 작업 지시를 등록하면 이곳에 결과와 함께 누적됩니다.</small>
+                  : (conversations[project.id] ?? []).slice(-12).map((message) => (
+                    <div className={`asset-conversation-message asset-conversation-${message.role}`} key={message.id}>
+                      <small>{message.role} · {new Date(message.created_at_unix * 1000).toLocaleString()}</small>
+                      <p>{message.content}</p>
+                    </div>
+                  ))}
+              </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
-                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'vision-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Vision QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'cargo-test-report.json' || artifact.filename === 'cargo-run-report.json' || artifact.filename === 'toolchain-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Cargo Report · {artifact.filename}</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'succeeded' && job.result?.output_files?.some((path) => path === '.crai/jobs/' + job.id + '/asset.blend') && <button className="secondary-button" disabled={busy} onClick={() => void createAnimationRevision(project, job)}>애니메이션 Revision 만들기</button>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
+                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · priority {job.priority ?? 50}{job.parent_job_id ? ` · revision #${job.revision_number ?? 1} · parent ${job.parent_job_id.slice(0, 8)}` : ''} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'vision-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Vision QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'cargo-test-report.json' || artifact.filename === 'cargo-run-report.json' || artifact.filename === 'toolchain-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Cargo Report · {artifact.filename}</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'succeeded' && job.result?.output_files?.some((path) => path === '.crai/jobs/' + job.id + '/asset.blend') && <button className="secondary-button" disabled={busy} onClick={() => void createAnimationRevision(project, job)}>애니메이션 Revision 만들기</button>}{['awaiting_approval', 'queued'].includes(job.status) && <label className="asset-job-priority">Priority <select value={job.priority ?? 50} disabled={busy} onChange={(event) => void updatePriority(project, job, Number(event.target.value))}><option value={0}>0 · Low</option><option value={25}>25</option><option value={50}>50 · Normal</option><option value={75}>75</option><option value={100}>100 · Urgent</option></select></label>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
                 ))}
               </div>
             </article>

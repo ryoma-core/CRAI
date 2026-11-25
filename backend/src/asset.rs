@@ -424,7 +424,13 @@ pub async fn complete_command(State(state):State<Arc<AppState>>,Path(command_id)
     Ok(Json(json!({"accepted":true})))
 }
 #[derive(Deserialize)]
-pub struct CreateJob { title:String, brief:String, job_type:Option<String>, #[serde(default)] parameters:Value }
+pub struct CreateJob {
+    title:String,
+    brief:String,
+    job_type:Option<String>,
+    #[serde(default)] parameters:Value,
+    priority:Option<i64>,
+}
 pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,Json(p):Json<CreateJob>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len()>16000{return Err(err(StatusCode::BAD_REQUEST,"A title and brief up to 16 KiB are required"));}
     let directory:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -685,9 +691,19 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
         }
     }
     let id_job=Uuid::new_v4().to_string(); let timestamp=now();
-    sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?)")
-        .bind(&id_job).bind(&id).bind(&job_type).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string()).bind(timestamp).bind(timestamp).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":job_type})))
+    let priority=p.priority.unwrap_or(50);
+    if !(0..=100).contains(&priority) {
+        return Err(err(StatusCode::BAD_REQUEST,"priority must be between 0 and 100"));
+    }
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,priority,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?,?)")
+        .bind(&id_job).bind(&id).bind(&job_type).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string())
+        .bind(priority).bind(timestamp).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    sqlx::query("INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES(?,?,?,'user',?,?)")
+        .bind(Uuid::new_v4().to_string()).bind(&id).bind(&id_job).bind(p.brief.trim()).bind(timestamp)
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":job_type,"priority":priority})))
 }
 #[derive(Deserialize)]
 pub struct CreateAnimationRevision {
@@ -752,6 +768,10 @@ pub async fn create_animation_revision(
         return Err(err(StatusCode::CONFLICT, "The source job did not publish its expected asset.blend checkpoint"));
     }
 
+    let next_revision: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(revision_number),0)+1 FROM asset_jobs WHERE asset_project_id=? AND parent_job_id=?"
+    ).bind(&project_id).bind(&parent_job_id).fetch_one(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
     let title = format!("{} · Animation Revision", parent_title)
@@ -764,14 +784,16 @@ pub async fn create_animation_revision(
     });
     sqlx::query(
         "INSERT INTO asset_jobs
-         (id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
-         VALUES(?,?,'animation_authoring',?,?,?,'awaiting_approval',?,?)"
+         (id,asset_project_id,job_type,title,brief,parameters_json,status,parent_job_id,revision_number,created_at_unix,updated_at_unix)
+         VALUES(?,?,'animation_authoring',?,?,?,'awaiting_approval',?,?,?,?)"
     )
     .bind(&id)
     .bind(&project_id)
     .bind(&title)
     .bind(brief)
     .bind(parameters.to_string())
+    .bind(&parent_job_id)
+    .bind(next_revision)
     .bind(timestamp)
     .bind(timestamp)
     .execute(&state.agent_db)
@@ -781,6 +803,8 @@ pub async fn create_animation_revision(
     Ok(Json(json!({
         "id": id,
         "source_job_id": parent_job_id,
+        "parent_job_id": parent_job_id,
+        "revision_number": next_revision,
         "job_type": "animation_authoring",
         "status": "awaiting_approval",
         "source_blend": expected_source,
@@ -789,7 +813,7 @@ pub async fn create_animation_revision(
 }
 
 pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let rows=sqlx::query("SELECT id,title,brief,status,job_type,created_at_unix,updated_at_unix,result_json FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC LIMIT 100")
+    let rows=sqlx::query("SELECT id,title,brief,status,job_type,priority,parent_job_id,revision_number,created_at_unix,updated_at_unix,result_json FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC LIMIT 100")
         .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let mut items=Vec::with_capacity(rows.len());
     for r in rows {
@@ -803,12 +827,60 @@ pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)-
         }).collect();
         items.push(json!({"id":job_id,"title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),
             "status":r.get::<String,_>("status"),"job_type":r.get::<String,_>("job_type"),
+            "priority":r.get::<i64,_>("priority"),
+            "parent_job_id":r.get::<Option<String>,_>("parent_job_id"),
+            "revision_number":r.get::<i64,_>("revision_number"),
             "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),
             "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok()),
             "artifacts":artifact_values}));
     }
     Ok(Json(json!({"items":items})))
 }
+#[derive(Deserialize)]
+pub struct UpdateAssetJobPriority { priority: i64 }
+
+pub async fn update_job_priority(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, job_id)): Path<(String, String)>,
+    Json(request): Json<UpdateAssetJobPriority>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !(0..=100).contains(&request.priority) {
+        return Err(err(StatusCode::BAD_REQUEST, "priority must be between 0 and 100"));
+    }
+    let changed = sqlx::query(
+        "UPDATE asset_jobs SET priority=?,updated_at_unix=?
+         WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued')"
+    ).bind(request.priority).bind(now()).bind(&job_id).bind(&project_id)
+        .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if changed.rows_affected()==0 {
+        return Err(err(StatusCode::CONFLICT, "Only awaiting-approval or queued jobs can be reprioritized"));
+    }
+    Ok(Json(json!({"job_id":job_id,"priority":request.priority})))
+}
+
+pub async fn list_conversation(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
+        .bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if exists==0 { return Err(err(StatusCode::NOT_FOUND,"Asset Project was not found")); }
+    let rows = sqlx::query(
+        "SELECT id,job_id,role,content,created_at_unix FROM asset_conversation_messages
+         WHERE asset_project_id=? ORDER BY created_at_unix ASC,id ASC LIMIT 500"
+    ).bind(&project_id).fetch_all(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let items: Vec<Value> = rows.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),
+        "job_id":row.get::<Option<String>,_>("job_id"),
+        "role":row.get::<String,_>("role"),
+        "content":row.get::<String,_>("content"),
+        "created_at_unix":row.get::<i64,_>("created_at_unix")
+    })).collect();
+    Ok(Json(json!({"items":items})))
+}
+
 pub async fn approve_job(State(state):State<Arc<AppState>>,Path((project_id,job_id)):Path<(String,String)>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
         .bind(now()).bind(&job_id).bind(&project_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -819,7 +891,7 @@ pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Resu
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
     sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
         .bind(now()).bind(&project_id).bind(now()-1800).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let row=sqlx::query("SELECT id,title,brief,job_type,parameters_json FROM asset_jobs WHERE asset_project_id=? AND status='queued' ORDER BY created_at_unix LIMIT 1")
+    let row=sqlx::query("SELECT id,title,brief,job_type,parameters_json FROM asset_jobs WHERE asset_project_id=? AND status='queued' ORDER BY priority DESC,created_at_unix ASC,id ASC LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if let Some(r)=row {
         let id:String=r.get("id"); let title:String=r.get("title"); let brief:String=r.get("brief"); let job_type:String=r.get("job_type"); let params:String=r.get("parameters_json");
@@ -1108,6 +1180,21 @@ pub async fn report_job_result(
     if changed.rows_affected()==0 {
         return Err(err(StatusCode::CONFLICT,"Asset job result was already accepted or its lease changed"));
     }
+
+    let conversation_summary = if effective_success {
+        format!("작업 완료: {title}")
+    } else if cancelled {
+        format!("작업 취소: {title}")
+    } else {
+        format!("작업 실패: {title}{}",
+            p.error.as_deref().map(|value| format!("\n{value}")).unwrap_or_default())
+    };
+    sqlx::query(
+        "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+         VALUES(?,?,?,'assistant',?,?)"
+    ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&job_id)
+     .bind(conversation_summary.chars().take(5000).collect::<String>()).bind(now())
+     .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let mut followup_job:Option<Value>=None;
     let attempt=parameters.get("_crai_rework_attempt").and_then(Value::as_u64).unwrap_or(0);

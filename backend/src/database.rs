@@ -131,13 +131,28 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             brief TEXT NOT NULL,
             parameters_json TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('awaiting_approval','queued','running','succeeded','failed','cancelled')),
+            priority INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100),
+            parent_job_id TEXT,
+            revision_number INTEGER NOT NULL DEFAULT 0 CHECK(revision_number >= 0),
             result_json TEXT,
             created_at_unix INTEGER NOT NULL,
             updated_at_unix INTEGER NOT NULL,
             FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
             FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE SET NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue ON asset_jobs(status, created_at_unix);
+        CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue ON asset_jobs(status, priority DESC, created_at_unix);
+        CREATE TABLE IF NOT EXISTS asset_conversation_messages (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            job_id TEXT,
+            role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
+            content TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(job_id) REFERENCES asset_jobs(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_conversation_project
+            ON asset_conversation_messages(asset_project_id, created_at_unix, id);
         CREATE TABLE IF NOT EXISTS asset_artifacts (
             id TEXT PRIMARY KEY,
             asset_project_id TEXT NOT NULL,
@@ -922,6 +937,23 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             }
         }
     }
+
+    let asset_job_columns = sqlx::query("PRAGMA table_info(asset_jobs)")
+        .fetch_all(pool).await?;
+    for (column, definition) in [
+        ("priority", "INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100)"),
+        ("parent_job_id", "TEXT"),
+        ("revision_number", "INTEGER NOT NULL DEFAULT 0 CHECK(revision_number >= 0)"),
+    ] {
+        if !asset_job_columns.iter().any(|row| row.get::<String,_>("name") == column) {
+            let statement = format!("ALTER TABLE asset_jobs ADD COLUMN {column} {definition}");
+            sqlx::query(&statement).execute(pool).await?;
+        }
+    }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue_priority
+         ON asset_jobs(status,priority DESC,created_at_unix ASC)"
+    ).execute(pool).await?;
 
     let dispatch_columns = sqlx::query("PRAGMA table_info(agent_task_dispatches)")
         .fetch_all(pool).await?;

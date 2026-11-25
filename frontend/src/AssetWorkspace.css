@@ -111,3 +111,10 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+
+.asset-conversation { display: grid; gap: 0.5rem; margin: 1rem 0; padding: 1rem; border: 1px solid var(--border-color, rgba(127,127,127,.25)); border-radius: 12px; }
+.asset-conversation-message { padding: .55rem .7rem; border-radius: 8px; background: var(--surface-secondary, rgba(127,127,127,.08)); }
+.asset-conversation-message small { opacity: .7; }
+.asset-conversation-message p { margin: .3rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.asset-job-priority { display: inline-flex; align-items: center; gap: .4rem; margin-right: .5rem; font-size: .85rem; }
