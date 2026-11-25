@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$KnowledgeRoot,
+    [string]$SourceRoot,
     [string]$BaseUrl = 'http://127.0.0.1:8080',
     [switch]$IncludeBevy,
     [string]$BevyVersion = 'v0.20.1',
@@ -17,7 +18,14 @@ if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
     }
 }
 $KnowledgeRoot = [IO.Path]::GetFullPath($KnowledgeRoot)
-$SourceRoot = Join-Path $KnowledgeRoot 'Sources'
+if ([string]::IsNullOrWhiteSpace($SourceRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:CRAI_KNOWLEDGE_SOURCE_DIR)) {
+        $SourceRoot = $env:CRAI_KNOWLEDGE_SOURCE_DIR
+    } else {
+        $SourceRoot = Join-Path $KnowledgeRoot 'Sources'
+    }
+}
+$SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 $EngineeringRoot = Join-Path $SourceRoot 'Engineering'
 New-Item -ItemType Directory -Force -Path $EngineeringRoot | Out-Null
 
