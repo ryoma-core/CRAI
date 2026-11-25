@@ -74,7 +74,7 @@ export default function AssetVisionInspection() {
         throw new Error(body.details ? message + ': ' + body.details : message + ' (HTTP ' + response.status + ')')
       }
       setModelId(body.model_id)
-      setAnalysis(typeof body.analysis === 'string' ? body.analysis : JSON.stringify(body.analysis, null, 2))
+      setAnalysis(typeof body.analysis === 'string' ? body.analysis : JSON.stringify(body.analysis, null, 2) ?? String(body.analysis))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Vision 분석에 실패했습니다.')
     } finally {
