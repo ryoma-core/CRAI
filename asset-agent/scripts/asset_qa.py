@@ -314,6 +314,11 @@ def inspect_scene(require_rig=False, require_animation=False):
         evaluated_obj = obj.evaluated_get(depsgraph)
         evaluated_mesh = evaluated_obj.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
         try:
+            if evaluated_mesh is None:
+                raise RuntimeError("Blender failed to evaluate mesh object " + obj.name)
+            evaluated_vertex_count = len(evaluated_mesh.vertices)
+            evaluated_edge_count = len(evaluated_mesh.edges)
+            evaluated_polygon_count = len(evaluated_mesh.polygons)
             evaluated_mesh.calc_loop_triangles()
             evaluated_triangle_count = len(evaluated_mesh.loop_triangles)
             evaluated_geometry_payload = estimate_geometry_payload(
@@ -333,7 +338,9 @@ def inspect_scene(require_rig=False, require_animation=False):
             "source_edge_count": len(obj.data.edges),
             "source_polygon_count": len(obj.data.polygons),
             "source_loop_triangle_count": source_triangle_count_for_mesh,
-            "evaluated_vertex_count": evaluated_geometry_payload["position_bytes"] // 12,
+            "evaluated_vertex_count": evaluated_vertex_count,
+            "evaluated_edge_count": evaluated_edge_count,
+            "evaluated_polygon_count": evaluated_polygon_count,
             "evaluated_loop_triangle_count": evaluated_triangle_count,
             "source_geometry_payload": source_geometry_payload,
             "evaluated_geometry_payload": evaluated_geometry_payload,
@@ -364,7 +371,8 @@ def inspect_scene(require_rig=False, require_animation=False):
             "vertex_count": len(obj.data.vertices),
             "edge_count": len(obj.data.edges),
             "polygon_count": len(obj.data.polygons),
-            "triangle_count": mesh_triangle_count,
+            "source_triangle_count": source_triangle_count_for_mesh,
+            "evaluated_triangle_count": evaluated_triangle_count,
             "boundary_edge_count": sum(1 for count in edge_uses.values() if count == 1),
             "non_manifold_edge_count": sum(1 for count in edge_uses.values() if count > 2),
             "loose_edge_count": sum(1 for edge in obj.data.edges if tuple(sorted(edge.vertices)) not in edge_uses),
