@@ -2561,6 +2561,10 @@ async fn run_tool_followup_inner(
             "\nReturn one structured evidence record in <crai_findings>{...}</crai_findings>. Schema: {\"version\":1,\"findings\":[{\"id\":\"R-1\",\"topic\":\"stable-short-topic\",\"severity\":\"critical|high|medium|low|info\",\"claim\":\"one precise finding\",\"evidence_refs\":[\"path:line or tool-result reference\"]}]}. Use 0 to 16 findings; each finding must cite 1 to 8 concrete evidence references. Do not invent evidence. An empty findings array is valid when no supported issue exists. Keep explanatory prose outside the block."
         );
     }
+    let task_intent = crate::cognitive_core::CognitivePlan::from_question(current_question).intent;
+    let prompt_policy_metadata = crate::context_builder::apply_policy_to_existing_payload(
+        &mut payload, task_intent, role.as_str(), stage
+    )?;
     if let Some(system) = messages.iter_mut().find(|message| message["role"].as_str() == Some("system")) {
         let existing = system["content"].as_str().unwrap_or_default();
         system["content"] = json!(format!("{existing}\n\n{followup_instruction}"));
@@ -2625,6 +2629,7 @@ async fn run_tool_followup_inner(
     let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(24_576).min(24_576);
     payload["max_tokens"] = json!(followup_tokens);
     let mut budget = crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens).await;
+    budget["prompt_policy"] = prompt_policy_metadata;
     let requested_model = payload.get("model").and_then(Value::as_str);
     let mut runtime_identity = probe_runtime_model_identity(
         &state.client, &runtime_url, requested_model

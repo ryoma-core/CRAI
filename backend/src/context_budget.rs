@@ -23,6 +23,15 @@ async fn runtime_context_size(client: &Client, runtime_url: &str, model_id: Opti
         .filter(|value| *value > SAFETY_MARGIN_TOKENS)
 }
 
+pub async fn measure_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> Value {
+    let (tokens, method) = estimate_prompt_tokens(client, runtime_url, payload).await;
+    json!({
+        "tokens_with_safety_margin": tokens,
+        "tokenizer_method": method,
+        "exact_runtime_tokenizer": method.starts_with("llama.cpp /tokenize")
+    })
+}
+
 async fn estimate_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> (u64, &'static str) {
     let messages = payload.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
     let prompt = messages.iter()

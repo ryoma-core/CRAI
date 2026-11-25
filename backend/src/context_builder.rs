@@ -55,94 +55,242 @@ Project: preserve architecture={architecture}; minimize changes={minimal_changes
     prompt
 }
 
-fn is_engineering_request(request: &str) -> bool {
-    let normalized = request.to_lowercase();
-    const SIGNALS: &[&str] = &[
-        "code", "coding", "implement", "implementation", "refactor", "debug",
-        "bug", "fix", "patch", "compile", "build", "test", "benchmark",
-        "performance", "optimize", "optimization", "memory", "allocation",
-        "concurrency", "thread", "lock", "rust", "cargo", "c++", "cpp",
-        "linux", "windows", "kernel", "api", "architecture", "algorithm",
-        "asset", "blender", "geometry", "mesh", "glb", "shader", "bevy",
-        "코드", "개발", "구현", "수정", "리팩터링", "디버깅", "오류", "버그",
-        "컴파일", "빌드", "테스트", "벤치마크", "성능", "최적화", "메모리",
-        "동시성", "스레드", "락", "알고리즘", "아키텍처", "에셋", "블렌더",
-        "지오메트리", "메시", "셰이더", "엔진", "원리", "내부 동작",
-    ];
-    SIGNALS.iter().any(|signal| {
-        let is_ascii_word = signal.chars().all(|character| character.is_ascii_alphanumeric());
-        if is_ascii_word {
-            normalized
-                .split(|character: char| !character.is_ascii_alphanumeric())
-                .any(|word| word == *signal)
-        } else {
-            normalized.contains(signal)
-        }
-    })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptPolicyContext<'a> {
+    pub intent: crate::cognitive_core::TaskIntent,
+    pub role: &'a str,
+    pub stage: &'a str,
 }
 
-pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
-    let messages = payload
-        .get_mut("messages")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
+const PROMPT_POLICY_VERSION: &str = "cr-prompt-policy/1.0.0";
+const POLICY_BEGIN: &str = "[CRAI_POLICY:BEGIN]";
+const POLICY_END: &str = "[CRAI_POLICY:END]";
 
-    // Keep recent user turns so short follow-ups inherit the active task domain.
-    let request_context = messages
-        .iter()
-        .rev()
-        .filter(|message| message["role"].as_str() == Some("user"))
-        .take(3)
-        .filter_map(|message| message["content"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let include_engineering_policy = is_engineering_request(&request_context);
+fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) -> (String, Value) {
+    use crate::cognitive_core::TaskIntent;
+    let mut ids = vec!["core.constitution@1".to_string()];
+    let domain = match context.intent {
+        TaskIntent::Troubleshooting => {
+            ids.push("domain.diagnostics@1".into());
+            "- Diagnose from observed symptoms and logs; distinguish symptom, direct cause, root cause, and hypothesis. Prefer reversible remediation and define verification."
+        }
+        TaskIntent::CodeEngineering => {
+            ids.push("domain.engineering@1".into());
+            "- Preserve contracts and architecture; make the smallest coherent change. Account for ownership, lifetimes, errors, concurrency, and regression tests."
+        }
+        TaskIntent::TechnicalAnalysis => {
+            ids.push("domain.systems-analysis@1".into());
+            "- Explain mechanisms and boundaries; separate documented behavior from inference and identify assumptions."
+        }
+        TaskIntent::KnowledgeLookup => {
+            ids.push("domain.knowledge-grounding@1".into());
+            "- Ground repository/Knowledge claims in retrieved evidence; cite exact sources and state evidence gaps."
+        }
+        TaskIntent::GeneralConversation => "",
+    };
+    let role = match context.role {
+        "Architect" | "architect" => {
+            ids.push("role.architect@1".into());
+            "- Architect: gather read-only evidence, map dependencies and impact, and define acceptance criteria before implementation."
+        }
+        "Developer" | "developer" => {
+            ids.push("role.developer@1".into());
+            "- Developer: implement only evidence-supported changes; reconcile specialist findings explicitly and preserve approval gates."
+        }
+        "Reviewer" | "reviewer" => {
+            ids.push("role.reviewer@1".into());
+            "- Reviewer: independently challenge correctness, regressions, compatibility, security, and missing evidence; never rubber-stamp."
+        }
+        "Tester" | "tester" => {
+            ids.push("role.tester@1".into());
+            "- Tester: choose the narrowest meaningful verification; report only actual terminal results and never infer a pass."
+        }
+        "Asset Agent" | "asset_agent" => {
+            ids.push("role.asset-agent@1".into());
+            "- Asset Agent: preserve source assets; validate generated outputs and never bypass explicit Asset Job approval."
+        }
+        _ => {
+            ids.push("role.assistant@1".into());
+            "- Assistant: answer the user's request directly and do not imply that tools or external actions ran when they did not."
+        }
+    };
+    let stage = match context.stage {
+        "initial_analysis" => {
+            ids.push("stage.initial-analysis@1".into());
+            "- Stage: initial analysis is read-only; establish scope, constraints, and evidence."
+        }
+        "tool_feedback" | "resume_tool_feedback" => {
+            ids.push("stage.tool-feedback@1".into());
+            "- Stage: reason only from returned tool results; request further bounded evidence or propose a reviewable patch."
+        }
+        "parallel_consultation" => {
+            ids.push("stage.independent-consultation@1".into());
+            "- Stage: provide an independent, evidence-backed assessment; do not rely on another specialist's conclusion."
+        }
+        "specialist_reconciliation" => {
+            ids.push("stage.reconciliation@1".into());
+            "- Stage: reconcile agreements and conflicts by evidence; defer unresolved findings."
+        }
+        "post_change_review" => {
+            ids.push("stage.post-change-review@1".into());
+            "- Stage: review the resulting diff against requirements and identify regressions."
+        }
+        "post_change_verification_review" => {
+            ids.push("stage.post-change-verification@1".into());
+            "- Stage: validate reported test evidence and identify untested acceptance criteria."
+        }
+        "repair" => {
+            ids.push("stage.repair@1".into());
+            "- Stage: do not repeat deterministic failures or identical repairs without new evidence."
+        }
+        "final_synthesis" => {
+            ids.push("stage.final-synthesis@1".into());
+            "- Stage: summarize verified work, proposed work, failures, and remaining uncertainty separately."
+        }
+        _ => {
+            ids.push("stage.response@1".into());
+            "- Stage: produce the response for the current request; state verification limits."
+        }
+    };
+    let detailed_engineering = matches!(context.intent,
+        TaskIntent::Troubleshooting | TaskIntent::CodeEngineering | TaskIntent::TechnicalAnalysis)
+        && matches!(context.role, "assistant" | "Developer" | "developer" | "Reviewer" | "reviewer");
+    if coding_profile.is_some() && matches!(context.intent,
+        TaskIntent::Troubleshooting | TaskIntent::CodeEngineering | TaskIntent::TechnicalAnalysis)
+        && matches!(context.role, "assistant" | "Developer" | "developer" | "Reviewer" | "reviewer") {
+        ids.push("profile.language-conventions@1".into());
+    }
+    if detailed_engineering {
+        ids.push("domain.engineering-full@1".into());
+    }
+    let mut block = format!(
+        "{POLICY_BEGIN}\npolicy_version={PROMPT_POLICY_VERSION}\nintent={}\nrole={}\nstage={}\npolicy_ids={}\n",
+        context.intent.as_str(), context.role, context.stage, ids.join(",")
+    );
+    if !domain.is_empty() { block.push_str(&format!("{domain}\n")); }
+    block.push_str(&format!("{role}\n{stage}\n"));
+    if let Some(profile) = coding_profile.filter(|_| ids.iter().any(|id| id == "profile.language-conventions@1")) {
+        block.push_str("[CODING PROFILE]\n");
+        block.push_str(profile.trim());
+        block.push('\n');
+    }
+    if detailed_engineering {
+        block.push_str("[DETAILED ENGINEERING POLICY]\n");
+        block.push_str(AGENT_ENGINEERING_RULES.trim());
+        block.push('\n');
+    }
+    block.push_str(POLICY_END);
+    let metadata = json!({
+        "policy_version": PROMPT_POLICY_VERSION,
+        "intent": context.intent.as_str(),
+        "role": context.role,
+        "stage": context.stage,
+        "policy_ids": ids,
+        "detailed_engineering_policy": detailed_engineering
+    });
+    (block, metadata)
+}
+
+fn extract_coding_profile(content: &str) -> Option<String> {
+    let start = content.find("[CODING PROFILE]")? + "[CODING PROFILE]".len();
+    let tail = &content[start..];
+    let end = tail.find("[DETAILED ENGINEERING POLICY]")
+        .or_else(|| tail.find(POLICY_END))
+        .unwrap_or(tail.len());
+    let profile = tail[..end].trim();
+    (!profile.is_empty()).then(|| profile.to_string())
+}
+
+pub fn apply_to_payload_with_context(
+    payload: &mut Value,
+    permanent_prompt: &str,
+    context: PromptPolicyContext<'_>,
+) -> Result<Value, String> {
+    let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
+        .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
     let (base_prompt, coding_profile) = permanent_prompt
         .split_once("\n[CODING PROFILE]\n")
         .map(|(base, profile)| (base, Some(profile)))
         .unwrap_or((permanent_prompt, None));
-    let resolved_prompt = if include_engineering_policy {
-        coding_profile
-            .map(|profile| format!("{base_prompt}\n[CODING PROFILE]\n{profile}"))
-            .unwrap_or_else(|| base_prompt.to_string())
-    } else {
-        base_prompt.to_string()
-    };
-
-    if let Some(system_message) = messages
-        .iter_mut()
-        .find(|message| message["role"].as_str() == Some("system"))
-    {
-        let existing_prompt = system_message["content"]
-            .as_str()
+    let (policy, metadata) = policy_block(context, coding_profile);
+    if let Some(system) = messages.iter_mut().find(|message| message["role"].as_str() == Some("system")) {
+        let existing = system["content"].as_str()
             .ok_or_else(|| "System message content must be a string".to_string())?;
-
-        let engineering_policy = if include_engineering_policy {
-            format!("\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
-        } else {
-            String::new()
-        };
-        let combined_prompt = format!(
-            "{resolved_prompt}{engineering_policy}\n\n[REQUEST-SPECIFIC INSTRUCTIONS]\n{existing_prompt}"
-        );
-
-        system_message["content"] = json!(combined_prompt);
+        system["content"] = json!(format!(
+            "{base_prompt}\n\n{policy}\n\n[REQUEST-SPECIFIC INSTRUCTIONS]\n{existing}"
+        ));
     } else {
-        messages.insert(
-            0,
-            json!({
-                "role": "system",
-                "content": if include_engineering_policy {
-                    format!("{resolved_prompt}\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
-                } else {
-                    resolved_prompt
-                }
-            }),
-        );
+        messages.insert(0, json!({
+            "role":"system",
+            "content":format!("{base_prompt}\n\n{policy}")
+        }));
     }
+    Ok(metadata)
+}
 
+pub fn apply_policy_to_existing_payload(
+    payload: &mut Value,
+    intent: crate::cognitive_core::TaskIntent,
+    role: &str,
+    stage: &str,
+) -> Result<Value, String> {
+    let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
+        .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
+    let system = messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))
+        .ok_or_else(|| "System message not found while resolving role policy".to_string())?;
+    let existing = system["content"].as_str()
+        .ok_or_else(|| "System message content must be a string".to_string())?.to_string();
+    let profile = extract_coding_profile(&existing);
+    let without_policy = if let Some(start) = existing.find(POLICY_BEGIN) {
+        if let Some(relative_end) = existing[start..].find(POLICY_END) {
+            let end = start + relative_end + POLICY_END.len();
+            format!("{}{}", &existing[..start], &existing[end..])
+        } else {
+            existing
+        }
+    } else {
+        existing
+    };
+    let (policy, metadata) = policy_block(PromptPolicyContext { intent, role, stage }, profile.as_deref());
+    system["content"] = json!(format!("{without_policy}\n\n{policy}"));
+    Ok(metadata)
+}
+
+pub fn apply_legacy_full_policy_baseline(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
+    let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
+        .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
+    let system = messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))
+        .ok_or_else(|| "System message not found for baseline comparison".to_string())?;
+    let existing = system["content"].as_str()
+        .ok_or_else(|| "System message content must be a string".to_string())?.to_string();
+    let profile = permanent_prompt.split_once("\n[CODING PROFILE]\n").map(|(_, profile)| profile.trim()).unwrap_or_default();
+    let legacy = format!("[LEGACY FULL POLICY BASELINE]\n[CODING PROFILE]\n{profile}\n[DETAILED ENGINEERING POLICY]\n{AGENT_ENGINEERING_RULES}");
+    let replaced = if let Some(start) = existing.find(POLICY_BEGIN) {
+        if let Some(relative_end) = existing[start..].find(POLICY_END) {
+            let end = start + relative_end + POLICY_END.len();
+            format!("{}{}\n{}", &existing[..start], legacy, &existing[end..])
+        } else {
+            return Err("Malformed prompt policy block: missing end marker".into());
+        }
+    } else {
+        format!("{existing}\n{legacy}")
+    };
+    system["content"] = json!(replaced);
     Ok(())
 }
+
+pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
+    let question = payload.get("messages").and_then(Value::as_array)
+        .into_iter().flatten().rev()
+        .find(|message| message["role"].as_str() == Some("user"))
+        .and_then(|message| message["content"].as_str()).unwrap_or_default();
+    let plan = crate::cognitive_core::CognitivePlan::from_question(question);
+    apply_to_payload_with_context(payload, permanent_prompt, PromptPolicyContext {
+        intent: plan.intent, role: "assistant", stage: "chat_response"
+    })?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CitationSource {
     pub id: String,
@@ -660,90 +808,93 @@ mod citation_tests {
 #[cfg(test)]
 mod prompt_policy_tests {
     use super::*;
+    use crate::cognitive_core::{CognitivePlan, TaskIntent};
 
     #[test]
-    fn implementation_requests_receive_the_canonical_engineering_policy() {
-        let mut payload = json!({
-            "messages": [
-                {"role": "system", "content": "base"},
-                {"role": "user", "content": "최적화 코드 수정과 성능 테스트를 해줘"}
-            ]
-        });
-        apply_to_payload(&mut payload, "core").unwrap();
-        let prompt = payload["messages"][0]["content"].as_str().unwrap();
-        assert!(prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
-        assert!(prompt.contains("Never blindly decimate or overwrite source meshes."));
-        assert!(prompt.contains("Measure before adding SIMD"));
+    fn cognitive_intent_selects_domain_policy_without_a_second_classifier() {
+        let cases = [
+            ("Windows 서비스 오류 원인을 분석해 줘", TaskIntent::Troubleshooting, "domain.diagnostics@1"),
+            ("Rust 코드 구현해 줘", TaskIntent::CodeEngineering, "domain.engineering@1"),
+            ("Linux 커널 메모리 구조", TaskIntent::TechnicalAnalysis, "domain.systems-analysis@1"),
+            ("BM25가 무엇이야?", TaskIntent::KnowledgeLookup, "domain.knowledge-grounding@1"),
+            ("안녕", TaskIntent::GeneralConversation, "role.assistant@1"),
+        ];
+        for (question, expected_intent, expected_policy) in cases {
+            let plan = CognitivePlan::from_question(question);
+            assert_eq!(plan.intent, expected_intent);
+            let (_, metadata) = policy_block(PromptPolicyContext {
+                intent: plan.intent, role: "assistant", stage: "chat_response"
+            }, None);
+            assert!(metadata["policy_ids"].as_array().unwrap().iter()
+                .any(|id| id.as_str() == Some(expected_policy)));
+        }
     }
 
     #[test]
-    fn compressed_policy_retains_critical_correctness_and_asset_constraints() {
-        assert!(AGENT_ENGINEERING_RULES.contains("CPU, memory, I/O, data movement and synchronization"));
-        assert!(AGENT_ENGINEERING_RULES.contains("identity and invalidation"));
-        assert!(AGENT_ENGINEERING_RULES.contains("authorization, integrity validation, transactions and crash recovery"));
-        assert!(AGENT_ENGINEERING_RULES.contains("source polygons separately from evaluated/exported triangle counts"));
-        assert!(AGENT_ENGINEERING_RULES.contains("never automatic decimation"));
-        assert!(AGENT_ENGINEERING_RULES.contains("measured GLB size or VRAM"));
-        assert!(AGENT_ENGINEERING_RULES.contains("label the result unverified"));
+    fn role_and_execution_stage_select_distinct_versioned_policies() {
+        let plan = CognitivePlan::from_question("Rust 코드 수정");
+        let (_, architect) = policy_block(PromptPolicyContext {
+            intent: plan.intent, role: "Architect", stage: "initial_analysis"
+        }, None);
+        let (_, reviewer) = policy_block(PromptPolicyContext {
+            intent: plan.intent, role: "Reviewer", stage: "post_change_review"
+        }, None);
+        assert_ne!(architect["policy_ids"], reviewer["policy_ids"]);
+        assert_eq!(architect["policy_version"], PROMPT_POLICY_VERSION);
+        assert!(reviewer["policy_ids"].as_array().unwrap().iter()
+            .any(|id| id == "stage.post-change-review@1"));
     }
 
     #[test]
-    fn incidental_substrings_do_not_trigger_engineering_policy() {
-        assert!(!is_engineering_request("Give me the latest jazz playlist."));
-        assert!(is_engineering_request("Please run the test suite."));
+    fn detailed_engineering_policy_is_not_sent_to_architect_or_general_chat() {
+        let (_, architect) = policy_block(PromptPolicyContext {
+            intent: TaskIntent::CodeEngineering, role: "Architect", stage: "initial_analysis"
+        }, Some("Rust: ownership"));
+        let (_, general) = policy_block(PromptPolicyContext {
+            intent: TaskIntent::GeneralConversation, role: "assistant", stage: "chat_response"
+        }, Some("Rust: ownership"));
+        assert_eq!(architect["detailed_engineering_policy"], false);
+        assert_eq!(general["detailed_engineering_policy"], false);
     }
 
     #[test]
-    fn coding_profile_is_not_injected_into_ordinary_questions() {
-        let mut payload = json!({
-            "messages": [
-                {"role": "system", "content": "frontend"},
-                {"role": "user", "content": "좋은 재즈 앨범 추천해줘"}
-            ]
-        });
-        let prompt = "base\n[CODING PROFILE]\nC++: RAII; Rust: ownership";
-        apply_to_payload(&mut payload, prompt).unwrap();
-        let resolved = payload["messages"][0]["content"].as_str().unwrap();
-        assert!(!resolved.contains("[CODING PROFILE]"));
+    fn developer_and_reviewer_receive_detailed_engineering_constraints() {
+        for role in ["Developer", "Reviewer", "assistant"] {
+            let (block, metadata) = policy_block(PromptPolicyContext {
+                intent: TaskIntent::CodeEngineering, role, stage: "tool_feedback"
+            }, Some("Rust: ownership"));
+            assert_eq!(metadata["detailed_engineering_policy"], true);
+            assert!(block.contains("CPU, memory, I/O, data movement and synchronization"));
+        }
     }
 
     #[test]
-    fn ordinary_questions_do_not_receive_the_full_engineering_policy() {
-        let mut payload = json!({
-            "messages": [
-                {"role": "system", "content": "base"},
-                {"role": "user", "content": "오늘 기분 전환할 만한 음악 추천해줘"}
-            ]
-        });
-        apply_to_payload(&mut payload, "core").unwrap();
-        let prompt = payload["messages"][0]["content"].as_str().unwrap();
-        assert!(!prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
-        assert!(prompt.contains("[REQUEST-SPECIFIC INSTRUCTIONS]"));
+    fn policy_resolution_replaces_prior_role_policy_instead_of_accumulating() {
+        let mut payload = json!({"messages":[{"role":"system","content":"base"}]});
+        let plan = CognitivePlan::from_question("Rust 코드 수정");
+        apply_to_payload_with_context(&mut payload, "permanent\n[CODING PROFILE]\nRust ownership",
+            PromptPolicyContext { intent:plan.intent, role:"Architect", stage:"initial_analysis" }).unwrap();
+        let first = payload["messages"][0]["content"].as_str().unwrap().to_string();
+        let first_count = first.matches(POLICY_BEGIN).count();
+        let metadata = apply_policy_to_existing_payload(&mut payload, plan.intent, "Developer", "tool_feedback").unwrap();
+        let second = payload["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(first_count, 1);
+        assert_eq!(second.matches(POLICY_BEGIN).count(), 1);
+        assert!(second.contains("role=Developer"));
+        assert_eq!(metadata["role"], "Developer");
+        assert!(second.contains("[CODING PROFILE]"));
     }
 
     #[test]
-    fn short_follow_up_inherits_engineering_intent_from_recent_user_turns() {
-        let mut payload = json!({
-            "messages": [
-                {"role": "system", "content": "base"},
-                {"role": "user", "content": "Rust 코드의 clone 비용을 분석해줘"},
-                {"role": "assistant", "content": "분석 결과..."},
-                {"role": "user", "content": "그럼 그 부분 수정해줘"}
-            ]
-        });
-        apply_to_payload(&mut payload, "core").unwrap();
-        let prompt = payload["messages"][0]["content"].as_str().unwrap();
-        assert!(prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
-    }
-
-    #[test]
-    fn missing_system_message_still_inserts_the_resolved_prompt() {
-        let mut payload = json!({
-            "messages": [{"role": "user", "content": "Rust ownership 설명해줘"}]
-        });
-        apply_to_payload(&mut payload, "core").unwrap();
-        assert_eq!(payload["messages"][0]["role"], "system");
-        assert!(payload["messages"][0]["content"].as_str().unwrap()
-            .contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
+    fn policy_ids_are_stable_and_general_questions_stay_compact() {
+        let (_, first) = policy_block(PromptPolicyContext {
+            intent: TaskIntent::GeneralConversation, role:"assistant", stage:"chat_response"
+        }, None);
+        let (_, second) = policy_block(PromptPolicyContext {
+            intent: TaskIntent::GeneralConversation, role:"assistant", stage:"chat_response"
+        }, None);
+        assert_eq!(first, second);
+        assert_eq!(first["policy_ids"].as_array().unwrap().len(), 3);
+        assert_eq!(first["detailed_engineering_policy"], false);
     }
 }

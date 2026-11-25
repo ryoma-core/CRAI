@@ -4269,7 +4269,17 @@ async fn chat(
         .map(cognitive_core::CognitivePlan::from_question);
 
     // Apply permanent configuration.
-    context_builder::apply_to_payload(&mut payload, &state.system_prompt).map_err(|error| {
+    let prompt_policy_context = context_builder::PromptPolicyContext {
+        intent: cognitive_plan.as_ref().map(|plan| plan.intent)
+            .unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(
+                user_query.as_deref().unwrap_or_default()
+            ).intent),
+        role: if payload.get("project_id").and_then(Value::as_str).is_some() { "Architect" } else { "assistant" },
+        stage: if payload.get("project_id").and_then(Value::as_str).is_some() { "initial_analysis" } else { "chat_response" },
+    };
+    let prompt_policy_metadata = context_builder::apply_to_payload_with_context(
+        &mut payload, &state.system_prompt, prompt_policy_context
+    ).map_err(|error| {
         (
             StatusCode::BAD_REQUEST,
             Json(json!({
@@ -4490,7 +4500,39 @@ async fn chat(
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
         payload["model"] = json!(model_id);
     }
-    let context_budget = context_budget::apply(&state.client, &chat_runtime_url, &mut payload, effective_tokens).await;
+    let prompt_policy_comparison = if std::env::var("CRAI_PROMPT_POLICY_COMPARE")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false) {
+        let mut baseline_payload = payload.clone();
+        let baseline_build = context_builder::apply_legacy_full_policy_baseline(
+            &mut baseline_payload, &state.system_prompt
+        );
+        match baseline_build {
+            Ok(()) => {
+                let baseline = context_budget::measure_prompt_tokens(
+                    &state.client, &chat_runtime_url, &baseline_payload
+                ).await;
+                let compact = context_budget::measure_prompt_tokens(
+                    &state.client, &chat_runtime_url, &payload
+                ).await;
+                json!({
+                    "enabled": true,
+                    "baseline": baseline,
+                    "compact": compact,
+                    "token_savings": baseline["tokens_with_safety_margin"].as_i64()
+                        .zip(compact["tokens_with_safety_margin"].as_i64())
+                        .map(|(before, after)| before - after),
+                    "comparison_scope": "same assembled request context; legacy full-policy baseline versus resolved policy"
+                })
+            }
+            Err(error) => json!({"enabled":true,"error":error}),
+        }
+    } else {
+        json!({"enabled":false,"reason":"Set CRAI_PROMPT_POLICY_COMPARE=1 to compare both prompts with the active runtime tokenizer."})
+    };
+    let mut context_budget = context_budget::apply(&state.client, &chat_runtime_url, &mut payload, effective_tokens).await;
+    context_budget["prompt_policy"] = prompt_policy_metadata.clone();
+    context_budget["prompt_policy_comparison"] = prompt_policy_comparison;
     let trimmed_blocks = context_budget.get("trimmed_blocks").and_then(Value::as_array).cloned().unwrap_or_default();
     let knowledge_was_trimmed = trimmed_blocks.iter().any(|item| item["block"] == "KNOWLEDGE");
     if knowledge_was_trimmed {
