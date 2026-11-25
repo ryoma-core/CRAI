@@ -4508,7 +4508,7 @@ async fn chat(
         .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false) {
         let mut baseline_payload = payload.clone();
-        let baseline_build = context_builder::apply_legacy_full_policy_baseline(
+        let baseline_build = context_builder::apply_legacy_policy_baseline(
             &mut baseline_payload, &state.system_prompt
         );
         match baseline_build {

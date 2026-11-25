@@ -2525,6 +2525,7 @@ async fn run_tool_followup_inner(
         None
     };
     let mut payload = request_payload.clone();
+    let legacy_policy_would_include = crate::context_builder::legacy_policy_should_be_injected(&payload);
     let fallback_model = payload.get("model").and_then(Value::as_str).unwrap_or_default();
     let selected_model = runtime_lease.as_ref().and_then(|lease| lease.model_id())
         .map(str::to_string)

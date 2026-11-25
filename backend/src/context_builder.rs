@@ -191,6 +191,68 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
     (block, metadata)
 }
 
+fn legacy_is_engineering_request(request: &str) -> bool {
+    let normalized = request.to_lowercase();
+    const SIGNALS: &[&str] = &[
+        "code", "coding", "implement", "implementation", "refactor", "debug",
+        "bug", "fix", "patch", "compile", "build", "test", "benchmark",
+        "performance", "optimize", "optimization", "memory", "allocation",
+        "concurrency", "thread", "lock", "rust", "cargo", "c++", "cpp",
+        "linux", "windows", "kernel", "api", "architecture", "algorithm",
+        "asset", "blender", "geometry", "mesh", "glb", "shader", "bevy",
+        "코드", "개발", "구현", "수정", "리팩터링", "디버깅", "오류", "버그",
+        "컴파일", "빌드", "테스트", "벤치마크", "성능", "최적화", "메모리",
+        "동시성", "스레드", "락", "알고리즘", "아키텍처", "에셋", "블렌더",
+        "지오메트리", "메시", "셰이더", "엔진", "원리", "내부 동작",
+    ];
+    SIGNALS.iter().any(|signal| {
+        let is_ascii_word = signal.chars().all(|character| character.is_ascii_alphanumeric());
+        if is_ascii_word {
+            normalized
+                .split(|character: char| !character.is_ascii_alphanumeric())
+                .any(|word| word == *signal)
+        } else {
+            normalized.contains(signal)
+        }
+    })
+}
+
+pub fn legacy_policy_should_be_injected(payload: &Value) -> bool {
+    let request_context = payload.get("messages").and_then(Value::as_array)
+        .into_iter().flatten().rev()
+        .filter(|message| message["role"].as_str() == Some("user"))
+        .take(3)
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    legacy_is_engineering_request(&request_context)
+}
+
+fn replace_policy_section(existing: &str, replacement: &str) -> Result<String, String> {
+    if let Some(start) = existing.find(POLICY_BEGIN) {
+        let relative_end = existing[start..].find(POLICY_END)
+            .ok_or_else(|| "Malformed prompt policy block: missing end marker".to_string())?;
+        let end = start + relative_end + POLICY_END.len();
+        let prefix = &existing[..start];
+        let suffix = &existing[end..];
+        if replacement.is_empty() {
+            let prefix = prefix.trim_end_matches('\n');
+            let suffix = suffix.trim_start_matches('\n');
+            if suffix.is_empty() {
+                Ok(prefix.to_string())
+            } else {
+                Ok(format!("{prefix}\n\n{suffix}"))
+            }
+        } else {
+            Ok(format!("{prefix}{replacement}{suffix}"))
+        }
+    } else if replacement.is_empty() {
+        Ok(existing.to_string())
+    } else {
+        Ok(format!("{existing}\n\n{replacement}"))
+    }
+}
+
 fn extract_coding_profile(content: &str) -> Option<String> {
     let start = content.find("[CODING PROFILE]")? + "[CODING PROFILE]".len();
     let tail = &content[start..];
@@ -256,7 +318,10 @@ pub fn apply_policy_to_existing_payload(
     Ok(metadata)
 }
 
-pub fn apply_legacy_full_policy_to_existing_payload(payload: &mut Value) -> Result<(), String> {
+pub fn apply_legacy_policy_to_existing_payload(
+    payload: &mut Value,
+    include_engineering: bool,
+) -> Result<(), String> {
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
     let system = messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))
@@ -264,41 +329,31 @@ pub fn apply_legacy_full_policy_to_existing_payload(payload: &mut Value) -> Resu
     let existing = system["content"].as_str()
         .ok_or_else(|| "System message content must be a string".to_string())?.to_string();
     let profile = extract_coding_profile(&existing).unwrap_or_default();
-    let legacy = format!("[LEGACY FULL POLICY BASELINE]\n[CODING PROFILE]\n{profile}\n[DETAILED ENGINEERING POLICY]\n{AGENT_ENGINEERING_RULES}");
-    let replaced = if let Some(start) = existing.find(POLICY_BEGIN) {
-        if let Some(relative_end) = existing[start..].find(POLICY_END) {
-            let end = start + relative_end + POLICY_END.len();
-            format!("{}{}\n{}", &existing[..start], legacy, &existing[end..])
-        } else {
-            return Err("Malformed prompt policy block: missing end marker".into());
-        }
+    let legacy = if include_engineering {
+        format!("[CODING PROFILE]\n{profile}\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
     } else {
-        format!("{existing}\n{legacy}")
+        String::new()
     };
-    system["content"] = json!(replaced);
+    system["content"] = json!(replace_policy_section(&existing, &legacy)?);
     Ok(())
 }
 
-pub fn apply_legacy_full_policy_baseline(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
+pub fn apply_legacy_policy_baseline(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
+    let include_engineering = legacy_policy_should_be_injected(payload);
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
     let system = messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))
         .ok_or_else(|| "System message not found for baseline comparison".to_string())?;
     let existing = system["content"].as_str()
         .ok_or_else(|| "System message content must be a string".to_string())?.to_string();
-    let profile = permanent_prompt.split_once("\n[CODING PROFILE]\n").map(|(_, profile)| profile.trim()).unwrap_or_default();
-    let legacy = format!("[LEGACY FULL POLICY BASELINE]\n[CODING PROFILE]\n{profile}\n[DETAILED ENGINEERING POLICY]\n{AGENT_ENGINEERING_RULES}");
-    let replaced = if let Some(start) = existing.find(POLICY_BEGIN) {
-        if let Some(relative_end) = existing[start..].find(POLICY_END) {
-            let end = start + relative_end + POLICY_END.len();
-            format!("{}{}\n{}", &existing[..start], legacy, &existing[end..])
-        } else {
-            return Err("Malformed prompt policy block: missing end marker".into());
-        }
+    let profile = permanent_prompt.split_once("\n[CODING PROFILE]\n")
+        .map(|(_, profile)| profile.trim()).unwrap_or_default();
+    let legacy = if include_engineering {
+        format!("[CODING PROFILE]\n{profile}\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
     } else {
-        format!("{existing}\n{legacy}")
+        String::new()
     };
-    system["content"] = json!(replaced);
+    system["content"] = json!(replace_policy_section(&existing, &legacy)?);
     Ok(())
 }
 
@@ -892,17 +947,31 @@ mod prompt_policy_tests {
     }
 
     #[test]
-    fn legacy_baseline_replaces_resolved_policy_and_preserves_request_context() {
-        let mut payload = json!({"messages":[{"role":"system","content":
-            "base [CRAI_POLICY:BEGIN]old policy[CRAI_POLICY:END] [REQUEST-SPECIFIC INSTRUCTIONS]keep me"
-        }]});
-        apply_legacy_full_policy_baseline(&mut payload, "permanent\n[CODING PROFILE]\nRust: ownership").unwrap();
+    fn legacy_baseline_recreates_previous_keyword_policy_and_preserves_request_context() {
+        let mut payload = json!({"messages":[
+            {"role":"system","content":"base [CRAI_POLICY:BEGIN]old policy[CRAI_POLICY:END] [REQUEST-SPECIFIC INSTRUCTIONS]keep me"},
+            {"role":"user","content":"Rust 코드 수정"}
+        ]});
+        apply_legacy_policy_baseline(&mut payload, "permanent\n[CODING PROFILE]\nRust: ownership").unwrap();
         let prompt = payload["messages"][0]["content"].as_str().unwrap();
-        assert_eq!(prompt.matches("[LEGACY FULL POLICY BASELINE]").count(), 1);
-        assert!(prompt.contains("Rust: ownership"));
+        assert_eq!(prompt.matches("[CRAI ENGINEERING POLICY: IMPLEMENTATION]").count(), 1);
+        assert!(prompt.contains("[CODING PROFILE]"));\n        assert!(prompt.contains("Rust: ownership"));
         assert!(prompt.contains("Never blindly decimate or overwrite source meshes."));
         assert!(prompt.contains("[REQUEST-SPECIFIC INSTRUCTIONS]keep me"));
         assert!(!prompt.contains("[CRAI_POLICY:BEGIN]"));
+    }
+
+    #[test]
+    fn legacy_baseline_keeps_non_engineering_questions_compact() {
+        let mut payload = json!({"messages":[
+            {"role":"system","content":"base [CRAI_POLICY:BEGIN]compact[CRAI_POLICY:END] [REQUEST-SPECIFIC INSTRUCTIONS]keep me"},
+            {"role":"user","content":"Give me the latest jazz playlist"}
+        ]});
+        apply_legacy_policy_baseline(&mut payload, "permanent\n[CODING PROFILE]\nRust: ownership").unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(!prompt.contains("[CODING PROFILE]"));
+        assert!(!prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
+        assert!(prompt.contains("base\n\n[REQUEST-SPECIFIC INSTRUCTIONS]keep me"));
     }
 
     #[test]
