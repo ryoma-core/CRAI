@@ -416,7 +416,7 @@ pub async fn run(
                 if !retriever.has_vector_index() {
                     return Err("Vector-only evaluation requires a ready vector index".to_string());
                 }
-                retriever.search_vector_only(&case.question, candidate_k).await
+                retriever.search_vector_only_checked(&case.question, candidate_k).await?
             }
             RetrievalMode::Hybrid => retriever.search_hybrid(&case.question, candidate_k).await,
             RetrievalMode::PlannedHybrid => {

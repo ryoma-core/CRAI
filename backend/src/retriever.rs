@@ -345,31 +345,79 @@ impl Retriever {
     }
 
     /// Searches only the vector index. It never falls back to BM25, so evaluation
-    /// can distinguish an unavailable vector path from lexical retrieval.
-    /// Searches the disk-backed HNSW artifact only. It never falls back to BM25.
-    pub async fn search_vector_only(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
-        if top_k == 0 { return Vec::new(); }
+    /// Checked vector-only search for APIs and evaluation. Errors are kept
+    /// distinct from a valid query that simply returns no neighbors.
+    pub async fn search_vector_only_checked(
+        &self,
+        query: &str,
+        top_k: usize,
+    ) -> Result<Vec<RetrievedChunk>, String> {
+        if top_k == 0 {
+            return Ok(Vec::new());
+        }
         let (Some(provider), Some(artifact), Some(generation), Some(model)) = (
-            self.embedding_provider.as_ref(), self.ann_artifact_path.as_ref(),
-            self.ann_generation_id.as_deref(), self.ann_model_id.as_deref()
-        ) else { return Vec::new(); };
-        let vectors = match provider.embed(&[query.to_string()]).await {
-            Ok(vectors) if vectors.len() == 1 => vectors,
-            Ok(_) => return Vec::new(),
-            Err(error) => { eprintln!("Vector-only query embedding failed: {error}"); return Vec::new(); }
+            self.embedding_provider.as_ref(),
+            self.ann_artifact_path.as_ref(),
+            self.ann_generation_id.as_deref(),
+            self.ann_model_id.as_deref(),
+        ) else {
+            return Err("Vector-only retrieval requires an embedding provider and a loaded ANN artifact".to_string());
         };
-        let hits = match crate::ann_hnsw::search_batch_from_validated_artifact(
-            artifact, generation, model, &vectors, top_k.saturating_mul(4).max(top_k)
-        ) {
-            Ok(mut batches) => batches.pop().unwrap_or_default(),
-            Err(error) => { eprintln!("Disk-backed HNSW search failed: {error}"); return Vec::new(); }
-        };
+
+        let vectors = provider.embed(&[query.to_string()]).await
+            .map_err(|error| format!("Query embedding failed: {error}"))?;
+        if vectors.len() != 1 || vectors[0].is_empty() || !vectors[0].iter().all(|value| value.is_finite()) {
+            return Err("Embedding provider returned an invalid vector count, dimension, or non-finite value".to_string());
+        }
+
+        let mut batches = crate::ann_hnsw::search_batch_from_validated_artifact(
+            artifact,
+            generation,
+            model,
+            &vectors,
+            top_k.saturating_mul(4).max(top_k),
+        ).map_err(|error| format!("Disk-backed HNSW search failed: {error}"))?;
+        let hits = batches.pop().unwrap_or_default();
+
         let mut seen = HashSet::new();
-        hits.into_iter().filter(|hit| seen.insert(hit.chunk_id.clone())).filter_map(|hit| {
-            let mut chunk = self.load_chunk(&hit.chunk_id)?;
-            chunk.score = 1.0 / (1.0 + hit.distance.max(0.0) as f64);
-            Some(chunk)
-        }).take(top_k).collect()
+        let mut results = Vec::with_capacity(top_k.min(hits.len()));
+        let mut missing_chunks = Vec::new();
+        for hit in hits {
+            if !seen.insert(hit.chunk_id.clone()) {
+                continue;
+            }
+            match self.load_chunk(&hit.chunk_id) {
+                Some(mut chunk) => {
+                    chunk.score = 1.0 / (1.0 + hit.distance.max(0.0) as f64);
+                    results.push(chunk);
+                    if results.len() >= top_k {
+                        break;
+                    }
+                }
+                None => missing_chunks.push(hit.chunk_id),
+            }
+        }
+        if !missing_chunks.is_empty() {
+            return Err(format!(
+                "ANN artifact returned {} chunk ID(s) absent from the active generation; examples: {:?}",
+                missing_chunks.len(),
+                missing_chunks.iter().take(5).collect::<Vec<_>>()
+            ));
+        }
+        Ok(results)
+    }
+
+    /// Compatibility wrapper for callers that intentionally treat vector
+    /// failure as an empty candidate set. Diagnostic and evaluation paths
+    /// should use search_vector_only_checked instead.
+    pub async fn search_vector_only(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
+        match self.search_vector_only_checked(query, top_k).await {
+            Ok(results) => results,
+            Err(error) => {
+                eprintln!("Vector-only search unavailable: {error}");
+                Vec::new()
+            }
+        }
     }
 
     /// Uses the configured embedding provider for a single query. Any provider

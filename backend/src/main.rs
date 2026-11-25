@@ -5270,7 +5270,12 @@ async fn search_knowledge_vector_only(
         }))));
     }
 
-    let results = retriever.search_vector_only(&query, request.top_k).await;
+    let results = retriever.search_vector_only_checked(&query, request.top_k).await
+        .map_err(|error| (StatusCode::BAD_GATEWAY, Json(json!({
+            "error": "Vector-only retrieval failed",
+            "details": error,
+            "vector_index_state": retriever.vector_index_state()
+        }))))?;
     let response_results: Vec<Value> = results.into_iter().map(|result| json!({
         "chunk_id": result.chunk_id,
         "document_id": result.document_id,
