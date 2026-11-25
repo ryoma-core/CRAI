@@ -22,7 +22,7 @@ The downloader uses shallow, blob-filtered sparse Git checkouts. Existing local 
 | HNSW | https://pubmed.ncbi.nlm.nih.gov/30602420/ and https://ieeexplore.ieee.org/document/8594636/ | Paper/reference links |
 | ANN implementation | https://docs.rs/hnsw_rs/0.3.5/hnsw_rs/ | Version-specific crate reference |
 
-The Intel optimization manual and some publisher-hosted PDFs are intentionally listed as references, not blindly downloaded into the text source tree. The current scanner/extractor support must be checked before treating PDF/HTML as indexed content. Do not claim a linked page is locally indexed unless its file exists under Sources and CRAI Sync reports it processed.
+The Blender Manual repository is collected from its current upstream default branch; it may not exactly match the installed Blender version. The versioned Blender 5.0 documentation URL is retained as a reference. The Intel optimization manual and some publisher-hosted PDFs are intentionally listed as references, not blindly downloaded into the text source tree. The current scanner/extractor support must be checked before treating PDF/HTML as indexed content. Do not claim a linked page is locally indexed unless its file exists under Sources and CRAI Sync reports it processed.
 
 ## Agent policy activation
 

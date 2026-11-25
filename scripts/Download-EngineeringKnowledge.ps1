@@ -54,14 +54,13 @@ function Invoke-SparseRepository {
         $TrackedChanges = @(git -C $Destination status --porcelain --untracked-files=no)
         if ($LASTEXITCODE -ne 0) { throw "Unable to inspect existing checkout: $Destination" }
         if ($TrackedChanges.Count -eq 0) {
-            git -C $Destination fetch --deepen=100 origin HEAD | Out-Host
+            git -C $Destination fetch --deepen=1000 origin HEAD | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "Git fetch failed for $Name" }
             git -C $Destination merge --ff-only FETCH_HEAD | Out-Host
             if ($LASTEXITCODE -eq 0) {
                 $Action = 'fast_forwarded_or_current'
             } else {
-                $Action = 'preserved_non_fast_forward'
-                Write-Warning "Could not fast-forward $Name safely; local checkout was preserved."
+                throw "Could not fast-forward $Name safely. The local checkout was preserved; inspect its branch and history before retrying."
             }
         } else {
             $Action = 'preserved_local_changes'
