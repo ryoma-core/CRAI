@@ -91,7 +91,7 @@ foreach ($case in $dataset.cases) {
 
 $changed = @($results | Where-Object { $_.answer_changed }).Count
 $intentMismatches = @($results | Where-Object { -not $_.policy_intent_matches_expected }).Count
-$tokenSavings = @($results | ForEach-Object { $_.prompt_token_comparison.token_savings } | Where-Object { $_ -is [ValueType] })
+$tokenSavings = @($results | ForEach-Object { $_.prompt_token_comparison.token_savings } | Where-Object { $_ -is [System.ValueType] })
 $meanSavings = if ($tokenSavings.Count -gt 0) { [Math]::Round(($tokenSavings | Measure-Object -Average).Average, 2) } else { $null }
 
 $report = [pscustomobject]@{

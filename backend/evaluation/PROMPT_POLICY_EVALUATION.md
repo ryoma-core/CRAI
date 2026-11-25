@@ -55,6 +55,9 @@ Run from `backend/`:
 
 ```powershell
 cargo test prompt_policy
+cargo test agent_policy_stage
+cargo test developer_policy_stage
+cargo test followup_budget_merge
 cargo test cognitive_core
 ```
 
