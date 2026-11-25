@@ -4526,7 +4526,7 @@ async fn chat(
                     "token_savings": baseline["tokens_with_safety_margin"].as_i64()
                         .zip(compact["tokens_with_safety_margin"].as_i64())
                         .map(|(before, after)| before - after),
-                    "comparison_scope": "same assembled request context; legacy full-policy baseline versus resolved policy"
+                    "comparison_scope": "same assembled request context; previous keyword-routed policy versus intent/role/stage-resolved policy"
                 })
             }
             Err(error) => json!({"enabled":true,"error":error}),

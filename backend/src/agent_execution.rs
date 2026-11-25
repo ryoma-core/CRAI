@@ -2691,7 +2691,7 @@ async fn run_tool_followup_inner(
                     "token_savings": baseline["tokens_with_safety_margin"].as_i64()
                         .zip(compact["tokens_with_safety_margin"].as_i64())
                         .map(|(before, after)| before - after),
-                    "comparison_scope": "same Agent follow-up context; legacy full-policy baseline versus role-stage resolved policy"
+                    "comparison_scope": "same Agent follow-up context; previous keyword-routed policy versus role-stage resolved policy"
                 })
             }
             Err(error) => json!({"enabled":true,"error":error}),
