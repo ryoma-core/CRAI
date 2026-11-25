@@ -246,6 +246,74 @@ def create_root_motion_object():
     return obj
 
 
+def find_foot_pairs(source, target, mapping):
+    pairs = []
+    for source_name, target_name in mapping.items():
+        lowered = source_name.lower()
+        if not any(token in lowered for token in ("foot", "ankle")):
+            continue
+        source_bone = source.pose.bones.get(source_name)
+        target_bone = target.pose.bones.get(target_name)
+        if source_bone is None or target_bone is None or target_bone.parent is None:
+            continue
+        side = bone_side(source_name) or bone_side(target_name) or str(len(pairs))
+        pairs.append((source_name, target_name, side))
+    return pairs
+
+
+def create_foot_lock_controls(target, pairs):
+    controls = []
+    for source_name, target_name, side in pairs:
+        target_foot = target.pose.bones[target_name]
+        control_name = "CRAI_FootLock_" + side
+        control = bpy.data.objects.new(control_name, None)
+        control.empty_display_type = "SPHERE"
+        control.empty_display_size = 0.08
+        control.location = target.matrix_world @ target_foot.matrix.translation
+        bpy.context.scene.collection.objects.link(control)
+        constraint = target_foot.constraints.new("IK")
+        constraint.name = control_name + "_IK"
+        constraint.target = control
+        constraint.chain_count = 3
+        constraint.use_tail = False
+        constraint.use_stretch = False
+        constraint.influence = 0.0
+        controls.append({
+            "source_bone": source_name,
+            "target_bone": target_name,
+            "side": side,
+            "object": control,
+            "constraint": constraint,
+        })
+    return controls
+
+
+def bake_pose_action(armature, frame_start, frame_end):
+    if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    armature.select_set(True)
+    bpy.context.view_layer.objects.active = armature
+    bpy.ops.object.mode_set(mode="POSE")
+    for bone in armature.data.bones:
+        bone.select = True
+    result = bpy.ops.nla.bake(
+        frame_start=frame_start,
+        frame_end=frame_end,
+        step=1,
+        only_selected=False,
+        visual_keying=True,
+        clear_constraints=False,
+        use_current_action=True,
+        clean_curves=True,
+        bake_types={"POSE"},
+        channel_types={"LOCATION", "ROTATION", "SCALE", "BBONE"},
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
+    if "FINISHED" not in result:
+        raise RuntimeError("Blender visual IK bake did not finish for the retargeted Action")
+
+
 def main():
     with open(arguments().manifest, "r", encoding="utf-8") as handle:
         manifest = json.load(handle)
@@ -304,6 +372,13 @@ def main():
     root_motion_policy = params.get("root_motion", "in_place")
     if root_motion_policy not in ("in_place", "preserve", "extract"):
         raise ValueError("root_motion must be in_place, preserve, or extract")
+    foot_lock_enabled = params.get("foot_lock", True)
+    if not isinstance(foot_lock_enabled, bool):
+        raise ValueError("foot_lock must be a boolean")
+    foot_pairs = find_foot_pairs(source, target, mapping) if foot_lock_enabled else []
+    if foot_lock_enabled and any(clip_name_from_action(action) in ("Walk", "Run") for action in actions) and not foot_pairs:
+        raise RuntimeError("Foot locking was requested but no mapped source/target foot or ankle bones were found")
+    foot_lock_controls = create_foot_lock_controls(target, foot_pairs)
 
     clear_previous_retarget(target)
     target_data = target.animation_data_create()
@@ -337,6 +412,7 @@ def main():
             if root_motion:
                 root_motion.animation_data_create().action = root_action
             root_reference = None
+            foot_source_samples = {source_name: [] for source_name, _, _ in foot_pairs}
             for frame in range(start, end + 1):
                 scene.frame_set(frame)
                 bpy.context.view_layer.update()
@@ -354,15 +430,44 @@ def main():
                 for source_name, target_name in mapping.items():
                     source_pose = source.pose.bones[source_name]
                     target_pose = target.pose.bones[target_name]
-                    source_rest = source.data.bones[source_name].matrix_local
-                    target_rest = target.data.bones[target_name].matrix_local
-                    delta = source_rest.inverted_safe() @ source_pose.matrix
-                    retargeted_matrix = target_rest @ delta
+                    source_rest_world = source.matrix_world @ source.data.bones[source_name].matrix_local
+                    source_pose_world = source.matrix_world @ source_pose.matrix
+                    target_rest_world = target.matrix_world @ target.data.bones[target_name].matrix_local
+                    source_rest_delta = source_rest_world.inverted_safe() @ source_pose_world
+                    target_pose_world = target_rest_world @ source_rest_delta
+                    retargeted_matrix = target.matrix_world.inverted_safe() @ target_pose_world
                     if root_motion_policy in ("in_place", "extract") and source_name == root_source_name:
                         retargeted_matrix.translation -= root_delta_target
                     target_pose.rotation_mode = "QUATERNION"
                     target_pose.matrix = retargeted_matrix
                 bpy.context.view_layer.update()
+                if foot_lock_controls and clip_name in ("Walk", "Run"):
+                    for control_info in foot_lock_controls:
+                        source_foot = source.pose.bones[control_info["source_bone"]]
+                        source_foot_world = source.matrix_world @ source_foot.matrix.translation
+                        foot_source_samples[control_info["source_bone"]].append(
+                            (float(source_foot_world.x), float(source_foot_world.y), float(source_foot_world.z))
+                        )
+                    for control_info in foot_lock_controls:
+                        samples = foot_source_samples[control_info["source_bone"]]
+                        source_position = samples[-1]
+                        ground_z = min(point[2] for point in samples)
+                        if len(samples) > 1:
+                            previous = samples[-2]
+                            vertical_speed = abs(source_position[2] - previous[2]) * fps
+                        else:
+                            vertical_speed = 0.0
+                        contact = source_position[2] <= ground_z + 0.08 and vertical_speed <= 0.15
+                        target_foot_world = target.matrix_world @ target.pose.bones[control_info["target_bone"]].matrix.translation
+                        if contact and not control_info.get("contact_active", False):
+                            control_info["anchor"] = target_foot_world.copy()
+                        control_info["contact_active"] = contact
+                        control = control_info["object"]
+                        control.location = control_info["anchor"] if contact and "anchor" in control_info else target_foot_world
+                        control_info["constraint"].influence = 1.0 if contact else 0.0
+                        control.keyframe_insert(data_path="location", frame=frame, group="FootLock")
+                        control_info["constraint"].keyframe_insert(data_path="influence", frame=frame, group="FootLock")
+                    bpy.context.view_layer.update()
                 for target_name in mapping.values():
                     pose = target.pose.bones[target_name]
                     pose.keyframe_insert(data_path="location", frame=frame, group=target_name)
@@ -372,6 +477,10 @@ def main():
                     root_motion.location = root_delta_world
                     root_motion.keyframe_insert(data_path="location", frame=frame, group="RootMotion")
                     root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta_world]})
+            if foot_lock_controls and clip_name in ("Walk", "Run"):
+                bake_pose_action(target, start, end)
+                for control_info in foot_lock_controls:
+                    control_info["constraint"].mute = True
             track = target_data.nla_tracks.new()
             track.name = clip_name
             strip = track.strips.new(clip_name, start, target_action)
@@ -403,6 +512,8 @@ def main():
                    if constraint.name.startswith("CRAI_IK_")]
     for constraint in constraints:
         constraint.mute = True
+    for item in foot_lock_controls:
+        item["constraint"].mute = True
 
     from asset_qa import write_report
     report = write_report(manifest["output_qa"], require_rig=True, require_animation=False)
@@ -418,6 +529,17 @@ def main():
         "root_motion_samples": len(root_motion_records),
         "ik_controls": ik_controls,
         "ik_constraints_muted_for_glb_export": True,
+        "foot_lock_enabled": foot_lock_enabled,
+        "foot_lock_controls": [
+            {
+                "source_bone": item["source_bone"],
+                "target_bone": item["target_bone"],
+                "side": item["side"],
+                "constraint": item["constraint"].name,
+                "baked": True,
+            }
+            for item in foot_lock_controls
+        ],
         "source_blend": relative,
     }
     target_actions = [
