@@ -2564,8 +2564,17 @@ async fn run_tool_followup_inner(
     }
     drop(messages);
     let task_intent = crate::cognitive_core::CognitivePlan::from_question(&current_question).intent;
+    let policy_stage = if matches!(role, AgentRole::Reviewer | AgentRole::Tester) && !allow_one_more_action_round {
+        "parallel_consultation"
+    } else if role == AgentRole::Developer && previous_answer.contains("[Independent Reviewer findings]") {
+        "specialist_reconciliation"
+    } else if role == AgentRole::Developer && previous_answer.contains("[CRAI Self-Repair Policy Engine]") {
+        "repair"
+    } else {
+        stage
+    };
     let prompt_policy_metadata = crate::context_builder::apply_policy_to_existing_payload(
-        &mut payload, task_intent, role.as_str(), stage
+        &mut payload, task_intent, role.as_str(), policy_stage
     )?;
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array after policy resolution".to_string())?;

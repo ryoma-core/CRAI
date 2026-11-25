@@ -4264,16 +4264,20 @@ async fn chat(
 
     // Build the first-stage Cognitive Core plan without changing the
     // established retrieval budget or response-planning behavior.
-    let cognitive_plan = user_query
-        .as_deref()
-        .map(cognitive_core::CognitivePlan::from_question);
+    let prompt_question = payload.get("messages").and_then(Value::as_array)
+        .into_iter().flatten().rev()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|message| message.get("content").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string();
+    let cognitive_plan = user_query.as_deref()
+        .map(cognitive_core::CognitivePlan::from_question)
+        .or_else(|| Some(cognitive_core::CognitivePlan::from_question(&prompt_question)));
 
     // Apply permanent configuration.
     let prompt_policy_context = context_builder::PromptPolicyContext {
         intent: cognitive_plan.as_ref().map(|plan| plan.intent)
-            .unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(
-                user_query.as_deref().unwrap_or_default()
-            ).intent),
+            .unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(&prompt_question).intent),
         role: if payload.get("project_id").and_then(Value::as_str).is_some() { "Architect" } else { "assistant" },
         stage: if payload.get("project_id").and_then(Value::as_str).is_some() { "initial_analysis" } else { "chat_response" },
     };
