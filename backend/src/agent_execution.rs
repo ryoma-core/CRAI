@@ -6834,7 +6834,13 @@ mod tests {
             AgentRole::Tester.runtime_url_for_request(&routes,"http://127.0.0.1:8081"),
             "http://127.0.0.1:8083"
         );
-        assert!(parallel_specialist_consultation_enabled(&routes,"http://127.0.0.1:8081"));
+        assert!(parallel_specialist_consultation_enabled_with_fingerprints(
+            &routes,
+            "http://127.0.0.1:8081",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        ));
         let shared_routes=json!({"crai_agent_runtime_urls":{
             "reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"
         }});

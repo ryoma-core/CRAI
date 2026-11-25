@@ -1201,7 +1201,7 @@ mod tests {
         assert_eq!(grounding["claims"][1]["status"], "no_citation");
         assert_eq!(
             grounding["validation_scope"],
-            "citation_presence_path_line_existence_and_inline_identifier_presence_not_semantic_entailment"
+            "citation_presence_path_line_existence_inline_identifier_presence_and_conservative_lexical_claim_source_alignment_not_natural_language_entailment"
         );
     }
 
