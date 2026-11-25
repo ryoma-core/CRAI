@@ -5022,7 +5022,7 @@ pub(crate) async fn resume_run_impl(
         return Err(api_error(StatusCode::CONFLICT,"Stored Agent Run context has no message history"));
     }
     let mut resume_lease_owner = recovery_lease_owner;
-    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) {
+    if let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str).map(str::to_owned) {
         let now = now_unix();
         let mut dispatch_tx = state.agent_db.begin().await
             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
@@ -5030,7 +5030,7 @@ pub(crate) async fn resume_run_impl(
             let expected_epoch: i64 = sqlx::query_scalar(
                 "SELECT lease_epoch FROM agent_task_dispatches
                  WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?"
-            ).bind(dispatch_id).bind(&project_id).bind(&run_id).bind(lease_owner)
+            ).bind(&dispatch_id).bind(&project_id).bind(&run_id).bind(lease_owner)
              .fetch_optional(&mut *dispatch_tx).await
              .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
              .ok_or_else(||api_error(StatusCode::CONFLICT,"Recovery dispatch lease no longer exists"))?;
@@ -5039,7 +5039,7 @@ pub(crate) async fn resume_run_impl(
                  lease_expires_at_unix=?,updated_at_unix=?
                  WHERE id=? AND project_id=? AND agent_run_id=?
                    AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?"
-            ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id)
+            ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(&dispatch_id)
              .bind(&project_id).bind(&run_id).bind(lease_owner).bind(expected_epoch).bind(now)
              .execute(&mut *dispatch_tx).await
         } else {
@@ -5052,7 +5052,7 @@ pub(crate) async fn resume_run_impl(
                        status IN ('failed','awaiting_approval')
                        OR (status='running' AND lease_expires_at_unix=9223372036854775807)
                    )"
-            ).bind(&lease_owner).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id)
+            ).bind(&lease_owner).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(&dispatch_id)
              .bind(&project_id).bind(&run_id).execute(&mut *dispatch_tx).await;
             resume_lease_owner = Some(lease_owner);
             linked
@@ -5064,7 +5064,7 @@ pub(crate) async fn resume_run_impl(
         let resume_epoch: i64 = sqlx::query_scalar(
             "SELECT lease_epoch FROM agent_task_dispatches
              WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?"
-        ).bind(dispatch_id).bind(&project_id).bind(&run_id)
+        ).bind(&dispatch_id).bind(&project_id).bind(&run_id)
          .bind(resume_lease_owner.as_deref().unwrap_or_default())
          .fetch_one(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
@@ -5073,7 +5073,7 @@ pub(crate) async fn resume_run_impl(
             "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
              WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
                AND project_id=? AND status IN ('failed','in_progress')"
-        ).bind(dispatch_id).bind(&project_id).bind(&project_id)
+        ).bind(&dispatch_id).bind(&project_id).bind(&project_id)
          .execute(&mut *dispatch_tx).await
          .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         dispatch_tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
