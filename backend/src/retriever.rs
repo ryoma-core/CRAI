@@ -494,25 +494,43 @@ impl Retriever {
             .collect::<Vec<_>>();
 
         let vector_ids = if self.vector_index_usable() {
-            if let (Some(query_vector), Some(artifact), Some(generation), Some(model)) = (
-            query_embedding, self.ann_artifact_path.as_ref(),
-            self.ann_generation_id.as_deref(), self.ann_model_id.as_deref()
-        ) {
-            match crate::ann_hnsw::search_batch_from_validated_artifact(
-                artifact, generation, model, &[query_vector.to_vec()], candidate_k
+            if let (
+                Some(query_vector),
+                Some(artifact),
+                Some(generation),
+                Some(model),
+            ) = (
+                query_embedding,
+                self.ann_artifact_path.as_ref(),
+                self.ann_generation_id.as_deref(),
+                self.ann_model_id.as_deref(),
             ) {
-                Ok(mut batches) => {
-                    let mut seen = HashSet::new();
-                    batches.pop().unwrap_or_default().into_iter()
-                        .map(|hit| hit.chunk_id)
-                        .filter(|chunk_id| seen.insert(chunk_id.clone()))
-                        .filter(|chunk_id| self.index.as_ref().is_some_and(|index| index.contains_chunk_id(chunk_id)))
-                        .collect::<Vec<_>>()
-                },
-                Err(error) => { eprintln!("Disk-backed HNSW search failed; using BM25: {error}"); Vec::new() }
+                match crate::ann_hnsw::search_batch_from_validated_artifact(
+                    artifact,
+                    generation,
+                    model,
+                    &[query_vector.to_vec()],
+                    candidate_k,
+                ) {
+                    Ok(mut batches) => {
+                        let mut seen = HashSet::new();
+                        batches.pop().unwrap_or_default().into_iter()
+                            .map(|hit| hit.chunk_id)
+                            .filter(|chunk_id| seen.insert(chunk_id.clone()))
+                            .filter(|chunk_id| self.index.as_ref().is_some_and(|index| index.contains_chunk_id(chunk_id)))
+                            .collect::<Vec<_>>()
+                    }
+                    Err(error) => {
+                        eprintln!("Disk-backed HNSW search failed; using BM25: {error}");
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
             }
-            } else { Vec::new() }
-        } else { Vec::new() };
+        } else {
+            Vec::new()
+        };
 
         let fused = if vector_ids.is_empty() {
             bm25_ids
@@ -547,9 +565,12 @@ impl Retriever {
     }
 
     pub fn vector_index_usable(&self) -> bool {
-        self.has_vector_index()
-            && self.embedding_model_id().is_some()
-            && self.embedding_model_id() == self.ann_model_id()
+        let (Some(provider_model), Some(ann_model)) =
+            (self.embedding_model_id(), self.ann_model_id())
+        else {
+            return false;
+        };
+        self.has_vector_index() && provider_model == ann_model
     }
 
     pub fn vector_document_count(&self) -> usize {
