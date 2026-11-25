@@ -45,7 +45,7 @@ Project: preserve architecture={architecture}; minimize changes={minimal_changes
         build_verification = project.require_build_verification,
     );
 
-    // Coding conventions are relevant to implementation work, not ordinary Q&A.
+    // Keep language-specific conventions compact; apply_to_payload injects them only for engineering work.
     prompt.push_str(&format!(
         "\n[CODING PROFILE]\nC++: standard={}, style={}, RAII={}, memory explanation={}. Rust: edition={}, ownership={}, lifetimes={}, avoid unnecessary clone={}. General: explain design={}, consider performance={}, concurrency={}.\n",
         cpp.standard, cpp.style, cpp.prefer_raii, cpp.explain_memory_management,
@@ -88,6 +88,17 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
         .collect::<Vec<_>>()
         .join("\n");
     let include_engineering_policy = is_engineering_request(&request_context);
+    let (base_prompt, coding_profile) = permanent_prompt
+        .split_once("\\n[CODING PROFILE]\\n")
+        .map(|(base, profile)| (base, Some(profile)))
+        .unwrap_or((permanent_prompt, None));
+    let resolved_prompt = if include_engineering_policy {
+        coding_profile
+            .map(|profile| format!("{base_prompt}\\n[CODING PROFILE]\\n{profile}"))
+            .unwrap_or_else(|| base_prompt.to_string())
+    } else {
+        base_prompt.to_string()
+    };
 
     if let Some(system_message) = messages
         .iter_mut()
@@ -665,6 +676,20 @@ mod prompt_policy_tests {
         assert!(AGENT_ENGINEERING_RULES.contains("never automatic decimation"));
         assert!(AGENT_ENGINEERING_RULES.contains("measured GLB size or VRAM"));
         assert!(AGENT_ENGINEERING_RULES.contains("label the result unverified"));
+    }
+
+    #[test]
+    fn coding_profile_is_not_injected_into_ordinary_questions() {
+        let mut payload = json!({
+            "messages": [
+                {"role": "system", "content": "frontend"},
+                {"role": "user", "content": "좋은 재즈 앨범 추천해줘"}
+            ]
+        });
+        let prompt = "base\\n[CODING PROFILE]\\nC++: RAII; Rust: ownership";
+        apply_to_payload(&mut payload, prompt).unwrap();
+        let resolved = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(!resolved.contains("[CODING PROFILE]"));
     }
 
     #[test]
