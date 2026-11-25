@@ -354,7 +354,10 @@ function App() {
   const activeConversationProjectIdRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (backendStatus !== 'connected') return
+    if (backendStatus !== 'connected') {
+      setRuntimeProfile(null)
+      return
+    }
     const desiredProfile = activeView === 'assets' ? 'asset' : 'general'
     runtimeProfileQueueRef.current = runtimeProfileQueueRef.current
       .catch(() => undefined)
@@ -371,6 +374,7 @@ function App() {
         setRuntimeProfile(switched.active_profile)
       })
       .catch((err) => {
+        setRuntimeProfile(null)
         setError(err instanceof Error ? 'Runtime 전환 실패: ' + err.message : 'Runtime 전환에 실패했습니다.')
       })
   }, [activeView, backendStatus])

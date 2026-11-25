@@ -245,6 +245,9 @@ impl RuntimeManager {
             if !loaded && matches!(status.as_str(), "unloaded" | "sleeping") {
                 return Ok(());
             }
+            if status == "incomplete" {
+                return Err(format!("llama.cpp model '{}' is incomplete on disk", model_id));
+            }
             if status == "failed" {
                 return Err(format!("llama.cpp reported model '{}' in failed state", model_id));
             }
