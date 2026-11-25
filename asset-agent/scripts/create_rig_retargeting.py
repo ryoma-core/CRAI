@@ -286,6 +286,33 @@ def find_foot_pairs(source, target, mapping):
     return pairs
 
 
+def sample_foot_contact_frames(source, foot_pairs, frame_start, frame_end, fps):
+    scene = bpy.context.scene
+    positions = {source_name: [] for source_name, _, _ in foot_pairs}
+    for frame in range(frame_start, frame_end + 1):
+        scene.frame_set(frame)
+        bpy.context.view_layer.update()
+        for source_name, _, _ in foot_pairs:
+            world_position = source.matrix_world @ source.pose.bones[source_name].matrix.translation
+            positions[source_name].append(
+                (float(world_position.x), float(world_position.y), float(world_position.z))
+            )
+    contacts = {}
+    for source_name, samples in positions.items():
+        ground_z = min(sample[2] for sample in samples)
+        flags = []
+        for index, sample in enumerate(samples):
+            previous = samples[max(0, index - 1)]
+            following = samples[min(len(samples) - 1, index + 1)]
+            vertical_speed = max(
+                abs(sample[2] - previous[2]),
+                abs(following[2] - sample[2]),
+            ) * fps
+            flags.append(sample[2] <= ground_z + 0.08 and vertical_speed <= 0.15)
+        contacts[source_name] = flags
+    return contacts
+
+
 def create_foot_lock_controls(target, pairs):
     controls = []
     for source_name, target_name, side in pairs:
@@ -440,12 +467,16 @@ def main():
                     source_data.action_slot = source_action.slots[0]
 
             target_action = bpy.data.actions.new("CRAI_Retarget_" + clip_name)
+            foot_contact_frames = (
+                sample_foot_contact_frames(source, foot_pairs, start, end, fps)
+                if foot_lock_controls and clip_name in ("Walk", "Run") else {}
+            )
+            target_action = bpy.data.actions.new("CRAI_Retarget_" + clip_name)
             target_data.action = target_action
             root_action = bpy.data.actions.new("CRAI_Retarget_" + clip_name + "_RootMotion") if root_motion else None
             if root_motion:
                 root_motion.animation_data_create().action = root_action
             root_reference = None
-            foot_source_samples = {source_name: [] for source_name, _, _ in foot_pairs}
             for frame in range(start, end + 1):
                 scene.frame_set(frame)
                 bpy.context.view_layer.update()
@@ -476,21 +507,7 @@ def main():
                 bpy.context.view_layer.update()
                 if foot_lock_controls and clip_name in ("Walk", "Run"):
                     for control_info in foot_lock_controls:
-                        source_foot = source.pose.bones[control_info["source_bone"]]
-                        source_foot_world = source.matrix_world @ source_foot.matrix.translation
-                        foot_source_samples[control_info["source_bone"]].append(
-                            (float(source_foot_world.x), float(source_foot_world.y), float(source_foot_world.z))
-                        )
-                    for control_info in foot_lock_controls:
-                        samples = foot_source_samples[control_info["source_bone"]]
-                        source_position = samples[-1]
-                        ground_z = min(point[2] for point in samples)
-                        if len(samples) > 1:
-                            previous = samples[-2]
-                            vertical_speed = abs(source_position[2] - previous[2]) * fps
-                        else:
-                            vertical_speed = 0.0
-                        contact = source_position[2] <= ground_z + 0.08 and vertical_speed <= 0.15
+                        contact = foot_contact_frames[control_info["source_bone"]][frame - start]
                         target_foot_world = target.matrix_world @ target.pose.bones[control_info["target_bone"]].matrix.translation
                         if contact and not control_info.get("contact_active", False):
                             control_info["anchor"] = target_foot_world.copy()
