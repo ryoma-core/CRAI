@@ -302,13 +302,19 @@ pub async fn create_project(State(state): State<Arc<AppState>>, Json(p): Json<Cr
     Ok(Json(json!({"id":id,"name":name,"target_project_id":target_project_id,"project_type":"asset","agent_status":"not_paired"})))
 }
 pub async fn list_projects(State(state):State<Arc<AppState>>) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
-    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at, a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
+    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at,
+        g.display_label AS game_project_directory_label,
+        a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p
+         LEFT JOIN asset_game_project_directories g ON g.asset_project_id=p.id AND g.game_project_id=p.target_project_id
+         LEFT JOIN asset_agents a ON a.asset_project_id=p.id
+         ORDER BY p.updated_at DESC")
         .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let items:Vec<Value>=rows.into_iter().map(|r|json!({
         "id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),
         "description":r.get::<Option<String>,_>("description"),
         "target_project_id":r.get::<Option<String>,_>("target_project_id"),
         "created_at":r.get::<String,_>("created_at"),
+        "game_project_directory_label":r.get::<Option<String>,_>("game_project_directory_label"),
         "agent":r.get::<Option<String>,_>("agent_id").map(|id|json!({
             "id":id,"name":r.get::<Option<String>,_>("agent_name"),
             "status":r.get::<Option<String>,_>("agent_status"),
@@ -394,6 +400,35 @@ pub async fn request_directory_registration(State(state):State<Arc<AppState>>,Pa
         .bind(&command_id).bind(&id).bind(&agent_id).bind(now()).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"command_id":command_id,"status":"pending"})))
 }
+pub async fn request_game_project_directory_registration(
+    State(state): State<Arc<AppState>>,
+    Path(asset_project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
+        .bind(&asset_project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND,"Asset Project was not found"))?;
+    let game_project_id: Option<String> = row.get("target_project_id");
+    let game_project_id = game_project_id.filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| err(StatusCode::CONFLICT,"Link a Game Project before registering its local directory"))?;
+    let agent = sqlx::query(
+        "SELECT id FROM asset_agents
+         WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix>=?
+         ORDER BY last_seen_unix DESC LIMIT 1"
+    ).bind(&asset_project_id).bind(now()-30).fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| err(StatusCode::CONFLICT,"No paired Asset Agent is online"))?;
+    let agent_id: String = agent.get("id");
+    let command_id = Uuid::new_v4().to_string();
+    let payload = json!({"game_project_id":game_project_id});
+    sqlx::query(
+        "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
+         VALUES(?,?,?,'select_game_project_directory',?,?)"
+    ).bind(&command_id).bind(&asset_project_id).bind(&agent_id).bind(payload.to_string()).bind(now())
+        .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({"command_id":command_id,"status":"pending","game_project_id":game_project_id})))
+}
+
 pub async fn next_command(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,_)=authenticate_agent(&state,&headers).await?;
     sqlx::query("UPDATE asset_agent_commands SET status='pending' WHERE agent_id=? AND status='running' AND created_at_unix < ?")
@@ -407,22 +442,87 @@ pub async fn next_command(State(state):State<Arc<AppState>>,headers:HeaderMap)->
     } else {Ok(Json(json!({"command":null})))}
 }
 #[derive(Deserialize)]
-pub struct CommandResult { success:bool, directory_id:Option<String>, display_label:Option<String>, error:Option<String> }
-pub async fn complete_command(State(state):State<Arc<AppState>>,Path(command_id):Path<String>,headers:HeaderMap,Json(p):Json<CommandResult>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
-    let row=sqlx::query("SELECT id FROM asset_agent_commands undefined").bind(&command_id).bind(&device_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Command not found or already completed"))?;
-    let _=row;
-    if p.success {
-        let directory_id=p.directory_id.filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"directory_id is required"))?;
-        let label=p.display_label.filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"display_label is required"))?;
-        sqlx::query("INSERT INTO asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix) VALUES(?,?,?,?,?)")
-            .bind(directory_id).bind(&project_id).bind(&device_id).bind(label).bind(now()).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+pub struct CommandResult {
+    success: bool,
+    directory_id: Option<String>,
+    display_label: Option<String>,
+    game_project_id: Option<String>,
+    promotion_id: Option<String>,
+    error: Option<String>,
+}
+pub async fn complete_command(
+    State(state): State<Arc<AppState>>,
+    Path(command_id): Path<String>,
+    headers: HeaderMap,
+    Json(p): Json<CommandResult>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let row = sqlx::query(
+        "SELECT command_type,payload_json FROM asset_agent_commands
+         WHERE id=? AND agent_id=? AND asset_project_id=? AND status='running'"
+    ).bind(&command_id).bind(&device_id).bind(&project_id)
+        .fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND,"Command not found, expired, or already completed"))?;
+    let command_type: String = row.get("command_type");
+    let payload_raw: String = row.get("payload_json");
+    let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
+    let timestamp = now();
+
+    if p.success && command_type == "select_directory" {
+        let directory_id = p.directory_id.filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST,"directory_id is required"))?;
+        let label = p.display_label.filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST,"display_label is required"))?;
+        sqlx::query(
+            "INSERT INTO asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix)
+             VALUES(?,?,?,?,?)"
+        ).bind(directory_id).bind(&project_id).bind(&device_id).bind(label).bind(timestamp)
+            .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    } else if p.success && command_type == "select_game_project_directory" {
+        let game_project_id = payload.get("game_project_id").and_then(Value::as_str)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST,"Command has no linked Game Project ID"))?;
+        if p.game_project_id.as_deref() != Some(game_project_id) {
+            return Err(err(StatusCode::BAD_REQUEST,"Game Project directory response does not match the command"));
+        }
+        let directory_id = p.directory_id.filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST,"directory_id is required"))?;
+        let label = p.display_label.filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST,"display_label is required"))?;
+        sqlx::query(
+            "INSERT INTO asset_game_project_directories(id,asset_project_id,game_project_id,agent_id,display_label,created_at_unix)
+             VALUES(?,?,?,?,?,?)
+             ON CONFLICT(asset_project_id,game_project_id) DO UPDATE SET
+               id=excluded.id,agent_id=excluded.agent_id,display_label=excluded.display_label,created_at_unix=excluded.created_at_unix"
+        ).bind(directory_id).bind(&project_id).bind(game_project_id).bind(&device_id).bind(label).bind(timestamp)
+            .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    } else if command_type == "promote_asset" {
+        let promotion_id = payload.get("promotion_id").and_then(Value::as_str)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST,"Promotion command has no promotion ID"))?;
+        if p.promotion_id.as_deref().is_some_and(|value| value != promotion_id) {
+            return Err(err(StatusCode::BAD_REQUEST,"Promotion result ID does not match the command"));
+        }
+        sqlx::query(
+            "UPDATE asset_promotions SET status=?,error_text=?,updated_at_unix=?
+             WHERE id=? AND asset_project_id=? AND agent_id=? AND status='queued'"
+        ).bind(if p.success {"completed"} else {"failed"})
+         .bind(p.error.as_deref()).bind(timestamp).bind(promotion_id).bind(&project_id).bind(&device_id)
+         .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     }
-    sqlx::query("UPDATE asset_agent_commands SET status=?,result_json=?,completed_at_unix=? WHERE id=?")
-        .bind(if p.success{"completed"}else{"failed"}).bind(json!({"success":p.success,"error":p.error}).to_string()).bind(now()).bind(command_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+
+    let updated = sqlx::query(
+        "UPDATE asset_agent_commands SET status=?,result_json=?,completed_at_unix=?
+         WHERE id=? AND agent_id=? AND status='running'"
+    ).bind(if p.success {"completed"} else {"failed"})
+     .bind(json!({"success":p.success,"error":p.error}).to_string())
+     .bind(timestamp).bind(&command_id).bind(&device_id)
+     .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if updated.rows_affected()==0 {
+        return Err(err(StatusCode::CONFLICT,"Agent command completion raced with another response"));
+    }
     Ok(Json(json!({"accepted":true})))
 }
+
 #[derive(Deserialize)]
 pub struct CreateJob {
     title:String,
@@ -1254,6 +1354,105 @@ pub async fn report_job_result(
             "auto_execution":false,
             "approval_required":true
         }
+    })))
+}
+
+pub async fn promote_asset(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, job_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let job = sqlx::query(
+        "SELECT j.status,j.result_json,p.target_project_id
+         FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
+         WHERE j.id=? AND j.asset_project_id=?"
+    ).bind(&job_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND,"Asset Job was not found"))?;
+    let status: String = job.get("status");
+    if status != "succeeded" {
+        return Err(err(StatusCode::CONFLICT,"Only a succeeded Asset Job can be promoted"));
+    }
+    let game_project_id: Option<String> = job.get("target_project_id");
+    let game_project_id = game_project_id.filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| err(StatusCode::CONFLICT,"Link a Game Project before promoting an asset"))?;
+    let project_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?")
+        .bind(&game_project_id).fetch_one(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if project_exists==0 { return Err(err(StatusCode::CONFLICT,"Linked Game Project no longer exists")); }
+    let result_raw: Option<String> = job.get("result_json");
+    let result = result_raw.as_deref().and_then(|value| serde_json::from_str::<Value>(value).ok())
+        .ok_or_else(|| err(StatusCode::CONFLICT,"Asset Job has no structured result"))?;
+    let expected_path = format!(".crai/jobs/{job_id}/asset.glb");
+    if !result.get("output_files").and_then(Value::as_array)
+        .is_some_and(|files| files.iter().any(|file| file.as_str()==Some(expected_path.as_str()))) {
+        return Err(err(StatusCode::CONFLICT,"Asset Job did not report its expected GLB output"));
+    }
+    let artifact = sqlx::query(
+        "SELECT sha256,size_bytes FROM asset_artifacts
+         WHERE asset_project_id=? AND job_id=? AND filename='asset.glb'"
+    ).bind(&project_id).bind(&job_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| err(StatusCode::CONFLICT,"Stored asset.glb artifact is missing"))?;
+    let digest: String = artifact.get("sha256");
+    let size: i64 = artifact.get("size_bytes");
+    if size < 20 || size > 128 * 1024 * 1024 {
+        return Err(err(StatusCode::CONFLICT,"Stored GLB size is outside the promotion policy"));
+    }
+    let target = sqlx::query(
+        "SELECT d.agent_id,a.last_seen_unix,a.status
+         FROM asset_game_project_directories d
+         JOIN asset_agents a ON a.id=d.agent_id
+         WHERE d.asset_project_id=? AND d.game_project_id=?"
+    ).bind(&project_id).bind(&game_project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(|| err(StatusCode::CONFLICT,"Register the linked Game Project directory on the paired Windows Agent first"))?;
+    let agent_id: String = target.get("agent_id");
+    let last_seen: Option<i64> = target.get("last_seen_unix");
+    let agent_status: String = target.get("status");
+    if !matches!(agent_status.as_str(),"paired"|"online") || last_seen.is_none_or(|seen| seen < now()-30) {
+        return Err(err(StatusCode::CONFLICT,"The Agent that owns the Game Project directory is offline"));
+    }
+    let existing = sqlx::query(
+        "SELECT id,status FROM asset_promotions WHERE job_id=? AND game_project_id=?"
+    ).bind(&job_id).bind(&game_project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if let Some(existing) = existing {
+        let existing_id: String = existing.get("id");
+        let existing_status: String = existing.get("status");
+        return Err(err(StatusCode::CONFLICT,format!("This job already has a promotion record ({existing_id}, {existing_status})")));
+    }
+    let promotion_id = Uuid::new_v4().to_string();
+    let destination = format!("Assets/CRAI/{job_id}/asset.glb");
+    let timestamp = now();
+    let command_id = Uuid::new_v4().to_string();
+    let command_payload = json!({
+        "promotion_id":promotion_id,
+        "game_project_id":game_project_id,
+        "artifact_url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
+        "sha256":digest,
+        "destination_relative_path":destination
+    });
+    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    sqlx::query(
+        "INSERT INTO asset_promotions(id,asset_project_id,game_project_id,job_id,agent_id,sha256,destination_relative_path,status,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,?,'queued',?,?)"
+    ).bind(&promotion_id).bind(&project_id).bind(&game_project_id).bind(&job_id).bind(&agent_id)
+     .bind(&digest).bind(&destination).bind(timestamp).bind(timestamp)
+     .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    sqlx::query(
+        "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
+         VALUES(?,?,?,'promote_asset',?,?)"
+    ).bind(&command_id).bind(&project_id).bind(&agent_id).bind(command_payload.to_string()).bind(timestamp)
+     .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({
+        "promotion_id":promotion_id,
+        "job_id":job_id,
+        "game_project_id":game_project_id,
+        "status":"queued",
+        "destination_relative_path":destination,
+        "sha256":digest,
+        "requires_explicit_user_action":true
     })))
 }
 

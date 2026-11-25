@@ -122,6 +122,17 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_asset_agent_commands_pending ON asset_agent_commands(agent_id, status, created_at_unix);
+        CREATE TABLE IF NOT EXISTS asset_game_project_directories (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            game_project_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            display_label TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(asset_project_id,game_project_id),
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS asset_jobs (
             id TEXT PRIMARY KEY,
             asset_project_id TEXT NOT NULL,
@@ -167,6 +178,25 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_asset_artifacts_job ON asset_artifacts(job_id);
+        CREATE TABLE IF NOT EXISTS asset_promotions (
+            id TEXT PRIMARY KEY,
+            asset_project_id TEXT NOT NULL,
+            game_project_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            destination_relative_path TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('queued','completed','failed')),
+            error_text TEXT,
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            UNIQUE(job_id,game_project_id),
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(job_id) REFERENCES asset_jobs(id) ON DELETE CASCADE,
+            FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_promotions_project
+            ON asset_promotions(asset_project_id,created_at_unix DESC);
 
         CREATE TABLE IF NOT EXISTS projects (
             id TEXT PRIMARY KEY,

@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     fs::File,
     time::Duration,
@@ -29,7 +29,11 @@ struct Config {
 #[derive(Deserialize)]
 struct CommandEnvelope { command: Option<AgentCommand> }
 #[derive(Deserialize)]
-struct AgentCommand { id: String, #[serde(rename="type")] kind: String }
+struct AgentCommand {
+    id: String,
+    #[serde(rename="type")] kind: String,
+    #[serde(default)] payload: Value,
+}
 #[derive(Deserialize)]
 struct JobEnvelope { job: Option<AgentJob> }
 #[derive(Clone, Deserialize)]
@@ -115,21 +119,96 @@ async fn post_json(client:&Client,config:&Config,path:&str,payload:Value)->Resul
     if !status.is_success(){return Err(body["error"].as_str().unwrap_or("Backend rejected request").to_string());}
     Ok(body)
 }
-fn choose_directory()->Result<PathBuf,String>{
-    let selected=rfd::FileDialog::new().set_title("Select CRAI Asset Project directory").pick_folder().ok_or("Directory selection cancelled")?;
+fn choose_directory(title:&str)->Result<PathBuf,String>{
+    let selected=rfd::FileDialog::new().set_title(title).pick_folder().ok_or("Directory selection cancelled")?;
     let canonical=fs::canonicalize(&selected).map_err(|e|e.to_string())?;
     if !canonical.is_dir(){return Err("Selected path is not a directory".into());}
     Ok(canonical)
 }
+async fn promote_asset_command(client:&Client,config:&Config,command:&AgentCommand)->Result<(),String>{
+    let promotion_id=command.payload.get("promotion_id").and_then(Value::as_str).ok_or("Promotion ID is missing")?;
+    let game_project_id=command.payload.get("game_project_id").and_then(Value::as_str).ok_or("Game Project ID is missing")?;
+    let artifact_url=command.payload.get("artifact_url").and_then(Value::as_str).ok_or("Artifact URL is missing")?;
+    let expected_sha=command.payload.get("sha256").and_then(Value::as_str).ok_or("Artifact SHA-256 is missing")?;
+    let relative_raw=command.payload.get("destination_relative_path").and_then(Value::as_str).ok_or("Promotion destination is missing")?;
+    if !artifact_url.starts_with("/api/asset-projects/") || !artifact_url.ends_with("/artifacts/asset.glb") {
+        return Err("Promotion artifact URL is outside the supported Asset artifact endpoint".into());
+    }
+    let relative=PathBuf::from(relative_raw);
+    if relative.is_absolute() || relative.components().any(|part| !matches!(part,Component::Normal(_)))
+        || !relative_raw.starts_with("Assets/CRAI/") || !relative_raw.to_ascii_lowercase().ends_with(".glb") {
+        return Err("Promotion destination must be a safe Assets/CRAI relative GLB path".into());
+    }
+    let directory_key=format!("game_project:{game_project_id}");
+    let registered=config.directories.get(&directory_key).ok_or("No local directory registered for this linked Game Project")?;
+    let root=PathBuf::from(registered).canonicalize().map_err(|error|format!("Resolve Game Project root: {error}"))?;
+    if !root.is_dir(){return Err("Registered Game Project root is not a directory".into());}
+    let response=api(client,config,artifact_url).send().await.map_err(|error|format!("Download approved GLB: {error}"))?;
+    let status=response.status();
+    if !status.is_success(){return Err(format!("GLB download rejected: HTTP {status}"));}
+    let bytes=response.bytes().await.map_err(|error|format!("Read GLB download: {error}"))?;
+    let _=validate_glb_bytes(&bytes)?;
+    let actual_sha=hex::encode(Sha256::digest(&bytes));
+    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+        return Err(format!("GLB SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"));
+    }
+    let destination=root.join(&relative);
+    let parent=destination.parent().ok_or("Promotion destination has no parent directory")?;
+    fs::create_dir_all(parent).map_err(|error|format!("Create promotion directory: {error}"))?;
+    let canonical_parent=fs::canonicalize(parent).map_err(|error|format!("Resolve promotion directory: {error}"))?;
+    if !canonical_parent.starts_with(&root) {
+        return Err("Promotion destination escaped the registered Game Project root".into());
+    }
+    if destination.exists(){return Err(format!("Promotion refused to overwrite existing file: {}",destination.display()));}
+    let temporary=canonical_parent.join(format!(".asset-promotion-{promotion_id}.uploading"));
+    {
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+            .map_err(|error|format!("Create promotion staging file: {error}"))?;
+        file.write_all(&bytes).map_err(|error|format!("Write promotion staging file: {error}"))?;
+        file.sync_all().map_err(|error|format!("Flush promotion staging file: {error}"))?;
+    }
+    let publish=fs::hard_link(&temporary,&destination);
+    let _=fs::remove_file(&temporary);
+    publish.map_err(|error|format!("Publish GLB without overwriting an existing asset: {error}"))?;
+    println!("Promoted GLB to {} (sha256 {})",destination.display(),actual_sha);
+    Ok(())
+}
 async fn handle_command(client:&Client,config:&mut Config,command:AgentCommand)->Result<(),String>{
-    if command.kind!="select_directory"{return Err(format!("Unsupported agent command: {}",command.kind));}
-    let selected=choose_directory()?;
-    let directory_id=Uuid::new_v4().to_string();
-    let label=selected.file_name().and_then(|v|v.to_str()).unwrap_or("Asset Project").to_string();
-    config.directories.insert(config.asset_project_id.clone(),selected.to_string_lossy().to_string());
-    save_config(config)?;
-    post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),json!({"success":true,"directory_id":directory_id,"display_label":label})).await?;
-    println!("Registered local directory: {label}");
+    match command.kind.as_str() {
+        "select_directory" => {
+            let selected=choose_directory("Select CRAI Asset Project directory")?;
+            let directory_id=Uuid::new_v4().to_string();
+            let label=selected.file_name().and_then(|value|value.to_str()).unwrap_or("Asset Project").to_string();
+            config.directories.insert(config.asset_project_id.clone(),selected.to_string_lossy().to_string());
+            save_config(config)?;
+            post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
+                json!({"success":true,"directory_id":directory_id,"display_label":label})).await?;
+            println!("Registered local Asset Project directory: {label}");
+        }
+        "select_game_project_directory" => {
+            let game_project_id=command.payload.get("game_project_id").and_then(Value::as_str).ok_or("Game Project ID missing from directory command")?;
+            let selected=choose_directory("Select linked Game Project root directory")?;
+            let directory_id=Uuid::new_v4().to_string();
+            let label=selected.file_name().and_then(|value|value.to_str()).unwrap_or("Game Project").to_string();
+            config.directories.insert(format!("game_project:{game_project_id}"),selected.to_string_lossy().to_string());
+            save_config(config)?;
+            post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
+                json!({"success":true,"directory_id":directory_id,"display_label":label,"game_project_id":game_project_id})).await?;
+            println!("Registered linked Game Project directory: {label}");
+        }
+        "promote_asset" => {
+            match promote_asset_command(client,config,&command).await {
+                Ok(()) => post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
+                    json!({"success":true,"promotion_id":command.payload["promotion_id"]})).await?,
+                Err(error) => {
+                    let _=post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
+                        json!({"success":false,"promotion_id":command.payload["promotion_id"],"error":error.clone()})).await;
+                    return Err(error);
+                }
+            }
+        }
+        other => return Err(format!("Unsupported agent command: {other}")),
+    }
     Ok(())
 }
 fn read_tail(path:&Path, max_bytes:u64)->String {

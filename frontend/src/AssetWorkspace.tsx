@@ -4,7 +4,7 @@ import './AssetWorkspace.css'
 
 const API = '/api'
 type AssetAgent = { id: string; name: string; status: string; blender_version: string | null; last_seen_unix: number | null }
-type AssetProject = { id: string; name: string; description: string | null; target_project_id: string | null; created_at: string; agent: AssetAgent | null }
+type AssetProject = { id: string; name: string; description: string | null; target_project_id: string | null; game_project_directory_label?: string | null; created_at: string; agent: AssetAgent | null }
 type GameProject = { id: string; name: string; description: string | null; root_path: string | null }
 type AssetArtifact = { filename: string; size_bytes: number; sha256: string; url: string }
 type AssetConversationMessage = { id: string; job_id: string | null; role: 'user' | 'assistant' | 'system'; content: string; created_at_unix: number }
@@ -208,6 +208,37 @@ export default function AssetWorkspace() {
     finally { setBusy(false) }
   }
 
+  const registerGameProjectDirectory = async (project: AssetProject) => {
+    if (!project.target_project_id || busy) return
+    setBusy(true); setNotice('')
+    try {
+      await request(`/asset-projects/${encodeURIComponent(project.id)}/game-project-directory-registration`, { method: 'POST' })
+      setNotice('Game Project 폴더 선택 명령을 Agent에 전달했습니다. Windows Agent에서 실제 프로젝트 루트를 선택해 주세요.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Game Project directory registration failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const promoteAsset = async (project: AssetProject, job: AssetJob) => {
+    if (busy || !project.target_project_id) return
+    if (!window.confirm(`승인된 GLB를 연결된 Game Project의 Assets/CRAI/${job.id}/asset.glb 경로로 복사할까요? 기존 파일은 덮어쓰지 않습니다.`)) return
+    setBusy(true); setNotice('')
+    try {
+      const result = await request<{ status: string; destination_relative_path: string }>(
+        `/asset-projects/${encodeURIComponent(project.id)}/jobs/${encodeURIComponent(job.id)}/promote`,
+        { method: 'POST' },
+      )
+      await load()
+      setNotice(`Asset Promotion을 Agent 대기열에 등록했습니다: ${result.destination_relative_path}`)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Asset Promotion failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const createJob = async (project: AssetProject) => {
     const brief = (briefs[project.id] ?? '').trim()
     if (!brief || busy) return
@@ -364,6 +395,7 @@ export default function AssetWorkspace() {
               <div className="asset-project-header"><div><span className="welcome-eyebrow">ASSET PROJECT</span><h2>{project.name}</h2><p>{project.description || '설명 없음'}</p></div><span className={`asset-status ${project.agent?.status === 'online' ? 'online' : ''}`}>{project.agent?.status ?? 'Agent 미연결'}</span></div>
               {project.agent && <p className="asset-agent-meta">Device: {project.agent.name} · Blender: {project.agent.blender_version || '버전 미확인'} · Last seen: {project.agent.last_seen_unix ? new Date(project.agent.last_seen_unix * 1000).toLocaleString() : 'N/A'}</p>}
               <label className="asset-project-link"><span>연결된 Game Project</span><select value={project.target_project_id ?? ''} onChange={(event) => void linkTargetProject(project, event.target.value || null)} disabled={busy}><option value="">연결 안 함</option>{gameProjects.map((gameProject) => <option key={gameProject.id} value={gameProject.id}>{gameProject.name}</option>)}</select></label>
+              {project.target_project_id && <div className="asset-promotion-registration"><small>Game Project 로컬 폴더: {project.game_project_directory_label ?? '미등록'}</small><button className="secondary-button" disabled={busy || project.agent?.status !== 'online'} onClick={() => void registerGameProjectDirectory(project)}>Game Project 폴더 등록</button></div>}
               <div className="asset-actions">
                 <button className="secondary-button" disabled={busy} onClick={() => void pair(project)}>Pair Windows Agent</button>
                 <button className="secondary-button" disabled={busy || !project.agent || project.agent.status !== 'online'} onClick={() => void registerDirectory(project)}>Register local directory</button>
@@ -413,7 +445,7 @@ export default function AssetWorkspace() {
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
-                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · priority {job.priority ?? 50}{job.parent_job_id ? ` · revision #${job.revision_number ?? 1} · parent ${job.parent_job_id.slice(0, 8)}` : ''} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'vision-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Vision QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'cargo-test-report.json' || artifact.filename === 'cargo-run-report.json' || artifact.filename === 'toolchain-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Cargo Report · {artifact.filename}</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'succeeded' && job.result?.output_files?.some((path) => path === '.crai/jobs/' + job.id + '/asset.blend') && <button className="secondary-button" disabled={busy} onClick={() => void createAnimationRevision(project, job)}>애니메이션 Revision 만들기</button>}{['awaiting_approval', 'queued'].includes(job.status) && <label className="asset-job-priority">Priority <select value={job.priority ?? 50} disabled={busy} onChange={(event) => void updatePriority(project, job, Number(event.target.value))}><option value={0}>0 · Low</option><option value={25}>25</option><option value={50}>50 · Normal</option><option value={75}>75</option><option value={100}>100 · Urgent</option></select></label>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
+                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · priority {job.priority ?? 50}{job.parent_job_id ? ` · revision #${job.revision_number ?? 1} · parent ${job.parent_job_id.slice(0, 8)}` : ''} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'vision-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Vision QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'cargo-test-report.json' || artifact.filename === 'cargo-run-report.json' || artifact.filename === 'toolchain-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Cargo Report · {artifact.filename}</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && project.target_project_id && <button className="secondary-button" disabled={busy || !project.game_project_directory_label} onClick={() => void promoteAsset(project, job)}>Promote to Game Project</button>}{job.status === 'succeeded' && job.result?.output_files?.some((path) => path === '.crai/jobs/' + job.id + '/asset.blend') && <button className="secondary-button" disabled={busy} onClick={() => void createAnimationRevision(project, job)}>애니메이션 Revision 만들기</button>}{['awaiting_approval', 'queued'].includes(job.status) && <label className="asset-job-priority">Priority <select value={job.priority ?? 50} disabled={busy} onChange={(event) => void updatePriority(project, job, Number(event.target.value))}><option value={0}>0 · Low</option><option value={25}>25</option><option value={50}>50 · Normal</option><option value={75}>75</option><option value={100}>100 · Urgent</option></select></label>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
                 ))}
               </div>
             </article>
