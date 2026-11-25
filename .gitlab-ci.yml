@@ -52,6 +52,43 @@ backend_verify:
     - if: '$CI_PIPELINE_SOURCE == "api"'
 
 # ==========================================
+# Asset Agent (Rust + Python quality metrics)
+# ==========================================
+asset_agent_verify:
+  stage: verify
+  image: rust:1.88-bookworm
+
+  cache:
+    key: "asset-agent-cargo-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .cargo/registry/
+      - .cargo/git/
+
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends python3
+    - rustup component add rustfmt
+
+  script:
+    - echo "========== PYTHON ASSET QUALITY UNIT TESTS =========="
+    - python3 --version
+    - python3 -m unittest discover -s asset-agent/tests -v
+
+    - echo "========== ASSET AGENT RUST FORMAT CHECK =========="
+    - cargo fmt --manifest-path asset-agent/Cargo.toml -- --check
+
+    - echo "========== ASSET AGENT RUST UNIT TESTS =========="
+    - cargo test --manifest-path asset-agent/Cargo.toml
+
+    - echo "========== ASSET AGENT RUST CHECK =========="
+    - cargo check --manifest-path asset-agent/Cargo.toml
+
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+
+# ==========================================
 # React Frontend
 # ==========================================
 frontend_verify:
