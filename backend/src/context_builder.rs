@@ -94,7 +94,7 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
         .unwrap_or((permanent_prompt, None));
     let resolved_prompt = if include_engineering_policy {
         coding_profile
-            .map(|profile| format!("{base_prompt}\\n[CODING PROFILE]\\n{profile}"))
+            .map(|profile| format!("{base_prompt}\n[CODING PROFILE]\n{profile}"))
             .unwrap_or_else(|| base_prompt.to_string())
     } else {
         base_prompt.to_string()
@@ -124,9 +124,9 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
             json!({
                 "role": "system",
                 "content": if include_engineering_policy {
-                    format!("{permanent_prompt}\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
+                    format!("{resolved_prompt}\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
                 } else {
-                    permanent_prompt.to_string()
+                    resolved_prompt
                 }
             }),
         );
