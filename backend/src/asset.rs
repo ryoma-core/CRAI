@@ -468,6 +468,8 @@ pub async fn complete_command(
     let payload_raw: String = row.get("payload_json");
     let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
     let timestamp = now();
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     if p.success && command_type == "select_directory" {
         let directory_id = p.directory_id.filter(|value| !value.trim().is_empty())
@@ -478,7 +480,7 @@ pub async fn complete_command(
             "INSERT INTO asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix)
              VALUES(?,?,?,?,?)"
         ).bind(directory_id).bind(&project_id).bind(&device_id).bind(label).bind(timestamp)
-            .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     } else if p.success && command_type == "select_game_project_directory" {
         let game_project_id = payload.get("game_project_id").and_then(Value::as_str)
             .ok_or_else(|| err(StatusCode::BAD_REQUEST,"Command has no linked Game Project ID"))?;
@@ -495,7 +497,7 @@ pub async fn complete_command(
              ON CONFLICT(asset_project_id,game_project_id) DO UPDATE SET
                id=excluded.id,agent_id=excluded.agent_id,display_label=excluded.display_label,created_at_unix=excluded.created_at_unix"
         ).bind(directory_id).bind(&project_id).bind(game_project_id).bind(&device_id).bind(label).bind(timestamp)
-            .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     } else if command_type == "promote_asset" {
         let promotion_id = payload.get("promotion_id").and_then(Value::as_str)
             .ok_or_else(|| err(StatusCode::BAD_REQUEST,"Promotion command has no promotion ID"))?;
@@ -507,7 +509,7 @@ pub async fn complete_command(
              WHERE id=? AND asset_project_id=? AND agent_id=? AND status='queued'"
         ).bind(if p.success {"completed"} else {"failed"})
          .bind(p.error.as_deref()).bind(timestamp).bind(promotion_id).bind(&project_id).bind(&device_id)
-         .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+         .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         if promotion_update.rows_affected()==0 {
             return Err(err(StatusCode::CONFLICT,"Promotion record was not queued for this Agent"));
         }
@@ -522,7 +524,7 @@ pub async fn complete_command(
                  VALUES(?,?,?,'assistant',?,?)"
             ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(job_id)
              .bind(message.chars().take(5000).collect::<String>()).bind(timestamp)
-             .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+             .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         }
     }
 
@@ -532,10 +534,11 @@ pub async fn complete_command(
     ).bind(if p.success {"completed"} else {"failed"})
      .bind(json!({"success":p.success,"error":p.error}).to_string())
      .bind(timestamp).bind(&command_id).bind(&device_id)
-     .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+     .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if updated.rows_affected()==0 {
         return Err(err(StatusCode::CONFLICT,"Agent command completion raced with another response"));
     }
+    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     Ok(Json(json!({"accepted":true})))
 }
 
