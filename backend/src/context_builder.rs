@@ -91,23 +91,23 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
     let role = match context.role {
         "Architect" | "architect" => {
             ids.push("role.architect@1".into());
-            "- Architect: gather read-only evidence, map dependencies and impact, and define acceptance criteria before implementation."
+            ""
         }
         "Developer" | "developer" => {
             ids.push("role.developer@1".into());
-            "- Developer: implement only evidence-supported changes; reconcile specialist findings explicitly and preserve approval gates."
+            ""
         }
         "Reviewer" | "reviewer" => {
             ids.push("role.reviewer@1".into());
-            "- Reviewer: independently challenge correctness, regressions, compatibility, security, and missing evidence; never rubber-stamp."
+            ""
         }
         "Tester" | "tester" => {
             ids.push("role.tester@1".into());
-            "- Tester: choose the narrowest meaningful verification; report only actual terminal results and never infer a pass."
+            ""
         }
         "Asset Agent" | "asset_agent" => {
             ids.push("role.asset-agent@1".into());
-            "- Asset Agent: preserve source assets; validate generated outputs and never bypass explicit Asset Job approval."
+            ""
         }
         _ => {
             ids.push("role.assistant@1".into());
@@ -117,39 +117,39 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
     let stage = match context.stage {
         "initial_analysis" => {
             ids.push("stage.initial-analysis@1".into());
-            "- Stage: initial analysis is read-only; establish scope, constraints, and evidence."
+            ""
         }
         "tool_feedback" | "resume_tool_feedback" => {
             ids.push("stage.tool-feedback@1".into());
-            "- Stage: reason only from returned tool results; request further bounded evidence or propose a reviewable patch."
+            ""
         }
         "parallel_consultation" => {
             ids.push("stage.independent-consultation@1".into());
-            "- Stage: provide an independent, evidence-backed assessment; do not rely on another specialist's conclusion."
+            "- Independent consultation: assess evidence without borrowing a peer specialist's conclusion."
         }
         "specialist_reconciliation" => {
             ids.push("stage.reconciliation@1".into());
-            "- Stage: reconcile agreements and conflicts by evidence; defer unresolved findings."
+            ""
         }
         "post_change_review" => {
             ids.push("stage.post-change-review@1".into());
-            "- Stage: review the resulting diff against requirements and identify regressions."
+            "- Post-change review: inspect the resulting diff against requirements and identify regressions."
         }
         "post_change_verification_review" => {
             ids.push("stage.post-change-verification@1".into());
-            "- Stage: validate reported test evidence and identify untested acceptance criteria."
+            "- Post-change verification: validate terminal test evidence against acceptance criteria and identify untested requirements."
         }
         "repair" => {
             ids.push("stage.repair@1".into());
-            "- Stage: do not repeat deterministic failures or identical repairs without new evidence."
+            ""
         }
         "final_synthesis" => {
             ids.push("stage.final-synthesis@1".into());
-            "- Stage: summarize verified work, proposed work, failures, and remaining uncertainty separately."
+            ""
         }
         _ => {
             ids.push("stage.response@1".into());
-            "- Stage: produce the response for the current request; state verification limits."
+            ""
         }
     };
     let detailed_engineering = matches!(context.intent,
