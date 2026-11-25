@@ -9,6 +9,7 @@ $RepoRoot = $PSScriptRoot
 $LogDirectory = Join-Path $env:LOCALAPPDATA 'CRAI\logs'
 New-Item -ItemType Directory -Path $LogDirectory -Force 
 $LogPath = Join-Path $LogDirectory ("Update-CRAI-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$DiagnosticsLogPath = [System.IO.Path]::ChangeExtension($LogPath, '.diagnostics.txt')
 $Results = New-Object System.Collections.Generic.List[object]
 $TranscriptStarted = $false
 
@@ -22,28 +23,53 @@ function Invoke-Check {
 
     Write-Host ""
     Write-Host ("========== {0} ==========" -f $Name) -ForegroundColor Cyan
+
     $exitCode = 1
+    $commandOutputPath = Join-Path $LogDirectory ("check-{0}.tmp.log" -f ([Guid]::NewGuid().ToString('N')))
+    $argumentText = $Arguments -join ' '
+    Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value @(
+        ""
+        ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Name)
+        ("Working directory: {0}" -f $WorkingDirectory)
+        ("Command: {0} {1}" -f $Command, $argumentText)
+        ("Output file: {0}" -f $commandOutputPath)
+    )
+
     Push-Location $WorkingDirectory
     try {
-        & $Command @Arguments
-        if ($null -ne $LASTEXITCODE) { $exitCode = [int]$LASTEXITCODE }
+        & $Command @Arguments *> $commandOutputPath
+        if ($null -ne $LASTEXITCODE) {
+            $exitCode = [int]$LASTEXITCODE
+        }
+        else {
+            $exitCode = 0
+        }
     }
     catch {
-        Write-Host ("ERROR: {0}" -f $_.Exception.Message) -ForegroundColor Red
+        $_ | Out-String | Add-Content -LiteralPath $commandOutputPath -Encoding UTF8
         $exitCode = 1
     }
     finally {
         Pop-Location
     }
 
+    if (Test-Path -LiteralPath $commandOutputPath) {
+        $capturedOutput = Get-Content -LiteralPath $commandOutputPath -Raw
+        if (-not [string]::IsNullOrEmpty($capturedOutput)) {
+            Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $capturedOutput
+        }
+        Remove-Item -LiteralPath $commandOutputPath -Force
+    }
+
     $status = if ($exitCode -eq 0) { 'PASS' } else { 'FAIL' }
     $Results.Add([pscustomobject]@{ Name = $Name; Status = $status; ExitCode = $exitCode })
+    Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value ("Result: {0} (exit {1})" -f $status, $exitCode)
     Write-Host ("{0}: {1} (exit {2})" -f $Name, $status, $exitCode) -ForegroundColor $(if ($exitCode -eq 0) { 'Green' } else { 'Red' })
 }
-
 try {
-    Start-Transcript -Path $LogPath -Force 
+    Start-Transcript -Path $LogPath -Force
     $TranscriptStarted = $true
+    Set-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value ("CRAI validation diagnostics | {0}" -f (Get-Date -Format o))
 
     $Git = (Get-Command git -ErrorAction Stop).Source
     $Cargo = (Get-Command cargo -ErrorAction Stop).Source
@@ -142,14 +168,16 @@ try {
     $Results | Format-Table -AutoSize
     $failed = @($Results | Where-Object { $_.Status -eq 'FAIL' }).Count
     $skipped = @($Results | Where-Object { $_.Status -eq 'SKIP' }).Count
-    Write-Host ("Log: {0}" -f $LogPath)
+    Write-Host ("Summary log: {0}" -f $LogPath)
+    Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
     Write-Host ("Failed: {0}; Skipped: {1}" -f $failed, $skipped)
 
     if ($failed -gt 0) { exit 1 }
 }
 catch {
     Write-Host ("FATAL: {0}" -f $_.Exception.Message) -ForegroundColor Red
-    Write-Host ("Log: {0}" -f $LogPath)
+    Write-Host ("Summary log: {0}" -f $LogPath)
+    Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
     exit 1
 }
 finally {
