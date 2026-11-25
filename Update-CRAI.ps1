@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+﻿﻿[CmdletBinding()]
 param(
     [switch]$SkipUpdate,
     [switch]$SkipFrontendInstall
@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $RepoRoot = $PSScriptRoot
 $LogDirectory = Join-Path $env:LOCALAPPDATA 'CRAI\logs'
-New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
+New-Item -ItemType Directory -Path $LogDirectory -Force 
 $LogPath = Join-Path $LogDirectory ("Update-CRAI-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $Results = New-Object System.Collections.Generic.List[object]
 $TranscriptStarted = $false
@@ -39,11 +39,10 @@ function Invoke-Check {
     $status = if ($exitCode -eq 0) { 'PASS' } else { 'FAIL' }
     $Results.Add([pscustomobject]@{ Name = $Name; Status = $status; ExitCode = $exitCode })
     Write-Host ("{0}: {1} (exit {2})" -f $Name, $status, $exitCode) -ForegroundColor $(if ($exitCode -eq 0) { 'Green' } else { 'Red' })
-    return $exitCode
 }
 
 try {
-    Start-Transcript -Path $LogPath -Force | Out-Null
+    Start-Transcript -Path $LogPath -Force 
     $TranscriptStarted = $true
 
     $Git = (Get-Command git -ErrorAction Stop).Source
@@ -103,9 +102,9 @@ try {
     Write-Host ("Repository: {0}" -f $RepoRoot)
     Write-Host ("HEAD: {0}" -f ((& $Git -C $RepoRoot rev-parse --short HEAD).Trim()))
 
-    Invoke-Check 'Backend Rust format' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot | Out-Null
-    Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot | Out-Null
-    Invoke-Check 'Backend release build' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot | Out-Null
+    Invoke-Check 'Backend Rust format' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot 
+    Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot 
+    Invoke-Check 'Backend release build' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot 
 
     $PythonCommand = $null
     $PythonPrefix = @()
@@ -121,22 +120,22 @@ try {
     }
 
     if ($PythonCommand) {
-        Invoke-Check 'Asset Agent Python tests' $PythonCommand ($PythonPrefix + @('-m', 'unittest', 'discover', '-s', 'asset-agent/tests', '-v')) $RepoRoot | Out-Null
+        Invoke-Check 'Asset Agent Python tests' $PythonCommand ($PythonPrefix + @('-m', 'unittest', 'discover', '-s', 'asset-agent/tests', '-v')) $RepoRoot 
     }
     else {
         $Results.Add([pscustomobject]@{ Name = 'Asset Agent Python tests'; Status = 'SKIP'; ExitCode = -1 })
         Write-Warning 'Python interpreter not found. Asset Agent Python tests skipped.'
     }
 
-    Invoke-Check 'Asset Agent Rust format' $Cargo @('fmt', '--manifest-path', 'asset-agent/Cargo.toml', '--', '--check') $RepoRoot | Out-Null
-    Invoke-Check 'Asset Agent Rust tests' $Cargo @('test', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot | Out-Null
-    Invoke-Check 'Asset Agent Rust check' $Cargo @('check', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot | Out-Null
+    Invoke-Check 'Asset Agent Rust format' $Cargo @('fmt', '--manifest-path', 'asset-agent/Cargo.toml', '--', '--check') $RepoRoot 
+    Invoke-Check 'Asset Agent Rust tests' $Cargo @('test', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot 
+    Invoke-Check 'Asset Agent Rust check' $Cargo @('check', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot 
 
     if (-not $SkipFrontendInstall) {
-        Invoke-Check 'Frontend npm ci' $Npm @('ci', '--prefix', 'frontend') $RepoRoot | Out-Null
+        Invoke-Check 'Frontend npm ci' $Npm @('ci', '--prefix', 'frontend') $RepoRoot 
     }
-    Invoke-Check 'Frontend lint' $Npm @('run', 'lint', '--prefix', 'frontend') $RepoRoot | Out-Null
-    Invoke-Check 'Frontend production build' $Npm @('run', 'build', '--prefix', 'frontend') $RepoRoot | Out-Null
+    Invoke-Check 'Frontend lint' $Npm @('run', 'lint', '--prefix', 'frontend') $RepoRoot 
+    Invoke-Check 'Frontend production build' $Npm @('run', 'build', '--prefix', 'frontend') $RepoRoot 
 
     Write-Host ""
     Write-Host "========== VALIDATION SUMMARY ==========" -ForegroundColor Cyan
@@ -155,6 +154,6 @@ catch {
 }
 finally {
     if ($TranscriptStarted) {
-        Stop-Transcript | Out-Null
+        Stop-Transcript 
     }
 }
