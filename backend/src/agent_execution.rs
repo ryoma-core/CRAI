@@ -6412,7 +6412,8 @@ mod tests {
     fn recovers_action_json_from_preamble_fence_and_trailing_commas() {
         let fence = "\x60\x60\x60";
         let input = format!(
-            "Here is the action payload:\\n<crai_actions>{fence}json\\n{{\\"version\\":1,\\"actions\\":[{{\\"type\\":\\"request_verification\\",\\"reason\\":\\"Check braces } and commas,\\",}},],}}\\n{fence}</crai_actions>"
+            "Here is the action payload:\\n<crai_actions>{fence}json\\n{}\\n{fence}</crai_actions>",
+            r#"{"version":1,"actions":[{"type":"request_verification","reason":"Check braces } and commas,",},],}"#
         );
         let (envelope, _) = parse_action_envelope(&input).unwrap().unwrap();
         assert_eq!(envelope.version, 1);
