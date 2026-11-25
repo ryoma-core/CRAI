@@ -403,8 +403,6 @@ def main():
     foot_pairs = find_foot_pairs(source, target, mapping) if foot_lock_enabled else []
     if foot_lock_enabled and any(clip_name_from_action(action) in ("Walk", "Run") for action in actions) and not foot_pairs:
         raise RuntimeError("Foot locking was requested but no mapped source/target foot or ankle bones were found")
-    foot_lock_controls = create_foot_lock_controls(target, foot_pairs)
-
     clear_previous_retarget(target)
     target_data = target.animation_data_create()
     previous_target_action = target_data.action
@@ -414,6 +412,7 @@ def main():
     for track, _ in source_track_mutes + target_track_mutes:
         track.mute = True
     target_data.action = None
+    foot_lock_controls = create_foot_lock_controls(target, foot_pairs)
     root_motion = create_root_motion_object() if root_motion_policy == "extract" else None
     created = []
     root_motion_records = []
