@@ -524,7 +524,7 @@ impl Default for Retriever {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embedding::EmbeddingRecord;
+    use crate::embedding::{EmbeddingRecord, EmbeddingStore};
     use std::{future::Future, pin::Pin};
 
     struct RecordingEmbeddingProvider {

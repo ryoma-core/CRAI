@@ -306,6 +306,11 @@ impl EmbeddingStore {
         &self.model_id
     }
 
+    /// Returns the vector dimension shared by all records, if the store is non-empty.
+    pub fn dimensions(&self) -> Option<usize> {
+        self.dimensions
+    }
+
     pub fn len(&self) -> usize {
         self.records.len()
     }

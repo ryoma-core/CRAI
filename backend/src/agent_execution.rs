@@ -5174,7 +5174,7 @@ pub(crate) async fn resume_run_impl(
     }
 
     let mut deferred_actions = false;
-    let mut repair_turn_used = repair_exhausted;
+    let repair_turn_used = repair_exhausted;
     if round2.is_some() && tool_feedback.is_empty() {
         execution_error = Some("Stored second-round actions are missing their persisted model feedback".into());
     }
