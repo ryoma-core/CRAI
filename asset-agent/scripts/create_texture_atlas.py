@@ -285,6 +285,16 @@ def main():
         "bake_samples": scene.cycles.samples,
     }
     report["passed"] = report["passed"] and target.data.uv_layers.get("CRAI_AtlasUV") is not None and len(target.data.materials) == 1 and triangle_count > 0
+    atlas_uv_overlap = next((item for item in report.get("uv_overlap", []) if item.get("mesh") == target.name), None)
+    report["texture_atlas"]["uv_overlap"] = atlas_uv_overlap
+    report["texture_atlas"]["minimum_texture_resolution"] = min(
+        min(int(image.size[0]), int(image.size[1])) for image in images.values()
+    )
+    report["passed"] = report["passed"] and atlas_uv_overlap is not None and atlas_uv_overlap["overlap_area_ratio"] <= 0.01
+    report["passed"] = report["passed"] and all(
+        int(image.size[0]) >= resolution and int(image.size[1]) >= resolution
+        for image in images.values()
+    )
     if not report["passed"]:
         raise RuntimeError("Texture atlas QA failed")
     with open(manifest["output_qa"], "w", encoding="utf-8") as handle:

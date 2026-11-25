@@ -162,9 +162,11 @@ def main():
                 "shape_keys_dropped": bool(source_obj.data.shape_keys and drop_shape_keys),
             })
 
+    from asset_quality_metrics import lod_triangle_metrics
     from asset_qa import write_report
     report = write_report(manifest["output_qa"], require_rig=False, require_animation=False)
     report["lod_pipeline"] = {
+        "triangle_quality": lod_triangle_metrics(manifest_entries),
         "source_blend": relative,
         "source_mesh_count": len(source_meshes),
         "generated_lod_mesh_count": len(generated),
@@ -185,6 +187,7 @@ def main():
         for entries in groups.values()
     )
     report["passed"] = report["passed"] and len(generated) == len(source_meshes) * len(ratios) and ordered
+    report["passed"] = report["passed"] and all(entry["triangle_count"] > 0 for entry in manifest_entries)
     if not report["passed"]:
         raise RuntimeError("LOD QA failed: generated levels are incomplete or triangle counts are not monotonic")
     with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
