@@ -17,7 +17,7 @@ if (-not $EmbeddingStatus.provider_configured) {
     throw 'Embedding provider is not configured. Vector retrieval cannot be tested.'
 }
 if (-not $EmbeddingStatus.vector_index_ready) {
-    throw ("ANN vector index is not ready. state={0}; error={1}" -f $EmbeddingStatus.vector_index_state, $EmbeddingStatus.vector_index_error)
+    throw ("ANN vector index is not usable. state={0}; provider={1}; retriever={2}; ANN={3}; error={4}" -f $EmbeddingStatus.vector_index_state, $EmbeddingStatus.provider_model, $EmbeddingStatus.retriever_model, $EmbeddingStatus.ann_model, $EmbeddingStatus.vector_index_error)
 }
 if ($EmbeddingStatus.vector_index_state -ne 'ready' -and -not $AllowUnmatchedVectors) {
     throw ("ANN index is degraded: state={0}; unmatched={1}. Use -AllowUnmatchedVectors only when the stale mapping is understood." -f $EmbeddingStatus.vector_index_state, $EmbeddingStatus.unmatched_embedding_records)
@@ -73,7 +73,7 @@ if (@($Search.results).Count -eq 0) {
 
 [ordered]@{
     success = $true
-    embedding_model = $EmbeddingProbe.model
+    embedding_probe_model = $EmbeddingProbe.model
     embedding_dimensions = $EmbeddingProbe.dimensions
     embedding_probe_ms = $EmbeddingProbe.elapsed_ms
     vector_index_state = $EmbeddingStatus.vector_index_state
@@ -87,7 +87,6 @@ if (@($Search.results).Count -eq 0) {
     vector_only_top_result = $VectorSearch.results[0].source_path
     hybrid_result_count = @($Search.results).Count
     query = $Query
-    result_count = @($Search.results).Count
     top_result = if (@($Search.results).Count -gt 0) { $Search.results[0].source_path } else { $null }
     verification_scope = 'embedding provider probe + production vector-only HNSW search + production hybrid search; not Recall@K benchmark'
 } | ConvertTo-Json -Depth 6
