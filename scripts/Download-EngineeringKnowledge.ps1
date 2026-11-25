@@ -30,6 +30,7 @@ function Invoke-SparseRepository {
     )
 
     $GitDirectory = Join-Path $Destination '.git'
+    $Action = 'preserved_existing'
     if (-not (Test-Path -LiteralPath $GitDirectory)) {
         if (Test-Path -LiteralPath $Destination) {
             throw "Destination exists but is not a Git checkout; refusing to overwrite: $Destination"
@@ -40,6 +41,7 @@ function Invoke-SparseRepository {
         if ($LASTEXITCODE -ne 0) { throw "Git clone failed for $Name" }
         git -C $Destination sparse-checkout set --cone -- $Paths
         if ($LASTEXITCODE -ne 0) { throw "Sparse checkout failed for $Name" }
+        $Action = 'cloned'
     } else {
         Write-Host "Existing checkout preserved without reset or pull: $Destination" -ForegroundColor Yellow
     }
@@ -54,18 +56,17 @@ function Invoke-SparseRepository {
         local_path = $Destination
         commit = $Commit
         sparse_paths = @($Paths)
-        action = if (Test-Path -LiteralPath $GitDirectory) { 'present_or_collected' } else { 'unknown' }
+        action = $Action
     }
 }
 
-$Repositories = @(
-    Invoke-SparseRepository -Name 'Rust-Performance-Book' -Url 'https://github.com/nnethercote/perf-book.git' -Destination (Join-Path $EngineeringRoot 'Rust-Performance-Book') -Paths @('.'),
-    Invoke-SparseRepository -Name 'Rust-Reference' -Url 'https://github.com/rust-lang/reference.git' -Destination (Join-Path $EngineeringRoot 'Rust-Reference') -Paths @('src'),
-    Invoke-SparseRepository -Name 'Rustonomicon' -Url 'https://github.com/rust-lang/nomicon.git' -Destination (Join-Path $EngineeringRoot 'Rustonomicon') -Paths @('src'),
-    Invoke-SparseRepository -Name 'Criterion' -Url 'https://github.com/criterion-rs/criterion.rs.git' -Destination (Join-Path $EngineeringRoot 'Criterion') -Paths @('.'),
-    Invoke-SparseRepository -Name 'Blender-Manual' -Url 'https://projects.blender.org/blender/blender-manual.git' -Destination (Join-Path $EngineeringRoot 'Blender-Manual') -Paths @('manual/modeling','manual/render','manual/scene_layout','manual/scene_properties','manual/editors/3dview','manual/addons/import_export'),
-    Invoke-SparseRepository -Name 'glTF-Specification' -Url 'https://github.com/KhronosGroup/glTF.git' -Destination (Join-Path $EngineeringRoot 'glTF-Specification') -Paths @('specification/2.0')
-)
+$Repositories = @()
+$Repositories += Invoke-SparseRepository -Name 'Rust-Performance-Book' -Url 'https://github.com/nnethercote/perf-book.git' -Destination (Join-Path $EngineeringRoot 'Rust-Performance-Book') -Paths @('.')
+$Repositories += Invoke-SparseRepository -Name 'Rust-Reference' -Url 'https://github.com/rust-lang/reference.git' -Destination (Join-Path $EngineeringRoot 'Rust-Reference') -Paths @('src')
+$Repositories += Invoke-SparseRepository -Name 'Rustonomicon' -Url 'https://github.com/rust-lang/nomicon.git' -Destination (Join-Path $EngineeringRoot 'Rustonomicon') -Paths @('src')
+$Repositories += Invoke-SparseRepository -Name 'Criterion' -Url 'https://github.com/criterion-rs/criterion.rs.git' -Destination (Join-Path $EngineeringRoot 'Criterion') -Paths @('.')
+$Repositories += Invoke-SparseRepository -Name 'Blender-Manual' -Url 'https://projects.blender.org/blender/blender-manual.git' -Destination (Join-Path $EngineeringRoot 'Blender-Manual') -Paths @('manual/modeling','manual/render','manual/scene_layout','manual/scene_properties','manual/editors/3dview','manual/addons/import_export')
+$Repositories += Invoke-SparseRepository -Name 'glTF-Specification' -Url 'https://github.com/KhronosGroup/glTF.git' -Destination (Join-Path $EngineeringRoot 'glTF-Specification') -Paths @('specification/2.0')
 
 $Index = @'
 # CRAI Engineering Source Index
@@ -101,6 +102,27 @@ It is an indexable landing page; authoritative source content remains in the adj
 $IndexPath = Join-Path $EngineeringRoot 'CRAI_ENGINEERING_SOURCE_INDEX.md'
 $Index | Set-Content -LiteralPath $IndexPath -Encoding UTF8
 
+$PolicyRoot = Join-Path $EngineeringRoot 'CRAI-Policies'
+New-Item -ItemType Directory -Force -Path $PolicyRoot | Out-Null
+$PolicySource = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\engineering'
+if (-not (Test-Path -LiteralPath $PolicySource)) {
+    throw "Engineering policy documents were not found in the repository: $PolicySource"
+}
+$PolicyFiles = @(Get-ChildItem -LiteralPath $PolicySource -File -Filter '*.md' | Sort-Object Name)
+if ($PolicyFiles.Count -eq 0) { throw 'No Engineering policy Markdown files were found to copy.' }
+foreach ($PolicyFile in $PolicyFiles) {
+    Copy-Item -LiteralPath $PolicyFile.FullName -Destination (Join-Path $PolicyRoot $PolicyFile.Name) -Force
+}
+$PolicyManifest = @($PolicyFiles | ForEach-Object {
+    $Copied = Join-Path $PolicyRoot $_.Name
+    [ordered]@{
+        name = $_.Name
+        local_path = $Copied
+        sha256 = (Get-FileHash -LiteralPath $Copied -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+})
+
+
 $Manifest = [ordered]@{
     schema_version = 1
     collected_at_utc = [DateTime]::UtcNow.ToString('o')
@@ -108,6 +130,7 @@ $Manifest = [ordered]@{
     source_root = $SourceRoot
     index_file = $IndexPath
     repositories = @($Repositories)
+    policy_documents = @($PolicyManifest)
     optional_bevy = [ordered]@{
         included = [bool]$IncludeBevy
         version = $BevyVersion
@@ -123,7 +146,6 @@ if ($IncludeBevy) {
         throw "Existing Bevy collector was not found: $BevyCollector"
     }
     & $BevyCollector -Version $BevyVersion -Destination (Join-Path $SourceRoot "Bevy\$($BevyVersion.TrimStart('v'))")
-    if ($LASTEXITCODE -ne 0) { throw 'Bevy knowledge collection failed' }
 }
 
 Write-Host ''

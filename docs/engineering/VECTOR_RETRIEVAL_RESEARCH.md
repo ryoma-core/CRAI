@@ -51,3 +51,16 @@ HNSW is approximate. A fast response is not proof of correct retrieval. Tune M, 
 ## Required evidence before "connected"
 
 Record endpoint, model ID, dimensions, active generation, vector count, ANN artifact ID, exact-vs-ANN recall, production query response, hybrid query response, restart result and benchmark environment. Unit tests and an ANN artifact build alone are not production end-to-end verification.
+
+
+## Local connection smoke test
+
+After the Knowledge Generation has been activated and the backend has loaded it, run:
+
+\`\`\`powershell
+.\\backend\\evaluation\\verify-vector-retrieval.ps1 -BaseUrl http://127.0.0.1:8080 -Query "Rust memory layout and cache locality"
+\`\`\`
+
+The script verifies the configured embedding provider, sends a live embedding request, requires the loaded retriever to report an ANN-backed vector index as ready, and then exercises the production \`POST /api/knowledge/search\` route. It fails rather than silently treating BM25-only fallback as a successful vector test.
+
+This is a connection smoke test, not a recall-quality benchmark. Use the ANN evaluation dataset and exact-vs-ANN comparison endpoints for Recall@K, latency, build-time and index-size measurements. The production search handler can fall back to BM25 on per-query embedding failure, so the script checks provider connectivity immediately before the search and records the active index state; detailed request-level tracing remains a separate observability improvement.
