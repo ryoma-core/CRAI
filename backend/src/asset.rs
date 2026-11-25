@@ -897,7 +897,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
 #[derive(Deserialize)]
 pub struct CreateAssetRevision { brief: String }
 
-pub async fn create_animation_revision(
+pub async fn create_asset_revision(
     State(state): State<Arc<AppState>>,
     Path((project_id, parent_job_id)): Path<(String, String)>,
     Json(request): Json<CreateAssetRevision>,
