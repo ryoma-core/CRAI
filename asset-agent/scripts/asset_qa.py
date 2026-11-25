@@ -487,6 +487,15 @@ def inspect_scene(require_rig=False, require_animation=False):
                 "source": image.source,
             })
             if image.source == "GENERATED":
+                packed_generated = list(getattr(image, "packed_files", []))
+                generated_path = bpy.path.abspath(image.filepath, library=image.library) if image.filepath else ""
+                if image.packed_file is None and not packed_generated and (not generated_path or not os.path.isfile(generated_path)):
+                    texture_source_warnings.append({
+                        "image": image.name,
+                        "source": image.source,
+                        "code": "generated_texture_not_saved",
+                        "message": "Generated image must be packed or saved to a file before portable game-asset export.",
+                    })
                 continue
             if image.source == "TILED":
                 texture_source_warnings.append({
