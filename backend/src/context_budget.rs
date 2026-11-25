@@ -115,7 +115,7 @@ fn prompt_section_char_counts(payload: &Value) -> Value {
         "total_system_prompt": system.chars().count(),
         "resolved_policy": section_chars(&system, "[CRAI_POLICY:BEGIN]", Some("[CRAI_POLICY:END]")),
         "core_policy": section_chars(&system, "[CRAI CORE POLICY]", Some("[RESPONSE DEFAULTS]")),
-        "response_defaults": section_chars(&system, "[RESPONSE DEFAULTS]", Some("[CODING PROFILE]")),
+        "response_defaults": section_chars(&system, "[RESPONSE DEFAULTS]", Some("[CRAI_POLICY:BEGIN]")),
         "coding_profile": section_chars(&system, "[CODING PROFILE]", coding_profile_end),
         "engineering_policy": engineering_policy_chars,
         "request_specific_instructions": section_chars(&system, "[REQUEST-SPECIFIC INSTRUCTIONS]", Some("[CRAI RESPONSE PLANNER]")),
