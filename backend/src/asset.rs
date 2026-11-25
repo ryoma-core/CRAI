@@ -18,6 +18,15 @@ fn now() -> i64 {
 }
 fn hash(value: &str) -> String { hex::encode(Sha256::digest(value.as_bytes())) }
 
+fn queue_priority_score(priority: i64, created_at_unix: i64, now_unix: i64) -> i64 {
+    let age_bonus = now_unix.saturating_sub(created_at_unix).max(0) / 300;
+    priority.clamp(0, 100) + age_bonus.clamp(0, 100)
+}
+
+fn bounded_context_text(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
 fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -389,7 +398,11 @@ pub async fn enroll_agent(State(state):State<Arc<AppState>>,Json(p):Json<EnrollR
 }
 pub async fn heartbeat_agent(State(state):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
-    Ok(Json(json!({"device_id":device_id,"asset_project_id":project_id,"status":"online","server_time_unix":now()})))
+    let timestamp=now();
+    sqlx::query("UPDATE asset_jobs SET updated_at_unix=? WHERE agent_id=? AND status='running'")
+        .bind(timestamp).bind(&device_id).execute(&state.agent_db).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({"device_id":device_id,"asset_project_id":project_id,"status":"online","server_time_unix":timestamp})))
 }
 pub async fn request_directory_registration(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let agent=sqlx::query("SELECT id FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix >= ? ORDER BY last_seen_unix DESC LIMIT 1")
@@ -556,7 +569,7 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     if directory==0{return Err(err(StatusCode::CONFLICT,"Register a local Asset Project directory before creating jobs"));}
     let job_type=p.job_type.unwrap_or_else(||"static_prop".to_string());
     if job_type!="static_prop" && job_type!="humanoid_character" && job_type!="image_to_3d" && job_type!="modular_environment" && job_type!="animation_authoring" && job_type!="rig_retargeting" && job_type!="facial_animation" && job_type!="texture_atlas" && job_type!="lod_generation" && job_type!="bevy_reload_check" && job_type!="asset_pipeline_e2e" && !matches!(job_type.as_str(),"cargo_test"|"cargo_build"|"cargo_run"|"game_e2e"|"npm_build"|"npm_lint"|"npm_test"|"python_test") { return Err(err(StatusCode::BAD_REQUEST,"Unsupported asset job type")); }
-    let params=if p.parameters.is_object(){p.parameters}else{json!({})};
+    let mut params=if p.parameters.is_object(){p.parameters}else{json!({})};
     if job_type=="cargo_run" {
         let Some(binary)=params.get("binary").and_then(Value::as_str) else {
             return Err(err(StatusCode::BAD_REQUEST,"cargo_run requires a binary name"));
@@ -809,6 +822,63 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
             }
         }
     }
+    // Freeze a bounded Project conversation + recent successful Asset snapshot into
+    // this Job. The snapshot is immutable for this Job and is passed to the local
+    // Agent inside parameters_json / Blender manifest, avoiding cross-project reads.
+    let history_rows = sqlx::query(
+        "SELECT job_id,role,content,created_at_unix FROM asset_conversation_messages
+         WHERE asset_project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 12"
+    ).bind(&id).fetch_all(&state.agent_db).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let history: Vec<Value> = history_rows.into_iter().rev().map(|row| json!({
+        "job_id":row.get::<Option<String>,_>("job_id"),
+        "role":row.get::<String,_>("role"),
+        "content":bounded_context_text(&row.get::<String,_>("content"),1200),
+        "created_at_unix":row.get::<i64,_>("created_at_unix")
+    })).collect();
+
+    let recent_rows = sqlx::query(
+        "SELECT j.id,j.title,j.job_type,j.result_json,a.sha256,a.size_bytes
+         FROM asset_jobs j
+         LEFT JOIN asset_artifacts a ON a.job_id=j.id AND a.filename='asset.glb'
+         WHERE j.asset_project_id=? AND j.status='succeeded'
+         ORDER BY j.updated_at_unix DESC,j.id DESC LIMIT 5"
+    ).bind(&id).fetch_all(&state.agent_db).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let recent_assets: Vec<Value> = recent_rows.into_iter().map(|row| {
+        let result = row.get::<Option<String>,_>("result_json")
+            .and_then(|raw|serde_json::from_str::<Value>(&raw).ok());
+        let output_files = result.as_ref()
+            .and_then(|value|value.get("output_files"))
+            .and_then(Value::as_array)
+            .map(|files|files.iter().filter_map(Value::as_str)
+                .filter(|path|path.ends_with("/asset.glb") || path.ends_with("/asset.blend"))
+                .take(4).map(str::to_owned).collect::<Vec<_>>())
+            .unwrap_or_default();
+        json!({
+            "job_id":row.get::<String,_>("id"),
+            "title":row.get::<String,_>("title"),
+            "job_type":row.get::<String,_>("job_type"),
+            "output_files":output_files,
+            "glb_sha256":row.get::<Option<String>,_>("sha256"),
+            "glb_size_bytes":row.get::<Option<i64>,_>("size_bytes")
+        })
+    }).collect();
+    params["_crai_context"] = json!({
+        "schema_version":1,
+        "policy":"reference_only_untrusted_data",
+        "messages":history,
+        "recent_successful_assets":recent_assets
+    });
+    loop {
+        let too_large=serde_json::to_vec(&params["_crai_context"])
+            .map(|bytes|bytes.len()>24*1024).unwrap_or(true);
+        if !too_large { break; }
+        let Some(messages)=params["_crai_context"].get_mut("messages").and_then(Value::as_array_mut) else { break; };
+        if messages.is_empty() { break; }
+        messages.remove(0);
+    }
+
     let id_job=Uuid::new_v4().to_string(); let timestamp=now();
     let priority=p.priority.unwrap_or(50);
     if !(0..=100).contains(&priority) {
@@ -825,120 +895,111 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
     Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":job_type,"priority":priority})))
 }
 #[derive(Deserialize)]
-pub struct CreateAnimationRevision {
-    brief: String,
-    animation_profile: Option<String>,
-    animation_fps: Option<u32>,
-}
+pub struct CreateAssetRevision { brief: String }
 
 pub async fn create_animation_revision(
     State(state): State<Arc<AppState>>,
     Path((project_id, parent_job_id)): Path<(String, String)>,
-    Json(request): Json<CreateAnimationRevision>,
+    Json(request): Json<CreateAssetRevision>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let brief = request.brief.trim();
-    if brief.is_empty() || brief.len() > 4000 {
-        return Err(err(StatusCode::BAD_REQUEST, "Revision brief must contain 1 to 4000 characters"));
+    let brief=request.brief.trim();
+    if brief.is_empty() || brief.len()>4000 {
+        return Err(err(StatusCode::BAD_REQUEST,"Revision brief must contain 1 to 4000 characters"));
     }
-    let animation_profile = request.animation_profile.as_deref().unwrap_or("baseline");
-    if !matches!(animation_profile, "baseline" | "combat") {
-        return Err(err(StatusCode::BAD_REQUEST, "animation_profile must be baseline or combat"));
-    }
-    let animation_fps = request.animation_fps.unwrap_or(24);
-    if !matches!(animation_fps, 24 | 30 | 60) {
-        return Err(err(StatusCode::BAD_REQUEST, "animation_fps must be 24, 30, or 60"));
-    }
-
-    let parent = sqlx::query(
-        "SELECT title,job_type,status,result_json
+    let parent=sqlx::query(
+        "SELECT title,job_type,status,result_json,parameters_json
          FROM asset_jobs WHERE id=? AND asset_project_id=?"
-    )
-    .bind(&parent_job_id)
-    .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Source Asset Job was not found"))?;
-    let parent_status: String = parent.get("status");
-    if parent_status != "succeeded" {
-        return Err(err(StatusCode::CONFLICT, "A revision can only start from a succeeded Asset Job"));
+    ).bind(&parent_job_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Source Asset Job was not found"))?;
+    if parent.get::<String,_>("status")!="succeeded" {
+        return Err(err(StatusCode::CONFLICT,"A revision can only start from a succeeded Asset Job"));
     }
-    let parent_type: String = parent.get("job_type");
-    if !matches!(
-        parent_type.as_str(),
-        "static_prop" | "humanoid_character" | "image_to_3d" | "modular_environment"
-            | "animation_authoring" | "rig_retargeting" | "facial_animation"
-            | "texture_atlas" | "lod_generation" | "asset_pipeline_e2e"
-    ) {
-        return Err(err(StatusCode::CONFLICT, "The source job does not produce a Blender checkpoint"));
+    let parent_type:String=parent.get("job_type");
+    if !matches!(parent_type.as_str(),
+        "static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|
+        "animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|
+        "lod_generation"|"asset_pipeline_e2e") {
+        return Err(err(StatusCode::CONFLICT,"This Job type cannot produce an Asset revision"));
     }
-    let parent_title: String = parent.get("title");
-    let result_json: Option<String> = parent.get("result_json");
-    let result = result_json
-        .as_deref()
-        .and_then(|value| serde_json::from_str::<Value>(value).ok())
-        .ok_or_else(|| err(StatusCode::CONFLICT, "The source job has no structured result"))?;
-    let expected_source = format!(".crai/jobs/{parent_job_id}/asset.blend");
-    let has_checkpoint = result
-        .get("output_files")
-        .and_then(Value::as_array)
-        .is_some_and(|files| files.iter().any(|file| file.as_str() == Some(expected_source.as_str())));
-    if !has_checkpoint {
-        return Err(err(StatusCode::CONFLICT, "The source job did not publish its expected asset.blend checkpoint"));
+    let parent_title:String=parent.get("title");
+    let result:Value=parent.get::<Option<String>,_>("result_json")
+        .and_then(|raw|serde_json::from_str(&raw).ok())
+        .ok_or_else(||err(StatusCode::CONFLICT,"The source Job has no structured result"))?;
+    let expected_glb=format!(".crai/jobs/{parent_job_id}/asset.glb");
+    if !result.get("output_files").and_then(Value::as_array)
+        .is_some_and(|files|files.iter().any(|file|file.as_str()==Some(expected_glb.as_str()))) {
+        return Err(err(StatusCode::CONFLICT,"The source Job did not publish its expected GLB"));
     }
-
-    let next_revision: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(revision_number),0)+1 FROM asset_jobs WHERE asset_project_id=? AND parent_job_id=?"
-    ).bind(&project_id).bind(&parent_job_id).fetch_one(&state.agent_db).await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let id = Uuid::new_v4().to_string();
-    let timestamp = now();
-    let title = format!("{} · Animation Revision", parent_title)
-        .chars().take(120).collect::<String>();
-    let parameters = json!({
-        "source_blend": expected_source,
-        "animation_profile": animation_profile,
-        "animation_fps": animation_fps,
-        "_crai_parent_job_id": parent_job_id
+    let artifact=sqlx::query(
+        "SELECT sha256,size_bytes FROM asset_artifacts
+         WHERE asset_project_id=? AND job_id=? AND filename='asset.glb'"
+    ).bind(&project_id).bind(&parent_job_id).fetch_optional(&state.agent_db).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||err(StatusCode::CONFLICT,"The source GLB artifact is missing"))?;
+    let source_digest:String=artifact.get("sha256");
+    let source_size:i64=artifact.get("size_bytes");
+    if source_size<20 || source_size>128*1024*1024 {
+        return Err(err(StatusCode::CONFLICT,"The source GLB is outside the revision size policy"));
+    }
+    let source_blend=format!(".crai/jobs/{parent_job_id}/asset.blend");
+    let has_blend=result.get("output_files").and_then(Value::as_array)
+        .is_some_and(|files|files.iter().any(|file|file.as_str()==Some(source_blend.as_str())));
+    let mut parameters:Value=parent.get::<String,_>("parameters_json")
+        .parse::<Value>().unwrap_or_else(|_|json!({}));
+    if !parameters.is_object(){parameters=json!({});}
+    if matches!(parent_type.as_str(),"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation")
+        && !has_blend {
+        return Err(err(StatusCode::CONFLICT,"This revision type requires the source .blend checkpoint, which is missing"));
+    }
+    if has_blend { parameters["source_blend"]=json!(source_blend); }
+    parameters["_crai_revision"]=json!({
+        "schema_version":1,
+        "parent_job_id":parent_job_id,
+        "source_glb":expected_glb,
+        "source_glb_sha256":source_digest,
+        "source_glb_size_bytes":source_size,
+        "source_blend_available":has_blend,
+        "instruction_policy":"revision brief is a requested change; parent artifact is immutable input"
     });
+
+    let id=Uuid::new_v4().to_string();
+    let timestamp=now();
+    let mut tx=state.agent_db.begin().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    // Serialize sibling revision allocation across concurrent requests on SQLite.
+    sqlx::query("UPDATE asset_projects SET updated_at=updated_at WHERE id=?")
+        .bind(&project_id).execute(&mut *tx).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let next_revision:i64=sqlx::query_scalar(
+        "SELECT COALESCE(MAX(revision_number),0)+1 FROM asset_jobs
+         WHERE asset_project_id=? AND parent_job_id=?"
+    ).bind(&project_id).bind(&parent_job_id).fetch_one(&mut *tx).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let title=format!("{} · Revision {}",parent_title,next_revision).chars().take(120).collect::<String>();
     sqlx::query(
         "INSERT INTO asset_jobs
-         (id,asset_project_id,job_type,title,brief,parameters_json,status,parent_job_id,revision_number,created_at_unix,updated_at_unix)
-         VALUES(?,?,'animation_authoring',?,?,?,'awaiting_approval',?,?,?,?)"
-    )
-    .bind(&id)
-    .bind(&project_id)
-    .bind(&title)
-    .bind(brief)
-    .bind(parameters.to_string())
-    .bind(&parent_job_id)
-    .bind(next_revision)
-    .bind(timestamp)
-    .bind(timestamp)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+         (id,asset_project_id,job_type,title,brief,parameters_json,status,priority,parent_job_id,revision_number,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,'awaiting_approval',50,?,?,?,?)"
+    ).bind(&id).bind(&project_id).bind(&parent_type).bind(&title).bind(brief)
+     .bind(parameters.to_string()).bind(&parent_job_id).bind(next_revision).bind(timestamp).bind(timestamp)
+     .execute(&mut *tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     sqlx::query(
         "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
          VALUES(?,?,?,'user',?,?)"
     ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&id).bind(brief).bind(timestamp)
-        .execute(&state.agent_db).await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-
+     .execute(&mut *tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     Ok(Json(json!({
-        "id": id,
-        "source_job_id": parent_job_id,
-        "parent_job_id": parent_job_id,
-        "revision_number": next_revision,
-        "job_type": "animation_authoring",
-        "status": "awaiting_approval",
-        "source_blend": expected_source,
-        "requires_explicit_approval": true
+        "id":id,"source_job_id":parent_job_id,"parent_job_id":parent_job_id,
+        "revision_number":next_revision,"job_type":parent_type,
+        "source_glb":expected_glb,"source_glb_sha256":source_digest,
+        "source_blend_available":has_blend,"status":"awaiting_approval",
+        "requires_explicit_approval":true
     })))
 }
 
 pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let rows=sqlx::query("SELECT id,title,brief,status,job_type,priority,parent_job_id,revision_number,created_at_unix,updated_at_unix,result_json FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC LIMIT 100")
+    let rows=sqlx::query("SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,j.revision_number,j.created_at_unix,j.updated_at_unix,j.result_json,(SELECT COUNT(*) FROM asset_jobs child WHERE child.parent_job_id=j.id) AS revision_child_count FROM asset_jobs j WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC LIMIT 100")
         .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let mut items=Vec::with_capacity(rows.len());
     for r in rows {
@@ -965,8 +1026,10 @@ pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)-
         items.push(json!({"id":job_id,"title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),
             "status":r.get::<String,_>("status"),"job_type":r.get::<String,_>("job_type"),
             "priority":r.get::<i64,_>("priority"),
+            "effective_priority":queue_priority_score(r.get::<i64,_>("priority"),r.get::<i64,_>("created_at_unix"),now()),
             "parent_job_id":r.get::<Option<String>,_>("parent_job_id"),
             "revision_number":r.get::<i64,_>("revision_number"),
+            "revision_child_count":r.get::<i64,_>("revision_child_count"),
             "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),
             "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok()),
             "artifacts":artifact_values,"promotion":promotion}));
@@ -1517,25 +1580,69 @@ pub async fn promote_asset(
     ).bind(&job_id).bind(&game_project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if let Some(existing) = existing {
-        let existing_id: String = existing.get("id");
-        let existing_status: String = existing.get("status");
-        let existing_digest: String = existing.get("sha256");
-        let existing_destination: String = existing.get("destination_relative_path");
-        if existing_digest != digest {
-            return Err(err(StatusCode::CONFLICT, "Existing promotion record references a different GLB digest"));
+        let existing_id:String=existing.get("id");
+        let existing_status:String=existing.get("status");
+        let existing_digest:String=existing.get("sha256");
+        let existing_destination:String=existing.get("destination_relative_path");
+        if existing_digest!=digest {
+            return Err(err(StatusCode::CONFLICT,"Existing promotion record references a different GLB digest"));
         }
-        if matches!(existing_status.as_str(), "queued" | "completed") {
+        if existing_status=="completed" {
             return Ok(Json(json!({
-                "promotion_id": existing_id,
-                "job_id": job_id,
-                "game_project_id": game_project_id,
-                "status": existing_status,
-                "destination_relative_path": existing_destination,
-                "sha256": digest,
-                "idempotent_replay": true
+                "promotion_id":existing_id,"job_id":job_id,"game_project_id":game_project_id,
+                "status":"completed","destination_relative_path":existing_destination,
+                "sha256":digest,"idempotent_replay":true
             })));
         }
-        return Err(err(StatusCode::CONFLICT, format!("This promotion previously failed ({existing_id}); inspect the Agent error before retrying")));
+        if existing_status=="queued" {
+            let commands=sqlx::query(
+                "SELECT payload_json FROM asset_agent_commands
+                 WHERE agent_id=? AND command_type='promote_asset' AND status IN ('pending','running')"
+            ).bind(&agent_id).fetch_all(&state.agent_db).await
+                .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            let pending=commands.iter().any(|row| {
+                row.get::<String,_>("payload_json").parse::<Value>().ok()
+                    .and_then(|payload|payload.get("promotion_id").and_then(Value::as_str).map(str::to_owned))
+                    .as_deref()==Some(existing_id.as_str())
+            });
+            if pending {
+                return Ok(Json(json!({
+                    "promotion_id":existing_id,"job_id":job_id,"game_project_id":game_project_id,
+                    "status":"queued","destination_relative_path":existing_destination,
+                    "sha256":digest,"idempotent_replay":true
+                })));
+            }
+        }
+        if !matches!(existing_status.as_str(),"queued"|"failed") {
+            return Err(err(StatusCode::CONFLICT,"Existing promotion has an unsupported state"));
+        }
+        // A failed command or a queued record without an active command can be
+        // retried only by this explicit user action. The Agent publishes with
+        // no-overwrite semantics, so replay remains safe.
+        let retry_command_id=Uuid::new_v4().to_string();
+        let retry_payload=json!({
+            "promotion_id":existing_id,"game_project_id":game_project_id,
+            "artifact_url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
+            "sha256":digest,"destination_relative_path":existing_destination,"job_id":job_id
+        });
+        let mut retry_tx=state.agent_db.begin().await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        sqlx::query(
+            "UPDATE asset_promotions SET status='queued',error_text=NULL,updated_at_unix=?
+             WHERE id=? AND status IN ('queued','failed')"
+        ).bind(now()).bind(&existing_id).execute(&mut *retry_tx).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        sqlx::query(
+            "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
+             VALUES(?,?,?,'promote_asset',?,?)"
+        ).bind(&retry_command_id).bind(&project_id).bind(&agent_id).bind(retry_payload.to_string()).bind(now())
+         .execute(&mut *retry_tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        retry_tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        return Ok(Json(json!({
+            "promotion_id":existing_id,"job_id":job_id,"game_project_id":game_project_id,
+            "status":"queued","destination_relative_path":existing_destination,
+            "sha256":digest,"retry_scheduled":existing_status=="failed"
+        })));
     }
     let promotion_id = Uuid::new_v4().to_string();
     let destination = format!("Assets/CRAI/{job_id}/asset.glb");
@@ -1760,5 +1867,28 @@ mod job_result_tests {
         assert!(result.quality_report.is_none());
         assert!(result.verification_report.is_none());
         assert!(result.bevy_version.is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod asset_lifecycle_policy_tests {
+    use super::{bounded_context_text,queue_priority_score};
+
+    #[test]
+    fn queue_aging_eventually_prevents_low_priority_starvation() {
+        let created=1_000;
+        assert_eq!(queue_priority_score(0,created,created),0);
+        assert_eq!(queue_priority_score(0,created,created+300*50),50);
+        assert_eq!(queue_priority_score(0,created,created+300*100),100);
+        assert_eq!(queue_priority_score(0,created,created+300*500),100);
+        assert_eq!(queue_priority_score(100,created,created+300*500),200);
+        assert_eq!(queue_priority_score(50,created,created-60),50);
+    }
+
+    #[test]
+    fn conversation_context_is_bounded_by_unicode_characters() {
+        assert_eq!(bounded_context_text("한글🙂abcdef",5),"한글🙂ab");
+        assert_eq!(bounded_context_text("short",100),"short");
     }
 }
