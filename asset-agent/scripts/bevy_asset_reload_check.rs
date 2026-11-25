@@ -52,6 +52,7 @@ struct PendingFacialProbe {
     entity: Entity,
     morph_index: usize,
     started: Instant,
+    verified: bool,
 }
 
 #[derive(Resource)]
@@ -245,7 +246,7 @@ fn verify_scene(
                 input,
                 crai_facial_runtime::CraiFacialBlendState { blend_speed: 0.0, ..default() },
             ));
-            commands.insert_resource(PendingFacialProbe { entity, morph_index: index, started: Instant::now() });
+            commands.insert_resource(PendingFacialProbe { entity, morph_index: index, started: Instant::now(), verified: false });
             println!("CRAI_BEVY_FACIAL_PROBE_STARTED entity={entity:?} morph_index={index}");
         }
         if pending.require_animation {
@@ -441,10 +442,11 @@ fn verify_lod_runtime(
 }
 
 fn verify_facial_runtime(
-    probe: Option<Res<PendingFacialProbe>>,
+    mut probe: Option<ResMut<PendingFacialProbe>>,
     morphs: Query<&MorphWeights>,
 ) {
-    let Some(probe) = probe else { return; };
+    let Some(mut probe) = probe else { return; };
+    if probe.verified { return; }
     let Ok(weights) = morphs.get(probe.entity) else {
         eprintln!("CRAI_BEVY_FACIAL_FAILED: facial MorphWeights component disappeared");
         std::process::exit(1);
@@ -455,6 +457,7 @@ fn verify_facial_runtime(
     };
     if *value >= 0.70 {
         println!("CRAI_BEVY_FACIAL_RUNTIME_OK entity={:?} index={} weight={:.3}", probe.entity, probe.morph_index, value);
+        probe.verified = true;
         return;
     }
     if probe.started.elapsed() > Duration::from_secs(5) {

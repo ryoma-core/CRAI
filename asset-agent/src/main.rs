@@ -1117,6 +1117,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         && (!cargo_toml.contains("bevy_gltf") || !cargo_toml.contains("bevy_animation")) {
         return Err("Bevy default features are disabled; explicitly enable both bevy_gltf and bevy_animation for the reload harness".into());
     }
+    if require_facial && cargo_toml.contains("default-features = false") && !cargo_toml.contains("morph") {
+        return Err("Facial runtime verification requires Bevy morph-target support; enable the morph feature in the project's Bevy dependency".into());
+    }
 
     let work = safe_job_dir(&root, &job.id)?;
     let suffix = Uuid::new_v4().simple().to_string();
