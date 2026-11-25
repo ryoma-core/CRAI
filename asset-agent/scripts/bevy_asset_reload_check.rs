@@ -4,6 +4,7 @@ use std::{collections::{HashMap, HashSet}, time::{Duration, Instant}};
 
 mod crai_asset_runtime;
 mod crai_animation_controller;
+// CRAI_FACIAL_MODULE
 
 #[derive(Resource)]
 struct TargetAsset {
@@ -11,6 +12,8 @@ struct TargetAsset {
     require_animation: bool,
     required_animation_names: Vec<String>,
     require_lod: bool,
+    require_facial: bool,
+    facial_morph_index: Option<usize>,
 }
 
 #[derive(Resource)]
@@ -41,6 +44,13 @@ struct PendingLodProbe {
     stage: usize,
     distances: Vec<f32>,
     origin: Option<Vec3>,
+    started: Instant,
+}
+
+#[derive(Resource)]
+struct PendingFacialProbe {
+    entity: Entity,
+    morph_index: usize,
     started: Instant,
 }
 
@@ -179,6 +189,9 @@ fn verify_scene(
     scene_spawner: Res<SceneSpawner>,
     pending: Option<Res<PendingScene>>,
     pending_playback: Option<Res<PendingPlayback>>,
+    facial_probe: Option<Res<PendingFacialProbe>>,
+    target_asset: Res<TargetAsset>,
+    mut morphs: Query<(Entity, &MorphWeights)>,
     transforms: Query<&Transform>,
     mut players: Query<(Entity, &mut AnimationPlayer)>,
     names: Query<(Entity, &Name)>,
@@ -215,6 +228,25 @@ fn verify_scene(
                 pending.require_animation
             );
             std::process::exit(1);
+        }
+        if target_asset.require_facial && facial_probe.is_none() {
+            let Some(index) = target_asset.facial_morph_index else {
+                eprintln!("CRAI_BEVY_FACIAL_FAILED: facial morph index was not provided");
+                std::process::exit(1);
+            };
+            let Some((entity, weights)) = morphs.iter_mut().find(|(_, weights)| index < weights.weights().len()) else {
+                eprintln!("CRAI_BEVY_FACIAL_FAILED: no imported MorphWeights component contains the expected target index");
+                std::process::exit(1);
+            };
+            let mut input = crai_facial_runtime::CraiFacialExpressionInput::default();
+            input.set("__crai_probe", 0.75);
+            commands.entity(entity).insert((
+                crai_facial_runtime::CraiFacialMorphMap::from_pairs([("__crai_probe", index)]),
+                input,
+                crai_facial_runtime::CraiFacialBlendState { blend_speed: 0.0, ..default() },
+            ));
+            commands.insert_resource(PendingFacialProbe { entity, morph_index: index, started: Instant::now() });
+            println!("CRAI_BEVY_FACIAL_PROBE_STARTED entity={entity:?} morph_index={index}");
         }
         if pending.require_animation {
             let Some(graph) = pending.animation_graph.clone() else {
@@ -408,6 +440,29 @@ fn verify_lod_runtime(
     probe.started = Instant::now();
 }
 
+fn verify_facial_runtime(
+    probe: Option<Res<PendingFacialProbe>>,
+    morphs: Query<&MorphWeights>,
+) {
+    let Some(probe) = probe else { return; };
+    let Ok(weights) = morphs.get(probe.entity) else {
+        eprintln!("CRAI_BEVY_FACIAL_FAILED: facial MorphWeights component disappeared");
+        std::process::exit(1);
+    };
+    let Some(value) = weights.weights().get(probe.morph_index) else {
+        eprintln!("CRAI_BEVY_FACIAL_FAILED: morph target index is outside imported weights");
+        std::process::exit(1);
+    };
+    if *value >= 0.70 {
+        println!("CRAI_BEVY_FACIAL_RUNTIME_OK entity={:?} index={} weight={:.3}", probe.entity, probe.morph_index, value);
+        return;
+    }
+    if probe.started.elapsed() > Duration::from_secs(5) {
+        eprintln!("CRAI_BEVY_FACIAL_FAILED: requested morph weight did not reach the runtime component");
+        std::process::exit(1);
+    }
+}
+
 fn verify_animation_playback(
     mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
     mut pending: Option<ResMut<PendingPlayback>>,
@@ -470,11 +525,18 @@ fn main() {
         .expect("Usage: crai_asset_reload_check <asset-relative-path> [--require-animation] [--required-clips a,b,c]");
     let mut require_animation = false;
     let mut require_lod = false;
+    let mut require_facial = false;
+    let mut facial_morph_index = None;
     let mut required_animation_names = Vec::new();
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--require-animation" => require_animation = true,
             "--require-lod" => require_lod = true,
+            "--require-facial" => require_facial = true,
+            "--facial-morph-index" => {
+                facial_morph_index = Some(args.next().expect("--facial-morph-index requires an integer").parse::<usize>().expect("invalid facial morph index"));
+                require_facial = true;
+            },
             "--required-clips" => {
                 let raw = args.next().expect("--required-clips requires a comma-separated list");
                 required_animation_names = raw.split(',').filter(|name| !name.is_empty()).map(str::to_string).collect();
@@ -485,7 +547,7 @@ fn main() {
     }
 
     App::new()
-        .insert_resource(TargetAsset { path: asset_path, require_animation, required_animation_names, require_lod })
+        .insert_resource(TargetAsset { path: asset_path, require_animation, required_animation_names, require_lod, require_facial, facial_morph_index })
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -494,12 +556,14 @@ fn main() {
                 })
                 .set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
         )
+        // CRAI_FACIAL_PLUGIN
         .add_systems(Startup, begin_load)
         .add_systems(Update, (
             crai_asset_runtime::register_crai_lod_members,
             crai_asset_runtime::update_crai_lod_visibility,
             verify_load,
             verify_scene,
+            verify_facial_runtime,
             verify_animation_playback,
             verify_lod_runtime,
         ).chain())

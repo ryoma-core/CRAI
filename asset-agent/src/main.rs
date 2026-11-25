@@ -499,6 +499,7 @@ struct BevyReloadTempFiles {
     example: PathBuf,
     runtime_module: PathBuf,
     animation_module: PathBuf,
+    facial_module: PathBuf,
     asset_copy: PathBuf,
     asset_directory: PathBuf,
 }
@@ -507,6 +508,7 @@ impl Drop for BevyReloadTempFiles {
         let _ = fs::remove_file(&self.example);
         let _ = fs::remove_file(&self.runtime_module);
         let _ = fs::remove_file(&self.animation_module);
+        let _ = fs::remove_file(&self.facial_module);
         let _ = fs::remove_file(&self.asset_copy);
         let _ = fs::remove_dir(&self.asset_directory);
     }
@@ -1104,6 +1106,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .unwrap_or_default();
     let require_animation = !required_animation_names.is_empty();
     let require_lod = quality_report.pointer("/lod_pipeline").is_some();
+    let facial_morph_index = quality_report.pointer("/facial_animation/morph_target_indices")
+        .and_then(Value::as_object)
+        .and_then(|indices| indices.values().filter_map(Value::as_u64).map(|value| value as usize).min());
+    let require_facial = facial_morph_index.is_some();
     if !lockfile.contains("name = \"bevy_animation\"") {
         return Err("The Bevy reload harness uses AnimationPlayer and AnimationTransitions; Cargo.lock has no bevy_animation package".into());
     }
@@ -1120,8 +1126,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let example_path = examples_dir.join(format!("{example_name}.rs"));
     let runtime_module_name = format!("crai_asset_runtime_{suffix}.rs");
     let animation_module_name = format!("crai_animation_controller_{suffix}.rs");
+    let facial_module_name = format!("crai_facial_runtime_{suffix}.rs");
     let runtime_module_path = examples_dir.join(&runtime_module_name);
     let animation_module_path = examples_dir.join(&animation_module_name);
+    let facial_module_path = examples_dir.join(&facial_module_name);
     let asset_directory = root.join("assets").join(format!("crai_asset_check_{suffix}"));
     fs::create_dir_all(&asset_directory).map_err(|e| format!("Create unique Bevy asset directory: {e}"))?;
     let asset_copy = asset_directory.join("asset.glb");
@@ -1130,13 +1138,24 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         example: example_path.clone(),
         runtime_module: runtime_module_path.clone(),
         animation_module: animation_module_path.clone(),
+        facial_module: facial_module_path.clone(),
         asset_copy: asset_copy.clone(),
         asset_directory: asset_directory.clone(),
     };
     fs::copy(&asset, &asset_copy).map_err(|e| format!("Copy GLB into temporary Bevy asset directory: {e}"))?;
-    let example_source = include_str!("../scripts/bevy_asset_reload_check.rs")
+    let mut example_source = include_str!("../scripts/bevy_asset_reload_check.rs")
         .replace("mod crai_asset_runtime;", &format!("#[path = \"{runtime_module_name}\"] mod crai_asset_runtime;"))
         .replace("mod crai_animation_controller;", &format!("#[path = \"{animation_module_name}\"] mod crai_animation_controller;"));
+    if require_facial {
+        example_source = example_source
+            .replace("// CRAI_FACIAL_MODULE", &format!("#[path = \"{facial_module_name}\"] mod crai_facial_runtime;"))
+            .replace("// CRAI_FACIAL_PLUGIN", ".add_plugins(crai_facial_runtime::CraiFacialRuntimePlugin)");
+        fs::write(&facial_module_path, include_str!("../scripts/bevy_facial_runtime.rs"))
+            .map_err(|e| format!("Write temporary Bevy facial runtime module: {e}"))?;
+    } else {
+        example_source = example_source.replace("// CRAI_FACIAL_MODULE", "");
+        example_source = example_source.replace("// CRAI_FACIAL_PLUGIN", "");
+    }
     fs::write(&example_path, example_source)
         .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
     fs::write(&runtime_module_path, include_str!("../scripts/bevy_asset_runtime.rs"))
@@ -1160,6 +1179,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     }
     if require_lod {
         command.arg("--require-lod");
+    }
+    if let Some(index) = facial_morph_index {
+        command.arg("--require-facial").arg("--facial-morph-index").arg(index.to_string());
     }
     command.current_dir(&root)
         .env("CARGO_TERM_COLOR", "never")
