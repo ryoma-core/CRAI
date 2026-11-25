@@ -266,19 +266,29 @@ def inspect_scene(require_rig=False, require_animation=False):
     unique_mesh_payloads = {}
     skin_weight_reports = []
     missing_texture_files = []
-    for material in bpy.data.materials:
+    used_materials = {}
+    for obj in meshes:
+        for slot in obj.material_slots:
+            if slot.material is not None:
+                used_materials[slot.material.as_pointer()] = slot.material
+    for material in used_materials.values():
         if not material.use_nodes or material.node_tree is None:
             continue
         for node in material.node_tree.nodes:
             if node.type != "TEX_IMAGE" or node.image is None:
                 continue
             image = node.image
+            if image.name in texture_images:
+                continue
             texture_images[image.name] = image
             texture_resolutions.append({
                 "image": image.name,
                 "width": int(image.size[0]),
                 "height": int(image.size[1]),
                 "pixels": int(image.size[0]) * int(image.size[1]),
+                "channels": int(image.channels),
+                "is_float": bool(image.is_float),
+                "file_format": getattr(image, "file_format", None),
                 "source": image.source,
             })
             if image.source == "GENERATED":
@@ -523,6 +533,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         "degenerate_polygon_count": degenerate_polygon_count,
         "texture_image_count": len(texture_images),
         "texture_resolutions": texture_resolutions,
+        "unique_material_count": len(used_materials),
         "uv_overlap": uv_overlap_reports,
         "mesh_topology": topology_reports,
         "mesh_geometry_cost": mesh_geometry_reports,
