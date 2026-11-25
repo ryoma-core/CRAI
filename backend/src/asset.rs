@@ -795,6 +795,22 @@ fn effective_job_result_success(job_type: &str, result: &JobResult) -> bool {
     true
 }
 
+fn should_create_qa_rework(
+    job_type: &str,
+    result: &JobResult,
+    quality_failed: bool,
+    verification_failed: bool,
+    vision_report: Option<&Value>,
+) -> bool {
+    let technical_failure = !effective_job_result_success(job_type, result)
+        || quality_failed
+        || verification_failed;
+    let visual_defect = vision_report
+        .and_then(|report| report.get("status"))
+        .and_then(Value::as_str) == Some("needs_rework");
+    technical_failure || visual_defect
+}
+
 pub async fn report_job_result(
     State(state):State<Arc<AppState>>,
     Path(job_id):Path<String>,
@@ -944,7 +960,14 @@ pub async fn report_job_result(
     let mut followup_job:Option<Value>=None;
     let attempt=parameters.get("_crai_rework_attempt").and_then(Value::as_u64).unwrap_or(0);
     let reworkable=matches!(job_type.as_str(),"static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation"|"asset_pipeline_e2e");
-    if !effective_success && !cancelled && reworkable && attempt<2 {
+    let should_rework = should_create_qa_rework(
+        &job_type,
+        &p,
+        quality_failed,
+        verification_failed,
+        vision_report.as_ref(),
+    );
+    if !effective_success && !cancelled && reworkable && should_rework && attempt<2 {
         if let Some(feedback)=failure_feedback.as_deref().filter(|value|!value.trim().is_empty()) {
             let mut next_parameters=parameters.clone();
             next_parameters["_crai_rework_attempt"]=json!(attempt+1);
@@ -1140,6 +1163,27 @@ mod job_result_tests {
             "glb_validation":{"valid":true}
         })).unwrap();
         assert!(!effective_job_result_success("asset_pipeline_e2e",&missing_bevy));
+    }
+
+    #[test]
+    fn infrastructure_or_inconclusive_vision_failures_do_not_trigger_blender_rework() {
+        let technically_valid: JobResult = serde_json::from_value(json!({
+            "success":true,
+            "output_files":["asset.glb"],
+            "quality_report":{"passed":true},
+            "glb_validation":{"valid":true}
+        })).unwrap();
+
+        let unavailable = json!({"status":"failed","passed":false,"reason":"runtime unavailable"});
+        let blocked = json!({"status":"blocked","passed":false,"reason":"preview missing"});
+        let review = json!({"status":"review_required","passed":false,"confidence":0.42});
+        let visual_defect = json!({"status":"needs_rework","passed":false,"visible_issue_count":2});
+
+        assert!(!should_create_qa_rework("static_prop",&technically_valid,false,false,Some(&unavailable)));
+        assert!(!should_create_qa_rework("static_prop",&technically_valid,false,false,Some(&blocked)));
+        assert!(!should_create_qa_rework("static_prop",&technically_valid,false,false,Some(&review)));
+        assert!(should_create_qa_rework("static_prop",&technically_valid,false,false,Some(&visual_defect)));
+        assert!(should_create_qa_rework("static_prop",&technically_valid,true,false,Some(&unavailable)));
     }
 
     #[test]
