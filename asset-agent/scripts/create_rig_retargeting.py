@@ -253,6 +253,10 @@ def clear_previous_retarget(target):
         target_data.action = None
     for obj in list(bpy.data.objects):
         if obj.name.startswith("CRAI_RootMotion"):
+            if target.parent == obj:
+                target_world = target.matrix_world.copy()
+                target.parent = obj.parent
+                target.matrix_world = target_world
             if obj.animation_data is not None:
                 for track in list(obj.animation_data.nla_tracks):
                     obj.animation_data.nla_tracks.remove(track)
@@ -440,7 +444,17 @@ def main():
         track.mute = True
     target_data.action = None
     foot_lock_controls = create_foot_lock_controls(target, foot_pairs)
+    target_base_world = target.matrix_world.copy()
     root_motion = create_root_motion_object() if root_motion_policy == "extract" else None
+    root_motion_base_location = None
+    if root_motion is not None:
+        root_motion.parent = target.parent
+        root_motion.matrix_world = target_base_world
+        root_motion_base_location = root_motion.location.copy()
+        target.parent = root_motion
+        target.matrix_parent_inverse = root_motion.matrix_world.inverted_safe()
+        target.matrix_basis = target_base_world
+        bpy.context.view_layer.update()
     created = []
     root_motion_records = []
     original_frame = scene.frame_current
@@ -489,16 +503,27 @@ def main():
                         root_reference = root_pose.translation.copy()
                     root_delta = root_pose.translation - root_reference
                     root_delta_world = source.matrix_world.to_3x3() @ root_delta
-                    root_delta_target = target.matrix_world.inverted_safe().to_3x3() @ root_delta_world
+                    root_delta_target = target_base_world.inverted_safe().to_3x3() @ root_delta_world
+                if root_motion is not None:
+                    parent_world = root_motion.parent.matrix_world if root_motion.parent is not None else Matrix.Identity(4)
+                    root_delta_parent = parent_world.inverted_safe().to_3x3() @ root_delta_world
+                    root_motion.location = root_motion_base_location + root_delta_parent
+                    root_motion.keyframe_insert(data_path="location", frame=frame, group="RootMotion")
+                    root_motion_records.append({
+                        "clip": clip_name,
+                        "frame": frame,
+                        "translation": [round(float(v), 6) for v in root_delta_world],
+                    })
+                    bpy.context.view_layer.update()
                 for source_name, target_name in mapping.items():
                     source_pose = source.pose.bones[source_name]
                     target_pose = target.pose.bones[target_name]
                     source_rest_world = source.matrix_world @ source.data.bones[source_name].matrix_local
                     source_pose_world = source.matrix_world @ source_pose.matrix
-                    target_rest_world = target.matrix_world @ target.data.bones[target_name].matrix_local
+                    target_rest_world = target_base_world @ target.data.bones[target_name].matrix_local
                     source_rest_delta = source_rest_world.inverted_safe() @ source_pose_world
                     target_pose_world = target_rest_world @ source_rest_delta
-                    retargeted_matrix = target.matrix_world.inverted_safe() @ target_pose_world
+                    retargeted_matrix = target_base_world.inverted_safe() @ target_pose_world
                     if root_motion_policy in ("in_place", "extract") and source_name == root_source_name:
                         retargeted_matrix.translation -= root_delta_target
                     target_pose.rotation_mode = "QUATERNION"
@@ -522,10 +547,7 @@ def main():
                     pose.keyframe_insert(data_path="location", frame=frame, group=target_name)
                     pose.keyframe_insert(data_path="rotation_quaternion", frame=frame, group=target_name)
                     pose.keyframe_insert(data_path="scale", frame=frame, group=target_name)
-                if root_motion:
-                    root_motion.location = root_delta_world
-                    root_motion.keyframe_insert(data_path="location", frame=frame, group="RootMotion")
-                    root_motion_records.append({"clip": clip_name, "frame": frame, "translation": [round(float(v), 6) for v in root_delta_world]})
+
             if foot_lock_controls and clip_name in ("Walk", "Run"):
                 bake_pose_action(target, start, end)
                 for control_info in foot_lock_controls:
