@@ -111,7 +111,7 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
         }
         _ => {
             ids.push("role.assistant@1".into());
-            "- Assistant: answer the user's request directly and do not imply that tools or external actions ran when they did not."
+            ""
         }
     };
     let stage = match context.stage {
