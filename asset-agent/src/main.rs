@@ -159,7 +159,16 @@ async fn promote_asset_command(client:&Client,config:&Config,command:&AgentComma
     if !canonical_parent.starts_with(&root) {
         return Err("Promotion destination escaped the registered Game Project root".into());
     }
-    if destination.exists(){return Err(format!("Promotion refused to overwrite existing file: {}",destination.display()));}
+    if destination.exists() {
+        let existing=fs::read(&destination).map_err(|error|format!("Read existing promotion target: {error}"))?;
+        let _=validate_glb_bytes(&existing)?;
+        let existing_sha=hex::encode(Sha256::digest(&existing));
+        if existing_sha.eq_ignore_ascii_case(expected_sha) {
+            println!("Promotion already exists with the expected SHA-256: {}",destination.display());
+            return Ok(());
+        }
+        return Err(format!("Promotion refused to overwrite a different existing file: {}",destination.display()));
+    }
     let temporary=canonical_parent.join(format!(".asset-promotion-{promotion_id}.uploading"));
     {
         let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
@@ -198,13 +207,13 @@ async fn handle_command(client:&Client,config:&mut Config,command:AgentCommand)-
         }
         "promote_asset" => {
             match promote_asset_command(client,config,&command).await {
-                Ok(()) => post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
-                    json!({"success":true,"promotion_id":command.payload["promotion_id"]})).await?,
-                Err(error) => {
-                    let _=post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
-                        json!({"success":false,"promotion_id":command.payload["promotion_id"],"error":error.clone()})).await;
-                    return Err(error);
+                Ok(()) => {
+                    if let Err(error)=post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
+                        json!({"success":true,"promotion_id":command.payload["promotion_id"]})).await {
+                        eprintln!("Promotion was published but completion acknowledgement failed; the idempotent command will retry: {error}");
+                    }
                 }
+                Err(error) => return Err(error),
             }
         }
         other => return Err(format!("Unsupported agent command: {other}")),
