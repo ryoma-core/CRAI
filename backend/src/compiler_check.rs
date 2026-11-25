@@ -624,6 +624,7 @@ const ALLOWED_ENVIRONMENT_KEYS: [&str; 17] = [
 #[cfg(test)]
 fn is_allowed_environment_key(key: &str) -> bool {
     ALLOWED_ENVIRONMENT_KEYS.contains(&key)
+        || matches!(key, "CARGO_TERM_COLOR" | "CARGO_TERM_PROGRESS_WHEN")
 }
 
 fn sanitized_environment() -> Vec<(OsString, OsString)> {
@@ -1510,6 +1511,13 @@ mod tests {
                 is_allowed_environment_key(key.as_ref()),
                 "unexpected environment key: {key}"
             );
+        }
+        for key in ["CARGO_TERM_COLOR", "CARGO_TERM_PROGRESS_WHEN"] {
+            let value = command
+                .get_envs()
+                .find(|(candidate, _)| candidate == std::ffi::OsStr::new(key))
+                .and_then(|(_, value)| value);
+            assert_eq!(value, Some(std::ffi::OsStr::new("never")));
         }
         assert!(!command
             .get_envs()

@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -14,6 +15,11 @@ const CHUNK_SIZE: usize = 800;
 const CHUNK_OVERLAP: usize = 100;
 const MIN_CHUNK_SIZE: usize = 100;
 const MANIFEST_VERSION: u32 = 1;
+
+// Serializes active-pointer replacement within this process. Generation builds
+// remain concurrent; only the short publication critical section is guarded.
+static GENERATION_ACTIVATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkRecord {
@@ -1005,6 +1011,14 @@ pub fn activate_generation(knowledge_root: &Path, generation_id: &str) -> Result
     if manifest.generation_id != generation_id || !generation_dir.join("chunks.jsonl").exists() {
         return Err("Generation validation failed".into());
     }
+
+    // Windows may reject concurrent MoveFileExW replacements of the same
+    // destination with ERROR_ACCESS_DENIED. Keep generation construction
+    // parallel, but serialize the atomic active-pointer publication.
+    let activation_lock = GENERATION_ACTIVATION_LOCK.get_or_init(|| Mutex::new(()));
+    let _activation_guard = activation_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let state_dir = knowledge_root.join("State");
 

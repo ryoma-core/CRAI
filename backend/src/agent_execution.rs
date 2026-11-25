@@ -3722,7 +3722,6 @@ async fn run_tool_followup_inner(
             "\nReturn one structured evidence record in <crai_findings>{...}</crai_findings>. Schema: {\"version\":1,\"findings\":[{\"id\":\"R-1\",\"topic\":\"stable-short-topic\",\"severity\":\"critical|high|medium|low|info\",\"claim\":\"one precise finding\",\"evidence_refs\":[\"path:line or tool-result reference\"]}]}. Use 0 to 16 findings; each finding must cite 1 to 8 concrete evidence references. Do not invent evidence. An empty findings array is valid when no supported issue exists. Keep explanatory prose outside the block."
         );
     }
-    drop(messages);
     let task_intent = request_payload
         .get("crai_cognitive_intent")
         .and_then(Value::as_str)
