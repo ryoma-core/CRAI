@@ -3468,7 +3468,12 @@ async fn runtime_status(
         Ok(response) if response.status().is_success() => {
             // /props is optional: a healthy runtime remains connected even if
             // metadata is unavailable on an older or restricted server build.
-            let model = match state.client.get(format!("{base_url}/props")).send().await {
+            let active_profile = state.runtime_manager.active_profile().await;
+            let mut props_request = state.client.get(format!("{base_url}/props"));
+            if let Some(model_id) = state.runtime_manager.model_id_for_profile(active_profile) {
+                props_request = props_request.query(&[("model", model_id)]);
+            }
+            let model = match props_request.send().await {
                 Ok(response) if response.status().is_success() => {
                     response.json::<Value>().await.ok().map(|props| runtime_model_metadata(&props))
                 }
@@ -3478,7 +3483,8 @@ async fn runtime_status(
             Ok(Json(json!({
                 "status": "connected",
                 "runtime_url": state.runtime_url,
-                "model": model
+                "model": model,
+                "runtime_profile": state.runtime_manager.status_json(active_profile)
             })))
         }
         Ok(response) => Err((

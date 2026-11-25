@@ -99,6 +99,10 @@ impl RuntimeManager {
         payload
     }
 
+    pub fn model_id_for_profile(&self, profile: RuntimeProfile) -> Option<&str> {
+        self.model_id(profile)
+    }
+
     pub async fn active_profile(&self) -> RuntimeProfile {
         *self.active_profile.read().await
     }
