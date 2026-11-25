@@ -27,6 +27,10 @@ if (-not (Test-Path -LiteralPath $ModelsDirectory -PathType Container)) {
 $resolvedModels = (Resolve-Path -LiteralPath $ModelsDirectory).Path
 $resolvedTextModel = (Resolve-Path -LiteralPath $TextModelPath -ErrorAction Stop).Path
 $resolvedVisionModel = (Resolve-Path -LiteralPath $VisionModelPath -ErrorAction Stop).Path
+$relativeTextModel = $resolvedTextModel.Substring($resolvedModels.TrimEnd('\').Length).TrimStart('\')
+$relativeVisionModel = $resolvedVisionModel.Substring($resolvedModels.TrimEnd('\').Length).TrimStart('\')
+$relativeTextModelForward = $relativeTextModel -replace '\\', '/'
+$relativeVisionModelForward = $relativeVisionModel -replace '\\', '/'
 
 $helpText = (& $resolvedServer --help 2>&1 | Out-String)
 $requiredOptions = @("--models-dir", "--models-preset", "--models-max", "--no-models-autoload")
@@ -65,6 +69,18 @@ ctx-size = $VisionContextSize
 ctx-size = $TextContextSize
 
 [$([IO.Path]::GetFileName($resolvedVisionModel))]
+ctx-size = $VisionContextSize
+
+[$relativeTextModel]
+ctx-size = $TextContextSize
+
+[$relativeVisionModel]
+ctx-size = $VisionContextSize
+
+[$relativeTextModelForward]
+ctx-size = $TextContextSize
+
+[$relativeVisionModelForward]
 ctx-size = $VisionContextSize
 "@
 Set-Content -LiteralPath $presetPath -Value $presetContent -Encoding ascii
