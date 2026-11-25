@@ -41,6 +41,8 @@ $relativeTextModel = $resolvedTextModel.Substring($resolvedModels.TrimEnd('\').L
 $relativeVisionModel = $resolvedVisionModel.Substring($resolvedModels.TrimEnd('\').Length).TrimStart('\')
 $relativeTextModelForward = $relativeTextModel -replace '\\', '/'
 $relativeVisionModelForward = $relativeVisionModel -replace '\\', '/'
+$resolvedTextModelForward = $resolvedTextModel -replace '\\', '/'
+$resolvedVisionModelForward = $resolvedVisionModel -replace '\\', '/'
 
 $helpText = (& $resolvedServer --help 2>&1 | Out-String)
 $requiredOptions = @("--models-dir", "--models-preset", "--models-max", "--no-models-autoload")
@@ -73,6 +75,12 @@ parallel = 1
 ctx-size = $TextContextSize
 
 [$resolvedVisionModel]
+ctx-size = $VisionContextSize
+
+[$resolvedTextModelForward]
+ctx-size = $TextContextSize
+
+[$resolvedVisionModelForward]
 ctx-size = $VisionContextSize
 
 [$([IO.Path]::GetFileName($resolvedTextModel))]
