@@ -205,11 +205,11 @@ function isAmbiguousApiCompletion(message: string): boolean {
 }
 
 function describeApiError(body: unknown, fallback: string): string {
-  if (typeof body === 'string' && body.trim() return body.trim().slice(0, 500)
+  if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500)
   if (body && typeof body === 'object') {
     const value = body as ApiErrorBody
     for (const candidate of [value.error, value.details, value.message]) {
-      if (typeof candidate === 'string' && candidate.trim() return candidate.trim()
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
       if (candidate && typeof candidate === 'object') {
         try { return JSON.stringify(candidate) ?? fallback } catch { /* use fallback */ }
       }
@@ -250,7 +250,7 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
       : 'Backend 응답 UTF-8 디코딩에 실패했습니다.', { cause: error })
   }
   let body: unknown = null
-  if (raw.trim() {
+  if (raw.trim()) {
     try {
       body = JSON.parse(raw)
     } catch {
@@ -1239,7 +1239,7 @@ ${fileContext}`
 
   const connectProject = async (project: ProjectEntry) => {
     const rootPath = window.prompt('Enter the absolute project directory path')
-    if (!rootPath?.trim() return
+    if (!rootPath?.trim()) return
     setProjectBusy(true)
     setProjectNotice('')
     try {
@@ -1345,7 +1345,7 @@ ${fileContext}`
 
   const createProjectSnapshot = async (project: ProjectEntry) => {
     const name = window.prompt('Snapshot name', `${project.name} Snapshot`)
-    if (!name?.trim() return
+    if (!name?.trim()) return
     setProjectBusy(true)
     setProjectNotice('')
     try {
