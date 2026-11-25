@@ -190,3 +190,6 @@ Asset QA now reports per-mesh topology counts, sampled UV triangle overlap, text
 Rig Retargeting now performs source/target rest-pose correction in world space, optionally detects planted foot intervals, creates IK foot targets, and uses Blender visual NLA baking to write the constrained pose back into each Walk/Run action. Original source/target NLA track mute states are restored, and previous CRAI IK/foot-lock controls are cleaned before regeneration. Retarget QA reports per-foot sliding and evaluated skinned-mesh deformation.
 
 For facial runtime, absence of a manual expression override leaves the glTF-authored facial clip untouched. Call CraiFacialExpressionInput::set to override a named morph target; call clear to blend all currently overridden expressions back to zero, or release(name) to hand that target back to the glTF facial AnimationPlayer.
+
+
+The Bevy reload harness conditionally compiles the facial runtime module only when the Blender QA report contains exported morph-target indices. It then loads the GLB, locates a MorphWeights component, drives one exported target to 0.75 through CraiFacialRuntimePlugin, and requires a CRAI_BEVY_FACIAL_RUNTIME_OK result before marking the facial runtime verification successful.

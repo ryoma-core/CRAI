@@ -301,7 +301,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         if len(obj.data.uv_layers) > 0:
             uv_meshes += 1
             obj.data.calc_loop_triangles()
-            uv_layer = obj.data.uv_layers.active
+            uv_layer = obj.data.uv_layers.active or obj.data.uv_layers[0]
             uv_triangles = [
                 (
                     tuple((float(uv_layer.data[loop_index].uv.x), float(uv_layer.data[loop_index].uv.y))

@@ -44,6 +44,7 @@ class AssetQualityMetricsTests(unittest.TestCase):
         ])
         self.assertEqual(result[1]["actual_ratio"], 0.5)
         self.assertEqual(result[1]["triangle_reduction"], 0.5)
+        self.assertTrue(result[1]["within_requested_ratio_tolerance"])
 
     def test_foot_sliding(self):
         result = foot_sliding_metrics([(0, 0, 0), (0.2, 0, 0), (0.4, 0, 0)], 30)
