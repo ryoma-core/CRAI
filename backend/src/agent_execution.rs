@@ -2488,9 +2488,16 @@ async fn run_tool_followup_inner(
         return Err(format!("Agent Run {stage} stage budget exhausted"));
     }
     let runtime_url = role.runtime_url_for_request(request_payload,&state.runtime_url);
+    let runtime_lease = if runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
+        Some(state.runtime_manager.lease(crate::runtime_manager::RuntimeProfile::General).await?)
+    } else {
+        None
+    };
     let mut payload = request_payload.clone();
     let fallback_model = payload.get("model").and_then(Value::as_str).unwrap_or_default();
-    let selected_model = role.model_for_request(request_payload,fallback_model);
+    let selected_model = runtime_lease.as_ref().and_then(|lease| lease.model_id())
+        .map(str::to_string)
+        .unwrap_or_else(|| role.model_for_request(request_payload,fallback_model));
     if !selected_model.is_empty() {
         payload["model"] = json!(selected_model);
     }

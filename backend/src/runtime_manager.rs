@@ -78,6 +78,13 @@ impl RuntimeManager {
         if value.is_empty() { None } else { Some(value.as_str()) }
     }
 
+    pub fn with_model(&self, mut payload: Value, lease: &RuntimeLease) -> Value {
+        if let Some(model_id) = lease.model_id() {
+            payload["model"] = json!(model_id);
+        }
+        payload
+    }
+
     pub async fn active_profile(&self) -> RuntimeProfile {
         *self.active_profile.read().await
     }
