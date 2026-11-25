@@ -139,6 +139,11 @@ type RuntimeStatus = {
   model?: RuntimeModelInfo | null
 }
 
+type RuntimeProfileStatus = {
+  active_profile: 'general' | 'asset'
+  switching_supported: boolean
+}
+
 type KnowledgeCandidate = {
   candidate_id: string
   title: string
@@ -343,8 +348,28 @@ function App() {
   const archiveRequestSequenceRef = useRef(0)
   const archiveOpenSequenceRef = useRef(0)
   const projectListRequestSequenceRef = useRef(0)
+  const runtimeProfileQueueRef = useRef<Promise<void>>(Promise.resolve())
   const selectedProjectIdRef = useRef<string | null>(null)
   const activeConversationProjectIdRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (backendStatus !== 'connected') return
+    const desiredProfile = activeView === 'assets' ? 'asset' : 'general'
+    runtimeProfileQueueRef.current = runtimeProfileQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        const current = await apiRequest<RuntimeProfileStatus>(\${API_BASE + '/runtime/profile'}, { cache: 'no-store' })
+        if (!current.switching_supported) return
+        await apiRequest(\${API_BASE + '/runtime/profile'}, {
+          method: 'POST',
+          body: JSON.stringify({ profile: desiredProfile }),
+        })
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? 'Runtime 전환 실패: ' + err.message : 'Runtime 전환에 실패했습니다.')
+      })
+  }, [activeView, backendStatus])
+
 
   const fetchArchives = useCallback(async (): Promise<ArchivedChat[]> => {
     const data = await apiRequest<ArchiveApiResponse[]>(`${API_BASE}/archives`, { cache: 'no-store' })
