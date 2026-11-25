@@ -20,7 +20,6 @@ const MANIFEST_VERSION: u32 = 1;
 // remain concurrent; only the short publication critical section is guarded.
 static GENERATION_ACTIVATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkRecord {
     pub chunk_id: String,
