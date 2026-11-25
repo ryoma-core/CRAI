@@ -189,4 +189,4 @@ Asset QA now reports per-mesh topology counts, sampled UV triangle overlap, text
 
 Rig Retargeting now performs source/target rest-pose correction in world space, optionally detects planted foot intervals, creates IK foot targets, and uses Blender visual NLA baking to write the constrained pose back into each Walk/Run action. Original source/target NLA track mute states are restored, and previous CRAI IK/foot-lock controls are cleaned before regeneration. Retarget QA reports per-foot sliding and evaluated skinned-mesh deformation.
 
-For facial runtime, absence of a manual expression override leaves the glTF-authored facial clip untouched. Call CraiFacialExpressionInput::set to override a named morph target; call clear to blend all currently overridden expressions back to zero.
+For facial runtime, absence of a manual expression override leaves the glTF-authored facial clip untouched. Call CraiFacialExpressionInput::set to override a named morph target; call clear to blend all currently overridden expressions back to zero, or release(name) to hand that target back to the glTF facial AnimationPlayer.

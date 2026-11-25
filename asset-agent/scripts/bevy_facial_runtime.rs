@@ -31,10 +31,16 @@ impl CraiFacialExpressionInput {
         self.weights.insert(expression.into(), if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 });
     }
 
+    /// Fade every currently overridden expression back to neutral.
     pub fn clear(&mut self) {
         for weight in self.weights.values_mut() {
             *weight = 0.0;
         }
+    }
+
+    /// Remove a manual override and return that morph target to glTF animation control.
+    pub fn release(&mut self, expression: &str) {
+        self.weights.remove(expression);
     }
 }
 
@@ -85,6 +91,7 @@ fn update_crai_facial_morph_weights(
             };
             let Some(requested) = input.weights.get(name).copied() else {
                 // No manual override means the glTF facial AnimationPlayer remains authoritative.
+                state.current.remove(name);
                 continue;
             };
             let target = if requested.is_finite() { requested.clamp(0.0, 1.0) } else { 0.0 };
