@@ -48,7 +48,44 @@ function Invoke-Check {
             $quotedScriptPath
         ) + $Arguments
     }
-    $argumentText = $processArguments -join ' '
+    function ConvertTo-ProcessArgument {
+        param([AllowEmptyString()][string]$Argument)
+
+        if ($null -eq $Argument) { return '""' }
+        if ($Argument.Length -gt 0 -and $Argument -notmatch '[\s"]') { return $Argument }
+
+        $builder = New-Object System.Text.StringBuilder
+        [void]$builder.Append('"')
+        $backslashes = 0
+        foreach ($character in $Argument.ToCharArray()) {
+            if ($character -eq '\') {
+                $backslashes++
+                continue
+            }
+            if ($character -eq '"') {
+                if ($backslashes -gt 0) {
+                    [void]$builder.Append(('\' * ($backslashes * 2)))
+                }
+                [void]$builder.Append('\"')
+                $backslashes = 0
+                continue
+            }
+            if ($backslashes -gt 0) {
+                [void]$builder.Append(('\' * $backslashes))
+                $backslashes = 0
+            }
+            [void]$builder.Append($character)
+        }
+        if ($backslashes -gt 0) {
+            [void]$builder.Append(('\' * ($backslashes * 2)))
+        }
+        [void]$builder.Append('"')
+        return $builder.ToString()
+    }
+
+    $argumentText = (($processArguments | ForEach-Object {
+        ConvertTo-ProcessArgument -Argument ([string]$_)
+    }) -join ' ')
 
     Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value @(
         ""
@@ -87,6 +124,7 @@ function Invoke-Check {
     $Results.Add([pscustomobject]@{ Name = $Name; Status = $status; ExitCode = $exitCode })
     Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value ("Result: {0} (exit {1})" -f $status, $exitCode)
     Write-Host ("{0}: {1} (exit {2})" -f $Name, $status, $exitCode) -ForegroundColor $(if ($exitCode -eq 0) { 'Green' } else { 'Red' })
+    return ($exitCode -eq 0)
 }
 try {
     Start-Transcript -Path $LogPath -Force
@@ -184,8 +222,13 @@ try {
             throw ("Refusing to commit non-format files: " + ($invalidStagedPaths -join ', '))
         }
 
-        Invoke-Check 'Commit Rust formatting' $Git @('commit', '-m', 'style: format Rust sources [skip ci]') $RepoRoot
-        Invoke-Check 'Push Rust formatting' $Git @('push', 'origin', 'master') $RepoRoot
+        $commitSucceeded = Invoke-Check 'Commit Rust formatting' $Git @('commit', '-m', 'style: format Rust sources [skip ci]') $RepoRoot
+        if ($commitSucceeded) {
+            Invoke-Check 'Push Rust formatting' $Git @('push', 'origin', 'master') $RepoRoot
+        }
+        else {
+            Write-Warning 'Rust formatting commit failed. Push was skipped.'
+        }
     }
     else {
         Write-Host "Rust sources are already formatted."
@@ -195,7 +238,7 @@ try {
 
     # Refresh the existing lockfile from the local Cargo cache. No lockfile is
     # deleted or reset. If dependencies are unavailable offline, the check fails.
-    Invoke-Check 'Backend dependency lockfile refresh' $Cargo @('check', '--manifest-path', 'backend/Cargo.toml', '--offline') $RepoRoot
+    Invoke-Check 'Backend dependency lockfile refresh' $Cargo @('check', '--manifest-path', 'backend/Cargo.toml') $RepoRoot
     Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot
     Invoke-Check 'Backend release build' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot
 

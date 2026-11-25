@@ -2700,7 +2700,7 @@ async fn run_tool_followup_inner(
         json!({"enabled":false})
     };
     let mut budget = crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens).await;
-    budget["prompt_policy"] = prompt_policy_metadata;
+    budget["prompt_policy"] = prompt_policy_metadata.clone();
     budget["prompt_policy_comparison"] = prompt_policy_comparison;
     let requested_model = payload.get("model").and_then(Value::as_str);
     let mut runtime_identity = probe_runtime_model_identity(
