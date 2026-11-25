@@ -73,8 +73,8 @@ const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 pub struct AppState {
     pub(crate) knowledge_root: PathBuf,
     pub(crate) runtime_manager: Arc<runtime_manager::RuntimeManager>,
-    client: Client,
-    runtime_url: String,
+    pub(crate) client: Client,
+    pub(crate) runtime_url: String,
     system_prompt: String,
     retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
     knowledge_status: Arc<tokio::sync::RwLock<String>>,
