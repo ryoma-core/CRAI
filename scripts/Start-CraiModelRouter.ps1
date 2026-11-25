@@ -81,6 +81,9 @@ try {
 
     $models = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/models" -TimeoutSec 10
     $modelIds = @($models.data | ForEach-Object { [string]$_.id })
+    if ($modelIds.Count -eq 0) {
+        throw "The router started but discovered no GGUF models under $resolvedModels."
+    }
     Write-Host "CRAI llama.cpp model router is ready."
     Write-Host "Endpoint: http://127.0.0.1:$Port"
     Write-Host "PID: $($process.Id)"
