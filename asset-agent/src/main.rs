@@ -1290,10 +1290,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         Some("Bevy scene runtime check exceeded the 15-minute timeout".to_string())
     } else if let Some(physics_error) = physics_error.clone() {
         Some(physics_error)
-    } else if !success && require_animation {
-        Some("Cargo run failed or Bevy AnimationTransitions did not complete the required animation state sequence".to_string())
     } else if !success && require_facial && !facial_runtime_verified {
         Some("Bevy loaded the GLB but the facial morph weight did not respond to the CRAI runtime controller".to_string())
+    } else if !success && require_animation {
+        Some("Cargo run failed or Bevy AnimationTransitions did not complete the required animation state sequence".to_string())
     } else if !success && require_lod {
         Some("Cargo run failed or the imported Bevy LOD groups did not switch visibility at the configured distances".to_string())
     } else if !success {
