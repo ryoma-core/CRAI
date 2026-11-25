@@ -70,6 +70,20 @@ class GeometryBudgetPolicyTests(unittest.TestCase):
         result = evaluate_geometry_budget(10, 10, 1, {})
         self.assertEqual(result["status"], "not_configured")
 
+    def test_per_object_triangle_budget_identifies_the_heaviest_mesh(self):
+        result = evaluate_geometry_budget(
+            evaluated_triangle_count=5000,
+            evaluated_vertex_count=2000,
+            material_slot_count=4,
+            budget={"max_evaluated_triangles_per_object": 1000},
+            evaluated_meshes=[
+                {"mesh": "small", "evaluated_triangle_count_per_instance": 100},
+                {"mesh": "hero_prop", "evaluated_triangle_count_per_instance": 1400},
+            ],
+        )
+        self.assertEqual(result["warnings"][0]["mesh"], "hero_prop")
+        self.assertEqual(result["warnings"][0]["measured"], 1400)
+
     def test_unknown_budget_key_is_rejected(self):
         with self.assertRaises(ValueError):
             evaluate_geometry_budget(10, 10, 1, {"max_polygons": 100})

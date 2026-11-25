@@ -685,6 +685,7 @@ def write_report(path, require_rig=False, require_animation=False):
             evaluated_vertex_count=report["evaluated_vertex_count"],
             material_slot_count=report["material_slot_count"],
             budget=parameters.get("geometry_budget"),
+            evaluated_meshes=report["evaluated_mesh_geometry"],
         )
         policy = (manifest.get("engineering_policy") or {}).get("graphics")
         report["engineering_policy"] = {

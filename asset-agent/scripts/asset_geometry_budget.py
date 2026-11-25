@@ -43,30 +43,69 @@ def evaluate_geometry_budget(
     evaluated_vertex_count,
     material_slot_count,
     budget,
+    evaluated_meshes=None,
 ):
-    """Compare measured scene totals with an optional project-supplied budget.
+    """Compare measured scene totals and per-object costs with a project budget.
 
     Missing budgets are reported as not configured. Exceeding a budget produces
-    warnings; it never mutates or decimates the source geometry.
+    warnings; it never mutates or decimates source geometry.
     """
+    mesh_reports = [
+        item for item in (evaluated_meshes or [])
+        if "evaluation_error" not in item
+    ]
+    largest_triangle_mesh = max(
+        mesh_reports,
+        key=lambda item: item.get("evaluated_triangle_count_per_instance", 0),
+        default=None,
+    )
+    largest_vertex_mesh = max(
+        mesh_reports,
+        key=lambda item: item.get("evaluated_vertex_count_per_instance", 0),
+        default=None,
+    )
+    max_triangles_per_object = (
+        largest_triangle_mesh.get("evaluated_triangle_count_per_instance", 0)
+        if largest_triangle_mesh else 0
+    )
+    max_vertices_per_object = (
+        largest_vertex_mesh.get("evaluated_vertex_count_per_instance", 0)
+        if largest_vertex_mesh else 0
+    )
+    measured = {
+        "evaluated_triangles": evaluated_triangle_count,
+        "evaluated_vertices": evaluated_vertex_count,
+        "material_slots": material_slot_count,
+        "max_evaluated_triangles_per_object": max_triangles_per_object,
+        "max_evaluated_vertices_per_object": max_vertices_per_object,
+        "largest_triangle_mesh": largest_triangle_mesh.get("mesh") if largest_triangle_mesh else None,
+        "largest_vertex_mesh": largest_vertex_mesh.get("mesh") if largest_vertex_mesh else None,
+    }
+
     if budget is None or budget == {}:
         return {
             "status": "not_configured",
             "configured": {},
-            "measured": {
-                "evaluated_triangles": evaluated_triangle_count,
-                "evaluated_vertices": evaluated_vertex_count,
-                "material_slots": material_slot_count,
-            },
+            "measured": measured,
             "warnings": [],
         }
     if not isinstance(budget, dict):
         raise ValueError("geometry_budget must be an object")
 
     supported = {
-        "max_evaluated_triangles": ("evaluated_triangles", evaluated_triangle_count),
-        "max_evaluated_vertices": ("evaluated_vertices", evaluated_vertex_count),
-        "max_material_slots": ("material_slots", material_slot_count),
+        "max_evaluated_triangles": ("evaluated_triangles", evaluated_triangle_count, None),
+        "max_evaluated_vertices": ("evaluated_vertices", evaluated_vertex_count, None),
+        "max_material_slots": ("material_slots", material_slot_count, None),
+        "max_evaluated_triangles_per_object": (
+            "max_evaluated_triangles_per_object",
+            max_triangles_per_object,
+            largest_triangle_mesh.get("mesh") if largest_triangle_mesh else None,
+        ),
+        "max_evaluated_vertices_per_object": (
+            "max_evaluated_vertices_per_object",
+            max_vertices_per_object,
+            largest_vertex_mesh.get("mesh") if largest_vertex_mesh else None,
+        ),
     }
     unknown = set(budget) - set(supported)
     if unknown:
@@ -74,29 +113,32 @@ def evaluate_geometry_budget(
 
     configured = {}
     warnings = []
-    for key, (metric, measured) in supported.items():
+    for key, (metric, measured_value, mesh_name) in supported.items():
         if key not in budget:
             continue
         limit = budget[key]
         if type(limit) is not int or limit <= 0:
             raise ValueError(key + " must be a positive integer")
         configured[metric] = limit
-        if measured > limit:
-            warnings.append({
+        if measured_value > limit:
+            message = metric + " exceeds the project-configured budget"
+            if mesh_name:
+                message += " for mesh " + mesh_name
+            message += "; review the asset before considering a separate LOD candidate"
+            warning = {
                 "metric": metric,
-                "measured": measured,
+                "measured": measured_value,
                 "limit": limit,
                 "severity": "warning",
-                "message": metric + " exceeds the project-configured budget; review the asset before considering a separate LOD candidate",
-            })
+                "message": message,
+            }
+            if mesh_name:
+                warning["mesh"] = mesh_name
+            warnings.append(warning)
 
     return {
         "status": "within_budget" if not warnings else "over_budget_warning",
         "configured": configured,
-        "measured": {
-            "evaluated_triangles": evaluated_triangle_count,
-            "evaluated_vertices": evaluated_vertex_count,
-            "material_slots": material_slot_count,
-        },
+        "measured": measured,
         "warnings": warnings,
     }
