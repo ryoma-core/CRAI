@@ -244,6 +244,30 @@ export default function AssetWorkspace() {
     finally { setBusy(false) }
   }
 
+  const createAnimationRevision = async (project: AssetProject, job: AssetJob) => {
+    if (busy) return
+    const sourceBlend = job.result?.output_files?.find((path) => path === '.crai/jobs/' + job.id + '/asset.blend')
+    if (!sourceBlend) {
+      setNotice('원본 Job에서 사용할 수 있는 asset.blend 체크포인트를 찾지 못했습니다.')
+      return
+    }
+    const brief = window.prompt('추가하거나 수정할 애니메이션을 설명해 줘.', 'Idle, Walk, Run 애니메이션을 자연스럽게 다듬고 전환을 정리해 줘.')
+    if (!brief?.trim()) return
+    setBusy(true); setNotice('')
+    try {
+      await request('/asset-projects/' + encodeURIComponent(project.id) + '/jobs/' + encodeURIComponent(job.id) + '/revision', {
+        method: 'POST',
+        body: JSON.stringify({ brief: brief.trim(), animation_profile: 'baseline', animation_fps: 24 }),
+      })
+      await load()
+      setNotice('원본 .blend 체크포인트를 기반으로 Animation Revision을 만들었습니다. 승인 후 Agent가 실행합니다.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Animation Revision creation failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const createBevyReloadCheck = async (project: AssetProject, job: AssetJob) => {
     if (busy) return
     const assetPath = job.result?.output_files?.find((path) => path.toLowerCase().endsWith('asset.glb'))
@@ -345,7 +369,7 @@ export default function AssetWorkspace() {
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (
-                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'vision-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Vision QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'cargo-test-report.json' || artifact.filename === 'cargo-run-report.json' || artifact.filename === 'toolchain-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Cargo Report · {artifact.filename}</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
+                  <div className="asset-job-row" key={job.id}><div className="asset-job-info"><strong>{job.title}</strong><small>{job.job_type} · {job.status} · {new Date(job.created_at_unix * 1000).toLocaleString()}</small>{job.result?.output_files?.map((file) => <small key={file}>{file}</small>)}{job.result?.error && <small className="asset-error">{job.result.error}</small>}{job.artifacts?.some((artifact) => artifact.filename === 'preview.png') && <img className="asset-preview" src={job.artifacts.find((artifact) => artifact.filename === 'preview.png')?.url} alt={`${job.title} preview`} />}{job.artifacts?.filter((artifact) => artifact.filename === 'asset.glb').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download GLB · {(artifact.size_bytes / 1024 / 1024).toFixed(1)} MB</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'quality-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'vision-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Vision QA Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'bevy-reload-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Bevy Reload Report</a>)}{job.artifacts?.filter((artifact) => artifact.filename === 'cargo-test-report.json' || artifact.filename === 'cargo-run-report.json' || artifact.filename === 'toolchain-report.json').map((artifact) => <a className="asset-download" href={artifact.url} key={artifact.filename} download>Download Cargo Report · {artifact.filename}</a>)}</div>{job.status === 'succeeded' && job.result?.output_files?.some((file) => file.toLowerCase().endsWith('asset.glb')) && <button className="secondary-button" disabled={busy} onClick={() => void createBevyReloadCheck(project, job)}>Bevy Reload Check</button>}{job.status === 'succeeded' && job.result?.output_files?.some((path) => path === '.crai/jobs/' + job.id + '/asset.blend') && <button className="secondary-button" disabled={busy} onClick={() => void createAnimationRevision(project, job)}>애니메이션 Revision 만들기</button>}{job.status === 'awaiting_approval' && <button className="secondary-button" disabled={busy} onClick={() => void approve(project, job)}>Approve</button>}{['awaiting_approval', 'queued', 'running'].includes(job.status) && <button className="secondary-button" disabled={busy} onClick={() => void cancelJob(project, job)}>Cancel</button>}</div>
                 ))}
               </div>
             </article>

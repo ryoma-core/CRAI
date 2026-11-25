@@ -689,6 +689,105 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
         .bind(&id_job).bind(&id).bind(&job_type).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string()).bind(timestamp).bind(timestamp).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id_job,"status":"awaiting_approval","job_type":job_type})))
 }
+#[derive(Deserialize)]
+pub struct CreateAnimationRevision {
+    brief: String,
+    animation_profile: Option<String>,
+    animation_fps: Option<u32>,
+}
+
+pub async fn create_animation_revision(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, parent_job_id)): Path<(String, String)>,
+    Json(request): Json<CreateAnimationRevision>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let brief = request.brief.trim();
+    if brief.is_empty() || brief.len() > 4000 {
+        return Err(err(StatusCode::BAD_REQUEST, "Revision brief must contain 1 to 4000 characters"));
+    }
+    let animation_profile = request.animation_profile.as_deref().unwrap_or("baseline");
+    if !matches!(animation_profile, "baseline" | "combat") {
+        return Err(err(StatusCode::BAD_REQUEST, "animation_profile must be baseline or combat"));
+    }
+    let animation_fps = request.animation_fps.unwrap_or(24);
+    if !matches!(animation_fps, 24 | 30 | 60) {
+        return Err(err(StatusCode::BAD_REQUEST, "animation_fps must be 24, 30, or 60"));
+    }
+
+    let parent = sqlx::query(
+        "SELECT title,job_type,status,result_json
+         FROM asset_jobs WHERE id=? AND asset_project_id=?"
+    )
+    .bind(&parent_job_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Source Asset Job was not found"))?;
+    let parent_status: String = parent.get("status");
+    if parent_status != "succeeded" {
+        return Err(err(StatusCode::CONFLICT, "A revision can only start from a succeeded Asset Job"));
+    }
+    let parent_type: String = parent.get("job_type");
+    if !matches!(
+        parent_type.as_str(),
+        "static_prop" | "humanoid_character" | "image_to_3d" | "modular_environment"
+            | "animation_authoring" | "rig_retargeting" | "facial_animation"
+            | "texture_atlas" | "lod_generation" | "asset_pipeline_e2e"
+    ) {
+        return Err(err(StatusCode::CONFLICT, "The source job does not produce a Blender checkpoint"));
+    }
+    let parent_title: String = parent.get("title");
+    let result_json: Option<String> = parent.get("result_json");
+    let result = result_json
+        .as_deref()
+        .and_then(|value| serde_json::from_str::<Value>(value).ok())
+        .ok_or_else(|| err(StatusCode::CONFLICT, "The source job has no structured result"))?;
+    let expected_source = format!(".crai/jobs/{parent_job_id}/asset.blend");
+    let has_checkpoint = result
+        .get("output_files")
+        .and_then(Value::as_array)
+        .is_some_and(|files| files.iter().any(|file| file.as_str() == Some(expected_source.as_str())));
+    if !has_checkpoint {
+        return Err(err(StatusCode::CONFLICT, "The source job did not publish its expected asset.blend checkpoint"));
+    }
+
+    let id = Uuid::new_v4().to_string();
+    let timestamp = now();
+    let title = format!("{} · Animation Revision", parent_title)
+        .chars().take(120).collect::<String>();
+    let parameters = json!({
+        "source_blend": expected_source,
+        "animation_profile": animation_profile,
+        "animation_fps": animation_fps,
+        "_crai_parent_job_id": parent_job_id
+    });
+    sqlx::query(
+        "INSERT INTO asset_jobs
+         (id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
+         VALUES(?,?,'animation_authoring',?,?,?,'awaiting_approval',?,?)"
+    )
+    .bind(&id)
+    .bind(&project_id)
+    .bind(&title)
+    .bind(brief)
+    .bind(parameters.to_string())
+    .bind(timestamp)
+    .bind(timestamp)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    Ok(Json(json!({
+        "id": id,
+        "source_job_id": parent_job_id,
+        "job_type": "animation_authoring",
+        "status": "awaiting_approval",
+        "source_blend": expected_source,
+        "requires_explicit_approval": true
+    })))
+}
+
 pub async fn list_jobs(State(state):State<Arc<AppState>>,Path(id):Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let rows=sqlx::query("SELECT id,title,brief,status,job_type,created_at_unix,updated_at_unix,result_json FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC LIMIT 100")
         .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
