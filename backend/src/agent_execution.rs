@@ -2458,6 +2458,37 @@ async fn probe_runtime_model_identity(
     }
 }
 
+fn resolve_prompt_policy_stage<'a>(
+    role: AgentRole,
+    allow_one_more_action_round: bool,
+    previous_answer: &str,
+    action_results: &[Value],
+    fallback_stage: &'a str,
+) -> &'a str {
+    let completed_followup_cycle = action_results.iter().any(|item|
+        item.get("type").and_then(Value::as_str) == Some("agent_followup_cycle")
+            && item.get("status").and_then(Value::as_str) == Some("completed")
+    );
+    let post_change_review_completed = action_results.iter().any(|item|
+        item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
+    );
+    if matches!(role, AgentRole::Reviewer | AgentRole::Tester) && !allow_one_more_action_round {
+        if post_change_review_completed {
+            "final_synthesis"
+        } else if completed_followup_cycle {
+            if role == AgentRole::Reviewer { "post_change_review" } else { "post_change_verification_review" }
+        } else {
+            "parallel_consultation"
+        }
+    } else if role == AgentRole::Developer && previous_answer.contains("[Independent Reviewer findings]") {
+        "specialist_reconciliation"
+    } else if role == AgentRole::Developer && previous_answer.contains("[CRAI Self-Repair Policy Engine]") {
+        "repair"
+    } else {
+        fallback_stage
+    }
+}
+
 async fn run_tool_followup_inner(
     state: &AppState,
     project_id: &str,
@@ -2568,28 +2599,9 @@ async fn run_tool_followup_inner(
         .and_then(Value::as_str)
         .and_then(crate::cognitive_core::TaskIntent::from_str)
         .unwrap_or_else(|| crate::cognitive_core::CognitivePlan::from_question(&current_question).intent);
-    let completed_followup_cycle = action_results.iter().any(|item|
-        item.get("type").and_then(Value::as_str) == Some("agent_followup_cycle")
-            && item.get("status").and_then(Value::as_str) == Some("completed")
+    let policy_stage = resolve_prompt_policy_stage(
+        role, allow_one_more_action_round, previous_answer, action_results, stage
     );
-    let post_change_review_completed = action_results.iter().any(|item|
-        item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
-    );
-    let policy_stage = if matches!(role, AgentRole::Reviewer | AgentRole::Tester) && !allow_one_more_action_round {
-        if post_change_review_completed {
-            "final_synthesis"
-        } else if completed_followup_cycle {
-            if role == AgentRole::Reviewer { "post_change_review" } else { "post_change_verification_review" }
-        } else {
-            "parallel_consultation"
-        }
-    } else if role == AgentRole::Developer && previous_answer.contains("[Independent Reviewer findings]") {
-        "specialist_reconciliation"
-    } else if role == AgentRole::Developer && previous_answer.contains("[CRAI Self-Repair Policy Engine]") {
-        "repair"
-    } else {
-        stage
-    };
     let prompt_policy_metadata = crate::context_builder::apply_policy_to_existing_payload(
         &mut payload, task_intent, role.as_str(), policy_stage
     )?;
@@ -5774,6 +5786,42 @@ pub async fn get_run(State(state): State<Arc<AppState>>, Path((project_id, run_i
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_policy_stage_tracks_consultation_post_change_and_synthesis_lifecycle() {
+        let empty: Vec<Value> = Vec::new();
+        assert_eq!(
+            resolve_prompt_policy_stage(AgentRole::Reviewer, false, "", &empty, "final_synthesis"),
+            "parallel_consultation"
+        );
+        let completed_cycle = vec![json!({"type":"agent_followup_cycle","status":"completed"})];
+        assert_eq!(
+            resolve_prompt_policy_stage(AgentRole::Reviewer, false, "", &completed_cycle, "final_synthesis"),
+            "post_change_review"
+        );
+        assert_eq!(
+            resolve_prompt_policy_stage(AgentRole::Tester, false, "", &completed_cycle, "final_synthesis"),
+            "post_change_verification_review"
+        );
+        let post_change = vec![json!({"type":"independent_post_change_review"})];
+        assert_eq!(
+            resolve_prompt_policy_stage(AgentRole::Reviewer, false, "", &post_change, "final_synthesis"),
+            "final_synthesis"
+        );
+    }
+
+    #[test]
+    fn developer_policy_stage_tracks_reconciliation_and_repair() {
+        let empty: Vec<Value> = Vec::new();
+        assert_eq!(
+            resolve_prompt_policy_stage(AgentRole::Developer, true, "[Independent Reviewer findings]", &empty, "tool_feedback"),
+            "specialist_reconciliation"
+        );
+        assert_eq!(
+            resolve_prompt_policy_stage(AgentRole::Developer, true, "[CRAI Self-Repair Policy Engine]", &empty, "tool_feedback"),
+            "repair"
+        );
+    }
+
     #[test]
     fn followup_budget_merge_preserves_initial_prompt_policy_metadata() {
         let mut response = json!({
