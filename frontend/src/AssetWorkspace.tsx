@@ -7,7 +7,8 @@ type AssetAgent = { id: string; name: string; status: string; blender_version: s
 type AssetProject = { id: string; name: string; description: string | null; target_project_id: string | null; created_at: string; agent: AssetAgent | null }
 type GameProject = { id: string; name: string; description: string | null; root_path: string | null }
 type AssetArtifact = { filename: string; size_bytes: number; sha256: string; url: string }
-type AssetJob = { id: string; title: string; brief: string; status: string; job_type: string; created_at_unix: number; result: { output_files?: string[]; error?: string | null; blender_version?: string | null } | null; artifacts?: AssetArtifact[] }
+type AssetConversationMessage = { id: string; job_id: string | null; role: 'user' | 'assistant' | 'system'; content: string; created_at_unix: number }
+type AssetJob = { id: string; title: string; brief: string; status: string; job_type: string; priority?: number; parent_job_id?: string | null; revision_number?: number; created_at_unix: number; result: { output_files?: string[]; error?: string | null; blender_version?: string | null } | null; artifacts?: AssetArtifact[] }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, {

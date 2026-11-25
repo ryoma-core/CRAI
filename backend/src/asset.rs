@@ -1181,13 +1181,19 @@ pub async fn report_job_result(
         return Err(err(StatusCode::CONFLICT,"Asset job result was already accepted or its lease changed"));
     }
 
-    let conversation_summary = if effective_success {
-        format!("작업 완료: {title}")
-    } else if cancelled {
-        format!("작업 취소: {title}")
+    let output_summary = if p.output_files.is_empty() {
+        String::new()
     } else {
-        format!("작업 실패: {title}{}",
-            p.error.as_deref().map(|value| format!("\n{value}")).unwrap_or_default())
+        format!("\n산출물: {}", p.output_files.iter().take(16).cloned().collect::<Vec<_>>().join(", "))
+    };
+    let conversation_summary = if effective_success {
+        format!("작업 완료: {title}{output_summary}")
+    } else if cancelled {
+        format!("작업 취소: {title}{output_summary}")
+    } else {
+        format!("작업 실패: {title}{}{}",
+            p.error.as_deref().map(|value| format!("\n{value}")).unwrap_or_default(),
+            output_summary)
     };
     sqlx::query(
         "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
@@ -1223,10 +1229,10 @@ pub async fn report_job_result(
             let followup_id=Uuid::new_v4().to_string();
             let timestamp=now();
             sqlx::query(
-                "INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
-                 VALUES(?,?,?,?,?,?,'awaiting_approval',?,?)"
+                "INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,parent_job_id,revision_number,created_at_unix,updated_at_unix)
+                 VALUES(?,?,?,?,?,?,'awaiting_approval',?,1,?,?)"
             ).bind(&followup_id).bind(&project_id).bind(&job_type).bind(&next_title)
-             .bind(&next_brief).bind(next_parameters.to_string()).bind(timestamp).bind(timestamp)
+             .bind(&next_brief).bind(next_parameters.to_string()).bind(&job_id).bind(timestamp).bind(timestamp)
              .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             followup_job=Some(json!({
                 "id":followup_id,
