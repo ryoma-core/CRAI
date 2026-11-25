@@ -790,6 +790,13 @@ pub async fn report_job_result(
             || report.get("success").and_then(Value::as_bool)==Some(false)
     );
     let mut vision_report: Option<Value> = None;
+    // Keep the lock through the result transaction below. A duplicate completion callback
+    // must not run a second inference or overwrite the first report after the job is finalized.
+    let _vision_qa_guard = if p.success && p.cancelled != Some(true) {
+        Some(state.asset_vision_qa_lock.lock().await)
+    } else {
+        None
+    };
     if p.success && p.cancelled != Some(true) {
         let job = sqlx::query("SELECT job_type,title FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'")
             .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await

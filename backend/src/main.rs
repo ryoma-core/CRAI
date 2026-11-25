@@ -85,6 +85,8 @@ pub struct AppState {
     snapshot_storage_lock: tokio::sync::Mutex<()>,
     // Serializes project creation/deletion with conversation persistence across the split databases.
     project_lifecycle_lock: tokio::sync::Mutex<()>,
+    // Serializes local Asset Vision QA completion so duplicate worker callbacks cannot race report writes.
+    pub(crate) asset_vision_qa_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +277,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pipeline_lock: tokio::sync::Mutex::new(()),
         snapshot_storage_lock: tokio::sync::Mutex::new(()),
         project_lifecycle_lock: tokio::sync::Mutex::new(()),
+        asset_vision_qa_lock: tokio::sync::Mutex::new(()),
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
@@ -5314,6 +5317,7 @@ mod workspace_patch_batch_http_tests {
 
         let state = Arc::new(AppState {
             knowledge_root: root.join("Knowledge"),
+            runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(Client::new(), "http://127.0.0.1:1".to_string(), String::new(), String::new())),
             client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
@@ -5324,6 +5328,7 @@ mod workspace_patch_batch_http_tests {
             pipeline_lock: tokio::sync::Mutex::new(()),
             snapshot_storage_lock: tokio::sync::Mutex::new(()),
             project_lifecycle_lock: tokio::sync::Mutex::new(()),
+            asset_vision_qa_lock: tokio::sync::Mutex::new(()),
         });
         let app = Router::new()
             .route(
