@@ -355,18 +355,6 @@ pub fn apply_legacy_policy_baseline(payload: &mut Value, permanent_prompt: &str)
     Ok(())
 }
 
-pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
-    let question = payload.get("messages").and_then(Value::as_array)
-        .into_iter().flatten().rev()
-        .find(|message| message["role"].as_str() == Some("user"))
-        .and_then(|message| message["content"].as_str()).unwrap_or_default();
-    let plan = crate::cognitive_core::CognitivePlan::from_question(question);
-    apply_to_payload_with_context(payload, permanent_prompt, PromptPolicyContext {
-        intent: plan.intent, role: "assistant", stage: "chat_response"
-    })?;
-    Ok(())
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct CitationSource {
     pub id: String,
