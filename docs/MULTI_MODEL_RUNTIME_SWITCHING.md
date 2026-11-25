@@ -1,0 +1,77 @@
+# CRAI Multi-Model Runtime and Vision Model Setup
+
+## Hardware target
+
+The initial local target is the Windows 11 workstation with Ryzen 9 7950X3D, 64 GB RAM, and RTX 4070 SUPER 12 GB VRAM.
+
+## Initial Vision model
+
+Start with **Gemma 3 4B IT, Q4_K_M** from the ggml-org/gemma-3-4b-it-GGUF distribution.
+
+Gemma 3 vision inference requires both:
+- the language model GGUF
+- the matching multimodal projector (mmproj) GGUF
+
+Keep both files in one model subdirectory under D:\RYOMA-AI\Models. The projector filename must begin with mmproj for llama.cpp model-directory discovery. Do not mix projector files from different model variants.
+
+The 4B Q4 model is the baseline because the 12 GB VRAM budget must also accommodate the image encoder, KV cache, and compute buffers. Evaluate image quality before considering Gemma 3 12B. The 12B variant may require partial GPU offload and a smaller context.
+
+## llama.cpp requirement
+
+CRAI should use llama.cpp router mode, not launch and kill unrelated llama-server processes during every workspace transition.
+
+Router mode starts llama-server without a default -m or -hf model and exposes model-management endpoints:
+- GET /models
+- POST /models/load with {"model":"<model-id>"}
+- POST /models/unload with {"model":"<model-id>"}
+
+The router's --models-max 1 setting constrains the system to one loaded model at a time. --no-models-autoload prevents a request from silently loading an unapproved model. CRAI's Runtime Manager must explicitly load the selected model, verify its state, route requests with the exact model ID, and recover to the previous profile if loading fails.
+
+The --models-dir option discovers local GGUF models. A multimodal model directory should contain the text GGUF and its matching mmproj GGUF.
+
+## Start the router
+
+From the CRAI repository root, after confirming the installed llama.cpp build exposes router options:
+
+~~~powershell
+.\scripts\Start-CraiModelRouter.ps1
+~~~
+
+The script:
+1. Resolves the installed llama-server.exe.
+2. Checks that the build supports --models-dir, --models-max, and --no-models-autoload.
+3. Refuses to take over an occupied port.
+4. Starts the router on 127.0.0.1:8081.
+5. Uses one loaded model at a time.
+6. Checks /health and /models.
+7. Writes logs and the PID under %LOCALAPPDATA%\CRAI\runtime-router.
+
+The script does not terminate an existing server or modify machine-wide environment variables.
+
+If the installed llama.cpp build does not expose the required options, upgrade llama.cpp before switching CRAI to router mode. Do not assume an older 0.9.0-dev build supports model routing; the script checks the actual executable help output.
+
+## Profile behavior
+
+| Workspace | Model profile | Expected GPU residency |
+|---|---|---|
+| Chat / Projects / Archive / Knowledge | Text model | Text model only |
+| Asset Workspace | Gemma 3 Vision | Vision model only |
+| Switching | Transition | Drain requests, load target, verify, then publish profile |
+
+The Backend must own profile switching. The browser must never call llama.cpp model-management endpoints directly.
+
+## Required safety behavior
+
+- Serialize profile changes with a backend lock.
+- Drain or reject conflicting model requests during a transition.
+- Never unload a model while a request is still using it.
+- Verify the target model appears as loaded before changing the active profile.
+- On load failure, restore the previous model and keep the previous profile active.
+- Treat a browser disconnect as a UI disconnect, not a cancellation of an approved Asset job.
+- Keep Asset job execution independent from the lifetime of the Asset Workspace component.
+- Use explicit model IDs in every /v1/chat/completions request. Never rely on whichever model happens to be loaded.
+- Do not claim VRAM is free merely because a model is idle. Confirm unload status through /models.
+
+## Implementation boundary
+
+This document and launcher establish the local router prerequisite. Backend profile leases, Vision analysis API, Asset Workspace integration, and failure-recovery tests must be implemented and verified before the feature is considered complete.
