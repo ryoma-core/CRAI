@@ -4,6 +4,7 @@ param(
     [switch]$SkipFrontendInstall
 )
 
+$InitialScriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
 $ErrorActionPreference = 'Stop'
 $RepoRoot = $PSScriptRoot
 $LogDirectory = Join-Path $env:LOCALAPPDATA 'CRAI\logs'
@@ -144,6 +145,24 @@ try {
 
         & $Git -C $RepoRoot merge --ff-only origin/master
         if ($LASTEXITCODE -ne 0) { throw "Fast-forward update failed. Local changes were not discarded." }
+
+        # The running PowerShell process has already loaded this script. If the
+        # updater itself changed during the fast-forward, restart it so validation
+        # uses the newly checked-out implementation rather than stale in-memory code.
+        $UpdatedScriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+        if ($UpdatedScriptHash -ne $InitialScriptHash) {
+            Write-Host "Updater changed during self-update. Restarting with the updated script..." -ForegroundColor Yellow
+            if ($TranscriptStarted) {
+                Stop-Transcript | Out-Null
+                $TranscriptStarted = $false
+            }
+
+            $restartArguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
+            if ($SkipUpdate) { $restartArguments += ' -SkipUpdate' }
+            if ($SkipFrontendInstall) { $restartArguments += ' -SkipFrontendInstall' }
+            $restartProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $restartArguments -NoNewWindow -Wait -PassThru
+            exit [int]$restartProcess.ExitCode
+        }
     }
 
     Write-Host ("Repository: {0}" -f $RepoRoot)
