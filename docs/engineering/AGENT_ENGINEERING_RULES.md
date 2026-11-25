@@ -15,7 +15,7 @@ These rules are permanent implementation constraints, not optional style suggest
 - Add geometry when it improves silhouette, deformation, close-up shape or collision. Do not blanket-tessellate flat surfaces.
 - Prefer material/texture detail for appearance-only features when it is cheaper and visually adequate.
 - Never blindly decimate or overwrite the source mesh. Preserve source assets and validate a separate LOD candidate.
-- Do not invent universal triangle limits. Apply only project-configured `geometry_budget` values for evaluated triangles, evaluated vertices and material slots; report over-budget conditions as warnings, never automatic decimation.
+- Do not invent universal triangle limits. Apply only project-configured `geometry_budget` values: scene totals for evaluated triangles, evaluated vertices and material slots, plus per-object evaluated triangle/vertex ceilings. Report over-budget conditions as warnings, never automatic decimation.
 - Measure unique mesh data separately from per-instance rendering work. When using Blender's dependency graph, evaluate each unique object once and multiply by its instance count rather than rebuilding the same evaluated mesh per instance. Never report source or evaluated geometry estimates as measured GLB size or VRAM.
 
 ## Required engineering behavior

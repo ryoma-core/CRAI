@@ -32,9 +32,9 @@ The compact `AGENT_ENGINEERING_RULES.md` is compiled into the backend's permanen
 
 ## Local layout
 
-Default: \`D:\\RYOMA-AI\\Knowledge\\Sources\\Engineering\`
+Default source root: `D:\RYOMA-AI\Knowledge\Sources`; Engineering collection: `Sources\Engineering`.
 
-Override with \`-KnowledgeRoot\` or \`CRAI_KNOWLEDGE_DIR\`. The downloader writes:
+Override the library root with `-KnowledgeRoot` or `CRAI_KNOWLEDGE_DIR`. If the backend uses a separate source directory, pass `-SourceRoot` or set `CRAI_KNOWLEDGE_SOURCE_DIR`; the collector honors that setting. The downloader writes:
 
 - \`Rust-Performance-Book\`
 - \`Rust-Reference\`
@@ -71,7 +71,7 @@ Or download first and run the normal CRAI incremental sync separately. The scrip
 
 ## Incremental and duplicate behavior
 
-The existing Knowledge Pipeline identifies files by normalized relative path and SHA-256 and has Incremental and FullRebuild modes. The downloader does not rewrite existing repositories, and the generated manifest records upstream commit SHAs. On sync, unchanged files should be reused by the existing incremental generation logic; new or changed text files should be extracted/chunked. The embedding pipeline has a reuse/checkpoint path keyed by chunk ID and model ID.
+The existing Knowledge Pipeline identifies files by normalized relative path and SHA-256 and has Incremental and FullRebuild modes. Clean upstream-matching Engineering checkouts are fast-forwarded only; dirty working trees are preserved, and local commits ahead of or divergent from upstream stop collection. The collector never resets or discards local commits. The generated manifest records upstream commit SHAs and working-tree state. Bevy-managed files are refreshed only when their recorded SHA-256 changes. On sync, unchanged files should be reused by the existing incremental generation logic; new or changed text files should be extracted/chunked. The embedding pipeline has a reuse/checkpoint path keyed by chunk ID and model ID.
 
 Do not run FullRebuild as part of this collection workflow. Before treating no-duplicate behavior as proven, inspect the Sync result and compare scanned/added/modified/unchanged/deleted counts, generated/reused embeddings and active generation. A changed source or changed extraction/chunking/embedding policy may legitimately require reprocessing.
 
@@ -86,4 +86,5 @@ Do not run FullRebuild as part of this collection workflow. Before treating no-d
 7. Compare exact and ANN retrieval on a labeled test set.
 8. Restart CRAI and repeat one query to prove persistence.
 9. Run the same incremental sync again. It should report no new/modified source content and no unnecessary new embeddings.
-10. Record any gaps rather than assuming that an ANN module or endpoint implies a working production vector path.
+10. When `-Sync` is used, the collector automatically searches for the Agent Engineering Rules document and fails if it is absent from active Knowledge Search.
+11. Record any gaps rather than assuming that an ANN module or endpoint implies a working production vector path.
