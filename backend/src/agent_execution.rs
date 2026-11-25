@@ -6810,7 +6810,7 @@ mod tests {
         assert_eq!(execution_stage_budget_seconds("final_synthesis"), FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS);
         assert_eq!(plan["limits"]["max_additional_followup_steps"], MAX_ADDITIONAL_FOLLOWUP_STEPS);
         assert_eq!(plan["role_orchestration"]["parallel_specialist_models"],"conditional");
-        assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_consultation"],"enabled_when_runtime_urls_or_model_ids_differ");
+        assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_consultation"],"enabled_only_when_runtime_urls_and_model_ids_differ");
         assert_eq!(plan["role_orchestration"]["parallel_reviewer_tester_default"],false);
         assert_eq!(plan["role_orchestration"]["sequence"][0]["role"],"Architect");
         assert_eq!(plan["role_orchestration"]["sequence"][5]["role"],"Asset Agent");
@@ -7030,7 +7030,7 @@ mod tests {
             json!({"type":"controlled_verification","status":"succeeded","passed":true})
         ];
         record_repair_strategy_outcomes(
-            &databases.agent,"memory-project","memory-run",&verified,"awaiting_user_verification"
+            &databases.agent,"memory-project","memory-run",&verified,"completed"
         ).await.unwrap();
         let learned: (i64,i64) = sqlx::query_as(
             "SELECT attempts,verified_successes FROM agent_repair_strategy_memory

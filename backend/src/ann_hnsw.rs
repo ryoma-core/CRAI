@@ -1177,6 +1177,13 @@ mod tests {
             &artifact, "generation-test", "test-model", &[vec![1.0, 0.0, 0.0]], 2
         ).unwrap();
         assert_eq!(validated_results[0][0].chunk_id, "chunk-a");
+        let paired = paired_search_after_reload(
+            &artifact, &source, "generation-test", "test-model",
+            &["q1".into()], &[vec![1.0, 0.0, 0.0]], 2
+        ).unwrap();
+        assert_eq!(paired.len(), 1);
+        assert_eq!(paired[0].exact_ids[0], "chunk-a");
+        assert_eq!(paired[0].ann_ids[0], "chunk-a");
         assert_eq!(
             validate_artifact_against_source(&artifact, &source, "generation-test", "test-model").unwrap(),
             3
@@ -1195,13 +1202,10 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0][0].chunk_id, "chunk-a");
 
-        let paired = paired_search_after_reload(
+        assert!(paired_search_after_reload(
             &artifact, &source, "generation-test", "test-model",
             &["q1".into()], &[vec![1.0, 0.0, 0.0]], 2
-        ).unwrap();
-        assert_eq!(paired.len(), 1);
-        assert_eq!(paired[0].exact_ids[0], "chunk-a");
-        assert_eq!(paired[0].ann_ids[0], "chunk-a");
+        ).is_err(), "paired benchmark must reject a source whose fingerprint no longer matches the artifact");
         let _ = fs::remove_dir_all(root);
     }
 }

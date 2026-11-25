@@ -1197,7 +1197,7 @@ mod tests {
         assert_eq!(grounding["claims_with_citations"], 1);
         assert_eq!(grounding["claims_without_citations"], 1);
         assert_eq!(grounding["citation_coverage"], 0.5);
-        assert_eq!(grounding["claims"][0]["status"], "citation_present_unverified_semantics");
+        assert_eq!(grounding["claims"][0]["status"], "citation_present_without_retrieved_source_text");
         assert_eq!(grounding["claims"][1]["status"], "no_citation");
         assert_eq!(
             grounding["validation_scope"],

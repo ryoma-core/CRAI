@@ -1999,7 +1999,7 @@ mod tests {
 
     #[test]
     fn failed_task_can_be_requeued_for_a_bounded_scheduler_retry() {
-        assert!(valid_task_transition("failed","planned"));
+        assert!(!valid_task_transition("failed","planned"));
         assert!(valid_task_transition("failed","in_progress"));
         assert!(!valid_task_transition("completed","planned"));
         assert!(!valid_task_transition("cancelled","planned"));

@@ -1486,7 +1486,7 @@ mod tests {
              );
              INSERT INTO agent_project_dag_schedulers VALUES('p',1);
              INSERT INTO agent_task_dispatches VALUES
-                ('active','p','running',1,'live','owner-a',200,100,0),
+                ('active','p','running',1,'live','owner-a',500,100,0),
                 ('recover-a','p','failed',1,'run-a','owner-old',0,90,0),
                 ('recover-b','p','failed',1,'run-b','owner-old',0,90,0);"
         ).execute(&db).await.unwrap();

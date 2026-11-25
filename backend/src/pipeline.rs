@@ -650,7 +650,7 @@ pub fn build_generation(
     let published_generation_dir = generations_root.join(&generation_id);
     let documents_dir = generation_dir.join("documents");
 
-    fs::create_dir(&documents_dir)
+    fs::create_dir_all(&documents_dir)
         .map_err(|e| format!("Generation staging directory creation failed: {e}"))?;
 
     let result = (|| {
