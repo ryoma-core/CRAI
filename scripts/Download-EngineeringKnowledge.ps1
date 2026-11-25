@@ -17,7 +17,6 @@ if ($IncludeBevy) {
     if (-not $BevyVersion.StartsWith('v')) { $BevyVersion = "v$BevyVersion" }
 }
 
-
 if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
     if (-not [string]::IsNullOrWhiteSpace($env:CRAI_KNOWLEDGE_DIR)) {
         $KnowledgeRoot = $env:CRAI_KNOWLEDGE_DIR
@@ -382,7 +381,7 @@ Write-Host 'CRAI Engineering Knowledge sources are ready.' -ForegroundColor Gree
 Write-Host "Knowledge root: $KnowledgeRoot"
 Write-Host "Indexable sources: $EngineeringRoot"
 Write-Host "Manifest: $ManifestPath"
-Write-Host 'Existing checkouts were preserved; no repository reset, source deletion, or Knowledge FullRebuild was performed.'
+Write-Host 'Engineering checkouts were fast-forwarded only when clean; no git reset or Knowledge FullRebuild was performed.'
 
 if ($Sync) {
     $SyncUri = "$($BaseUrl.TrimEnd('/'))/api/knowledge/sync"
