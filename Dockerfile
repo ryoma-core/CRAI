@@ -14,6 +14,9 @@ FROM rust:1.88-bookworm AS backend-build
 WORKDIR /app
 COPY backend/Cargo.toml backend/Cargo.lock ./
 COPY backend/src ./src
+# context_builder.rs includes the repository-level permanent Agent engineering rules.
+# Preserve the source-relative ../../docs path used by include_str! during Docker builds.
+COPY docs/engineering/AGENT_ENGINEERING_RULES.md /docs/engineering/AGENT_ENGINEERING_RULES.md
 COPY backend/evaluation ./evaluation
 RUN cargo test --locked
 RUN cargo check --locked
