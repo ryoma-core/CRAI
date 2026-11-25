@@ -4,6 +4,18 @@
 
 The resolver reuses `CognitivePlan::from_question` and selects policy fragments using the existing intent, the actual Agent role, and the current execution stage. The initial intent is persisted as bounded control-plane metadata and reused by Agent follow-ups and resumed runs. The policy version, role, stage, and selected policy IDs are recorded in the Agent role-state audit output. Control-plane metadata is stripped before follow-up model requests. No second intent classifier is introduced.
 
+Policy resolver contract version: `cr-prompt-policy/1.1.0`.
+
+The resolved policy block now contains model-visible guardrails as well as audit IDs:
+- Architect: bounded planning, evidence-first actions, and no unsupported execution claims.
+- Developer: approved scope, source inspection, regression coverage, and no self-approval.
+- Reviewer: independent diff/acceptance review with evidence-backed findings.
+- Tester: acceptance validation and explicit separation of executed checks from inference.
+- Asset Agent: job-spec compliance and validation before promotion.
+- Execution stages: explicit guardrails for initial analysis, tool feedback, specialist reconciliation, repair, and final synthesis.
+
+Role/stage policy IDs are recorded with the prompt policy metadata. The corresponding Rust tests verify both the IDs and the text actually inserted into model-visible prompts.
+
 Policy metadata is attached to `crai_context_budget.prompt_policy`:
 
 - `policy_version`: resolver contract version.
