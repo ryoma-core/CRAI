@@ -28,22 +28,39 @@ function Invoke-Check {
     $checkId = [Guid]::NewGuid().ToString('N')
     $stdoutPath = Join-Path $LogDirectory ("check-{0}.stdout.tmp" -f $checkId)
     $stderrPath = Join-Path $LogDirectory ("check-{0}.stderr.tmp" -f $checkId)
-    $argumentText = $Arguments -join ' '
+
+    # Start-Process accepts native executables, not PowerShell script shims such as
+    # npm.ps1. Run those through the current Windows PowerShell host while keeping
+    # stdout/stderr redirected to files outside the PowerShell error pipeline.
+    $processCommand = $Command
+    $processArguments = @($Arguments)
+    if ([IO.Path]::GetExtension($Command) -ieq '.ps1') {
+        $processCommand = Join-Path $PSHOME 'powershell.exe'
+        $quotedScriptPath = '"' + $Command.Replace('"', '\"') + '"'
+        $processArguments = @(
+            '-NoLogo',
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            $quotedScriptPath
+        ) + $Arguments
+    }
+    $argumentText = $processArguments -join ' '
 
     Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value @(
         ""
         ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Name)
         ("Working directory: {0}" -f $WorkingDirectory)
-        ("Command: {0} {1}" -f $Command, $argumentText)
+        ("Command: {0} {1}" -f $processCommand, $argumentText)
+        ("Original command: {0} {1}" -f $Command, ($Arguments -join ' '))
         ("stdout: {0}" -f $stdoutPath)
         ("stderr: {0}" -f $stderrPath)
     )
 
     try {
-        # Start-Process keeps native stdout/stderr outside PowerShell's error pipeline.
-        # This avoids Windows PowerShell 5.1 treating native stderr as a terminating
-        # PowerShell error when ErrorActionPreference is Stop.
-        $process = Start-Process -FilePath $Command -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        $process = Start-Process -FilePath $processCommand -ArgumentList $argumentText -WorkingDirectory $WorkingDirectory -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
         $exitCode = [int]$process.ExitCode
     }
     catch {

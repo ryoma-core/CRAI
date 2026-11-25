@@ -745,42 +745,77 @@ fn mask_rust_comments_and_literals(source: &str) -> String {
 }
 
 fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
-    let sanitized=mask_rust_comments_and_literals(source);
-    let mut pending_attributes=Vec::<String>::new();
-    let mut found=BTreeSet::new();
+    let sanitized = mask_rust_comments_and_literals(source);
+    let mut pending_attributes = Vec::<String>::new();
+    let mut found = BTreeSet::new();
+
+    // Process attributes and function declarations in source order. A line can
+    // legally contain more than one test, so scanning all attributes before all
+    // functions on that line incorrectly associates attributes with only the
+    // first declaration.
     for line in sanitized.lines() {
-        let mut cursor=0usize;
-        while let Some(relative)=line[cursor..].find("#[") {
-            let start=cursor+relative;
-            let Some(end_relative)=line[start..].find(']') else { break; };
-            let end=start+end_relative+1;
-            pending_attributes.push(line[start..end].trim().to_string());
-            cursor=end;
-        }
-        let mut cursor=0usize;
-        while let Some(relative)=line[cursor..].find("fn ") {
-            let start=cursor+relative;
-            let before=start.checked_sub(1).and_then(|position|line.as_bytes().get(position)).copied();
-            if before.is_some_and(|byte|byte.is_ascii_alphanumeric()||byte==b'_') {
-                cursor=start+3; continue;
-            }
-            let name_start=start+3;
-            let name_end=line[name_start..].find(|character:char|!(character.is_ascii_alphanumeric()||character=='_'))
-                .map(|offset|name_start+offset).unwrap_or(line.len());
-            if name_end>name_start {
-                let name=&line[name_start..name_end];
-                if REQUIRED_GAME_E2E_TESTS.contains(&name) {
-                    let has_test=pending_attributes.iter().any(|attribute|
-                        attribute=="#[test]" || attribute=="#[tokio::test]"
-                    );
-                    let ignored=pending_attributes.iter().any(|attribute|attribute.starts_with("#[ignore"));
-                    if has_test && !ignored { found.insert(name.to_string()); }
+        let mut cursor = 0usize;
+        while cursor < line.len() {
+            let attribute_position = line[cursor..].find("#[").map(|offset| cursor + offset);
+            let function_position = line[cursor..].find("fn ").map(|offset| cursor + offset);
+
+            match (attribute_position, function_position) {
+                (Some(attribute), Some(function)) if attribute < function => {
+                    let Some(end_offset) = line[attribute..].find(']') else {
+                        break;
+                    };
+                    let end = attribute + end_offset + 1;
+                    pending_attributes.push(line[attribute..end].trim().to_string());
+                    cursor = end;
                 }
-                pending_attributes.clear();
+                (Some(attribute), None) => {
+                    let Some(end_offset) = line[attribute..].find(']') else {
+                        break;
+                    };
+                    let end = attribute + end_offset + 1;
+                    pending_attributes.push(line[attribute..end].trim().to_string());
+                    cursor = end;
+                }
+                (_, Some(function)) => {
+                    let before = function
+                        .checked_sub(1)
+                        .and_then(|position| line.as_bytes().get(position))
+                        .copied();
+                    if before.is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+                        cursor = function + 3;
+                        continue;
+                    }
+
+                    let name_start = function + 3;
+                    let name_end = line[name_start..]
+                        .find(|character: char| {
+                            !(character.is_ascii_alphanumeric() || character == '_')
+                        })
+                        .map(|offset| name_start + offset)
+                        .unwrap_or(line.len());
+
+                    if name_end > name_start {
+                        let name = &line[name_start..name_end];
+                        if REQUIRED_GAME_E2E_TESTS.contains(&name) {
+                            let has_test = pending_attributes.iter().any(|attribute| {
+                                attribute == "#[test]" || attribute == "#[tokio::test]"
+                            });
+                            let ignored = pending_attributes
+                                .iter()
+                                .any(|attribute| attribute.starts_with("#[ignore"));
+                            if has_test && !ignored {
+                                found.insert(name.to_string());
+                            }
+                        }
+                        pending_attributes.clear();
+                    }
+                    cursor = name_end.max(function + 3);
+                }
+                (None, None) => break,
             }
-            cursor=name_end.max(start+3);
         }
     }
+
     found
 }
 
