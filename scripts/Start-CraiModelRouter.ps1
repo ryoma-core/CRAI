@@ -29,7 +29,7 @@ $resolvedTextModel = (Resolve-Path -LiteralPath $TextModelPath -ErrorAction Stop
 $resolvedVisionModel = (Resolve-Path -LiteralPath $VisionModelPath -ErrorAction Stop).Path
 
 $helpText = (& $resolvedServer --help 2>&1 | Out-String)
-$requiredOptions = @("--models-dir", "--models-max", "--no-models-autoload")
+$requiredOptions = @("--models-dir", "--models-preset", "--models-max", "--no-models-autoload")
 $missingOptions = @($requiredOptions | Where-Object { $helpText -notmatch [regex]::Escape($_) })
 if ($missingOptions.Count -gt 0) {
     throw "This llama.cpp build does not expose router options: $($missingOptions -join ', '). Upgrade llama.cpp to a build with model-router support. No process was started."
@@ -59,6 +59,12 @@ parallel = 1
 ctx-size = $TextContextSize
 
 [$resolvedVisionModel]
+ctx-size = $VisionContextSize
+
+[$([IO.Path]::GetFileName($resolvedTextModel))]
+ctx-size = $TextContextSize
+
+[$([IO.Path]::GetFileName($resolvedVisionModel))]
 ctx-size = $VisionContextSize
 "@
 Set-Content -LiteralPath $presetPath -Value $presetContent -Encoding ascii
