@@ -49,6 +49,7 @@ function Invoke-SparseRepository {
 
     $GitDirectory = Join-Path $Destination '.git'
     $Action = 'preserved_existing'
+    $WorkingTreeState = 'clean'
     if (-not (Test-Path -LiteralPath $GitDirectory)) {
         if (Test-Path -LiteralPath $Destination) {
             throw "Destination exists but is not a Git checkout; refusing to overwrite: $Destination"
@@ -69,7 +70,7 @@ function Invoke-SparseRepository {
             throw "Existing checkout origin does not match expected upstream for $Name. Expected: $Url; actual: $ExistingRemote"
         }
 
-        $TrackedChanges = @(git -C $Destination status --porcelain --untracked-files=no)
+        $TrackedChanges = @(git -C $Destination status --porcelain --untracked-files=normal)
         if ($LASTEXITCODE -ne 0) { throw "Unable to inspect existing checkout: $Destination" }
         if ($TrackedChanges.Count -eq 0) {
             git -C $Destination fetch --deepen=1000 origin HEAD | Out-Host
@@ -94,6 +95,7 @@ function Invoke-SparseRepository {
             }
         } else {
             $Action = 'preserved_local_changes'
+            $WorkingTreeState = 'modified_or_untracked'
             Write-Warning "Tracked local changes detected; checkout was not updated: $Destination"
         }
     }
@@ -108,6 +110,7 @@ function Invoke-SparseRepository {
         url = $Url
         local_path = $Destination
         commit = $Commit
+        working_tree_state = $WorkingTreeState
         sparse_paths = @($Paths)
     }
 }
