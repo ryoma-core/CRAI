@@ -243,7 +243,7 @@ def clear_previous_retarget(target):
             if constraint.name.startswith(("CRAI_IK_", "CRAI_FootLock_")):
                 pose_bone.constraints.remove(constraint)
     for obj in list(bpy.data.objects):
-        if obj.name.startswith(("CRAI_IK_", "CRAI_FootLock_")):
+        if obj.name.startswith(("CRAI_IK_", "CRAI_FootLock_", "CRAI_FootPole_")):
             bpy.data.objects.remove(obj, do_unlink=True)
     target_data = target.animation_data_create()
     for track in list(target_data.nla_tracks):
@@ -327,9 +327,35 @@ def create_foot_lock_controls(target, pairs):
         control.empty_display_size = 0.08
         control.location = target.matrix_world @ target_foot.matrix.translation
         bpy.context.scene.collection.objects.link(control)
+
+        lower_leg = target_foot.parent
+        upper_leg = lower_leg.parent if lower_leg is not None else None
+        pole = None
+        if lower_leg is not None and upper_leg is not None:
+            hip_world = target.matrix_world @ upper_leg.matrix.translation
+            knee_world = target.matrix_world @ lower_leg.matrix.translation
+            ankle_world = target.matrix_world @ target_foot.matrix.translation
+            axis = ankle_world - hip_world
+            if axis.length > 1e-6:
+                axis.normalize()
+                knee_offset = knee_world - hip_world
+                perpendicular = knee_offset - axis * knee_offset.dot(axis)
+                if perpendicular.length <= 1e-6:
+                    perpendicular = axis.cross(Vector((0.0, 1.0, 0.0)))
+                    if perpendicular.length <= 1e-6:
+                        perpendicular = axis.cross(Vector((1.0, 0.0, 0.0)))
+                perpendicular.normalize()
+                pole_distance = max((knee_world - hip_world).length, (ankle_world - knee_world).length, 0.1) * 0.75
+                pole = bpy.data.objects.new("CRAI_FootPole_" + side, None)
+                pole.empty_display_type = "CIRCLE"
+                pole.empty_display_size = 0.07
+                bpy.context.scene.collection.objects.link(pole)
+                pole.parent = target
+                pole.location = target.matrix_world.inverted_safe() @ (knee_world + perpendicular * pole_distance)
         constraint = target_foot.constraints.new("IK")
         constraint.name = control_name + "_IK"
         constraint.target = control
+        constraint.pole_target = pole
         constraint.chain_count = 3
         constraint.use_tail = False
         constraint.use_stretch = False
@@ -339,6 +365,7 @@ def create_foot_lock_controls(target, pairs):
             "target_bone": target_name,
             "side": side,
             "object": control,
+            "pole": pole,
             "constraint": constraint,
         })
     return controls
@@ -614,6 +641,7 @@ def main():
                 "target_bone": item["target_bone"],
                 "side": item["side"],
                 "constraint": item["constraint"].name,
+                "pole_target": item["pole"].name if item["pole"] else None,
                 "baked": True,
             }
             for item in foot_lock_controls
