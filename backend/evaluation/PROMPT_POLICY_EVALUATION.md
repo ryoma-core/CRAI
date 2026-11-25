@@ -58,6 +58,7 @@ cargo test prompt_policy
 cargo test agent_policy_stage
 cargo test developer_policy_stage
 cargo test followup_budget_merge
+cargo test prompt_token_measurement
 cargo test cognitive_core
 ```
 
