@@ -91,3 +91,10 @@ Desktop.ini
 /backend/**/*.bak*
 /frontend/src/backup-*/
 /frontend/src/*-backup-*/
+
+# Python bytecode and test caches
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
