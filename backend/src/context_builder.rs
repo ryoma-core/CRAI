@@ -256,6 +256,29 @@ pub fn apply_policy_to_existing_payload(
     Ok(metadata)
 }
 
+pub fn apply_legacy_full_policy_to_existing_payload(payload: &mut Value) -> Result<(), String> {
+    let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
+        .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
+    let system = messages.iter_mut().find(|message| message["role"].as_str() == Some("system"))
+        .ok_or_else(|| "System message not found for legacy policy comparison".to_string())?;
+    let existing = system["content"].as_str()
+        .ok_or_else(|| "System message content must be a string".to_string())?.to_string();
+    let profile = extract_coding_profile(&existing).unwrap_or_default();
+    let legacy = format!("[LEGACY FULL POLICY BASELINE]\n[CODING PROFILE]\n{profile}\n[DETAILED ENGINEERING POLICY]\n{AGENT_ENGINEERING_RULES}");
+    let replaced = if let Some(start) = existing.find(POLICY_BEGIN) {
+        if let Some(relative_end) = existing[start..].find(POLICY_END) {
+            let end = start + relative_end + POLICY_END.len();
+            format!("{}{}\n{}", &existing[..start], legacy, &existing[end..])
+        } else {
+            return Err("Malformed prompt policy block: missing end marker".into());
+        }
+    } else {
+        format!("{existing}\n{legacy}")
+    };
+    system["content"] = json!(replaced);
+    Ok(())
+}
+
 pub fn apply_legacy_full_policy_baseline(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;

@@ -2507,6 +2507,7 @@ async fn run_tool_followup_inner(
         object.remove("crai_active_task_id");
         object.remove("crai_task_id");
         object.remove("crai_task_dispatch_id");
+        object.remove("crai_cognitive_intent");
     }
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
@@ -2644,8 +2645,36 @@ async fn run_tool_followup_inner(
     if let Some(object) = payload.as_object_mut() { object.remove("stream_options"); }
     let followup_tokens = payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(24_576).min(24_576);
     payload["max_tokens"] = json!(followup_tokens);
+    let prompt_policy_comparison = if std::env::var("CRAI_PROMPT_POLICY_COMPARE")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false) {
+        let mut baseline_payload = payload.clone();
+        match crate::context_builder::apply_legacy_full_policy_to_existing_payload(&mut baseline_payload) {
+            Ok(()) => {
+                let baseline = crate::context_budget::measure_prompt_tokens(
+                    &state.client, &runtime_url, &baseline_payload
+                ).await;
+                let compact = crate::context_budget::measure_prompt_tokens(
+                    &state.client, &runtime_url, &payload
+                ).await;
+                json!({
+                    "enabled": true,
+                    "baseline": baseline,
+                    "compact": compact,
+                    "token_savings": baseline["tokens_with_safety_margin"].as_i64()
+                        .zip(compact["tokens_with_safety_margin"].as_i64())
+                        .map(|(before, after)| before - after),
+                    "comparison_scope": "same Agent follow-up context; legacy full-policy baseline versus role-stage resolved policy"
+                })
+            }
+            Err(error) => json!({"enabled":true,"error":error}),
+        }
+    } else {
+        json!({"enabled":false})
+    };
     let mut budget = crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens).await;
     budget["prompt_policy"] = prompt_policy_metadata;
+    budget["prompt_policy_comparison"] = prompt_policy_comparison;
     let requested_model = payload.get("model").and_then(Value::as_str);
     let mut runtime_identity = probe_runtime_model_identity(
         &state.client, &runtime_url, requested_model
