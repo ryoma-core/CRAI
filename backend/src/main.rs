@@ -5282,7 +5282,7 @@ async fn search_knowledge_vector_only(
         }))));
     }
 
-    let results = retriever.search_vector_only_checked(&query, request.top_k).await
+    let results = retriever.search_vector_only(&query, request.top_k).await
         .map_err(|error| (StatusCode::BAD_GATEWAY, Json(json!({
             "error": "Vector-only retrieval failed",
             "details": error,

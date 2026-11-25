@@ -349,10 +349,9 @@ impl Retriever {
             .collect()
     }
 
-    /// Searches only the vector index. It never falls back to BM25, so evaluation
-    /// Checked vector-only search for APIs and evaluation. Errors are kept
-    /// distinct from a valid query that simply returns no neighbors.
-    pub async fn search_vector_only_checked(
+    /// Searches only the vector index and distinguishes retrieval failures
+    /// from a valid query that simply returns no neighbors. Never falls back to BM25.
+    pub async fn search_vector_only(
         &self,
         query: &str,
         top_k: usize,
@@ -764,7 +763,7 @@ mod tests {
         assert_eq!(retriever.unmatched_embedding_record_count(), 1);
         assert_eq!(retriever.vector_index_state(), "ready_with_unmatched_chunks");
 
-        let vector_results = retriever.search_vector_only_checked("unrelated", 1).await.unwrap();
+        let vector_results = retriever.search_vector_only("unrelated", 1).await.unwrap();
         assert_eq!(vector_results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
         let results = retriever.search("alpha", 2);
         assert!(!results.is_empty());
