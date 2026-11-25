@@ -686,7 +686,7 @@ mod prompt_policy_tests {
                 {"role": "user", "content": "좋은 재즈 앨범 추천해줘"}
             ]
         });
-        let prompt = "base\\n[CODING PROFILE]\\nC++: RAII; Rust: ownership";
+        let prompt = "base\n[CODING PROFILE]\nC++: RAII; Rust: ownership";
         apply_to_payload(&mut payload, prompt).unwrap();
         let resolved = payload["messages"][0]["content"].as_str().unwrap();
         assert!(!resolved.contains("[CODING PROFILE]"));
