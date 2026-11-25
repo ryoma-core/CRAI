@@ -37,7 +37,6 @@ function Invoke-Check {
     $processArguments = @($Arguments)
     if ([IO.Path]::GetExtension($Command) -ieq '.ps1') {
         $processCommand = Join-Path $PSHOME 'powershell.exe'
-        $quotedScriptPath = '"' + $Command.Replace('"', '\"') + '"'
         $processArguments = @(
             '-NoLogo',
             '-NoProfile',
@@ -45,7 +44,7 @@ function Invoke-Check {
             '-ExecutionPolicy',
             'Bypass',
             '-File',
-            $quotedScriptPath
+            $Command
         ) + $Arguments
     }
     function ConvertTo-ProcessArgument {
@@ -236,8 +235,8 @@ try {
 
     Invoke-Check 'Backend Rust format' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot
 
-    # Refresh the existing lockfile from the local Cargo cache. No lockfile is
-    # deleted or reset. If dependencies are unavailable offline, the check fails.
+    # Refresh the existing lockfile and download any missing dependencies.
+    # No lockfile is deleted or reset; network or resolution failures remain explicit.
     Invoke-Check 'Backend dependency lockfile refresh' $Cargo @('check', '--manifest-path', 'backend/Cargo.toml') $RepoRoot
     Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot
     Invoke-Check 'Backend release build' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot
