@@ -9,7 +9,7 @@ def estimate_geometry_payload(
     index_bytes=4,
 ):
     counts = (vertex_count, loop_count, triangle_count)
-    if any(not isinstance(value, int) or value < 0 for value in counts):
+    if any(type(value) is not int or value < 0 for value in counts):
         raise ValueError("Geometry counts must be non-negative integers")
     if index_bytes not in (2, 4):
         raise ValueError("index_bytes must be 2 or 4")

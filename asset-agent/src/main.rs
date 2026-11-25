@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONFIG_FILE: &str = "asset-agent.json";
+const GRAPHICS_ENGINEERING_POLICY: &str = include_str!("../../docs/engineering/GRAPHICS_PERFORMANCE_POLICY.md");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Config {
@@ -1646,11 +1647,13 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         .map_err(|e|format!("Write embedded Asset QA module: {e}"))?;
     fs::write(work.join("asset_quality_metrics.py"), include_str!("../scripts/asset_quality_metrics.py"))
         .map_err(|e|format!("Write embedded Asset Quality Metrics module: {e}"))?;
+    fs::write(work.join("asset_geometry_budget.py"), include_str!("../scripts/asset_geometry_budget.py"))
+        .map_err(|e|format!("Write embedded Asset Geometry Budget module: {e}"))?;
     let manifest=work.join("manifest.json");
     let output_blend=work.join("asset.blend");
     let output_preview=work.join("preview.png");
     let output_qa=work.join("quality-report.json");
-    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview,"output_qa":output_qa,"asset_project_root":root});
+    let payload=json!({"job_id":job.id,"title":job.title,"brief":job.brief,"parameters":job.parameters,"output_blend":output_blend,"output_glb":output_glb,"output_preview":output_preview,"output_qa":output_qa,"asset_project_root":root,"engineering_policy":{"graphics":GRAPHICS_ENGINEERING_POLICY}});
     fs::write(&manifest,serde_json::to_vec_pretty(&payload).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     let stdout_path=work.join("blender.stdout.log");
     let stderr_path=work.join("blender.stderr.log");

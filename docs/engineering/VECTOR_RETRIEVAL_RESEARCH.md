@@ -26,6 +26,10 @@ Presence of these modules does not by itself prove that production Knowledge Sea
 9. Restart the backend and verify the persisted index is loaded or safely rebuilt according to policy.
 10. Measure query latency, recall, index build duration, artifact size and peak memory.
 
+## Production route semantics
+
+`POST /api/knowledge/search` is the production hybrid route and may fall back to BM25 if query embedding fails. `POST /api/knowledge/search/vector` is a diagnostic vector-only route: it does not fall back to BM25 and returns an error if the loaded ANN index is unavailable. A successful vector-only query proves the live embedding-to-HNSW-to-chunk lookup path, but it does not establish relevance quality.
+
 ## Quality and performance metrics
 
 - Recall@K against exact nearest-neighbor ground truth.

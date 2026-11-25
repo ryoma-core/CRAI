@@ -305,6 +305,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/scan", post(scan_knowledge))
         .route("/api/knowledge/extract", post(extract_knowledge))
         .route("/api/knowledge/search", post(search_knowledge))
+        .route("/api/knowledge/search/vector", post(search_knowledge_vector_only))
         .route("/api/knowledge/sync", post(sync_knowledge))
         .route("/api/knowledge/rebuild", post(rebuild_knowledge))
         .route("/api/knowledge/pipeline/status", get(pipeline_status))
@@ -659,7 +660,7 @@ async fn test_embedding_provider(
         )
     })?;
 
-    if vectors.len() != 1 || vectors[0].is_empty() {
+    if vectors.len() != 1 || vectors[0].is_empty() || !vectors[0].iter().all(|value| value.is_finite()) {
         return Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({
@@ -5240,6 +5241,57 @@ async fn search_knowledge(
     })))
 }
 
+
+// Vector-only Knowledge Search. Unlike the hybrid route, this endpoint never
+// falls back to BM25 and is intended for diagnostics and retrieval evaluation.
+async fn search_knowledge_vector_only(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<SearchRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let query = request.query.trim().to_string();
+    if query.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Search query cannot be empty"
+        }))));
+    }
+    if request.top_k == 0 || request.top_k > 20 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "top_k must be between 1 and 20"
+        }))));
+    }
+
+    let retriever = state.retriever.read().await.clone();
+    if !retriever.has_vector_index() || retriever.embedding_model_id().is_none() {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+            "error": "Vector-only retrieval is unavailable",
+            "vector_index_state": retriever.vector_index_state(),
+            "vector_index_error": retriever.vector_index_error(),
+            "vector_documents": retriever.vector_document_count()
+        }))));
+    }
+
+    let results = retriever.search_vector_only(&query, request.top_k).await;
+    let response_results: Vec<Value> = results.into_iter().map(|result| json!({
+        "chunk_id": result.chunk_id,
+        "document_id": result.document_id,
+        "source_path": result.source_path,
+        "extension": result.extension,
+        "source_size_bytes": result.source_size_bytes,
+        "chunk_index": result.chunk_index,
+        "score": result.score,
+        "content": result.content
+    })).collect();
+
+    Ok(Json(json!({
+        "query": query,
+        "retrieval_mode": "vector_only",
+        "vector_index_state": retriever.vector_index_state(),
+        "vector_documents": retriever.vector_document_count(),
+        "indexed_chunks": retriever.document_count(),
+        "total_results": response_results.len(),
+        "results": response_results
+    })))
+}
 
 #[cfg(test)]
 mod refresh_schedule_tests {

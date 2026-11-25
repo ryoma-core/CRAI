@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
+const AGENT_ENGINEERING_RULES: &str = include_str!("../../docs/engineering/AGENT_ENGINEERING_RULES.md");
+
 pub fn build_system_prompt(config: &CraiConfig) -> String {
     let cpp = &config.coding_conventions.cpp;
     let rust = &config.coding_conventions.rust;
@@ -67,6 +69,7 @@ General:
 - User controls build and testing: {user_controls}
 "#,
         system_prompt = config.system_prompt,
+        engineering_rules = AGENT_ENGINEERING_RULES,
         cpp_standard = cpp.standard,
         cpp_style = cpp.style,
         cpp_raii = cpp.prefer_raii,

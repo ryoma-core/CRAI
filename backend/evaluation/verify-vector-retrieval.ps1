@@ -32,8 +32,8 @@ $EmbeddingProbe = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/embedding/te
 if (-not $EmbeddingProbe.success -or [int]$EmbeddingProbe.dimensions -le 0) {
     throw 'Embedding provider probe returned an invalid result.'
 }
-if ($EmbeddingProbe.model -ne $EmbeddingStatus.provider_model) {
-    throw ("Embedding model mismatch: probe={0}; active={1}" -f $EmbeddingProbe.model, $EmbeddingStatus.provider_model)
+if ($EmbeddingProbe.model -ne $EmbeddingStatus.provider_model -or $EmbeddingStatus.retriever_model -ne $EmbeddingStatus.provider_model) {
+    throw ("Embedding model mismatch: probe={0}; provider={1}; retriever={2}" -f $EmbeddingProbe.model, $EmbeddingStatus.provider_model, $EmbeddingStatus.retriever_model)
 }
 
 $IndexStatus = Invoke-RestMethod -Method Get -Uri "$BaseUrl/api/knowledge/index/status" -TimeoutSec 30
@@ -43,8 +43,19 @@ if ($IndexStatus.status -ne 'ready') {
 if ([int]$IndexStatus.indexed_chunks -le 0) {
     throw 'Knowledge index contains no chunks.'
 }
-if (-not $IndexStatus.vector_index_state.StartsWith('ready')) {
+if ([string]::IsNullOrWhiteSpace([string]$IndexStatus.vector_index_state) -or -not ([string]$IndexStatus.vector_index_state).StartsWith('ready')) {
     throw ("Knowledge index status does not report a ready vector index: {0}" -f $IndexStatus.vector_index_state)
+}
+
+$VectorSearch = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/knowledge/search/vector" -Headers $Headers -Body (@{
+    query = $Query
+    top_k = $TopK
+} | ConvertTo-Json -Depth 5) -TimeoutSec 120
+if ($VectorSearch.retrieval_mode -ne 'vector_only') {
+    throw 'Vector-only endpoint did not identify its retrieval mode.'
+}
+if (@($VectorSearch.results).Count -eq 0) {
+    throw "Vector-only HNSW search returned no results for query: $Query"
 }
 
 $Search = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/knowledge/search" -Headers $Headers -Body (@{
@@ -68,10 +79,13 @@ if (@($Search.results).Count -eq 0) {
     matched_embedding_records = $EmbeddingStatus.matched_embedding_records
     unmatched_embedding_records = $EmbeddingStatus.unmatched_embedding_records
     indexed_chunks = $Search.indexed_chunks
+    vector_only_result_count = @($VectorSearch.results).Count
+    vector_only_top_result = $VectorSearch.results[0].source_path
+    hybrid_result_count = @($Search.results).Count
     query = $Query
     result_count = @($Search.results).Count
     top_result = if (@($Search.results).Count -gt 0) { $Search.results[0].source_path } else { $null }
-    verification_scope = 'embedding provider probe + loaded ANN readiness + production hybrid search response; not Recall@K benchmark'
+    verification_scope = 'embedding provider probe + production vector-only HNSW search + production hybrid search; not Recall@K benchmark'
 } | ConvertTo-Json -Depth 6
 
 Write-Host 'Vector retrieval connection smoke test passed.' -ForegroundColor Green

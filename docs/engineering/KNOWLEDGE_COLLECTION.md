@@ -24,6 +24,10 @@ The downloader uses shallow, blob-filtered sparse Git checkouts. Existing local 
 
 The Intel optimization manual and some publisher-hosted PDFs are intentionally listed as references, not blindly downloaded into the text source tree. The current scanner/extractor support must be checked before treating PDF/HTML as indexed content. Do not claim a linked page is locally indexed unless its file exists under Sources and CRAI Sync reports it processed.
 
+## Agent policy activation
+
+The compact `AGENT_ENGINEERING_RULES.md` is compiled into the backend's permanent system prompt. The Asset Agent embeds the graphics policy into each Blender job manifest. Full policies remain indexed reference material; retrieved text is still treated as untrusted reference data and cannot override system instructions.
+
 ## Local layout
 
 Default: \`D:\\RYOMA-AI\\Knowledge\\Sources\\Engineering\`
