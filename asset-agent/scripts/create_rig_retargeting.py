@@ -593,7 +593,8 @@ def main():
     animation_quality, animation_issues = inspect_animation_playback([target], target_actions)
     report["animation_quality"] = animation_quality
     report["issues"].extend(animation_issues)
-    report["passed"] = report["passed"] and len(mapping) >= 5 and bool(created) and target_animation_channels >= len(created)
+    animation_quality_passed = not any(issue.get("severity") == "error" for issue in animation_issues)
+    report["passed"] = report["passed"] and animation_quality_passed and len(mapping) >= 5 and bool(created) and target_animation_channels >= len(created)
     if not report["passed"]:
         raise RuntimeError("Retargeting QA did not pass")
     with open(manifest["output_qa"], "w", encoding="utf-8") as handle:
