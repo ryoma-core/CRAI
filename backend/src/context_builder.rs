@@ -310,6 +310,7 @@ pub fn apply_policy_to_existing_payload(
 pub fn apply_legacy_policy_to_existing_payload(
     payload: &mut Value,
     include_engineering: bool,
+    permanent_prompt: &str,
 ) -> Result<(), String> {
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
@@ -317,7 +318,10 @@ pub fn apply_legacy_policy_to_existing_payload(
         .ok_or_else(|| "System message not found for legacy policy comparison".to_string())?;
     let existing = system["content"].as_str()
         .ok_or_else(|| "System message content must be a string".to_string())?.to_string();
-    let profile = extract_coding_profile(&existing).unwrap_or_default();
+    let profile = extract_coding_profile(&existing)
+        .or_else(|| permanent_prompt.split_once("\n[CODING PROFILE]\n")
+            .map(|(_, profile)| profile.trim().to_string()))
+        .unwrap_or_default();
     let legacy = if include_engineering {
         format!("[CODING PROFILE]\n{profile}\n\n[CRAI ENGINEERING POLICY: IMPLEMENTATION]\n{AGENT_ENGINEERING_RULES}")
     } else {
