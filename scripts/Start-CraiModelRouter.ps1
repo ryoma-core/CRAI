@@ -152,6 +152,10 @@ try {
     if ($textEntry.Count -ne 1 -or $visionEntry.Count -ne 1) {
         throw "Could not uniquely match Text and Vision model IDs in /models. Inspect the discovered model list and configure paths explicitly."
     }
+    $visionModalities = @($visionEntry[0].architecture.input_modalities)
+    if ($visionModalities -notcontains "image") {
+        throw "Gemma model was discovered but does not advertise image input. Verify the matching mmproj-model-f16.gguf is present beside the text GGUF."
+    }
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", [string]$textEntry[0].id, "User")
     [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$visionEntry[0].id, "User")
     Write-Host "CRAI llama.cpp model router is ready."
