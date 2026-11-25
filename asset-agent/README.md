@@ -181,3 +181,12 @@ Facial Animation also adds a Blender object named CRAI_FacialControls with one c
 ### Bevy facial morph runtime
 
 The bevy_facial_runtime.rs module exposes CraiFacialRuntimePlugin, CraiFacialMorphMap, CraiFacialExpressionInput, and CraiFacialBlendState. Attach these components to the entity carrying Bevy MorphWeights. Build the morph map from facial_animation.morph_target_indices in quality-report.json, for example CraiFacialMorphMap::from_pairs([("Blink_L", 0), ("Blink_R", 1), ("Smile", 2)]). Set expression values through CraiFacialExpressionInput::set("Smile", 0.8). The runtime clamps weights and eases them toward requested values in Last, after animation evaluation, so body animation and direct facial controls can be driven concurrently. The facial module requires Bevy morph-target support to be enabled.
+
+
+### Production quality evaluation
+
+Asset QA now reports per-mesh topology counts, sampled UV triangle overlap, texture dimensions, skin-weight coverage/normalization/influence counts, sampled skinned-mesh displacement, and dense Walk/Run foot-contact sliding metrics. The pure metric helpers live in scripts/asset_quality_metrics.py and have standard-library unit tests in tests/test_asset_quality_metrics.py; run them from the asset-agent directory with python -m unittest discover -s tests. UV overlap is measured on a deterministic sample for very large meshes and the report marks sampled results. Texture Atlas jobs fail if the generated atlas exceeds the configured 1% UV overlap threshold or any baked map is smaller than the requested resolution.
+
+Rig Retargeting now performs source/target rest-pose correction in world space, optionally detects planted foot intervals, creates IK foot targets, and uses Blender visual NLA baking to write the constrained pose back into each Walk/Run action. Original source/target NLA track mute states are restored, and previous CRAI IK/foot-lock controls are cleaned before regeneration. Retarget QA reports per-foot sliding and evaluated skinned-mesh deformation.
+
+For facial runtime, absence of a manual expression override leaves the glTF-authored facial clip untouched. Call CraiFacialExpressionInput::set to override a named morph target; call clear to blend all currently overridden expressions back to zero.

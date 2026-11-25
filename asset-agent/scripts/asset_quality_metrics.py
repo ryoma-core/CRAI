@@ -105,8 +105,6 @@ def uv_overlap_metrics(triangles, max_triangles=30000, grid_resolution=32):
     for left_index, right_index in candidates:
         left, left_vertices = triangles[left_index]
         right, right_vertices = triangles[right_index]
-        if set(left_vertices).intersection(right_vertices):
-            continue
         if max(point[0] for point in left) < min(point[0] for point in right) or max(point[0] for point in right) < min(point[0] for point in left):
             continue
         if max(point[1] for point in left) < min(point[1] for point in right) or max(point[1] for point in right) < min(point[1] for point in left):
