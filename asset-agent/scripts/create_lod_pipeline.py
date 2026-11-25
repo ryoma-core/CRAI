@@ -165,8 +165,15 @@ def main():
     from asset_quality_metrics import lod_triangle_metrics
     from asset_qa import write_report
     report = write_report(manifest["output_qa"], require_rig=False, require_animation=False)
+    triangle_quality = lod_triangle_metrics(manifest_entries)
+    if any(not item["within_requested_ratio_tolerance"] for item in triangle_quality):
+        report["issues"].append({
+            "severity": "warning",
+            "code": "lod_triangle_reduction_below_target",
+            "message": "One or more generated LOD levels retain more triangles than the requested ratio plus 0.15 tolerance."
+        })
     report["lod_pipeline"] = {
-        "triangle_quality": lod_triangle_metrics(manifest_entries),
+        "triangle_quality": triangle_quality,
         "source_blend": relative,
         "source_mesh_count": len(source_meshes),
         "generated_lod_mesh_count": len(generated),

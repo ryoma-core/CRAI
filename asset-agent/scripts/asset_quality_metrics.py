@@ -173,6 +173,10 @@ def lod_triangle_metrics(entries):
                 "requested_ratio": item["ratio"],
                 "actual_ratio": round(count / baseline, 6) if baseline else 0.0,
                 "triangle_reduction": round(1.0 - count / baseline, 6) if baseline else 0.0,
+                "within_requested_ratio_tolerance": (
+                    item["level"] == 0 or
+                    (count / baseline) <= float(item["ratio"]) + 0.15
+                ) if baseline else False,
             })
     return results
 
