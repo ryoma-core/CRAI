@@ -1036,4 +1036,68 @@ mod prompt_policy_tests {
         assert_eq!(first["policy_ids"].as_array().unwrap().len(), 3);
         assert_eq!(first["detailed_engineering_policy"], false);
     }
+    #[test]
+    fn every_agent_role_receives_model_visible_role_guardrails() {
+        let cases = [
+            ("Architect", "role.architect-guardrails@1", "bounded documented actions"),
+            ("Developer", "role.developer-guardrails@1", "never self-approve"),
+            ("Reviewer", "role.reviewer-guardrails@1", "actual diff and acceptance criteria"),
+            ("Tester", "role.tester-guardrails@1", "compilation alone is not functional proof"),
+            ("Asset Agent", "role.asset-agent-guardrails@1", "never promote an asset"),
+        ];
+        for (role, policy_id, expected_text) in cases {
+            let (block, metadata) = policy_block(PromptPolicyContext {
+                intent: TaskIntent::CodeEngineering,
+                role,
+                stage: "initial_analysis",
+            }, None);
+            assert!(block.contains(expected_text), "role {role} omitted its visible guardrail");
+            assert!(metadata["policy_ids"].as_array().unwrap().iter().any(|id| id == policy_id),
+                "role {role} omitted its auditable policy ID");
+            assert_eq!(metadata["policy_version"], "cr-prompt-policy/1.1.0");
+        }
+    }
+
+    #[test]
+    fn execution_stages_receive_model_visible_stage_guardrails() {
+        let cases = [
+            ("initial_analysis", "stage.initial-analysis-guardrails@1", "before mutation"),
+            ("tool_feedback", "stage.tool-feedback-guardrails@1", "actual tool output"),
+            ("specialist_reconciliation", "stage.reconciliation-guardrails@1", "unresolved disagreements"),
+            ("repair", "stage.repair-guardrails@1", "reproduced failure"),
+            ("final_synthesis", "stage.final-synthesis-guardrails@1", "Do not convert planned work"),
+        ];
+        for (stage, policy_id, expected_text) in cases {
+            let (block, metadata) = policy_block(PromptPolicyContext {
+                intent: TaskIntent::CodeEngineering,
+                role: "Developer",
+                stage,
+            }, None);
+            assert!(block.contains(expected_text), "stage {stage} omitted its visible guardrail");
+            assert!(metadata["policy_ids"].as_array().unwrap().iter().any(|id| id == policy_id),
+                "stage {stage} omitted its auditable policy ID");
+        }
+    }
+
+    #[test]
+    fn resolved_policy_exposes_architect_guardrails_to_the_initial_model_request() {
+        let mut payload = json!({"messages":[{"role":"system","content":"base"}]});
+        let metadata = apply_to_payload_with_context(
+            &mut payload,
+            "permanent",
+            PromptPolicyContext {
+                intent: TaskIntent::CodeEngineering,
+                role: "Architect",
+                stage: "initial_analysis",
+            },
+        ).unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("bounded documented actions"));
+        assert!(prompt.contains("before mutation"));
+        assert!(metadata["policy_ids"].as_array().unwrap().iter()
+            .any(|id| id == "role.architect-guardrails@1"));
+        assert!(metadata["policy_ids"].as_array().unwrap().iter()
+            .any(|id| id == "stage.initial-analysis-guardrails@1"));
+    }
+
 }
