@@ -47,6 +47,7 @@ mod workspace_scanner;
 mod workspace_intelligence;
 mod workspace_planning;
 mod studio_workflow;
+mod runtime_manager;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use axum::{
@@ -71,6 +72,7 @@ const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 
 pub struct AppState {
     pub(crate) knowledge_root: PathBuf,
+    pub(crate) runtime_manager: Arc<runtime_manager::RuntimeManager>,
     client: Client,
     runtime_url: String,
     system_prompt: String,
@@ -253,6 +255,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let knowledge_status = Arc::new(tokio::sync::RwLock::new("loading".to_string()));
     // Application state
     let state = Arc::new(AppState {
+        runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
+            Client::builder().timeout(Duration::from_secs(190)).build()?,
+            runtime_url.clone(),
+            env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default(),
+            env::var("CRAI_VISION_MODEL_ID").unwrap_or_default(),
+        )),
         client: Client::builder()
             .timeout(Duration::from_secs(300))
             .build()?,
@@ -301,6 +309,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
+        .route("/api/runtime/profile", get(runtime_profile_status).post(switch_runtime_profile))
         .route("/api/runtime/agent-matrix", get(agent_runtime_matrix))
         .route("/api/evaluation/datasets", get(list_evaluation_datasets).post(create_evaluation_dataset))
         .route("/api/evaluation/reports", get(list_evaluation_reports))
@@ -3292,6 +3301,34 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     }))
 }
 
+#[derive(Deserialize)]
+struct RuntimeProfileRequest {
+    profile: String,
+}
+
+async fn runtime_profile_status(
+    State(state): State<Arc<AppState>>,
+) -> Json<Value> {
+    let profile = state.runtime_manager.active_profile().await;
+    Json(state.runtime_manager.status_json(profile))
+}
+
+async fn switch_runtime_profile(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<RuntimeProfileRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let profile = runtime_manager::RuntimeProfile::parse(&request.profile)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
+
+    let result = state.runtime_manager.switch_to(profile).await
+        .map_err(|error| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+            "error": error,
+            "active_profile": state.runtime_manager.active_profile().await.as_str()
+        }))))?;
+
+    Ok(Json(result))
+}
+
 // Runtime Status
 async fn runtime_status(
     State(state): State<Arc<AppState>>,
@@ -4247,6 +4284,17 @@ async fn chat(
         if !architect_model.is_empty() {
             payload["model"] = json!(architect_model);
         }
+    }
+    let runtime_lease = if chat_runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
+        Some(state.runtime_manager.lease(runtime_manager::RuntimeProfile::General).await.map_err(|error| (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "General model runtime is unavailable", "details": error }))
+        ))?)
+    } else {
+        None
+    };
+    if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
+        payload["model"] = json!(model_id);
     }
     let context_budget = context_budget::apply(&state.client, &chat_runtime_url, &mut payload, effective_tokens).await;
     let trimmed_blocks = context_budget.get("trimmed_blocks").and_then(Value::as_array).cloned().unwrap_or_default();
