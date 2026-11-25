@@ -38,3 +38,11 @@ class GeometryBudgetEstimateTests(unittest.TestCase):
     def test_index_width_is_explicit(self):
         result = estimate_geometry_payload(3, 3, 1, True, index_bytes=2)
         self.assertEqual(result["index_bytes"], 6)
+
+    def test_boolean_is_not_accepted_as_a_geometry_count(self):
+        with self.assertRaises(ValueError):
+            estimate_geometry_payload(True, 3, 1, True)
+
+    def test_invalid_index_width_is_rejected(self):
+        with self.assertRaises(ValueError):
+            estimate_geometry_payload(3, 3, 1, True, index_bytes=8)

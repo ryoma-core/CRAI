@@ -21,6 +21,9 @@ pub fn build_system_prompt(config: &CraiConfig) -> String {
         r#"
 {system_prompt}
 
+[CRAI ENGINEERING RULES]
+{engineering_rules}
+
 [CODING CONVENTIONS]
 
 C++:

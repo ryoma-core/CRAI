@@ -244,6 +244,8 @@ def inspect_scene(require_rig=False, require_animation=False):
     meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
     armatures = [obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE"]
     triangle_count = 0
+    source_triangle_count = 0
+    evaluated_geometry_payload_total = 0
     uv_meshes = 0
     material_slots = 0
     weighted_meshes = 0
@@ -288,6 +290,7 @@ def inspect_scene(require_rig=False, require_animation=False):
             resolved_path = bpy.path.abspath(image.filepath, library=image.library)
             if not os.path.isfile(resolved_path):
                 missing_texture_files.append({"image": image.name, "path": image.filepath})
+    depsgraph = bpy.context.evaluated_depsgraph_get()
     for obj in meshes:
         if not all(math.isfinite(float(value)) for row in obj.matrix_world for value in row):
             non_finite_object_transform_count += 1
@@ -300,24 +303,42 @@ def inspect_scene(require_rig=False, require_animation=False):
             if not math.isfinite(float(polygon.area)) or polygon.area <= 1e-12:
                 degenerate_polygon_count += 1
         obj.data.calc_loop_triangles()
-        mesh_triangle_count = len(obj.data.loop_triangles)
-        triangle_count += mesh_triangle_count
-        geometry_payload = estimate_geometry_payload(
+        source_triangle_count_for_mesh = len(obj.data.loop_triangles)
+        source_triangle_count += source_triangle_count_for_mesh
+        source_geometry_payload = estimate_geometry_payload(
             vertex_count=len(obj.data.vertices),
             loop_count=len(obj.data.loops),
-            triangle_count=mesh_triangle_count,
+            triangle_count=source_triangle_count_for_mesh,
             has_uv0=len(obj.data.uv_layers) > 0,
         )
+        evaluated_obj = obj.evaluated_get(depsgraph)
+        evaluated_mesh = evaluated_obj.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
+        try:
+            evaluated_mesh.calc_loop_triangles()
+            evaluated_triangle_count = len(evaluated_mesh.loop_triangles)
+            evaluated_geometry_payload = estimate_geometry_payload(
+                vertex_count=len(evaluated_mesh.vertices),
+                loop_count=len(evaluated_mesh.loops),
+                triangle_count=evaluated_triangle_count,
+                has_uv0=len(evaluated_mesh.uv_layers) > 0,
+            )
+        finally:
+            evaluated_obj.to_mesh_clear()
+        triangle_count += evaluated_triangle_count
+        evaluated_geometry_payload_total += evaluated_geometry_payload["estimated_source_payload_bytes"]
         mesh_geometry_reports.append({
             "mesh": obj.name,
             "mesh_data": obj.data.name,
-            "vertex_count": len(obj.data.vertices),
-            "edge_count": len(obj.data.edges),
-            "polygon_count": len(obj.data.polygons),
-            "loop_triangle_count": mesh_triangle_count,
-            **geometry_payload,
+            "source_vertex_count": len(obj.data.vertices),
+            "source_edge_count": len(obj.data.edges),
+            "source_polygon_count": len(obj.data.polygons),
+            "source_loop_triangle_count": source_triangle_count_for_mesh,
+            "evaluated_vertex_count": evaluated_geometry_payload["position_bytes"] // 12,
+            "evaluated_loop_triangle_count": evaluated_triangle_count,
+            "source_geometry_payload": source_geometry_payload,
+            "evaluated_geometry_payload": evaluated_geometry_payload,
         })
-        unique_mesh_payloads[obj.data.as_pointer()] = geometry_payload
+        unique_mesh_payloads[obj.data.as_pointer()] = source_geometry_payload
         if len(obj.data.uv_layers) > 0:
             uv_meshes += 1
             obj.data.calc_loop_triangles()
@@ -481,6 +502,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         "mesh_count": len(meshes),
         "armature_count": len(armatures),
         "triangle_count": triangle_count,
+        "source_triangle_count": source_triangle_count,
         "uv_mesh_count": uv_meshes,
         "non_finite_vertex_count": non_finite_vertex_count,
         "non_finite_object_transform_count": non_finite_object_transform_count,
@@ -495,7 +517,8 @@ def inspect_scene(require_rig=False, require_animation=False):
             "estimated_source_payload_bytes": sum(
                 item["estimated_source_payload_bytes"] for item in unique_mesh_payloads.values()
             ),
-            "scope": "estimate only; not exported GLB size or measured VRAM",
+            "evaluated_per_object_instance_payload_bytes": evaluated_geometry_payload_total,
+            "scope": "source unique-mesh estimate and evaluated per-object estimate; neither is exported GLB size or measured VRAM",
         },
         "skin_weight_quality": skin_weight_reports,
         "missing_texture_files": missing_texture_files,
@@ -514,7 +537,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         "missing_animation_clips": missing_clips,
         "issues": issues,
         "passed": not any(item["severity"] == "error" for item in issues),
-        "scope": "structural_scene_geometry_transform_texture_reference_skin_weights_and_evaluated_armature_pose_and_skinned_mesh_deformation_at_sampled_frames_visual_quality_glb_binary_integrity_and_target_engine_import_not_assessed"
+        "scope": "source_and_depsgraph_evaluated_scene_geometry_transform_texture_reference_skin_weights_and_evaluated_armature_pose_and_skinned_mesh_deformation_at_sampled_frames_visual_quality_glb_binary_integrity_and_target_engine_import_not_assessed"
     }
     return report
 
