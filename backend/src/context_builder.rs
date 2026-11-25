@@ -955,7 +955,8 @@ mod prompt_policy_tests {
         apply_legacy_policy_baseline(&mut payload, "permanent\n[CODING PROFILE]\nRust: ownership").unwrap();
         let prompt = payload["messages"][0]["content"].as_str().unwrap();
         assert_eq!(prompt.matches("[CRAI ENGINEERING POLICY: IMPLEMENTATION]").count(), 1);
-        assert!(prompt.contains("[CODING PROFILE]"));\n        assert!(prompt.contains("Rust: ownership"));
+        assert!(prompt.contains("[CODING PROFILE]"));
+        assert!(prompt.contains("Rust: ownership"));
         assert!(prompt.contains("Never blindly decimate or overwrite source meshes."));
         assert!(prompt.contains("[REQUEST-SPECIFIC INSTRUCTIONS]keep me"));
         assert!(!prompt.contains("[CRAI_POLICY:BEGIN]"));
@@ -964,7 +965,7 @@ mod prompt_policy_tests {
     #[test]
     fn legacy_baseline_keeps_non_engineering_questions_compact() {
         let mut payload = json!({"messages":[
-            {"role":"system","content":"base\\n\\n[CRAI_POLICY:BEGIN]compact[CRAI_POLICY:END]\\n\\n[REQUEST-SPECIFIC INSTRUCTIONS]keep me"},
+            {"role":"system","content":"base\n\n[CRAI_POLICY:BEGIN]compact[CRAI_POLICY:END]\n\n[REQUEST-SPECIFIC INSTRUCTIONS]keep me"},
             {"role":"user","content":"Give me the latest jazz playlist"}
         ]});
         apply_legacy_policy_baseline(&mut payload, "permanent\n[CODING PROFILE]\nRust: ownership").unwrap();
