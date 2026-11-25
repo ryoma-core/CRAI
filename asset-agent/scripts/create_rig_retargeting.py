@@ -392,6 +392,11 @@ def main():
     try:
         for source_action in actions:
             clip_name = clip_name_from_action(source_action)
+            for control_info in foot_lock_controls:
+                control_info["constraint"].mute = clip_name not in ("Walk", "Run")
+                control_info["constraint"].influence = 0.0
+                control_info["contact_active"] = False
+                control_info.pop("anchor", None)
             if clip_name in created:
                 raise RuntimeError("Multiple source Actions resolve to the same GLB clip name: " + clip_name)
             start = int(math.floor(source_action.frame_range[0]))
@@ -515,7 +520,7 @@ def main():
     for item in foot_lock_controls:
         item["constraint"].mute = True
 
-    from asset_qa import write_report
+    from asset_qa import inspect_animation_playback, write_report
     report = write_report(manifest["output_qa"], require_rig=True, require_animation=False)
     report["required_animation_clips"] = created
     report["retargeting"] = {
@@ -550,6 +555,9 @@ def main():
     ]
     target_animation_channels = sum(1 for action in target_actions if action_has_animation(action))
     report["retargeting"]["target_animation_action_count"] = target_animation_channels
+    animation_quality, animation_issues = inspect_animation_playback([target], target_actions)
+    report["animation_quality"] = animation_quality
+    report["issues"].extend(animation_issues)
     report["passed"] = report["passed"] and len(mapping) >= 5 and bool(created) and target_animation_channels >= len(created)
     if not report["passed"]:
         raise RuntimeError("Retargeting QA did not pass")
