@@ -117,7 +117,7 @@ The Backend must own profile switching. The browser must never call llama.cpp mo
 
 ## Implementation boundary
 
-This document and launcher establish the local router prerequisite. Backend profile leases, Vision analysis API, Asset Workspace integration, and failure-recovery tests must be implemented and verified before the feature is considered complete.
+The repository now contains the Backend Runtime Manager with profile leases and rollback, the Vision analysis API, Asset Workspace manual inspection, and a local verification script. These are implementation milestones, not proof of runtime correctness: actual llama.cpp compatibility, model loading, image inference, VRAM behavior, and failure recovery still require workstation verification. Automated Blender preview submission, persisted Vision QA reports, combined technical/visual acceptance, and approval-gated self-rework remain future implementation work.
 
 
 ## Local runtime verification
