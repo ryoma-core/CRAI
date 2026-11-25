@@ -65,7 +65,10 @@ if ($bevyFiles.Count -eq 0) { throw "No Bevy source files matched the collection
 # The official learning site is pinned to a concrete commit and kept in a separate folder.
 $websiteCommit = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/commits/main"
 $websiteSha = $websiteCommit.sha
-$websiteTree = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/git/trees/$websiteSha?recursive=1"
+$websiteCommitObject = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/git/commits/$websiteSha"
+$websiteTreeSha = $websiteCommitObject.tree.sha
+if ([string]::IsNullOrWhiteSpace($websiteTreeSha)) { throw "Unable to resolve Bevy website tree SHA for commit $websiteSha" }
+$websiteTree = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/git/trees/$websiteTreeSha?recursive=1"
 if ($websiteTree.truncated) { throw "Bevy website tree was truncated; refusing an incomplete docs collection." }
 
 $websiteFiles = @()
