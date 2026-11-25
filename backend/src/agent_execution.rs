@@ -2514,7 +2514,8 @@ async fn run_tool_followup_inner(
     let current_question = messages.iter().rev()
         .find(|message| message["role"].as_str() == Some("user"))
         .and_then(|message| message["content"].as_str())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_string();
     let experience_query = format!("{} {}", current_question, previous_answer);
     let experience_context = build_project_experience_context(
         &state.agent_db,project_id,&experience_query
@@ -2561,10 +2562,13 @@ async fn run_tool_followup_inner(
             "\nReturn one structured evidence record in <crai_findings>{...}</crai_findings>. Schema: {\"version\":1,\"findings\":[{\"id\":\"R-1\",\"topic\":\"stable-short-topic\",\"severity\":\"critical|high|medium|low|info\",\"claim\":\"one precise finding\",\"evidence_refs\":[\"path:line or tool-result reference\"]}]}. Use 0 to 16 findings; each finding must cite 1 to 8 concrete evidence references. Do not invent evidence. An empty findings array is valid when no supported issue exists. Keep explanatory prose outside the block."
         );
     }
-    let task_intent = crate::cognitive_core::CognitivePlan::from_question(current_question).intent;
+    drop(messages);
+    let task_intent = crate::cognitive_core::CognitivePlan::from_question(&current_question).intent;
     let prompt_policy_metadata = crate::context_builder::apply_policy_to_existing_payload(
         &mut payload, task_intent, role.as_str(), stage
     )?;
+    let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
+        .ok_or_else(|| "Original chat request has no messages array after policy resolution".to_string())?;
     if let Some(system) = messages.iter_mut().find(|message| message["role"].as_str() == Some("system")) {
         let existing = system["content"].as_str().unwrap_or_default();
         system["content"] = json!(format!("{existing}\n\n{followup_instruction}"));

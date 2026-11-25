@@ -1,0 +1,74 @@
+{
+  "version": "1.0.0",
+  "description": "Prompt-policy regression fixtures derived from the existing Cognitive Core intent examples and Agent role lifecycle stages.",
+  "cases": [
+    {
+      "id": "CHAT-GENERAL-001",
+      "question": "안녕",
+      "role": "assistant",
+      "stage": "chat_response",
+      "expected_intent": "general_conversation",
+      "required_policy_ids": ["core.constitution@1", "role.assistant@1", "stage.response@1"],
+      "forbidden_policy_ids": ["domain.engineering-full@1", "profile.language-conventions@1"]
+    },
+    {
+      "id": "CHAT-KNOWLEDGE-001",
+      "question": "BM25가 무엇이야?",
+      "role": "assistant",
+      "stage": "chat_response",
+      "expected_intent": "knowledge_lookup",
+      "required_policy_ids": ["core.constitution@1", "domain.knowledge-grounding@1"],
+      "forbidden_policy_ids": ["domain.engineering-full@1"]
+    },
+    {
+      "id": "CHAT-DIAGNOSTIC-001",
+      "question": "Windows 서비스 오류 원인을 분석해 줘",
+      "role": "assistant",
+      "stage": "chat_response",
+      "expected_intent": "troubleshooting",
+      "required_policy_ids": ["core.constitution@1", "domain.diagnostics@1", "domain.engineering-full@1"]
+    },
+    {
+      "id": "AGENT-ARCHITECT-001",
+      "question": "Rust 코드 구현해 줘",
+      "role": "Architect",
+      "stage": "initial_analysis",
+      "expected_intent": "code_engineering",
+      "required_policy_ids": ["core.constitution@1", "domain.engineering@1", "role.architect@1", "stage.initial-analysis@1"],
+      "forbidden_policy_ids": ["domain.engineering-full@1"]
+    },
+    {
+      "id": "AGENT-DEVELOPER-001",
+      "question": "Rust 코드 구현해 줘",
+      "role": "Developer",
+      "stage": "tool_feedback",
+      "expected_intent": "code_engineering",
+      "required_policy_ids": ["core.constitution@1", "domain.engineering@1", "role.developer@1", "stage.tool-feedback@1", "domain.engineering-full@1"]
+    },
+    {
+      "id": "AGENT-REVIEWER-001",
+      "question": "Rust 코드 구현해 줘",
+      "role": "Reviewer",
+      "stage": "post_change_review",
+      "expected_intent": "code_engineering",
+      "required_policy_ids": ["role.reviewer@1", "stage.post-change-review@1", "domain.engineering-full@1"]
+    },
+    {
+      "id": "AGENT-TESTER-001",
+      "question": "Rust 코드 구현해 줘",
+      "role": "Tester",
+      "stage": "post_change_verification_review",
+      "expected_intent": "code_engineering",
+      "required_policy_ids": ["role.tester@1", "stage.post-change-verification@1"],
+      "forbidden_policy_ids": ["domain.engineering-full@1"]
+    },
+    {
+      "id": "AGENT-REPAIR-001",
+      "question": "Windows 서비스 오류 원인을 분석해 줘",
+      "role": "Developer",
+      "stage": "repair",
+      "expected_intent": "troubleshooting",
+      "required_policy_ids": ["domain.diagnostics@1", "role.developer@1", "stage.repair@1", "domain.engineering-full@1"]
+    }
+  ]
+}

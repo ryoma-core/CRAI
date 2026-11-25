@@ -1,0 +1,61 @@
+# Prompt Policy Evaluation
+
+## Scope
+
+The resolver reuses `CognitivePlan::from_question` and selects policy fragments using the existing intent, the actual Agent role, and the current execution stage. It does not introduce a second intent classifier.
+
+Policy metadata is attached to `crai_context_budget.prompt_policy`:
+
+- `policy_version`: resolver contract version.
+- `intent`, `role`, `stage`: the resolved execution context.
+- `policy_ids`: stable identifiers for the fragments injected into the request.
+- `detailed_engineering_policy`: whether the full engineering rule document was included.
+
+The regression fixtures are in `prompt-policy-regression-v1.json`. Rust tests assert expected intent, required policy IDs, and forbidden policy IDs for ordinary chat and Architect/Developer/Reviewer/Tester stages.
+
+## Compare actual runtime tokens
+
+Set this environment variable for the Backend process and restart it:
+
+```powershell
+$env:CRAI_PROMPT_POLICY_COMPARE = "1"
+```
+
+For each chat request, CRAI builds two copies of the same assembled request:
+
+1. A legacy full-policy baseline containing the complete Coding Profile and Engineering Rules.
+2. The role/intent/stage-resolved policy.
+
+Both are sent to the active runtime's `POST /tokenize` endpoint. The comparison is returned in:
+
+```text
+crai_context_budget.prompt_policy_comparison
+```
+
+The report includes baseline and compact token estimates, the tokenizer method, whether the exact runtime tokenizer was used, and the token delta. The existing safety margin is included in both counts. If `exact_runtime_tokenizer` is false, the result is a conservative character estimate and must not be treated as an actual tokenizer comparison.
+
+The comparison is opt-in because it adds two tokenizer requests per chat. Disable it by removing the environment variable or setting it to `0`.
+
+## Quality regression
+
+Run from `backend/`:
+
+```powershell
+cargo test prompt_policy
+cargo test cognitive_core
+```
+
+These tests validate policy selection and semantic coverage, not generated-answer quality. For answer-quality evaluation, replay the same reviewed question set against the same model/runtime and compare:
+
+- task completion and omitted requirements;
+- factual/evidence errors;
+- invalid tool/action requests;
+- role-boundary violations;
+- verification claims unsupported by terminal results;
+- prompt tokens and completion tokens.
+
+Keep the dataset fingerprint, model identity, runtime context size, decoding parameters, and tool availability identical. A small fixture set is a regression smoke test, not statistically significant evidence of improved answer quality.
+
+## Acceptance rule
+
+Do not increase CRAI's quality score solely because prompt tokens decreased or tests were added. A score increase requires repeatable runtime evidence that policy violations did not increase and task quality did not regress.

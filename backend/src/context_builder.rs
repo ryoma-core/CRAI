@@ -886,6 +886,31 @@ mod prompt_policy_tests {
     }
 
     #[test]
+    fn prompt_policy_regression_dataset_matches_intent_role_and_stage_contracts() {
+        let dataset: Value = serde_json::from_str(include_str!("../evaluation/prompt-policy-regression-v1.json")).unwrap();
+        assert_eq!(dataset["version"], "1.0.0");
+        let cases = dataset["cases"].as_array().unwrap();
+        assert!(cases.len() >= 8);
+        for case in cases {
+            let question = case["question"].as_str().unwrap();
+            let role = case["role"].as_str().unwrap();
+            let stage = case["stage"].as_str().unwrap();
+            let plan = CognitivePlan::from_question(question);
+            assert_eq!(plan.intent.as_str(), case["expected_intent"].as_str().unwrap(), "case {}", case["id"]);
+            let (_, metadata) = policy_block(PromptPolicyContext { intent: plan.intent, role, stage }, Some("Rust: ownership"));
+            let ids = metadata["policy_ids"].as_array().unwrap();
+            for required in case["required_policy_ids"].as_array().unwrap() {
+                assert!(ids.iter().any(|id| id == required), "case {} missing {}", case["id"], required);
+            }
+            if let Some(forbidden) = case["forbidden_policy_ids"].as_array() {
+                for excluded in forbidden {
+                    assert!(!ids.iter().any(|id| id == excluded), "case {} unexpectedly included {}", case["id"], excluded);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn policy_ids_are_stable_and_general_questions_stay_compact() {
         let (_, first) = policy_block(PromptPolicyContext {
             intent: TaskIntent::GeneralConversation, role:"assistant", stage:"chat_response"
