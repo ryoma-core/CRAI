@@ -1018,6 +1018,54 @@ pub async fn list_conversation(
     Ok(Json(json!({"items":items})))
 }
 
+#[derive(Deserialize)]
+pub struct AddConversationMessage {
+    content: String,
+    job_id: Option<String>,
+}
+
+pub async fn add_conversation_message(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<AddConversationMessage>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let content = request.content.trim();
+    if content.is_empty() || content.len() > 8000 {
+        return Err(err(StatusCode::BAD_REQUEST, "Conversation message must contain 1 to 8000 characters"));
+    }
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
+        .bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
+    }
+    if let Some(job_id) = request.job_id.as_deref() {
+        let job_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM asset_jobs WHERE id=? AND asset_project_id=?"
+        ).bind(job_id).bind(&project_id).fetch_one(&state.agent_db).await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if job_exists == 0 {
+            return Err(err(StatusCode::NOT_FOUND, "Conversation Job does not belong to this Asset Project"));
+        }
+    }
+    let id = Uuid::new_v4().to_string();
+    let timestamp = now();
+    sqlx::query(
+        "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+         VALUES(?,?,?,'user',?,?)"
+    ).bind(&id).bind(&project_id).bind(&request.job_id).bind(content).bind(timestamp)
+        .execute(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "id": id,
+        "asset_project_id": project_id,
+        "job_id": request.job_id,
+        "role": "user",
+        "content": content,
+        "created_at_unix": timestamp
+    })))
+}
+
 pub async fn approve_job(State(state):State<Arc<AppState>>,Path((project_id,job_id)):Path<(String,String)>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
         .bind(now()).bind(&job_id).bind(&project_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -1028,16 +1076,19 @@ pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Resu
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
     sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
         .bind(now()).bind(&project_id).bind(now()-1800).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let timestamp = now();
     let row=sqlx::query(
         "UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=?
          WHERE id=(
              SELECT id FROM asset_jobs
              WHERE asset_project_id=? AND status='queued'
-             ORDER BY priority DESC,created_at_unix ASC,id ASC
+             ORDER BY
+                 (priority + MIN(100, MAX(0, (? - created_at_unix) / 300))) DESC,
+                 created_at_unix ASC,id ASC
              LIMIT 1
          ) AND status='queued'
          RETURNING id,title,brief,job_type,parameters_json"
-    ).bind(&device_id).bind(now()).bind(&project_id)
+    ).bind(&device_id).bind(timestamp).bind(&project_id).bind(timestamp)
         .fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if let Some(row)=row {
         let id:String=row.get("id");
@@ -1462,13 +1513,29 @@ pub async fn promote_asset(
         return Err(err(StatusCode::CONFLICT,"The Agent that owns the Game Project directory is offline"));
     }
     let existing = sqlx::query(
-        "SELECT id,status FROM asset_promotions WHERE job_id=? AND game_project_id=?"
+        "SELECT id,status,sha256,destination_relative_path FROM asset_promotions WHERE job_id=? AND game_project_id=?"
     ).bind(&job_id).bind(&game_project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     if let Some(existing) = existing {
         let existing_id: String = existing.get("id");
         let existing_status: String = existing.get("status");
-        return Err(err(StatusCode::CONFLICT,format!("This job already has a promotion record ({existing_id}, {existing_status})")));
+        let existing_digest: String = existing.get("sha256");
+        let existing_destination: String = existing.get("destination_relative_path");
+        if existing_digest != digest {
+            return Err(err(StatusCode::CONFLICT, "Existing promotion record references a different GLB digest"));
+        }
+        if matches!(existing_status.as_str(), "queued" | "completed") {
+            return Ok(Json(json!({
+                "promotion_id": existing_id,
+                "job_id": job_id,
+                "game_project_id": game_project_id,
+                "status": existing_status,
+                "destination_relative_path": existing_destination,
+                "sha256": digest,
+                "idempotent_replay": true
+            })));
+        }
+        return Err(err(StatusCode::CONFLICT, format!("This promotion previously failed ({existing_id}); inspect the Agent error before retrying")));
     }
     let promotion_id = Uuid::new_v4().to_string();
     let destination = format!("Assets/CRAI/{job_id}/asset.glb");

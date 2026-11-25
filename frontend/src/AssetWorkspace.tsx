@@ -42,6 +42,7 @@ export default function AssetWorkspace() {
   const [description, setDescription] = useState('')
   const [targetProjectId, setTargetProjectId] = useState('')
   const [briefs, setBriefs] = useState<Record<string, string>>({})
+  const [conversationDrafts, setConversationDrafts] = useState<Record<string, string>>({})
   const [shape, setShape] = useState('crate')
   const [jobType, setJobType] = useState('static_prop')
   const [pipelineBlenderType, setPipelineBlenderType] = useState('static_prop')
@@ -235,6 +236,25 @@ export default function AssetWorkspace() {
       setNotice(`Asset Promotion을 Agent 대기열에 등록했습니다: ${result.destination_relative_path}`)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Asset Promotion failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const sendConversationMessage = async (project: AssetProject) => {
+    const content = (conversationDrafts[project.id] ?? '').trim()
+    if (!content || busy) return
+    setBusy(true); setNotice('')
+    try {
+      await request('/asset-projects/' + encodeURIComponent(project.id) + '/conversation', {
+        method: 'POST',
+        body: JSON.stringify({ content }),
+      })
+      setConversationDrafts((current) => ({ ...current, [project.id]: '' }))
+      await load()
+      setNotice('Asset Conversation에 작업 지시를 추가했습니다.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Conversation message could not be saved')
     } finally {
       setBusy(false)
     }
@@ -443,6 +463,19 @@ export default function AssetWorkspace() {
                       <p>{message.content}</p>
                     </div>
                   ))}
+                <div className="asset-conversation-compose">
+                  <textarea
+                    value={conversationDrafts[project.id] ?? ''}
+                    onChange={(event) => setConversationDrafts((current) => ({ ...current, [project.id]: event.target.value }))}
+                    placeholder="이 Asset Project에 남길 작업 지시나 참고 사항을 입력하세요."
+                    maxLength={8000}
+                    rows={3}
+                    disabled={busy}
+                  />
+                  <button className="secondary-button" disabled={busy || !(conversationDrafts[project.id] ?? '').trim()} onClick={() => void sendConversationMessage(project)}>
+                    대화에 추가
+                  </button>
+                </div>
               </div>
               <div className="asset-job-list"><h3>Jobs · {(jobs[project.id] ?? []).length}</h3>
                 {(jobs[project.id] ?? []).length === 0 ? <small>아직 작업이 없습니다.</small> : (jobs[project.id] ?? []).map((job) => (

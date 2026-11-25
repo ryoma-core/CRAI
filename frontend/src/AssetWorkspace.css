@@ -118,3 +118,24 @@
 .asset-conversation-message small { opacity: .7; }
 .asset-conversation-message p { margin: .3rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .asset-job-priority { display: inline-flex; align-items: center; gap: .4rem; margin-right: .5rem; font-size: .85rem; }
+
+
+.asset-conversation-compose {
+  display: grid;
+  gap: .5rem;
+  margin-top: .75rem;
+}
+.asset-conversation-compose textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color, rgba(127,127,127,.3));
+  border-radius: 8px;
+  background: var(--surface-primary, transparent);
+  color: inherit;
+  font: inherit;
+}
+.asset-conversation-compose button {
+  justify-self: start;
+}
