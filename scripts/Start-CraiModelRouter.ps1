@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$LlamaServerPath = "llama-server.exe",
-    [string]$ModelsDirectory = $(if ($env:CRAI_MODELS_DIR) { $env:CRAI_MODELS_DIR } elseif ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "Models" } else { "C:\RYOMA-AI\Models" }),
+    [string]$ModelsDirectory = $(if ($env:CRAI_MODELS_DIR) { $env:CRAI_MODELS_DIR } else { "C:\RYOMA-AI\Models" }),
     [ValidateRange(1024, 65535)]
     [int]$Port = 8081,
     [string]$TextModelPath = $(if ($env:CRAI_TEXT_MODEL_PATH) { $env:CRAI_TEXT_MODEL_PATH } else { "C:\RYOMA-AI\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf" }),

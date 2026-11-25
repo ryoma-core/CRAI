@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$ModelsDirectory = $(if ($env:CRAI_MODELS_DIR) { $env:CRAI_MODELS_DIR } elseif ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "Models" } else { "C:\RYOMA-AI\Models" }),
+    [string]$ModelsDirectory = $(if ($env:CRAI_MODELS_DIR) { $env:CRAI_MODELS_DIR } else { "C:\RYOMA-AI\Models" }),
     [string]$TargetDirectoryName = "Gemma3-4B-Q4_K_M"
 )
 
