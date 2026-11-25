@@ -3320,11 +3320,16 @@ async fn switch_runtime_profile(
     let profile = runtime_manager::RuntimeProfile::parse(&request.profile)
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
 
-    let result = state.runtime_manager.switch_to(profile).await
-        .map_err(|error| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
-            "error": error,
-            "active_profile": state.runtime_manager.active_profile().await.as_str()
-        }))))?;
+    let result = match state.runtime_manager.switch_to(profile).await {
+        Ok(result) => result,
+        Err(error) => {
+            let active_profile = state.runtime_manager.active_profile().await.as_str();
+            return Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+                "error": error,
+                "active_profile": active_profile
+            }))));
+        }
+    };
 
     Ok(Json(result))
 }
