@@ -657,6 +657,10 @@ def main():
             export_objects[obj.name] = obj
     if root_motion is not None:
         export_objects[root_motion.name] = root_motion
+        parent = root_motion.parent
+        while parent is not None:
+            export_objects[parent.name] = parent
+            parent = parent.parent
     for obj in export_objects.values():
         obj.select_set(True)
     bpy.context.view_layer.objects.active = target
