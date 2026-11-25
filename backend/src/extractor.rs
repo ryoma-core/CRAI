@@ -294,7 +294,7 @@ fn extract_knowledge(source_root: &Path, output_root: &Path) -> Result<String, S
                 eprintln!(
                     "Knowledge extraction failed: path={} kind={:?} error={}",
                     path.display(),
-                    error.kind(),
+                    error.io_error().map(std::io::Error::kind),
                     error
                 );
                 summary.failed_files += 1;
