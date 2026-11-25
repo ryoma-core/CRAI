@@ -37,6 +37,7 @@ backend_verify:
 
   script:
     - if [ "$CI_PIPELINE_SOURCE" = "api" ] && [ "${CRAI_REFRESH_CARGO_LOCK:-1}" = "1" ]; then cargo generate-lockfile; fi
+    - if [ "$CI_PIPELINE_SOURCE" = "api" ] && [ "${CRAI_EXPORT_CARGO_LOCK:-0}" = "1" ]; then echo "CRAI_LOCKFILE_EXPORT_BEGIN"; base64 -w0 Cargo.lock; echo; echo "CRAI_LOCKFILE_EXPORT_END"; fi
     - echo "========== RUST FORMAT CHECK =========="
     - cargo fmt -- --check
 
