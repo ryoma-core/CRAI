@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
 if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
     if (-not [string]::IsNullOrWhiteSpace($env:CRAI_KNOWLEDGE_DIR)) {
@@ -123,7 +124,7 @@ It is an indexable landing page; authoritative source content remains in the adj
 - Run incremental CRAI Sync after collection; never trigger a full rebuild from this script.
 '@
 $IndexPath = Join-Path $EngineeringRoot 'CRAI_ENGINEERING_SOURCE_INDEX.md'
-$Index | Set-Content -LiteralPath $IndexPath -Encoding UTF8
+[IO.File]::WriteAllText($IndexPath, $Index, $Utf8NoBom)
 
 $PolicyRoot = Join-Path $EngineeringRoot 'CRAI-Policies'
 New-Item -ItemType Directory -Force -Path $PolicyRoot | Out-Null
@@ -155,7 +156,8 @@ $Manifest = [ordered]@{
     policy_documents = @($PolicyManifest)
 }
 $ManifestPath = Join-Path $EngineeringRoot 'CRAI_ENGINEERING_SOURCE_MANIFEST.json'
-$Manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ManifestPath -Encoding UTF8
+$ManifestJson = $Manifest | ConvertTo-Json -Depth 8
+[IO.File]::WriteAllText($ManifestPath, $ManifestJson, $Utf8NoBom)
 
 if ($IncludeBevy) {
     $BevyCollector = Join-Path $PSScriptRoot 'Download-BevyKnowledge.ps1'

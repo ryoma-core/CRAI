@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 if ([string]::IsNullOrWhiteSpace($Destination)) {
     $home = if (-not [string]::IsNullOrWhiteSpace($env:CRAI_HOME)) { $env:CRAI_HOME } else { Join-Path $env:USERPROFILE "CRAI" }
     $Destination = Join-Path $home "Knowledge\Sources\Bevy\$($Version.TrimStart('v'))"
@@ -148,7 +149,8 @@ $manifest = [ordered]@{
     files = @($bevyFiles | ForEach-Object { $_.path }) + @($websiteFiles | ForEach-Object { "website/current/$($_.path)" })
     file_hashes = $fileHashes
 }
-$manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $manifestPath
+$manifestJson = $manifest | ConvertTo-Json -Depth 5
+[IO.File]::WriteAllText($manifestPath, $manifestJson, $Utf8NoBom)
 Write-Host "Collected $($bevyFiles.Count) Bevy source files and $($websiteFiles.Count) official docs/examples into $Destination"
 
 if ($Sync) {
