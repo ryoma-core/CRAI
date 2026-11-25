@@ -80,15 +80,14 @@ if [ "$missing" -ne 0 ]; then
     exit 2
 fi
 
-# Resolve dependencies from the local Cargo cache without network access.
-# The committed Cargo.lock may need reconciliation when Cargo.toml contains
-# direct dependencies that are not yet represented in its root package entry.
-# test.sh records any lockfile change below so it can be reviewed and committed.
-run_step "Backend Cargo Check (offline)" cargo check --offline --manifest-path backend/Cargo.toml
+# Resolve dependencies online. This allows Cargo to download missing crates and
+# update backend/Cargo.lock when the manifest and committed lockfile are out of sync.
+# The resulting lockfile change is reported below and must be reviewed/committed.
+run_step "Backend Cargo Check (online dependency resolution)" cargo check --manifest-path backend/Cargo.toml
 
-# The HTTP lifecycle contract test provisions its own disposable User/Agent databases.
-# Keep the complete Rust test suite enabled so API and audit schema regressions are caught.
-run_step "Backend Cargo Test (offline)" cargo test --offline --manifest-path backend/Cargo.toml
+# Run the complete test suite against the exact lockfile produced/validated above.
+# Keep network access enabled so uncached crates can be downloaded.
+run_step "Backend Cargo Test (locked)" cargo test --locked --manifest-path backend/Cargo.toml
 
 if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
     LOCKFILE_SHA_AFTER="$(sha256sum "$LOCKFILE" | awk '{print $1}')"
