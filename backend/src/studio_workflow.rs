@@ -1692,20 +1692,20 @@ mod tests {
         sqlx::raw_sql(
             "CREATE TABLE agent_task_dispatches (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
-                lease_owner TEXT NOT NULL, lease_expires_at_unix INTEGER NOT NULL,
-                updated_at_unix INTEGER NOT NULL
+                lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL
             );
              INSERT INTO agent_task_dispatches VALUES
-                ('live','p1','running','worker-a',200,100),
-                ('expired','p1','running','worker-a',99,90),
-                ('paused','p1','running','worker-a',9223372036854775807,100),
-                ('stolen','p1','running','worker-b',200,100);"
+                ('live','p1','running','worker-a',1,200,100),
+                ('expired','p1','running','worker-a',1,99,90),
+                ('paused','p1','running','worker-a',1,9223372036854775807,100),
+                ('stolen','p1','running','worker-b',2,200,100);"
         ).execute(&db).await.unwrap();
 
-        assert!(renew_dispatch_lease(&db,"live","p1","worker-a",150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"expired","p1","worker-a",150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"paused","p1","worker-a",150,900).await.unwrap());
-        assert!(!renew_dispatch_lease(&db,"stolen","p1","worker-a",150,900).await.unwrap());
+        assert!(renew_dispatch_lease(&db,"live","p1","worker-a",1,150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"expired","p1","worker-a",1,150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"paused","p1","worker-a",1,150,900).await.unwrap());
+        assert!(!renew_dispatch_lease(&db,"stolen","p1","worker-a",1,150,900).await.unwrap());
         let renewed_until: i64 = sqlx::query_scalar(
             "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='live'"
         ).fetch_one(&db).await.unwrap();
