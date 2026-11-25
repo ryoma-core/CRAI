@@ -918,6 +918,12 @@ pub async fn create_animation_revision(
     .execute(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query(
+        "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+         VALUES(?,?,?,'user',?,?)"
+    ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&id).bind(brief).bind(timestamp)
+        .execute(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     Ok(Json(json!({
         "id": id,
@@ -1022,15 +1028,27 @@ pub async fn next_job(State(state):State<Arc<AppState>>,headers:HeaderMap)->Resu
     let (device_id,project_id)=authenticate_agent(&state,&headers).await?;
     sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
         .bind(now()).bind(&project_id).bind(now()-1800).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let row=sqlx::query("SELECT id,title,brief,job_type,parameters_json FROM asset_jobs WHERE asset_project_id=? AND status='queued' ORDER BY priority DESC,created_at_unix ASC,id ASC LIMIT 1")
-        .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if let Some(r)=row {
-        let id:String=r.get("id"); let title:String=r.get("title"); let brief:String=r.get("brief"); let job_type:String=r.get("job_type"); let params:String=r.get("parameters_json");
-        let changed=sqlx::query("UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=? WHERE id=? AND status='queued'")
-            .bind(&device_id).bind(now()).bind(&id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if changed.rows_affected()==0{return Ok(Json(json!({"job":null})));}
+    let row=sqlx::query(
+        "UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=?
+         WHERE id=(
+             SELECT id FROM asset_jobs
+             WHERE asset_project_id=? AND status='queued'
+             ORDER BY priority DESC,created_at_unix ASC,id ASC
+             LIMIT 1
+         ) AND status='queued'
+         RETURNING id,title,brief,job_type,parameters_json"
+    ).bind(&device_id).bind(now()).bind(&project_id)
+        .fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if let Some(row)=row {
+        let id:String=row.get("id");
+        let title:String=row.get("title");
+        let brief:String=row.get("brief");
+        let job_type:String=row.get("job_type");
+        let params:String=row.get("parameters_json");
         Ok(Json(json!({"job":{"id":id,"title":title,"brief":brief,"job_type":job_type,"parameters":serde_json::from_str::<Value>(&params).unwrap_or(json!({}))}})))
-    } else {Ok(Json(json!({"job":null})))}
+    } else {
+        Ok(Json(json!({"job":null})))
+    }
 }
 #[derive(Deserialize)]
 pub struct JobResult {
