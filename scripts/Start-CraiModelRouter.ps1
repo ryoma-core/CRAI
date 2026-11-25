@@ -51,7 +51,7 @@ if ($missingOptions.Count -gt 0) {
     throw "This llama.cpp build does not expose router options: $($missingOptions -join ', '). Upgrade llama.cpp to a build with model-router support. No process was started."
 }
 
-$listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+$listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 if ($listener) {
     throw "Port $Port is already listening. The existing process was not modified. Stop it deliberately or choose another port."
 }
