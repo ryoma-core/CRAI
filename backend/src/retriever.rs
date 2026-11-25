@@ -423,19 +423,6 @@ impl Retriever {
         Ok(results)
     }
 
-    /// Compatibility wrapper for callers that intentionally treat vector
-    /// failure as an empty candidate set. Diagnostic and evaluation paths
-    /// should use search_vector_only_checked instead.
-    pub async fn search_vector_only(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
-        match self.search_vector_only_checked(query, top_k).await {
-            Ok(results) => results,
-            Err(error) => {
-                eprintln!("Vector-only search unavailable: {error}");
-                Vec::new()
-            }
-        }
-    }
-
     /// Uses the configured embedding provider for a single query. Any provider
     /// error is non-fatal and falls back to the established BM25 path.
     pub async fn search_hybrid(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
@@ -777,7 +764,7 @@ mod tests {
         assert_eq!(retriever.unmatched_embedding_record_count(), 1);
         assert_eq!(retriever.vector_index_state(), "ready_with_unmatched_chunks");
 
-        let vector_results = retriever.search_vector_only("unrelated", 1).await;
+        let vector_results = retriever.search_vector_only_checked("unrelated", 1).await.unwrap();
         assert_eq!(vector_results.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
         let results = retriever.search("alpha", 2);
         assert!(!results.is_empty());
