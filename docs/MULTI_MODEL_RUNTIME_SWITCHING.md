@@ -29,6 +29,24 @@ The router's --models-max 1 setting constrains the system to one loaded model at
 
 The --models-dir option discovers local GGUF models. A multimodal model directory should contain the text GGUF and its matching mmproj GGUF.
 
+## Model IDs and Backend configuration
+
+Start the router and inspect the exact identifiers it discovers:
+
+~~~powershell
+$models = Invoke-RestMethod http://127.0.0.1:8081/models
+$models.data | Select-Object id, status
+~~~
+
+Do not guess model IDs from folder names. Copy the exact id returned by the router, then configure the Backend process environment before starting CRAI Backend:
+
+~~~powershell
+[Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", "<exact text model id>", "User")
+[Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", "<exact Gemma 3 model id>", "User")
+~~~
+
+Restart CRAI Backend after changing these values. The Backend reports profile switching as unavailable until both IDs are configured. The Vision model ID must refer to the Gemma 3 model entry whose directory also contains its matching mmproj file.
+
 ## Start the router
 
 From the CRAI repository root, after confirming the installed llama.cpp build exposes router options:
