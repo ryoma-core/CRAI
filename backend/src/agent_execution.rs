@@ -3973,7 +3973,12 @@ pub async fn process_chat_response(
     let mut parsed = parse_action_envelope(&content);
     let mut retry_note: Option<String> = None;
     if let Err(parse_error) = &parsed {
+        let runtime_lease = state.runtime_manager.lease(crate::runtime_manager::RuntimeProfile::General).await
+            .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
         let mut retry_payload = request_payload.clone();
+        if let Some(model_id) = runtime_lease.model_id() {
+            retry_payload["model"] = json!(model_id);
+        }
         if let Some(messages) = retry_payload.get_mut("messages").and_then(Value::as_array_mut) {
             messages.push(json!({"role":"assistant","content":content}));
             messages.push(json!({
