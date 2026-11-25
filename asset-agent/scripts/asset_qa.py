@@ -270,6 +270,7 @@ def inspect_scene(require_rig=False, require_animation=False):
     unique_mesh_payloads = {}
     skin_weight_reports = []
     missing_texture_files = []
+    texture_source_warnings = []
     used_materials = {}
     depsgraph = bpy.context.evaluated_depsgraph_get()
     for obj in meshes:
@@ -490,6 +491,31 @@ def inspect_scene(require_rig=False, require_animation=False):
             packed_files = list(getattr(image, "packed_files", []))
             if image.packed_file is not None or packed_files:
                 continue
+            if image.source == "TILED":
+                texture_source_warnings.append({
+                    "image": image.name,
+                    "source": image.source,
+                    "code": "udim_texture_requires_baking",
+                    "message": "UDIM/tiled images are not a portable glTF texture primitive; verify that the asset pipeline bakes or atlases these tiles.",
+                })
+                tile_numbers = [int(tile.number) for tile in image.tiles]
+                if not image.filepath or not tile_numbers:
+                    missing_texture_files.append({"image": image.name, "path": image.filepath})
+                    continue
+                for tile_number in tile_numbers:
+                    tile_path = image.filepath.replace("<UDIM>", str(tile_number))
+                    resolved_path = bpy.path.abspath(tile_path, library=image.library)
+                    if not os.path.isfile(resolved_path):
+                        missing_texture_files.append({"image": image.name, "path": tile_path})
+                continue
+            if image.source in ("SEQUENCE", "MOVIE", "VIEWER"):
+                texture_source_warnings.append({
+                    "image": image.name,
+                    "source": image.source,
+                    "code": "non_static_texture_source",
+                    "message": "Image sequences, movies and viewer buffers require baking to a static image before portable game-asset export.",
+                })
+                continue
             if not image.filepath:
                 missing_texture_files.append({"image": image.name, "path": ""})
                 continue
@@ -535,7 +561,15 @@ def inspect_scene(require_rig=False, require_animation=False):
                        "message": f"{degenerate_polygon_count} polygons have zero or invalid area."})
     if missing_texture_files:
         issues.append({"severity": "error", "code": "missing_texture_files",
-                       "message": f"{len(missing_texture_files)} referenced image textures are not packed and cannot be found."})
+                       "message": f"{len(missing_texture_files)} referenced image texture files or UDIM tiles are not packed and cannot be found."})
+    for texture_warning in texture_source_warnings:
+        issues.append({
+            "severity": "warning",
+            "code": texture_warning["code"],
+            "message": texture_warning["message"],
+            "image": texture_warning["image"],
+            "source": texture_warning["source"],
+        })
     valid_actions = [
         action for action in bpy.data.actions
         if action.frame_range[1] > action.frame_range[0]
@@ -619,6 +653,7 @@ def inspect_scene(require_rig=False, require_animation=False):
         },
         "skin_weight_quality": skin_weight_reports,
         "missing_texture_files": missing_texture_files,
+        "texture_source_warnings": texture_source_warnings,
         "material_slot_count": material_slots,
         "weighted_mesh_count": weighted_meshes,
         "weighted_vertex_count": weighted_vertex_count,
