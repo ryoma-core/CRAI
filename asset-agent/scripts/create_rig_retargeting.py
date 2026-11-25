@@ -37,10 +37,16 @@ def resolve_source(root, relative):
 
 def canonical_bone_name(value):
     name = value.lower()
+    side = None
+    if "left" in name or name.endswith((".l", "_l", "-l")):
+        side = "left"
+    elif "right" in name or name.endswith((".r", "_r", "-r")):
+        side = "right"
     for prefix in ("mixamorig:", "mixamorig_", "armature|", "bip001 ", "bip001_"):
         name = name.replace(prefix, "")
     name = re.sub(r"(^|[._ -])(left|right|l|r)(?=$|[._ -])", "", name)
-    return re.sub(r"[^a-z0-9]", "", name)
+    canonical = re.sub(r"[^a-z0-9]", "", name)
+    return canonical + (side or "")
 
 
 def choose_armature(name, armatures, label):
