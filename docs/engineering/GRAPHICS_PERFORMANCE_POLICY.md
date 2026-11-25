@@ -62,6 +62,8 @@ There is no universal triangle limit for every asset. Budgets must be selected b
 
 Use named profiles such as small prop, background prop, hero prop, modular environment and deforming character only when the project supplies explicit targets. Jobs may provide `parameters.geometry_budget` with `max_evaluated_triangles`, `max_evaluated_vertices` and/or `max_material_slots`. For example: `{"geometry_budget":{"max_evaluated_triangles":12000,"max_evaluated_vertices":8000,"max_material_slots":4}}`. A missing or empty budget means "not configured", not "pass". Exceeding a configured budget produces a warning, never automatic decimation or destructive mutation.
 
+Current Asset QA reads optional `parameters.geometry_budget` from the job manifest. Supported positive-integer keys are `max_evaluated_triangles`, `max_evaluated_vertices` and `max_material_slots`. These are scene-wide totals across mesh objects; material slots count assigned slots, while evaluated geometry counts each object instance. Empty or absent configuration is reported as `not_configured`, not as a pass. Budget excess is a warning and never triggers automatic mesh mutation.
+
 When a budget is exceeded:
 1. Report the measured count and the configured target.
 2. Identify the expensive mesh/material/texture contribution.
@@ -91,4 +93,4 @@ A successful Blender render or GLB export is not proof of game readiness. Load t
 
 ## Required Asset Agent report
 
-Include asset role/profile, Blender version, object count, unique mesh datablock count, vertices, edges, polygons, loop triangles, materials, textures and resolutions, estimated geometry payload with assumptions, LOD counts/ratios, warnings, and target-runtime verification status. Never label estimated bytes as measured VRAM.
+Include asset role/profile, Blender version, object count, unique mesh datablock count, source vertices/edges/polygons/triangles, depsgraph-evaluated vertices/edges/polygons/triangles, unique materials, material slots, deduplicated mesh-referenced textures and resolutions, configured geometry-budget status, estimated geometry payload with assumptions, LOD counts/ratios, warnings, and target-runtime verification status. Texture references are limited to materials assigned to mesh objects. Never label estimated bytes as measured VRAM.

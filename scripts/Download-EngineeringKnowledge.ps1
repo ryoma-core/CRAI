@@ -104,7 +104,8 @@ It is an indexable landing page; authoritative source content remains in the adj
 - Criterion benchmarking: https://criterion-rs.github.io/book/
 
 ## Graphics and asset performance
-- Blender 5.0 modeling manual: https://docs.blender.org/manual/en/5.0/modeling/
+- Versioned Blender 5.0 modeling manual (web reference): https://docs.blender.org/manual/en/5.0/modeling/
+- Blender Manual source checkout: https://projects.blender.org/blender/blender-manual (current upstream default branch; may differ from 5.0)
 - Blender Decimate modifier: https://docs.blender.org/manual/en/5.0/modeling/modifiers/generate/decimate.html
 - glTF 2.0 specification: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
 - Bevy learning and runtime: https://bevy.org/learn/

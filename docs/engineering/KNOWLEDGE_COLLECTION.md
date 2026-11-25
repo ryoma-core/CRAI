@@ -15,7 +15,7 @@ The downloader uses shallow, blob-filtered sparse Git checkouts. Existing local 
 | Rust low-level/concurrency | https://doc.rust-lang.org/nomicon/ and https://github.com/rust-lang/nomicon | Rustonomicon source |
 | CPU architecture | https://www.intel.com/content/www/us/en/developer/articles/technical/intel64-and-ia-32-architectures-optimization.html | Web reference; download selected manuals manually if needed |
 | Benchmarking | https://criterion-rs.github.io/book/ and https://github.com/criterion-rs/criterion.rs | Criterion source |
-| Blender modeling | https://docs.blender.org/manual/en/5.0/modeling/ and https://projects.blender.org/blender/blender-manual | Blender Manual RST source |
+| Blender modeling | https://docs.blender.org/manual/en/5.0/modeling/ and https://projects.blender.org/blender/blender-manual | Blender Manual RST source from upstream default branch; not guaranteed to match installed 5.0 exactly |
 | glTF | https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html and https://github.com/KhronosGroup/glTF | glTF 2.0 specification source |
 | Bevy runtime | https://bevy.org/learn/ and https://docs.rs/bevy/latest/bevy/gltf/ | Existing version-pinned Download-BevyKnowledge.ps1 collector |
 | GPU profiling | https://docs.nvidia.com/nsight-graphics/ | Web reference |
