@@ -118,3 +118,43 @@ The Backend must own profile switching. The browser must never call llama.cpp mo
 ## Implementation boundary
 
 This document and launcher establish the local router prerequisite. Backend profile leases, Vision analysis API, Asset Workspace integration, and failure-recovery tests must be implemented and verified before the feature is considered complete.
+
+
+## Local runtime verification
+
+After installing the two Gemma files and starting the router, run the read-only preflight:
+
+~~~powershell
+.\scripts\Test-CraiVisionRuntime.ps1
+~~~
+
+This checks router health, discovers the exact Text and Vision IDs from the current user environment, confirms that both models are listed, and verifies that the Vision model advertises image input. It does not load or unload a model.
+
+To exercise the Backend Runtime Manager's Asset -> previous-profile transition without sending an image:
+
+~~~powershell
+.\scripts\Test-CraiVisionRuntime.ps1 -RunSwitchTest
+~~~
+
+To perform an actual image inference using a local PNG, JPEG, or WebP file (maximum 8 MiB):
+
+~~~powershell
+.\scripts\Test-CraiVisionRuntime.ps1 -ImagePath "C:\path\to\render.png"
+~~~
+
+The script records the currently active profile, temporarily switches to Asset, invokes the existing Vision API, and attempts to restore the original profile in a finally block. A failed restore is reported as a warning and must be checked manually with GET /api/runtime/profile. The image is sent only to the configured local CRAI Backend; it is not uploaded to GitLab.
+
+Useful manual checks:
+
+~~~powershell
+Invoke-RestMethod http://127.0.0.1:8081/health
+(Invoke-RestMethod http://127.0.0.1:8081/models).data | Select-Object id, status, architecture
+Invoke-RestMethod http://127.0.0.1:8080/api/runtime/profile
+nvidia-smi
+~~~
+
+A successful preflight is not proof of successful image inference. The -ImagePath run is the end-to-end check for the Vision model. Afterward, inspect nvidia-smi and confirm the Backend reports the expected restored profile.
+
+## Remaining acceptance gates
+
+The current implementation provides manual Vision inspection, profile leases, explicit model routing, and load-failure rollback. It is **not yet the complete autonomous Asset QA loop**. The next implementation gate is to let an approved Blender Asset Job submit its generated preview to Vision Runtime, persist a separate vision-report.json, combine Vision findings with Blender/GLB/Bevy technical QA, and feed grounded rework findings into the existing approval-gated revision flow. Until that integration and its tests exist, do not describe Asset Vision QA or automatic self-rework as complete.
