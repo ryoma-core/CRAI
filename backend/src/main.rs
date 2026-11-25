@@ -4670,6 +4670,7 @@ async fn chat(
         // Preserve the exact Cognitive Core decision for every Agent follow-up.
         // This is control-plane metadata and is added only after the model request.
         payload["crai_cognitive_intent"] = json!(cognitive_plan.intent.as_str());
+        payload["crai_prompt_policy"] = prompt_policy_metadata.clone();
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         agent_execution::process_chat_response(&state, &project_id, conversation_id, &question, &payload, &mut body).await?;
         // Tool-feedback completions replace the first model answer. Re-run all

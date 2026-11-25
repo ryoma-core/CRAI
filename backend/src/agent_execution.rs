@@ -2303,7 +2303,7 @@ fn build_resumable_request_payload(request_payload: &Value) -> Option<String> {
         key.as_str(),
         "model"|"messages"|"max_tokens"|"temperature"|"top_p"|"top_k"|"min_p"|
         "typical_p"|"repeat_penalty"|"presence_penalty"|"frequency_penalty"|"seed"|"stop"|
-        "crai_active_task_id"|"crai_task_dispatch_id"|"crai_task_id"|"crai_cognitive_intent"
+        "crai_active_task_id"|"crai_task_dispatch_id"|"crai_task_id"|"crai_cognitive_intent"|"crai_prompt_policy"
     ));
     object.insert("stream".to_string(),json!(false));
     let serialized = serde_json::to_string(&bounded).ok()?;
@@ -2540,6 +2540,7 @@ async fn run_tool_followup_inner(
         object.remove("crai_task_id");
         object.remove("crai_task_dispatch_id");
         object.remove("crai_cognitive_intent");
+        object.remove("crai_prompt_policy");
     }
     let messages = payload.get_mut("messages").and_then(Value::as_array_mut)
         .ok_or_else(|| "Original chat request has no messages array".to_string())?;
@@ -2711,7 +2712,8 @@ async fn run_tool_followup_inner(
         "running",&json!({
             "dispatch":"model_request",
             "task_id":request_payload.get("crai_active_task_id"),
-            "runtime_identity":runtime_identity.clone()
+            "runtime_identity":runtime_identity.clone(),
+            "prompt_policy":prompt_policy_metadata.clone()
         })
     ).await?;
     if matches!(role,AgentRole::Reviewer|AgentRole::Tester)
@@ -4197,7 +4199,8 @@ pub async fn process_chat_response(
             "summary":truncate_text(&clean_content,1200),
             "task_id":request_payload.get("crai_active_task_id"),
             "initial_action_count":actions.len(),
-            "runtime_identity":runtime_identity
+            "runtime_identity":runtime_identity,
+            "prompt_policy":request_payload.get("crai_prompt_policy")
         })
     ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
