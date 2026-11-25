@@ -1150,15 +1150,22 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .replace("mod crai_asset_runtime;", &format!("#[path = \"{runtime_module_name}\"] mod crai_asset_runtime;"))
         .replace("mod crai_animation_controller;", &format!("#[path = \"{animation_module_name}\"] mod crai_animation_controller;"));
     if require_facial {
+        let morph_index = facial_morph_index.expect("require_facial is derived from a valid morph-target index");
         example_source = example_source
             .replace("// CRAI_FACIAL_MODULE", &format!("#[path = \"{facial_module_name}\"] mod crai_facial_runtime;"))
-            .replace("// CRAI_FACIAL_PLUGIN", ".add_plugins(crai_facial_runtime::CraiFacialRuntimePlugin)");
+            .replace("// CRAI_FACIAL_PLUGIN", ".add_plugins(crai_facial_runtime::CraiFacialRuntimePlugin)")
+            .replace("// CRAI_FACIAL_PROBE_RESOURCE", &format!(".insert_resource(crai_facial_runtime::CraiFacialProbeRequest::new({morph_index}))"));
         fs::write(&facial_module_path, include_str!("../scripts/bevy_facial_runtime.rs"))
             .map_err(|e| format!("Write temporary Bevy facial runtime module: {e}"))?;
     } else {
         example_source = example_source.replace("// CRAI_FACIAL_MODULE", "");
         example_source = example_source.replace("// CRAI_FACIAL_PLUGIN", "");
+        example_source = example_source.replace("// CRAI_FACIAL_PROBE_RESOURCE", "");
     }
+    example_source = example_source
+        .replace("// CRAI_FACIAL_VERIFY_SCENE", "")
+        .replace("// CRAI_FACIAL_VERIFY_FUNCTION", "")
+        .replace("// CRAI_FACIAL_VERIFY_SYSTEM", "");
     fs::write(&example_path, example_source)
         .map_err(|e| format!("Write temporary Bevy reload example: {e}"))?;
     fs::write(&runtime_module_path, include_str!("../scripts/bevy_asset_runtime.rs"))
