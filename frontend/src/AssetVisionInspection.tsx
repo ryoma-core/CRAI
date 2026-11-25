@@ -29,14 +29,10 @@ export default function AssetVisionInspection() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!file) {
-      setPreviewUrl(null)
-      return
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl)
     }
-    const url = URL.createObjectURL(file)
-    setPreviewUrl(url)
-    return () => URL.revokeObjectURL(url)
-  }, [file])
+  }, [previewUrl])
 
   async function inspect() {
     if (!file) {
@@ -99,7 +95,9 @@ export default function AssetVisionInspection() {
             type="file"
             accept="image/png,image/jpeg,image/webp"
             onChange={(event) => {
-              setFile(event.target.files?.[0] ?? null)
+              const nextFile = event.target.files?.[0] ?? null
+              setFile(nextFile)
+              setPreviewUrl(nextFile ? URL.createObjectURL(nextFile) : null)
               setAnalysis('')
               setError('')
             }}

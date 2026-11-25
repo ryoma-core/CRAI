@@ -1711,10 +1711,10 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
     } else { None };
     let mut artifact_error=None;
     if blender_success {
-        let mut artifacts = vec![
-            (&output_glb,"asset.glb","model/gltf-binary"),
-            (&output_preview,"preview.png","image/png"),
-            (&output_qa,"quality-report.json","application/json"),
+        let mut artifacts: Vec<(PathBuf, &str, &str)> = vec![
+            (output_glb.clone(), "asset.glb", "model/gltf-binary"),
+            (output_preview.clone(), "preview.png", "image/png"),
+            (output_qa.clone(), "quality-report.json", "application/json"),
         ];
         for (filename, content_type) in [
             ("lod-manifest.json","application/json"),
@@ -1727,14 +1727,14 @@ async fn run_job_internal(client:&Client,config:&Config,job:AgentJob,report_resu
         ] {
             let path = work.join(filename);
             if path.is_file() {
-                artifacts.push((&path, filename, content_type));
+                artifacts.push((path, filename, content_type));
             }
         }
-        if let Some((_,path)) = glb_validation.as_ref() {
-            artifacts.push((path,"glb-validation.json","application/json"));
+        if let Some((_, path)) = glb_validation.as_ref() {
+            artifacts.push((path.clone(), "glb-validation.json", "application/json"));
         }
-        for (path,name,content_type) in artifacts {
-            if let Err(error)=upload_artifact(client,config,&job.id,path,name,content_type).await {
+        for (path, name, content_type) in artifacts {
+            if let Err(error) = upload_artifact(client, config, &job.id, &path, name, content_type).await {
                 artifact_error=Some(error);
                 break;
             }

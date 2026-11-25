@@ -66,14 +66,22 @@ export default function EvaluationWorkspace() {
     const response = await fetch(`${API}/evaluation/ann/status`, { cache: 'no-store' })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'ANN 상태 조회 실패')
-    setAnnStatus(data as Record<string, unknown>)
+    return data as Record<string, unknown>
   }, [])
 
-  useEffect(() => { void loadAnnStatus().catch(() => undefined) }, [loadAnnStatus])
+  useEffect(() => {
+    let cancelled = false
+    void loadAnnStatus()
+      .then((data) => {
+        if (!cancelled) setAnnStatus(data)
+      })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [loadAnnStatus])
 
   const runAnnAction = (action: () => Promise<void>) => run(async () => {
     await action()
-    await loadAnnStatus()
+    setAnnStatus(await loadAnnStatus())
   })
 
   const bootstrapAnn = () => runAnnAction(async () => {
@@ -189,7 +197,7 @@ export default function EvaluationWorkspace() {
         </div>
         {annStatus !== null && annStatus.error != null && <p role="status">{String(annStatus.error)}</p>}
         <div className="project-card-actions">
-          <button className="secondary-button" disabled={busy} onClick={() => void runAnnAction(loadAnnStatus)}>Refresh ANN status</button>
+          <button className="secondary-button" disabled={busy} onClick={() => void runAnnAction(async () => {})}>Refresh ANN status</button>
           <button disabled={busy || annStatus?.ready !== true} onClick={() => void bootstrapAnn()}>Create 40-query starter set</button>
           <button disabled={busy || annStatus?.ready !== true} onClick={() => void buildAnn()}>Build separate HNSW artifact</button>
         </div>
