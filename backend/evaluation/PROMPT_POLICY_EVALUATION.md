@@ -36,6 +36,19 @@ The report includes baseline and compact token estimates, the tokenizer method, 
 
 The comparison is opt-in because it adds two tokenizer requests per chat or Agent follow-up. Disable it by removing the environment variable or setting it to `0`.
 
+
+## Paired answer regression replay
+
+Use the replay runner to send the same question fixtures to two isolated Backend instances, one built from the baseline revision and one from the candidate revision. Both instances must use the same model, tokenizer, decoding settings, Knowledge generation, and tool availability. Keep their writable CRAI data roots isolated. Requests are sent sequentially to avoid concurrent GPU load.
+
+Enable `CRAI_PROMPT_POLICY_COMPARE=1` on the candidate Backend to capture the legacy-full-policy versus resolved-policy tokenizer counts in each candidate response.
+
+```powershell
+.\backend\evaluation\run-prompt-policy-regression.ps1 -BaselineBaseUrl http://127.0.0.1:8080 -CandidateBaseUrl http://127.0.0.1:8090 -OutputPath .\prompt-policy-regression-report.json
+```
+
+The report stores paired answer text, model identity, latency, policy IDs, tokenizer comparison, dataset SHA-256, and answer-change counts. It deliberately does not label changed answers as better or worse. Semantic correctness and task completion require reviewer assessment or a separately validated independent judge. A baseline/candidate model mismatch aborts the run.
+
 ## Quality regression
 
 Run from `backend/`:
