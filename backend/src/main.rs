@@ -3299,10 +3299,15 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let reviewer_url=configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL",&state.runtime_url);
     let tester_url=configured_agent_runtime_url("CRAI_AGENT_TESTER_URL",&state.runtime_url);
     let citation_url=configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL",&reviewer_url);
-    let architect_model=configured_agent_runtime_model("CRAI_AGENT_ARCHITECT_MODEL","");
-    let developer_model=configured_agent_runtime_model("CRAI_AGENT_DEVELOPER_MODEL","");
-    let reviewer_model=configured_agent_runtime_model("CRAI_AGENT_REVIEWER_MODEL","");
-    let tester_model=configured_agent_runtime_model("CRAI_AGENT_TESTER_MODEL","");
+    let primary_runtime=state.runtime_url.trim_end_matches('/');
+    let primary_text_model=std::env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
+    let fallback_model_for_url = |url: &str| {
+        if url.trim_end_matches('/') == primary_runtime { primary_text_model.as_str() } else { "" }
+    };
+    let architect_model=configured_agent_runtime_model("CRAI_AGENT_ARCHITECT_MODEL",fallback_model_for_url(&architect_url));
+    let developer_model=configured_agent_runtime_model("CRAI_AGENT_DEVELOPER_MODEL",fallback_model_for_url(&developer_url));
+    let reviewer_model=configured_agent_runtime_model("CRAI_AGENT_REVIEWER_MODEL",fallback_model_for_url(&reviewer_url));
+    let tester_model=configured_agent_runtime_model("CRAI_AGENT_TESTER_MODEL",fallback_model_for_url(&tester_url));
     let citation_model=configured_agent_runtime_model("CRAI_AGENT_CITATION_REVIEWER_MODEL",&reviewer_model);
     let (architect,developer,reviewer,tester,citation_reviewer)=tokio::join!(
         probe_agent_runtime(&state.client,"architect",architect_url,architect_model),
@@ -3311,7 +3316,6 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         probe_agent_runtime(&state.client,"tester",tester_url,tester_model),
         probe_agent_runtime(&state.client,"citation_reviewer",citation_url,citation_model)
     );
-    let primary_runtime=state.runtime_url.trim_end_matches('/');
     let reviewer_runtime=reviewer.get("runtime_url").and_then(Value::as_str).unwrap_or_default().trim_end_matches('/');
     let tester_runtime=tester.get("runtime_url").and_then(Value::as_str).unwrap_or_default().trim_end_matches('/');
     let distinct_runtime=reviewer_runtime!=tester_runtime;
