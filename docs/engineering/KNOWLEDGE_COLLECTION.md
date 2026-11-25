@@ -6,7 +6,9 @@ Collect authoritative, versioned technical references for Practical Performance 
 
 ## Sources
 
-The downloader uses shallow, blob-filtered sparse Git checkouts. Existing local checkouts are left untouched; it never resets, deletes or overwrites a user's repository. Each collected repository records its resolved commit SHA. Upstream licenses and notices must remain with the downloaded checkout.
+The downloader uses shallow, blob-filtered sparse Git checkouts. Existing Engineering checkouts are refreshed only when their origin matches the expected upstream and their tracked worktree is clean; updates are fast-forward-only. Dirty checkouts are preserved with a warning, and local commits ahead of or divergent from upstream cause the collector to stop. It never resets or discards local commits. A destination that exists but is not a Git checkout is never overwritten. Each collected repository records its resolved commit SHA. Upstream licenses and notices must remain with the downloaded checkout.
+
+The Bevy collector manages only files recorded in its own manifest under the dedicated Bevy source directory. It verifies cached files by SHA-256, refreshes changed/missing managed files, removes stale files that were listed in the previous manifest, and leaves unrelated files untouched.
 
 | Domain | Authoritative source | Local collection |
 |---|---|---|

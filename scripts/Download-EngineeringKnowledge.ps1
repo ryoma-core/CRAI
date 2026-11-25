@@ -74,11 +74,24 @@ function Invoke-SparseRepository {
         if ($TrackedChanges.Count -eq 0) {
             git -C $Destination fetch --deepen=1000 origin HEAD | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "Git fetch failed for $Name" }
-            git -C $Destination merge --ff-only FETCH_HEAD | Out-Host
-            if ($LASTEXITCODE -ne 0) {
-                throw "Could not fast-forward $Name safely. The local checkout was preserved; inspect its branch and history before retrying."
+            $Divergence = (git -C $Destination rev-list --left-right --count HEAD...FETCH_HEAD).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "Unable to compare local and upstream commits for $Name" }
+            $Counts = @($Divergence -split '\s+' | Where-Object { $_ -ne '' })
+            if ($Counts.Count -ne 2) { throw "Unexpected Git divergence result for $Name: $Divergence" }
+            $Ahead = [int]$Counts[0]
+            $Behind = [int]$Counts[1]
+            if ($Ahead -gt 0) {
+                throw "Local checkout for $Name contains $Ahead commit(s) not present upstream. It was preserved; review it before collecting."
             }
-            $Action = 'fast_forwarded_or_current'
+            if ($Behind -gt 0) {
+                git -C $Destination merge --ff-only FETCH_HEAD | Out-Host
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Could not fast-forward $Name safely. The local checkout was preserved; inspect its branch and history before retrying."
+                }
+                $Action = 'fast_forwarded'
+            } else {
+                $Action = 'already_current'
+            }
         } else {
             $Action = 'preserved_local_changes'
             Write-Warning "Tracked local changes detected; checkout was not updated: $Destination"
@@ -189,7 +202,7 @@ Write-Host 'CRAI Engineering Knowledge sources are ready.' -ForegroundColor Gree
 Write-Host "Knowledge root: $KnowledgeRoot"
 Write-Host "Indexable sources: $EngineeringRoot"
 Write-Host "Manifest: $ManifestPath"
-Write-Host 'Existing checkouts were preserved; no repository reset, source deletion, or Knowledge FullRebuild was performed.'
+Write-Host 'Engineering checkouts were fast-forwarded only when clean; no git reset or Knowledge FullRebuild was performed.'
 
 if ($Sync) {
     $SyncUri = "$($BaseUrl.TrimEnd('/'))/api/knowledge/sync"
