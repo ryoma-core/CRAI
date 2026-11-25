@@ -12,7 +12,7 @@ Gemma 3 vision inference requires both:
 - the language model GGUF
 - the matching multimodal projector (mmproj) GGUF
 
-Keep both files in one model subdirectory under D:\RYOMA-AI\Models. The projector filename must begin with mmproj for llama.cpp model-directory discovery. Do not mix projector files from different model variants.
+Keep both files in one model subdirectory under C:\RYOMA-AI\Models. The projector filename must begin with mmproj for llama.cpp model-directory discovery. Do not mix projector files from different model variants.
 
 The 4B Q4 model is the baseline because the 12 GB VRAM budget must also accommodate the image encoder, KV cache, and compute buffers. Evaluate image quality before considering Gemma 3 12B. The 12B variant may require partial GPU offload and a smaller context.
 
@@ -34,7 +34,7 @@ It downloads only these two files from the official ggml-org GGUF repository:
 - gemma-3-4b-it-Q4_K_M.gguf (about 2.49 GB)
 - mmproj-model-f16.gguf (about 851 MB)
 
-Both files are placed in D:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M by default. The mmproj is mandatory for image input and must stay beside the matching text model.
+Both files are placed in C:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M by default. The mmproj is mandatory for image input and must stay beside the matching text model.
 
 ## llama.cpp requirement
 
