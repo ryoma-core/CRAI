@@ -36,7 +36,7 @@ if ($tag.object.type -eq "tag") {
 $bevyCommit = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/commits/$bevyCommitSha"
 $bevyTreeSha = $bevyCommit.tree.sha
 if ([string]::IsNullOrWhiteSpace($bevyTreeSha)) { throw "Unable to resolve Bevy tree SHA for commit $bevyCommitSha" }
-$bevyTree = Invoke-RestMethod -Headers $headers -Uri "$bevyRepo/git/trees/$bevyTreeSha?recursive=1"
+$bevyTree = Invoke-RestMethod -Headers $headers -Uri "${bevyRepo}/git/trees/${bevyTreeSha}?recursive=1"
 if ($bevyTree.truncated) { throw "Bevy source tree was truncated; refusing an incomplete collection." }
 
 $bevyFiles = @()
@@ -68,7 +68,7 @@ $websiteSha = $websiteCommit.sha
 $websiteCommitObject = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/git/commits/$websiteSha"
 $websiteTreeSha = $websiteCommitObject.tree.sha
 if ([string]::IsNullOrWhiteSpace($websiteTreeSha)) { throw "Unable to resolve Bevy website tree SHA for commit $websiteSha" }
-$websiteTree = Invoke-RestMethod -Headers $headers -Uri "$websiteRepo/git/trees/$websiteTreeSha?recursive=1"
+$websiteTree = Invoke-RestMethod -Headers $headers -Uri "${websiteRepo}/git/trees/${websiteTreeSha}?recursive=1"
 if ($websiteTree.truncated) { throw "Bevy website tree was truncated; refusing an incomplete docs collection." }
 
 $websiteFiles = @()
