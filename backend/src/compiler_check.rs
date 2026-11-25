@@ -1515,7 +1515,7 @@ mod tests {
         for key in ["CARGO_TERM_COLOR", "CARGO_TERM_PROGRESS_WHEN"] {
             let value = command
                 .get_envs()
-                .find(|(candidate, _)| candidate == std::ffi::OsStr::new(key))
+                .find(|(candidate, _)| *candidate == std::ffi::OsStr::new(key))
                 .and_then(|(_, value)| value);
             assert_eq!(value, Some(std::ffi::OsStr::new("never")));
         }
