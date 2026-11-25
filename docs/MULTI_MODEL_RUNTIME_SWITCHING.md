@@ -155,6 +155,24 @@ nvidia-smi
 
 A successful preflight is not proof of successful image inference. The -ImagePath run is the end-to-end check for the Vision model. Afterward, inspect nvidia-smi and confirm the Backend reports the expected restored profile.
 
+## Automated Asset Vision QA
+
+For reworkable Blender generation jobs, the Backend now performs visual QA during worker result acceptance when the worker reports success:
+
+1. It verifies the job is still running under the authenticated Asset Agent lease.
+2. It loads the job's stored `preview.png`, checks its size (1 byte to 8 MiB), byte length, and PNG signature.
+3. It acquires an Asset Runtime lease from RuntimeManager. The lease remains held during the Vision request so profile switching cannot unload the model mid-inference.
+4. It sends the image to the configured local llama.cpp OpenAI-compatible endpoint and requests structured JSON.
+5. It persists `vision-report.json` as a job artifact with model ID, preview SHA-256, byte size, confidence, findings, and timestamp.
+6. The job succeeds only when Vision returns an explicit empty `visible_issues` set with confidence >= 0.75, and the existing Blender quality, GLB validation, and (for Blender -> Bevy E2E) Bevy verification gates also pass.
+7. A failed or inconclusive Vision report is included in the existing bounded rework feedback. The follow-up job remains `awaiting_approval`; no automatic approval or execution is performed.
+
+The report is available from the Asset Workspace as **Download Vision QA Report**. Missing previews, unsupported image bytes, invalid model JSON, unavailable Vision Runtime, or report persistence errors fail closed and do not silently pass visual QA.
+
+Vision QA only evaluates what is visible in a single preview. It cannot establish hidden topology, UV validity, rig hierarchy, skin weights, animation quality, or runtime compatibility. Those remain the responsibility of the technical QA and Bevy verification stages.
+
 ## Remaining acceptance gates
 
-The current implementation provides manual Vision inspection, profile leases, explicit model routing, and load-failure rollback. It is **not yet the complete autonomous Asset QA loop**. The next implementation gate is to let an approved Blender Asset Job submit its generated preview to Vision Runtime, persist a separate vision-report.json, combine Vision findings with Blender/GLB/Bevy technical QA, and feed grounded rework findings into the existing approval-gated revision flow. Until that integration and its tests exist, do not describe Asset Vision QA or automatic self-rework as complete.
+The repository now contains an automated Backend Vision QA path for successful reworkable Blender jobs, persisted report artifacts, combined technical/visual acceptance, and integration with the existing approval-gated rework policy. Unit tests cover Base64 encoding, visible-issue extraction, and fail-closed Vision acceptance. These changes have **not yet been compiled or executed in this environment**.
+
+The remaining gates are real workstation validation: build and test the Backend and Frontend, verify llama.cpp Router API compatibility, run Gemma 3 image inference, measure VRAM including mmproj overhead, execute a Blender Worker job end-to-end, and verify the generated report and approval-gated rework behavior against a real Asset project.
