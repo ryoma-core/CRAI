@@ -3224,35 +3224,72 @@ async fn probe_agent_runtime(
     runtime_url: String,
     requested_model: String,
 ) -> Value {
-    let url = format!("{}/v1/models", runtime_url.trim_end_matches('/'));
-    match client.get(url).timeout(std::time::Duration::from_secs(5)).send().await {
-        Ok(response) if response.status().is_success() => {
-            match response.json::<Value>().await {
-                Ok(body) => {
-                    let models = body.get("data").and_then(Value::as_array)
-                        .map(|items|items.iter().filter_map(|item|item.get("id").and_then(Value::as_str))
-                            .map(str::to_string).collect::<Vec<_>>())
-                        .unwrap_or_default();
-                    let selected = if requested_model.is_empty() {
-                        models.first().cloned()
-                    } else if models.iter().any(|model|model==&requested_model) {
-                        Some(requested_model.clone())
-                    } else { None };
-                    json!({
-                        "role":role,
-                        "runtime_url":runtime_url,
-                        "requested_model":if requested_model.is_empty(){Value::Null}else{json!(requested_model)},
-                        "reported_models":models,
-                        "selected_model":selected.clone(),
-                        "status":if selected.is_some(){"ready"}else{"model_mismatch"},
-                        "identity_verified":selected.is_some()
-                    })
-                }
-                Err(error) => json!({"role":role,"runtime_url":runtime_url,"status":"invalid_response","identity_verified":false,"error":error.to_string()})
+    let base_url = runtime_url.trim_end_matches('/');
+    let router_response = client.get(format!("{base_url}/models"))
+        .timeout(std::time::Duration::from_secs(5)).send().await;
+    let (response, router_mode) = match router_response {
+        Ok(response) if response.status().is_success() => (response, true),
+        _ => {
+            let response = client.get(format!("{base_url}/v1/models"))
+                .timeout(std::time::Duration::from_secs(5)).send().await;
+            match response {
+                Ok(response) if response.status().is_success() => (response, false),
+                Ok(response) => return json!({
+                    "role":role,
+                    "runtime_url":runtime_url,
+                    "status":"http_error",
+                    "identity_verified":false,
+                    "http_status":response.status().as_u16()
+                }),
+                Err(error) => return json!({
+                    "role":role,
+                    "runtime_url":runtime_url,
+                    "status":"unreachable",
+                    "identity_verified":false,
+                    "error":error.to_string()
+                })
             }
         }
-        Ok(response) => json!({"role":role,"runtime_url":runtime_url,"status":"http_error","identity_verified":false,"http_status":response.status().as_u16()}),
-        Err(error) => json!({"role":role,"runtime_url":runtime_url,"status":"unreachable","identity_verified":false,"error":error.to_string()})
+    };
+
+    match response.json::<Value>().await {
+        Ok(body) => {
+            let entries = body.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+            let models = entries.iter().filter_map(|item|item.get("id").and_then(Value::as_str))
+                .map(str::to_string).collect::<Vec<_>>();
+            let selected = if requested_model.is_empty() {
+                models.first().cloned()
+            } else if models.iter().any(|model|model==&requested_model) {
+                Some(requested_model.clone())
+            } else { None };
+            let model_loaded = selected.as_deref().and_then(|id| entries.iter().find(|item| {
+                item.get("id").and_then(Value::as_str) == Some(id)
+            })).map(|item| {
+                if router_mode {
+                    item.pointer("/status/value").and_then(Value::as_str) == Some("loaded")
+                } else {
+                    true
+                }
+            }).unwrap_or(false);
+            json!({
+                "role":role,
+                "runtime_url":runtime_url,
+                "requested_model":if requested_model.is_empty(){Value::Null}else{json!(requested_model)},
+                "reported_models":models,
+                "selected_model":selected.clone(),
+                "status":if selected.is_some(){"ready"}else{"model_mismatch"},
+                "identity_verified":selected.is_some(),
+                "router_mode":router_mode,
+                "model_loaded":model_loaded
+            })
+        }
+        Err(error) => json!({
+            "role":role,
+            "runtime_url":runtime_url,
+            "status":"invalid_response",
+            "identity_verified":false,
+            "error":error.to_string()
+        })
     }
 }
 
