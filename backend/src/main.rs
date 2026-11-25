@@ -310,6 +310,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
         .route("/api/runtime/profile", get(runtime_profile_status).post(switch_runtime_profile))
+        .route("/api/asset/vision/analyze", post(analyze_asset_image))
         .route("/api/runtime/agent-matrix", get(agent_runtime_matrix))
         .route("/api/evaluation/datasets", get(list_evaluation_datasets).post(create_evaluation_dataset))
         .route("/api/evaluation/reports", get(list_evaluation_reports))
@@ -3299,6 +3300,117 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
             "policy":"A role name alone does not establish independence. Reviewer and Tester must each use a runtime URL distinct from the primary runtime and from each other, different model IDs, and different SHA-256 model-file fingerprints; both model identities must be reported by /v1/models."
         }
     }))
+}
+
+#[derive(Deserialize)]
+struct AssetVisionAnalyzeRequest {
+    image_base64: String,
+    mime_type: String,
+    prompt: Option<String>,
+    asset_name: Option<String>,
+}
+
+async fn analyze_asset_image(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<AssetVisionAnalyzeRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mime_type = request.mime_type.trim().to_ascii_lowercase();
+    if !matches!(mime_type.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, Json(json!({
+            "error": "Only PNG, JPEG, and WebP images are supported"
+        }))));
+    }
+    if request.image_base64.is_empty()
+        || request.image_base64.len() > 12 * 1024 * 1024
+        || request.image_base64.len() % 4 != 0
+        || !request.image_base64.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
+        })
+    {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "image_base64 must be valid standard Base64 and no larger than 12 MiB"
+        }))));
+    }
+
+    let prompt = request.prompt.as_deref().unwrap_or(
+        "Inspect this 3D game asset render as a visual quality reviewer."
+    ).trim();
+    if prompt.is_empty() || prompt.len() > 4000 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "error": "prompt must contain between 1 and 4000 bytes"
+        }))));
+    }
+
+    let runtime_lease = state.runtime_manager
+        .lease(runtime_manager::RuntimeProfile::Asset)
+        .await
+        .map_err(|error| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+            "error": "Asset Vision Runtime is unavailable",
+            "details": error
+        }))))?;
+    let model_id = runtime_lease.model_id().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "error": "CRAI_VISION_MODEL_ID is not configured" }))
+    ))?;
+
+    let asset_name = request.asset_name.as_deref().unwrap_or("unnamed asset");
+    let system_prompt = "You are CRAI's visual 3D asset quality reviewer. Analyze only what is visibly supported by the supplied image. Separate direct observations from uncertain inferences. Evaluate silhouette, proportions, visible geometry defects, material appearance, texture artifacts, lighting and presentation. Do not claim to inspect hidden topology, UV coordinates, skin weights, rig hierarchy, or animation from a single still image. Return concise structured JSON with keys: summary, visual_strengths, visible_issues, uncertain_inferences, recommended_rework, confidence.";
+    let image_url = format!("data:{};base64,{}", mime_type, request.image_base64);
+    let payload = json!({
+        "model": model_id,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": format!("Asset: {}\nTask: {}", asset_name, prompt) },
+                    { "type": "image_url", "image_url": { "url": image_url } }
+                ]
+            }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 2048,
+        "stream": false
+    });
+
+    let response = state.client
+        .post(format!("{}/v1/chat/completions", state.runtime_url.trim_end_matches('/')))
+        .timeout(Duration::from_secs(180))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|error| (StatusCode::BAD_GATEWAY, Json(json!({
+            "error": "Asset Vision request failed",
+            "details": error.to_string()
+        }))))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err((StatusCode::BAD_GATEWAY, Json(json!({
+            "error": "Vision Runtime rejected the image analysis request",
+            "runtime_status": status.as_u16(),
+            "details": body.chars().take(1200).collect::<String>()
+        }))));
+    }
+
+    let body = response.json::<Value>().await
+        .map_err(|error| (StatusCode::BAD_GATEWAY, Json(json!({
+            "error": "Vision Runtime returned invalid JSON",
+            "details": error.to_string()
+        }))))?;
+    let analysis = body.pointer("/choices/0/message/content").cloned()
+        .ok_or_else(|| (StatusCode::BAD_GATEWAY, Json(json!({
+            "error": "Vision Runtime response did not contain message content"
+        }))))?;
+
+    Ok(Json(json!({
+        "status": "completed",
+        "profile": "asset",
+        "model_id": model_id,
+        "asset_name": asset_name,
+        "analysis": analysis
+    })))
 }
 
 #[derive(Deserialize)]
