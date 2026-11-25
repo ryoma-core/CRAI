@@ -85,6 +85,14 @@ if (Test-Path -LiteralPath $manifestPath) {
 }
 $sameBevyCommit = $previousManifest -and $previousManifest.bevy_commit -eq $bevyCommitSha
 $sameWebsiteCommit = $previousManifest -and $previousManifest.website_commit -eq $websiteSha
+function Get-PreviousFileHash {
+    param([object]$Manifest, [string]$RelativePath)
+    if ($null -eq $Manifest -or $null -eq $Manifest.file_hashes) { return $null }
+    $property = $Manifest.file_hashes.PSObject.Properties[$RelativePath]
+    if ($null -eq $property) { return $null }
+    return [string]$property.Value
+}
+$fileHashes = [ordered]@{}
 $currentManagedFiles = @(
     @($bevyFiles | ForEach-Object { $_.path }) +
     @($websiteFiles | ForEach-Object { "website/current/$($_.path)" })
@@ -104,20 +112,26 @@ foreach ($file in $bevyFiles) {
     $target = Join-Path $Destination $file.path
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
     $uri = "https://raw.githubusercontent.com/bevyengine/bevy/$bevyCommitSha/$($file.path)"
-    if (-not ($sameBevyCommit -and (Test-Path -LiteralPath $target -PathType Leaf))) {
+    $existingHash = if (Test-Path -LiteralPath $target -PathType Leaf) { (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null }
+    $previousHash = Get-PreviousFileHash -Manifest $previousManifest -RelativePath $file.path
+    if (-not ($sameBevyCommit -and $existingHash -and $previousHash -and $existingHash -eq $previousHash)) {
         Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
         Write-Host "Downloaded Bevy source: $($file.path)"
     }
+    $fileHashes[$file.path] = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 foreach ($file in $websiteFiles) {
     $relativePath = Join-Path (Join-Path "website" "current") $file.path
     $target = Join-Path $Destination $relativePath
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
     $uri = "https://raw.githubusercontent.com/bevyengine/bevy-website/$websiteSha/$($file.path)"
-    if (-not ($sameWebsiteCommit -and (Test-Path -LiteralPath $target -PathType Leaf))) {
+    $existingHash = if (Test-Path -LiteralPath $target -PathType Leaf) { (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null }
+    $previousHash = Get-PreviousFileHash -Manifest $previousManifest -RelativePath $relativePath
+    if (-not ($sameWebsiteCommit -and $existingHash -and $previousHash -and $existingHash -eq $previousHash)) {
         Invoke-WebRequest -Headers $headers -Uri $uri -OutFile $target
         Write-Host "Downloaded Bevy docs: $($file.path)"
     }
+    $fileHashes[$relativePath] = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
 $manifest = [ordered]@{
@@ -132,6 +146,7 @@ $manifest = [ordered]@{
     docs_repository = $websiteRepo
     website_docs_track = "main; latest documentation may target a newer Bevy release"
     files = @($bevyFiles | ForEach-Object { $_.path }) + @($websiteFiles | ForEach-Object { "website/current/$($_.path)" })
+    file_hashes = $fileHashes
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $manifestPath
 Write-Host "Collected $($bevyFiles.Count) Bevy source files and $($websiteFiles.Count) official docs/examples into $Destination"
