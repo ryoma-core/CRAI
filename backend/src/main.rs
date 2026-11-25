@@ -505,7 +505,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/archives/{id}",
             axum::routing::delete(workspace::delete_archive),
         )
-        .with_state(state)
+        .with_state(state.clone())
         .layer(cors);
 
     let address = env::var("CRAI_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
