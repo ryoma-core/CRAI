@@ -60,9 +60,22 @@ An estimate derived from Blender source mesh counts is not actual VRAM usage. Ex
 
 There is no universal triangle limit for every asset. Budgets must be selected by asset role, screen coverage, expected camera distance, animation/deformation needs, material count, target platform and scene density.
 
-Use named profiles such as small prop, background prop, hero prop, modular environment and deforming character only when the project supplies explicit targets. Jobs may provide `parameters.geometry_budget` with scene-wide `max_evaluated_triangles`, `max_evaluated_vertices`, `max_material_slots` and per-object `max_evaluated_triangles_per_object`, `max_evaluated_vertices_per_object`. For example, `{"geometry_budget":{"max_evaluated_triangles":40000,"max_evaluated_triangles_per_object":12000,"max_evaluated_vertices_per_object":8000,"max_material_slots":12}}` is illustrative only, not a CRAI default. A missing or empty budget means "not configured", not "pass". Exceeding a configured budget produces a warning, never automatic decimation or destructive mutation.
+Use named profiles such as small prop, background prop, hero prop, modular environment and deforming character only when the project supplies explicit targets.
 
-Current Asset QA reads optional `parameters.geometry_budget` from the job manifest. Supported positive-integer keys are `max_evaluated_triangles`, `max_evaluated_vertices`, `max_material_slots`, `max_evaluated_triangles_per_object` and `max_evaluated_vertices_per_object`. These are scene-wide totals from the active dependency graph: evaluated triangles and vertices count every mesh instance, and material slots count per instance. QA evaluates each unique dependency-graph Object once, then multiplies its measured geometry by the instance count. The report records whether the dependency graph was in VIEWPORT or RENDER mode. Empty or absent configuration is reported as `not_configured`, not as a pass. Budget excess is a warning and never triggers automatic mesh mutation.
+Jobs may provide `parameters.geometry_budget` with these positive-integer keys:
+
+- Scene-wide totals: `max_evaluated_triangles`, `max_evaluated_vertices`, `max_material_slots`
+- Per unique evaluated object: `max_evaluated_triangles_per_object`, `max_evaluated_vertices_per_object`
+
+Example only, not a CRAI default:
+
+```json
+{"geometry_budget":{"max_evaluated_triangles":40000,"max_evaluated_triangles_per_object":12000,"max_evaluated_vertices_per_object":8000,"max_material_slots":12}}
+```
+
+A missing or empty budget means `not_configured`, not `pass`. Exceeding a configured budget produces a warning, never automatic decimation or destructive mutation.
+
+Current Asset QA reads the optional budget from the job manifest. Scene-wide evaluated triangle and vertex totals count every dependency-graph mesh instance; material slots are also counted per instance. Per-object limits compare the geometry of each unique evaluated object before instance multiplication. QA evaluates each unique dependency-graph Object once, then multiplies its measured geometry by the instance count. The report records whether the dependency graph was in `VIEWPORT` or `RENDER` mode.
 
 When a budget is exceeded:
 1. Report the measured count and the configured target.
@@ -72,16 +85,6 @@ When a budget is exceeded:
 5. Preserve the original and create a separate candidate.
 6. Compare silhouette, normals, UVs, deformation, collision and target-engine rendering.
 7. Accept only after visual and runtime validation.
-
-## Asset QA policy
-
-Structural QA should report counts and suspicious conditions. It must not equate "more triangles" with "bad asset" or automatically delete geometry. Distinguish warnings from errors:
-
-- Errors: invalid/non-finite geometry, missing required data, broken references, invalid skinning or failed export/import.
-- Warnings: high but unexplained density, duplicate/overlapping geometry, material proliferation, large textures, absent LOD where one is expected.
-- Informational metrics: vertex/edge/polygon/triangle counts and estimated source geometry payload.
-
-A warning should explain why the asset may be expensive and what evidence is needed. Visual quality and game-runtime compatibility are separate gates from structural QA.
 
 ## LOD and instancing
 

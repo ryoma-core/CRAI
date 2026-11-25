@@ -32,42 +32,46 @@ The compact `AGENT_ENGINEERING_RULES.md` is compiled into the backend's permanen
 
 ## Local layout
 
-Default source root: `D:\RYOMA-AI\Knowledge\Sources`; Engineering collection: `Sources\Engineering`.
+Default Knowledge Sources root: `D:\RYOMA-AI\Knowledge\Sources`.
+Engineering collection directory: `Sources\Engineering`.
 
-Override the library root with `-KnowledgeRoot` or `CRAI_KNOWLEDGE_DIR`. If the backend uses a separate source directory, pass `-SourceRoot` or set `CRAI_KNOWLEDGE_SOURCE_DIR`; the collector honors that setting. The downloader writes:
+Override the library root with `-KnowledgeRoot` or `CRAI_KNOWLEDGE_DIR`. If the backend uses a separate source directory, pass `-SourceRoot` or set `CRAI_KNOWLEDGE_SOURCE_DIR`; the collector honors that setting. Bevy references are placed under `Sources\Bevy\<version>`.
 
-- \`Rust-Performance-Book\`
-- \`Rust-Reference\`
-- \`Rustonomicon\`
-- \`Criterion\`
-- \`Blender-Manual\`
-- \`glTF-Specification\`
-- \`CRAI_ENGINEERING_SOURCE_INDEX.md\`
-- \`CRAI_ENGINEERING_SOURCE_MANIFEST.json\`
+The downloader writes:
 
-The source index is Markdown and therefore directly indexable by the current CRAI text pipeline. The downloaded repositories also contain Markdown, RST, Rust and other supported text/code files. Git metadata is excluded by the scanner. Binary models, textures, videos, archives and PDFs stay outside the text ingestion set unless an appropriate extractor is explicitly implemented.
+- `Rust-Performance-Book`
+- `Rust-Reference`
+- `Rustonomicon`
+- `Criterion`
+- `Blender-Manual`
+- `glTF-Specification`
+- `CRAI-Policies`
+- `CRAI_ENGINEERING_SOURCE_INDEX.md`
+- `CRAI_ENGINEERING_SOURCE_MANIFEST.json`
+
+The source index and policy files are Markdown and directly indexable by the current CRAI text pipeline. The downloaded repositories also contain Markdown, RST, Rust and other supported text/code files. Git metadata is excluded by the scanner. Binary models, textures, videos, archives and PDFs stay outside the text ingestion set unless an appropriate extractor is explicitly implemented.
 
 ## Download
 
 From the repository root:
 
-\`\`\`powershell
-.\\scripts\\Download-EngineeringKnowledge.ps1
-\`\`\`
+```powershell
+.\scripts\Download-EngineeringKnowledge.ps1
+```
 
-To collect Bevy references using the existing version-pinned collector as well:
+To collect the pinned Bevy source and the official learning documentation as well:
 
-\`\`\`powershell
-.\\scripts\\Download-EngineeringKnowledge.ps1 -IncludeBevy -BevyVersion v0.20.1
-\`\`\`
+```powershell
+.\scripts\Download-EngineeringKnowledge.ps1 -IncludeBevy -BevyVersion v0.20.1
+```
 
-To download and immediately request incremental sync:
+To download, request incremental sync, and verify that the Agent Engineering Rules document is searchable:
 
-\`\`\`powershell
-.\\scripts\\Download-EngineeringKnowledge.ps1 -Sync -BaseUrl http://127.0.0.1:8080
-\`\`\`
+```powershell
+.\scripts\Download-EngineeringKnowledge.ps1 -Sync -BaseUrl http://127.0.0.1:8080
+```
 
-Or download first and run the normal CRAI incremental sync separately. The script calls only \`POST /api/knowledge/sync\`; it never calls \`/api/knowledge/rebuild\`.
+The script calls only `POST /api/knowledge/sync`; it never calls `/api/knowledge/rebuild`. If the Agent policy cannot be found in active Knowledge Search after sync, the script fails rather than reporting success.
 
 ## Incremental and duplicate behavior
 
