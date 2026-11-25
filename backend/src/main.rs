@@ -598,14 +598,18 @@ struct EmbeddingTestRequest {
 async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let retriever = state.retriever.read().await.clone();
     let provider = state.embedding_provider.as_ref();
+    let vector_index_usable = retriever.vector_index_usable();
 
     Json(json!({
         "provider_configured": provider.is_some(),
         "provider_model": provider.map(|value| value.model_id()),
-        "vector_index_ready": retriever.has_vector_index(),
+        "vector_index_artifact_ready": retriever.has_vector_index(),
+        "vector_index_ready": vector_index_usable,
+        "vector_model_compatible": vector_index_usable,
         "vector_documents": retriever.vector_document_count(),
         "retriever_model": retriever.embedding_model_id(),
-        "retrieval_mode": if retriever.has_vector_index() { "hybrid" } else { "bm25" },
+        "ann_model": retriever.ann_model_id(),
+        "retrieval_mode": if vector_index_usable { "hybrid" } else { "bm25" },
         "vector_index_state": retriever.vector_index_state(),
         "vector_index_error": retriever.vector_index_error(),
         "embedding_records": retriever.embedding_record_count(),
@@ -613,8 +617,14 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "unmatched_embedding_records": retriever.unmatched_embedding_record_count(),
         "sample_unmatched_embedding_ids": retriever.sample_unmatched_embedding_ids(),
         "sample_missing_chunk_ids": retriever.sample_missing_chunk_ids(),
-        "retrieval_capability": if retriever.has_vector_index() { "hybrid_available" } else { "bm25_only" },
-        "retrieval_fallback_note": if retriever.has_vector_index() { "Per-query embedding or dimension failures may still fall back to BM25." } else { "Vector retrieval is unavailable; requests use BM25." },
+        "retrieval_capability": if vector_index_usable { "hybrid_available" } else { "bm25_only" },
+        "retrieval_fallback_note": if vector_index_usable {
+            "Per-query embedding or dimension failures may still fall back to BM25."
+        } else if retriever.has_vector_index() {
+            "ANN artifact and active embedding provider use different model identities; requests use BM25."
+        } else {
+            "Vector retrieval is unavailable; requests use BM25."
+        },
         "indexed_chunks": retriever.document_count(),
         "chunks_file": retriever.source_path().map(|path| path.to_string_lossy().to_string())
     }))
@@ -5261,11 +5271,13 @@ async fn search_knowledge_vector_only(
     }
 
     let retriever = state.retriever.read().await.clone();
-    if !retriever.has_vector_index() || retriever.embedding_model_id().is_none() {
+    if !retriever.vector_index_usable() {
         return Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({
             "error": "Vector-only retrieval is unavailable",
             "vector_index_state": retriever.vector_index_state(),
             "vector_index_error": retriever.vector_index_error(),
+            "retriever_model": retriever.embedding_model_id(),
+            "ann_model": retriever.ann_model_id(),
             "vector_documents": retriever.vector_document_count()
         }))));
     }
@@ -5291,6 +5303,8 @@ async fn search_knowledge_vector_only(
         "query": query,
         "retrieval_mode": "vector_only",
         "vector_index_state": retriever.vector_index_state(),
+        "retriever_model": retriever.embedding_model_id(),
+        "ann_model": retriever.ann_model_id(),
         "vector_documents": retriever.vector_document_count(),
         "indexed_chunks": retriever.document_count(),
         "total_results": response_results.len(),

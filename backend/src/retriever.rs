@@ -285,7 +285,12 @@ impl Retriever {
         }
 
         let candidate_k = top_k.saturating_mul(4).max(top_k);
-        let ranked_lists = if let Some(provider) = self.embedding_provider.as_ref() {
+        let vector_provider = if self.vector_index_usable() {
+            self.embedding_provider.as_ref()
+        } else {
+            None
+        };
+        let ranked_lists = if let Some(provider) = vector_provider {
             match provider.embed(queries).await {
                 Ok(vectors) if vectors.len() == queries.len() => queries
                     .iter()
@@ -364,6 +369,14 @@ impl Retriever {
             return Err("Vector-only retrieval requires an embedding provider and a loaded ANN artifact".to_string());
         };
 
+        if provider.model_id() != model {
+            return Err(format!(
+                "Embedding provider model '{}' does not match ANN artifact model '{}'",
+                provider.model_id(),
+                model
+            ));
+        }
+
         let vectors = provider.embed(&[query.to_string()]).await
             .map_err(|error| format!("Query embedding failed: {error}"))?;
         if vectors.len() != 1 || vectors[0].is_empty() || !vectors[0].iter().all(|value| value.is_finite()) {
@@ -426,6 +439,9 @@ impl Retriever {
         let Some(provider) = self.embedding_provider.as_ref() else {
             return self.search(query, top_k);
         };
+        if !self.vector_index_usable() {
+            return self.search(query, top_k);
+        }
 
         let input = vec![query.to_string()];
         match provider.embed(&input).await {
@@ -471,7 +487,8 @@ impl Retriever {
             .map(|result| result.document_id.clone())
             .collect::<Vec<_>>();
 
-        let vector_ids = if let (Some(query_vector), Some(artifact), Some(generation), Some(model)) = (
+        let vector_ids = if self.vector_index_usable() {
+            if let (Some(query_vector), Some(artifact), Some(generation), Some(model)) = (
             query_embedding, self.ann_artifact_path.as_ref(),
             self.ann_generation_id.as_deref(), self.ann_model_id.as_deref()
         ) {
@@ -488,6 +505,7 @@ impl Retriever {
                 },
                 Err(error) => { eprintln!("Disk-backed HNSW search failed; using BM25: {error}"); Vec::new() }
             }
+            } else { Vec::new() }
         } else { Vec::new() };
 
         let fused = if vector_ids.is_empty() {
@@ -516,6 +534,16 @@ impl Retriever {
 
     pub fn has_vector_index(&self) -> bool {
         self.ann_artifact_path.is_some() && self.ann_vector_count > 0
+    }
+
+    pub fn ann_model_id(&self) -> Option<&str> {
+        self.ann_model_id.as_deref()
+    }
+
+    pub fn vector_index_usable(&self) -> bool {
+        self.has_vector_index()
+            && self.embedding_model_id().is_some()
+            && self.embedding_model_id() == self.ann_model_id()
     }
 
     pub fn vector_document_count(&self) -> usize {

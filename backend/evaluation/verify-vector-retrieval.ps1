@@ -32,8 +32,10 @@ $EmbeddingProbe = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/embedding/te
 if (-not $EmbeddingProbe.success -or [int]$EmbeddingProbe.dimensions -le 0) {
     throw 'Embedding provider probe returned an invalid result.'
 }
-if ($EmbeddingProbe.model -ne $EmbeddingStatus.provider_model -or $EmbeddingStatus.retriever_model -ne $EmbeddingStatus.provider_model) {
-    throw ("Embedding model mismatch: probe={0}; provider={1}; retriever={2}" -f $EmbeddingProbe.model, $EmbeddingStatus.provider_model, $EmbeddingStatus.retriever_model)
+if ($EmbeddingProbe.model -ne $EmbeddingStatus.provider_model -or
+    $EmbeddingStatus.retriever_model -ne $EmbeddingStatus.provider_model -or
+    $EmbeddingStatus.ann_model -ne $EmbeddingStatus.provider_model) {
+    throw ("Embedding model mismatch: probe={0}; provider={1}; retriever={2}; ANN={3}" -f $EmbeddingProbe.model, $EmbeddingStatus.provider_model, $EmbeddingStatus.retriever_model, $EmbeddingStatus.ann_model)
 }
 
 $IndexStatus = Invoke-RestMethod -Method Get -Uri "$BaseUrl/api/knowledge/index/status" -TimeoutSec 30
@@ -75,6 +77,8 @@ if (@($Search.results).Count -eq 0) {
     embedding_dimensions = $EmbeddingProbe.dimensions
     embedding_probe_ms = $EmbeddingProbe.elapsed_ms
     vector_index_state = $EmbeddingStatus.vector_index_state
+    embedding_model = $EmbeddingStatus.provider_model
+    ann_model = $EmbeddingStatus.ann_model
     vector_documents = $EmbeddingStatus.vector_documents
     matched_embedding_records = $EmbeddingStatus.matched_embedding_records
     unmatched_embedding_records = $EmbeddingStatus.unmatched_embedding_records
