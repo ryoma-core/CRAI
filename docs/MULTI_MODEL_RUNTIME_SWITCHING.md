@@ -53,21 +53,22 @@ The --models-dir option discovers local GGUF models. A multimodal model director
 
 ## Model IDs and Backend configuration
 
-Start the router and inspect the exact identifiers it discovers:
+The launcher defaults to the recorded Text model path and the Gemma 3 model path installed above. If the Text model is stored elsewhere, pass its path explicitly:
+
+~~~powershell
+.\scripts\Start-CraiModelRouter.ps1 -TextModelPath "C:\path\to\your-text-model.gguf"
+~~~
+
+The launcher checks that both model files are discovered, prints their exact router IDs, and saves those IDs as the current Windows user's CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID environment variables. It also writes per-model context presets: 32K for the Text model and 8K for Gemma 3 Vision. Restart CRAI Backend after the launcher completes so it inherits the new environment.
+
+To inspect the IDs manually:
 
 ~~~powershell
 $models = Invoke-RestMethod http://127.0.0.1:8081/models
 $models.data | Select-Object id, status
 ~~~
 
-Do not guess model IDs from folder names. Copy the exact id returned by the router, then configure the Backend process environment before starting CRAI Backend:
-
-~~~powershell
-[Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", "<exact text model id>", "User")
-[Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", "<exact Gemma 3 model id>", "User")
-~~~
-
-Restart CRAI Backend after changing these values. The Backend reports profile switching as unavailable until both IDs are configured. The Vision model ID must refer to the Gemma 3 model entry whose directory also contains its matching mmproj file.
+Do not guess model IDs from folder names. The Vision model ID must refer to the Gemma 3 model entry whose directory also contains its matching mmproj file.
 
 ## Start the router
 
