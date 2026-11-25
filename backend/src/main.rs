@@ -310,7 +310,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
         .route("/api/runtime/profile", get(runtime_profile_status).post(switch_runtime_profile))
-        .route("/api/asset/vision/analyze", post(analyze_asset_image))
+        .route("/api/asset/vision/analyze", post(analyze_asset_image).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route("/api/runtime/agent-matrix", get(agent_runtime_matrix))
         .route("/api/evaluation/datasets", get(list_evaluation_datasets).post(create_evaluation_dataset))
         .route("/api/evaluation/reports", get(list_evaluation_reports))
