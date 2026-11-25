@@ -367,6 +367,7 @@ function App() {
         const current = await apiRequest<RuntimeProfileStatus>(API_BASE + '/runtime/profile', { cache: 'no-store' })
         if (!current.switching_supported) {
           setRuntimeProfile(null)
+          setRuntimeProfileError('')
           return
         }
         const switched = await apiRequest<{ active_profile: 'general' | 'asset' }>(API_BASE + '/runtime/profile', {
@@ -383,6 +384,26 @@ function App() {
         setError('Runtime 전환 실패: ' + message)
       })
   }, [activeView, backendStatus])
+
+  useEffect(() => {
+    if (backendStatus !== 'connected') return
+    let cancelled = false
+    const refreshRuntimeProfile = async () => {
+      try {
+        const status = await apiRequest<RuntimeProfileStatus>(API_BASE + '/runtime/profile', { cache: 'no-store' })
+        if (cancelled) return
+        setRuntimeProfile(status.switching_supported ? status.active_profile : null)
+      } catch {
+        // The primary runtime health indicator reports connection failures separately.
+      }
+    }
+    void refreshRuntimeProfile()
+    const interval = window.setInterval(() => void refreshRuntimeProfile(), 5000)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+    }
+  }, [backendStatus])
 
 
   const fetchArchives = useCallback(async (): Promise<ArchivedChat[]> => {
