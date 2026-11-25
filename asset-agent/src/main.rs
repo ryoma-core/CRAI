@@ -1172,6 +1172,11 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         .map_err(|e| format!("Write temporary Bevy LOD runtime module: {e}"))?;
     fs::write(&animation_module_path, include_str!("../scripts/bevy_animation_controller.rs"))
         .map_err(|e| format!("Write temporary Bevy animation controller module: {e}"))?;
+    let facial_runtime_artifact_path = work.join("bevy_facial_runtime.rs");
+    if require_facial {
+        fs::write(&facial_runtime_artifact_path, include_str!("../scripts/bevy_facial_runtime.rs"))
+            .map_err(|e| format!("Write Bevy facial runtime artifact: {e}"))?;
+    }
     let runtime_artifact_path = work.join("bevy_asset_runtime.rs");
     fs::write(&runtime_artifact_path, include_str!("../scripts/bevy_asset_runtime.rs"))
         .map_err(|e| format!("Write Bevy LOD runtime artifact: {e}"))?;
@@ -1241,6 +1246,10 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     let lod_runtime_summary = log.lines()
         .find(|line| line.starts_with("CRAI_BEVY_LOD_RUNTIME_OK"))
         .map(str::to_string);
+    let facial_runtime_summary = log.lines()
+        .find(|line| line.starts_with("CRAI_BEVY_FACIAL_RUNTIME_OK"))
+        .map(str::to_string);
+    let facial_runtime_verified = !require_facial || facial_runtime_summary.is_some();
     let runtime_check_summary = if require_animation {
         animation_playback_summary.clone()
     } else if require_lod {
@@ -1274,7 +1283,7 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         }
     }
     let physics_success = physics_error.is_none();
-    let success = status.success() && runtime_check_summary.is_some() && physics_success && !cancelled && !timed_out;
+    let success = status.success() && runtime_check_summary.is_some() && facial_runtime_verified && physics_success && !cancelled && !timed_out;
     let error = if cancelled {
         Some("Bevy scene runtime check cancelled by user".to_string())
     } else if timed_out {
@@ -1283,6 +1292,8 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         Some(physics_error)
     } else if !success && require_animation {
         Some("Cargo run failed or Bevy AnimationTransitions did not complete the required animation state sequence".to_string())
+    } else if !success && require_facial && !facial_runtime_verified {
+        Some("Bevy loaded the GLB but the facial morph weight did not respond to the CRAI runtime controller".to_string())
     } else if !success && require_lod {
         Some("Cargo run failed or the imported Bevy LOD groups did not switch visibility at the configured distances".to_string())
     } else if !success {
@@ -1305,6 +1316,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     if require_lod {
         command_description.push_str(" --require-lod");
     }
+    if let Some(index) = facial_morph_index {
+        command_description.push_str(&format!(" --require-facial --facial-morph-index {index}"));
+    }
     let report = json!({
         "schema_version": 3,
         "job_id": job.id.clone(),
@@ -1314,6 +1328,9 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
         "require_animation": require_animation,
         "required_animation_names": required_animation_names,
         "require_lod": require_lod,
+        "require_facial": require_facial,
+        "facial_runtime_summary": facial_runtime_summary,
+        "facial_runtime_verified": facial_runtime_verified,
         "physics_runtime": physics_runtime_report.clone(),
         "physics_error": physics_error,
         "glb_validation": glb_validation.clone(),
@@ -1337,10 +1354,13 @@ async fn run_bevy_reload_check(client: &Client, config: &Config, job: AgentJob) 
     if !cancelled {
         upload_artifact(client, config, &job.id, &report_path, "bevy-reload-report.json", "application/json").await?;
         upload_artifact(client, config, &job.id, &runtime_artifact_path, "bevy_asset_runtime.rs", "text/x-rust").await?;
+        if require_facial {
+            upload_artifact(client, config, &job.id, &facial_runtime_artifact_path, "bevy_facial_runtime.rs", "text/x-rust").await?;
+        }
     }
     let relative_report = report_path.strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
     let mut output_files = vec![relative.to_string()];
-    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","bevy_asset_runtime.rs","bevy_animation_controller.rs","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
+    for filename in ["asset.blend","preview.png","quality-report.json","glb-validation.json","lod-manifest.json","bevy_asset_runtime.rs","bevy_animation_controller.rs","bevy_facial_runtime.rs","asset_quality_metrics.py","physics-runtime-report.json","bevy_asset_runtime_physics.rs"] {
         let path = blender_work.join(filename);
         if path.is_file() {
             if let Ok(relative_path) = path.strip_prefix(&root) {
