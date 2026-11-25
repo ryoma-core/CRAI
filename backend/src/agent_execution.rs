@@ -3994,7 +3994,7 @@ pub async fn process_chat_response(
                 let retry_url = format!("{}/v1/chat/completions", state.runtime_url.trim_end_matches('/'));
                 match state.client.post(retry_url).json(&retry_payload).send().await {
                     Ok(http) if http.status().is_success() => match http.json::<Value>().await {
-                        Ok(mut retry_response) => {
+                        Ok(retry_response) => {
                             let retry_content = retry_response.pointer("/choices/0/message/content")
                                 .and_then(Value::as_str).unwrap_or_default().to_string();
                             match parse_action_envelope(&retry_content) {
@@ -5268,7 +5268,6 @@ pub(crate) async fn resume_run_impl(
             if !claimed {
                 execution_error = Some("The identical repair failure was already attempted, the three-attempt budget is exhausted, or the run stopped accepting repair work".into());
             } else {
-                repair_turn_used = true;
                 let prior_context = if tool_feedback.is_empty() { &initial_answer } else { &tool_feedback };
                 let repair_context = format!(
                     "{prior_context}\n\n[CRAI Self-Repair Policy Engine]\nFailure class: {failure_class}. Strategy: {strategy_id}. {strategy_text}\nPrior project outcomes for this failure class:\n{prior_strategy_context}\nPrefer strategies with verified_success history, but re-check current evidence and do not assume a prior fix applies unchanged. Do not repeat an identical patch or retry a deterministic failure without new evidence. Permission/policy failures and cancellation are not solved by code edits. Preserve all approval gates."

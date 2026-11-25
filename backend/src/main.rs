@@ -183,7 +183,6 @@ mod crai_path_tests {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_root = data_root_dir();
-    let data_dir = data_root.to_string_lossy().to_string();
     let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| data_root.join("crai_user.db"))

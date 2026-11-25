@@ -1,10 +1,9 @@
 use crate::{
     bm25::SearchResult,
     disk_bm25::DiskBm25Index,
-    embedding::{EmbeddingProvider, EmbeddingStore},
+    embedding::EmbeddingProvider,
     vector_search::reciprocal_rank_fusion,
 };
-use serde::Deserialize;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -62,9 +61,6 @@ impl Retriever {
         }
     }
 
-    pub fn load_latest(chunks_root: &Path) -> Result<Self, String> {
-        Self::load_latest_with_provider(chunks_root, None)
-    }
 
     /// Loads the latest legacy Chunk file and, when available, its optional
     /// sidecar embedding store. The original Chunk JSONL is never modified.
@@ -518,11 +514,6 @@ impl Retriever {
 }
 
 
-/// Chunk IDs are opaque identifiers. The only safe canonicalization is removing
-/// surrounding Unicode whitespace; case and path separators remain significant.
-fn normalize_chunk_id(value: &str) -> String {
-    value.trim().to_string()
-}
 
 impl Default for Retriever {
     fn default() -> Self {

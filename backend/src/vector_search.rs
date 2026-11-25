@@ -94,13 +94,6 @@ impl VectorIndex {
         Ok(())
     }
 
-    pub fn document_count(&self) -> usize {
-        self.embeddings.len()
-    }
-
-    pub fn dimensions(&self) -> Option<usize> {
-        self.dimensions
-    }
 
     /// Searches by cosine similarity. Invalid query vectors return no results.
     pub fn search(&self, query: &[f32], top_k: usize) -> Vec<VectorSearchResult> {

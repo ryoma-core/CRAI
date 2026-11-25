@@ -29,7 +29,6 @@ impl RuntimeProfile {
 pub struct RuntimeLease {
     _guard: OwnedRwLockReadGuard<()>,
     model_id: Option<String>,
-    profile: RuntimeProfile,
 }
 
 impl RuntimeLease {
@@ -37,9 +36,6 @@ impl RuntimeLease {
         self.model_id.as_deref()
     }
 
-    pub fn profile(&self) -> RuntimeProfile {
-        self.profile
-    }
 }
 
 fn parse_model_status(status: &Value, model_id: &str) -> Result<String, String> {
@@ -133,7 +129,6 @@ impl RuntimeManager {
                     return Ok(RuntimeLease {
                         _guard: guard,
                         model_id: None,
-                        profile: requested,
                     });
                 }
                 drop(guard);
@@ -149,7 +144,6 @@ impl RuntimeManager {
                 return Ok(RuntimeLease {
                     _guard: guard,
                     model_id: Some(model_id),
-                    profile: requested,
                 });
             }
 

@@ -306,24 +306,12 @@ impl EmbeddingStore {
         &self.model_id
     }
 
-    pub fn dimensions(&self) -> Option<usize> {
-        self.dimensions
-    }
-
     pub fn len(&self) -> usize {
         self.records.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
-    }
-
     pub fn get(&self, chunk_id: &str) -> Option<&EmbeddingRecord> {
         self.records.get(chunk_id)
-    }
-
-    pub fn records(&self) -> impl Iterator<Item = &EmbeddingRecord> {
-        self.records.values()
     }
 
     /// Consumes the store and transfers ownership of its records to the caller.
@@ -348,6 +336,8 @@ impl EmbeddingStore {
     }
 
     /// Moves compatible cached vectors into this store without cloning vector buffers.
+    // Retained as a tested cache-reconciliation primitive; no production caller is wired yet.
+    #[allow(dead_code)]
     pub fn merge_from(&mut self, other: Self) -> Result<(), String> {
         if self.model_id != other.model_id {
             return Err(format!(

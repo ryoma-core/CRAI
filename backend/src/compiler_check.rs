@@ -554,6 +554,7 @@ const ALLOWED_ENVIRONMENT_KEYS: [&str; 17] = [
     "CommonProgramW6432",
 ];
 
+#[cfg(test)]
 fn is_allowed_environment_key(key: &str) -> bool {
     ALLOWED_ENVIRONMENT_KEYS.contains(&key)
 }
@@ -742,7 +743,7 @@ fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
     { let _ = child; None }
 }
 
-fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
+fn terminate_process_tree(child: &mut Child, _guard: Option<&ProcessTreeGuard>) {
     #[cfg(unix)]
     unsafe {
         let _ = kill(-(child.id() as i32), 9);

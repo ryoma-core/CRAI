@@ -19,7 +19,6 @@ pub struct Bm25Document {
 #[derive(Debug)]
 struct IndexedDocument {
     document_id: String,
-    content: Option<String>,
     document_length: usize,
     normalized_content: Option<String>,
 }
@@ -33,7 +32,6 @@ struct Posting {
 #[derive(Debug, Clone)]
 pub struct SearchResult {
     pub document_id: String,
-    pub content: String,
     pub score: f64,
 }
 
@@ -61,36 +59,12 @@ impl Bm25Index {
         }
     }
 
-    pub fn with_parameters(k1: f64, b: f64) -> Self {
-        Self {
-            k1: k1.max(0.1),
-            b: b.clamp(0.0, 1.0),
-            ..Self::new()
-        }
-    }
 
     pub fn add_documents(&mut self, documents: Vec<Bm25Document>) {
-        self.add_documents_with_content(documents, true);
-    }
-
-    /// Builds the lexical postings without retaining another copy of document
-    /// bodies. Use this when the caller owns an authoritative on-disk source
-    /// and resolves result content separately.
-    pub fn add_documents_compact(&mut self, documents: Vec<Bm25Document>) {
-        self.add_documents_with_content(documents, false);
-    }
-
-    fn add_documents_with_content(&mut self, documents: Vec<Bm25Document>, retain_content: bool) {
         self.clear();
         for document in documents {
-            self.add_document_internal(document, retain_content);
+            self.add_document_internal(document);
         }
-    }
-
-    /// Adds one document and immediately releases its source text after tokenization.
-    /// This keeps peak memory bounded while a large JSONL corpus is scanned.
-    pub fn add_document_compact(&mut self, document: Bm25Document) {
-        self.add_document_internal(document, false);
     }
 
     fn clear(&mut self) {
@@ -101,7 +75,7 @@ impl Bm25Index {
         self.total_document_length = 0;
     }
 
-    fn add_document_internal(&mut self, document: Bm25Document, retain_content: bool) {
+    fn add_document_internal(&mut self, document: Bm25Document) {
         let tokens = tokenize(&document.content);
         if tokens.is_empty() {
             return;
@@ -124,14 +98,9 @@ impl Bm25Index {
             });
         }
 
-        let normalized_content = if retain_content {
-            Some(normalize_phrase(&document.content))
-        } else {
-            None
-        };
+        let normalized_content = Some(normalize_phrase(&document.content));
         self.documents.push(IndexedDocument {
             document_id: document.id,
-            content: retain_content.then_some(document.content),
             document_length,
             normalized_content,
         });
@@ -139,10 +108,12 @@ impl Bm25Index {
             self.total_document_length as f64 / self.documents.len() as f64;
     }
 
+    #[cfg(test)]
     pub fn document_count(&self) -> usize {
         self.documents.len()
     }
 
+    #[cfg(test)]
     pub fn average_document_length(&self) -> f64 {
         self.average_document_length
     }
@@ -302,7 +273,6 @@ impl Bm25Index {
             if score > MIN_SCORE && score.is_finite() {
                 results.push(SearchResult {
                     document_id: indexed.document_id.clone(),
-                    content: indexed.content.clone().unwrap_or_default(),
                     score,
                 });
             }

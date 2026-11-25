@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -64,6 +64,7 @@ pub struct DiskBm25Index {
     document_count: usize,
     chunk_count: usize,
     average_document_length: f64,
+    #[cfg(test)]
     artifact_path: PathBuf,
     source_path: PathBuf,
 }
@@ -295,12 +296,15 @@ impl DiskBm25Index {
             document_count,
             chunk_count,
             average_document_length,
+            #[cfg(test)]
             artifact_path: path.to_path_buf(),
             source_path: source_path.to_path_buf(),
         })
     }
 
+    #[cfg(test)]
     pub fn artifact_path(&self) -> &Path { &self.artifact_path }
+    #[cfg(test)]
     pub fn document_count(&self) -> usize { self.document_count }
     pub fn chunk_count(&self) -> usize { self.chunk_count }
 
@@ -509,7 +513,6 @@ impl DiskBm25Index {
         let rows = match statement.query_map(rusqlite::params_from_iter(values.iter()), |row| {
             Ok(SearchResult {
                 document_id: row.get(0)?,
-                content: String::new(),
                 score: row.get(1)?,
             })
         }) {

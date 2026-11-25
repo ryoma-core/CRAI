@@ -1,7 +1,6 @@
 use crate::{
     ann_dataset::{AnnQueryCase, AnnQuerySet, AnnQuerySetExpectation, RelevanceLabelStatus},
     ann_hnsw,
-    embedding::EmbeddingProvider,
     AppState,
 };
 use axum::{extract::{Query, State}, http::StatusCode, Json};

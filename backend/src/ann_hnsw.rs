@@ -270,7 +270,7 @@ pub fn build_incremental_artifact(
             .map_err(|error| format!("Copy base Chunk ID offsets failed: {error}"))?;
 
         let mut io_owner = HnswIo::new(base_artifact, "index");
-        let mut hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+        let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
             .map_err(|error| format!("Incremental HNSW base reload failed: {error}"))?;
         if hnsw.get_nb_point() != base_count {
             return Err("Incremental HNSW base graph point count changed after validation".into());
@@ -621,6 +621,7 @@ pub fn search_batch_from_validated_artifact(
 
 /// Reloads and verifies the immutable artifact on each batch invocation. The
 /// HnswIo owner remains alive while its mmap-backed HNSW graph is queried.
+#[cfg(test)]
 pub fn search_batch_after_reload(
     artifact_path: &Path,
     embeddings_path: &Path,
