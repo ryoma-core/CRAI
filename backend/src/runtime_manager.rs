@@ -212,9 +212,19 @@ impl RuntimeManager {
         let Some(entry) = entry else {
             return Err(format!("Model ID '{}' was not discovered by the llama.cpp router", model_id));
         };
-        entry.get("status").and_then(Value::as_str)
+        let status = entry.get("status")
+            .ok_or_else(|| format!("Model '{}' has no status in llama.cpp /models response", model_id))?;
+        if status.get("failed").and_then(Value::as_bool) == Some(true) {
+            let exit_code = status.get("exit_code").and_then(Value::as_i64);
+            return Err(format!(
+                "llama.cpp model '{}' failed to load (exit code: {:?})",
+                model_id,
+                exit_code
+            ));
+        }
+        status.get("value").and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| format!("Model '{}' has no status in llama.cpp /models response", model_id))
+            .ok_or_else(|| format!("Model '{}' status has no value in llama.cpp /models response", model_id))
     }
 
     async fn model_is_loaded(&self, model_id: &str) -> Result<bool, String> {
