@@ -47,6 +47,8 @@ Router mode starts llama-server without a default -m or -hf model and exposes mo
 
 The launcher creates a model preset with a 32K context for the existing Text model and an 8K context for Gemma 3 Vision, while retaining the existing 99 GPU-layer target. The exact Text model path can be overridden with CRAI_TEXT_MODEL_PATH or the TextModelPath parameter. The default path reflects the current workstation model path recorded for CRAI. The Gemma model path can be overridden with CRAI_VISION_MODEL_PATH or VisionModelPath.
 
+The router's memory estimator does not currently include multimodal projector (mmproj) memory. Keep the first Vision load at 8K context, verify actual VRAM with nvidia-smi, and do not treat the router's estimated model memory as the complete Gemma runtime footprint. The separate Embedding Runtime may also retain its own GPU allocation.
+
 The router's --models-max 1 setting constrains the system to one loaded model at a time. --no-models-autoload prevents a request from silently loading an unapproved model. CRAI's Runtime Manager must explicitly load the selected model, verify its state, route requests with the exact model ID, and recover to the previous profile if loading fails.
 
 The --models-dir option discovers local GGUF models. A multimodal model directory should contain the text GGUF and its matching mmproj GGUF.
