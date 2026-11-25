@@ -69,7 +69,16 @@ fn is_engineering_request(request: &str) -> bool {
         "동시성", "스레드", "락", "알고리즘", "아키텍처", "에셋", "블렌더",
         "지오메트리", "메시", "셰이더", "엔진", "원리", "내부 동작",
     ];
-    SIGNALS.iter().any(|signal| normalized.contains(signal))
+    SIGNALS.iter().any(|signal| {
+        let is_ascii_word = signal.chars().all(|character| character.is_ascii_alphanumeric());
+        if is_ascii_word {
+            normalized
+                .split(|character: char| !character.is_ascii_alphanumeric())
+                .any(|word| word == *signal)
+        } else {
+            normalized.contains(signal)
+        }
+    })
 }
 
 pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(), String> {
@@ -676,6 +685,12 @@ mod prompt_policy_tests {
         assert!(AGENT_ENGINEERING_RULES.contains("never automatic decimation"));
         assert!(AGENT_ENGINEERING_RULES.contains("measured GLB size or VRAM"));
         assert!(AGENT_ENGINEERING_RULES.contains("label the result unverified"));
+    }
+
+    #[test]
+    fn incidental_substrings_do_not_trigger_engineering_policy() {
+        assert!(!is_engineering_request("Give me the latest jazz playlist."));
+        assert!(is_engineering_request("Please run the test suite."));
     }
 
     #[test]
