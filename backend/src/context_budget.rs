@@ -24,11 +24,16 @@ async fn runtime_context_size(client: &Client, runtime_url: &str, model_id: Opti
 }
 
 pub async fn measure_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> Value {
-    let (tokens, method) = estimate_prompt_tokens(client, runtime_url, payload).await;
+    let (tokens_with_safety_margin, method) = estimate_prompt_tokens(client, runtime_url, payload).await;
+    let exact_runtime_tokenizer = method.starts_with("llama.cpp /tokenize");
+    let content_units = tokens_with_safety_margin.saturating_sub(SAFETY_MARGIN_TOKENS);
     json!({
-        "tokens_with_safety_margin": tokens,
+        "token_count": if exact_runtime_tokenizer { json!(content_units) } else { Value::Null },
+        "estimated_content_units": if exact_runtime_tokenizer { Value::Null } else { json!(content_units) },
+        "tokens_with_safety_margin": tokens_with_safety_margin,
         "tokenizer_method": method,
-        "exact_runtime_tokenizer": method.starts_with("llama.cpp /tokenize")
+        "exact_runtime_tokenizer": exact_runtime_tokenizer,
+        "tokenization_scope": "concatenated message content; excludes server-side chat-template framing"
     })
 }
 

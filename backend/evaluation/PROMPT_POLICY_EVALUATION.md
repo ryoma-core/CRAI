@@ -32,7 +32,7 @@ Both are sent to the active runtime's `POST /tokenize` endpoint. The comparison 
 crai_context_budget.prompt_policy_comparison
 ```
 
-The report includes baseline and compact token estimates, the tokenizer method, whether the exact runtime tokenizer was used, and the token delta. The existing safety margin is included in both counts. If `exact_runtime_tokenizer` is false, the result is a conservative character estimate and must not be treated as an actual tokenizer comparison.
+The report includes raw token counts when the active runtime `/tokenize` endpoint succeeds, counts with the existing safety margin, tokenizer method, and token delta. Raw token deltas are null when the endpoint falls back to a character estimate. `/tokenize` counts the concatenated message content and does not include server-side chat-template framing, so it is an exact tokenizer count for the measured content, not a full serialized chat-request count.
 
 The comparison is opt-in because it adds two tokenizer requests per chat or Agent follow-up. Disable it by removing the environment variable or setting it to `0`.
 

@@ -4523,8 +4523,8 @@ async fn chat(
                     "enabled": true,
                     "baseline": baseline,
                     "compact": compact,
-                    "token_savings": baseline["tokens_with_safety_margin"].as_i64()
-                        .zip(compact["tokens_with_safety_margin"].as_i64())
+                    "token_savings": baseline["token_count"].as_i64()
+                        .zip(compact["token_count"].as_i64())
                         .map(|(before, after)| before - after),
                     "comparison_scope": "same assembled request context; previous keyword-routed policy versus intent/role/stage-resolved policy"
                 })
