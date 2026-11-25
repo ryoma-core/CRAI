@@ -262,7 +262,7 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
-    throw new Error(describeApiError(body, `HTTP ${response.status} ${response.statusText}`.trim()))
+    throw new Error(describeApiError(body, `HTTP ${response.status} ${response.statusText}`.trim())
   }
 
   return body as T
