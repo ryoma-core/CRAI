@@ -66,6 +66,10 @@ class GeometryBudgetPolicyTests(unittest.TestCase):
             "evaluated_triangles", "material_slots"
         ])
 
+    def test_empty_budget_is_not_reported_as_a_pass(self):
+        result = evaluate_geometry_budget(10, 10, 1, {})
+        self.assertEqual(result["status"], "not_configured")
+
     def test_unknown_budget_key_is_rejected(self):
         with self.assertRaises(ValueError):
             evaluate_geometry_budget(10, 10, 1, {"max_polygons": 100})

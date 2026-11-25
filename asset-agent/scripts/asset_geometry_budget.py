@@ -49,7 +49,7 @@ def evaluate_geometry_budget(
     Missing budgets are reported as not configured. Exceeding a budget produces
     warnings; it never mutates or decimates the source geometry.
     """
-    if budget is None:
+    if budget is None or budget == {}:
         return {
             "status": "not_configured",
             "configured": {},
