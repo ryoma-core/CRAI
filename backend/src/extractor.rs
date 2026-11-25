@@ -3,7 +3,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{BufReader, Read, Write},
+    io::Write,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -158,28 +158,15 @@ fn is_supported(extension: &str) -> bool {
     source_filter::is_supported_extension(extension)
 }
 
-fn hash_file(path: &Path) -> std::io::Result<String> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-
-    loop {
-        let count = reader.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-
-    Ok(hex::encode(hasher.finalize()))
-}
-
-fn extract_file(path: &Path) -> std::io::Result<String> {
+fn extract_file(path: &Path) -> std::io::Result<(String, String)> {
+    // Read the source once. Hash the same byte buffer used by the decoder
+    // instead of reopening and streaming the file a second time.
     let bytes = std::fs::read(path)?;
-    crate::knowledge_extraction::decode_text_source(&bytes).map_err(|error| {
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let content = crate::knowledge_extraction::decode_text_source(&bytes).map_err(|error| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-    })
+    })?;
+    Ok((content, sha256))
 }
 
 fn extract_knowledge(source_root: &Path, output_root: &Path) -> Result<String, String> {
@@ -303,17 +290,8 @@ fn extract_knowledge(source_root: &Path, output_root: &Path) -> Result<String, S
             }
         };
 
-        let content = match extract_file(path) {
-            Ok(content) => content,
-            Err(_) => {
-                summary.failed_files += 1;
-                update_counters(&summary);
-                continue;
-            }
-        };
-
-        let sha256 = match hash_file(path) {
-            Ok(hash) => hash,
+        let (content, sha256) = match extract_file(path) {
+            Ok(result) => result,
             Err(_) => {
                 summary.failed_files += 1;
                 update_counters(&summary);
