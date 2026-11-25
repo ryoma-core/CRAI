@@ -52,7 +52,7 @@ if ($BaselineBaseUrl.TrimEnd('/') -eq $CandidateBaseUrl.TrimEnd('/')) {
 }
 
 $datasetBytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $DatasetPath))
-$datasetHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($datasetBytes)).ToLowerInvariant()
+$datasetHash = ([BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($datasetBytes))).Replace("-", "").ToLowerInvariant()
 $dataset = [System.Text.Encoding]::UTF8.GetString($datasetBytes) | ConvertFrom-Json
 if (-not $dataset.version -or -not $dataset.cases -or $dataset.cases.Count -eq 0) {
     throw "Dataset must contain a version and at least one case."
