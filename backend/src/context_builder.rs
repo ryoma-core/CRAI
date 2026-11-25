@@ -78,13 +78,16 @@ pub fn apply_to_payload(payload: &mut Value, permanent_prompt: &str) -> Result<(
         .and_then(Value::as_array_mut)
         .ok_or_else(|| "Chat payload has no valid messages array".to_string())?;
 
-    let request_text = messages
+    // Keep recent user turns so short follow-ups inherit the active task domain.
+    let request_context = messages
         .iter()
         .rev()
-        .find(|message| message["role"].as_str() == Some("user"))
-        .and_then(|message| message["content"].as_str())
-        .unwrap_or_default();
-    let include_engineering_policy = is_engineering_request(request_text);
+        .filter(|message| message["role"].as_str() == Some("user"))
+        .take(3)
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\\n");
+    let include_engineering_policy = is_engineering_request(&request_context);
 
     if let Some(system_message) = messages
         .iter_mut()
@@ -665,6 +668,21 @@ mod prompt_policy_tests {
         let prompt = payload["messages"][0]["content"].as_str().unwrap();
         assert!(!prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
         assert!(prompt.contains("[REQUEST-SPECIFIC INSTRUCTIONS]"));
+    }
+
+    #[test]
+    fn short_follow_up_inherits_engineering_intent_from_recent_user_turns() {
+        let mut payload = json!({
+            "messages": [
+                {"role": "system", "content": "base"},
+                {"role": "user", "content": "Rust 코드의 clone 비용을 분석해줘"},
+                {"role": "assistant", "content": "분석 결과..."},
+                {"role": "user", "content": "그럼 그 부분 수정해줘"}
+            ]
+        });
+        apply_to_payload(&mut payload, "core").unwrap();
+        let prompt = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("[CRAI ENGINEERING POLICY: IMPLEMENTATION]"));
     }
 
     #[test]
