@@ -46,6 +46,18 @@ def canonical_bone_name(value):
         name = name.replace(prefix, "")
     name = re.sub(r"(^|[._ -])(left|right|l|r)(?=$|[._ -])", "", name)
     canonical = re.sub(r"[^a-z0-9]", "", name)
+    aliases = {
+        "upleg": "thigh", "upperleg": "thigh", "thigh": "thigh",
+        "leg": "calf", "lowerleg": "calf", "leglower": "calf",
+        "calf": "calf", "shin": "calf",
+        "upperarm": "upperarm", "uparm": "upperarm", "arm": "upperarm",
+        "lowerarm": "forearm", "armlower": "forearm", "forearm": "forearm",
+        "ankle": "foot", "foot": "foot",
+        "wrist": "hand", "hand": "hand",
+        "hips": "hips", "pelvis": "hips",
+    }
+    canonical = aliases.get(canonical, canonical)
+    canonical = re.sub(r"([a-z]+)0+(\\d+)$", r"\\1\\2", canonical)
     return canonical + (side or "")
 
 
