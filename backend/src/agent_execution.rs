@@ -6856,7 +6856,8 @@ mod tests {
         assert!(bounded_followup_timeout(180,29).is_err());
         let completed = BTreeSet::from([0usize,1usize,3usize]);
         assert_eq!(next_uncompleted_action_index(5,&completed),2);
-        assert_eq!(next_uncompleted_action_index(3,&completed),3);
+        let first_three_completed = BTreeSet::from([0usize,1usize,2usize,3usize]);
+        assert_eq!(next_uncompleted_action_index(3,&first_three_completed),3);
     }
 
     #[tokio::test]
