@@ -180,6 +180,17 @@ if ($Sync) {
     if ($Result.success -ne $true) {
         throw 'Sources were collected, but CRAI incremental sync did not report success. Inspect the backend response and logs.'
     }
+    $PolicySearch = Invoke-RestMethod -Method Post -Uri "$($BaseUrl.TrimEnd('/'))/api/knowledge/search" -ContentType 'application/json' -Body (@{
+        query = 'CRAI Agent Engineering Rules'
+        top_k = 20
+    } | ConvertTo-Json -Depth 5) -TimeoutSec 120
+    $IndexedPolicy = @($PolicySearch.results | Where-Object {
+        $_.source_path -like '*CRAI-Policies*' -or $_.source_path -like '*AGENT_ENGINEERING_RULES.md*'
+    } | Select-Object -First 1)
+    if ($IndexedPolicy.Count -eq 0) {
+        throw 'Incremental sync succeeded, but the Agent Engineering Rules document was not found in active Knowledge Search.'
+    }
+    Write-Host "Indexed Agent policy verified: $($IndexedPolicy[0].source_path)" -ForegroundColor Green
     $Result | ConvertTo-Json -Depth 20
     Write-Host 'Incremental CRAI Knowledge Sync completed.' -ForegroundColor Green
 }
