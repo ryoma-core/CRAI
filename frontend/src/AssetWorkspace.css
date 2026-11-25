@@ -26,3 +26,86 @@
 .asset-job-info{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}
 .asset-preview{display:block;width:min(100%,360px);height:auto;max-height:300px;object-fit:contain;align-self:flex-start;border:1px solid #d9d0bb;border-radius:8px;background:#f4f0e5}
 .asset-download{align-self:flex-start;color:#245e9a;font-size:11px;font-weight:850;text-decoration:underline}
+
+
+.asset-vision-panel {
+  display: grid;
+  gap: 14px;
+  margin: 18px 0;
+  padding: 18px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.25));
+  border-radius: 14px;
+  background: var(--panel-background, rgba(128, 128, 128, 0.04));
+}
+
+.asset-vision-heading,
+.asset-vision-result-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.asset-vision-heading h2 {
+  margin: 4px 0;
+}
+
+.asset-vision-heading p {
+  margin: 4px 0 0;
+  color: var(--text-secondary, #888);
+}
+
+.asset-vision-model,
+.asset-vision-result-heading span {
+  color: var(--text-secondary, #888);
+  font-size: 12px;
+}
+
+.asset-vision-controls {
+  display: grid;
+  gap: 12px;
+}
+
+.asset-vision-controls label {
+  display: grid;
+  gap: 6px;
+}
+
+.asset-vision-controls textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.asset-vision-file input {
+  display: block;
+  margin-top: 6px;
+}
+
+.asset-vision-preview {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #111;
+}
+
+.asset-vision-result {
+  overflow: hidden;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.25));
+  border-radius: 10px;
+}
+
+.asset-vision-result-heading {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, 0.25));
+}
+
+.asset-vision-result pre {
+  overflow: auto;
+  max-height: 480px;
+  margin: 0;
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

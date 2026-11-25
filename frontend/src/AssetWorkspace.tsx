@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import AssetVisionInspection from './AssetVisionInspection'
 import './AssetWorkspace.css'
 
 const API = '/api'
@@ -254,6 +255,7 @@ export default function AssetWorkspace() {
         <div><span className="welcome-eyebrow">LOCAL DCC PRODUCTION</span><h1>Asset Studio</h1><p>Blender 기반 3D Asset 작업 공간. 실행은 페어링된 Windows Agent가 담당합니다.</p></div>
       </div>
       {notice && <div className="project-notice" role="status">{notice}</div>}
+      <AssetVisionInspection />
       <form className="asset-create-form" onSubmit={(event) => void createProject(event)}>
         <h2>새 Asset Project</h2>
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder="프로젝트 이름 (예: TEA TIME Characters)" maxLength={120} required />
