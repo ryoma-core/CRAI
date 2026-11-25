@@ -1036,6 +1036,7 @@ mod prompt_policy_tests {
         assert_eq!(first["policy_ids"].as_array().unwrap().len(), 3);
         assert_eq!(first["detailed_engineering_policy"], false);
     }
+
     #[test]
     fn every_agent_role_receives_model_visible_role_guardrails() {
         let cases = [
