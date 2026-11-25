@@ -326,6 +326,7 @@ function App() {
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeStatus | null>(null)
   const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null)
   const [runtimeProfile, setRuntimeProfile] = useState<'general' | 'asset' | null>(null)
+  const [runtimeProfileError, setRuntimeProfileError] = useState('')
   const [backendStatus, setBackendStatus] = useState<
     'connected' | 'disconnected' | 'checking'
   >('checking')
@@ -356,6 +357,7 @@ function App() {
   useEffect(() => {
     if (backendStatus !== 'connected') {
       setRuntimeProfile(null)
+      setRuntimeProfileError('')
       return
     }
     const desiredProfile = activeView === 'assets' ? 'asset' : 'general'
@@ -372,10 +374,13 @@ function App() {
           body: JSON.stringify({ profile: desiredProfile }),
         })
         setRuntimeProfile(switched.active_profile)
+        setRuntimeProfileError('')
       })
       .catch((err) => {
         setRuntimeProfile(null)
-        setError(err instanceof Error ? 'Runtime 전환 실패: ' + err.message : 'Runtime 전환에 실패했습니다.')
+        const message = err instanceof Error ? err.message : 'Runtime 전환에 실패했습니다.'
+        setRuntimeProfileError(message)
+        setError('Runtime 전환 실패: ' + message)
       })
   }, [activeView, backendStatus])
 
@@ -1718,7 +1723,8 @@ ${fileContext}`
           </div>
 
           <div className="topbar-right">
-            {runtimeProfile && <div className="runtime-profile-label">{runtimeProfile === 'asset' ? 'VISION RUNTIME' : 'TEXT RUNTIME'}</div>}
+            {runtimeProfileError && <div className="runtime-profile-error" title={runtimeProfileError}>RUNTIME ERROR</div>}
+            {runtimeProfile && !runtimeProfileError && <div className="runtime-profile-label">{runtimeProfile === 'asset' ? 'VISION RUNTIME' : 'TEXT RUNTIME'}</div>}
             <div className="privacy-label">
               <span className="privacy-dot" />
               로컬 · 비공개
