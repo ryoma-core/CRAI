@@ -776,7 +776,17 @@ fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
         }
 
         let name = &sanitized[name_start..name_end];
-        if REQUIRED_GAME_E2E_TESTS.contains(&name) {
+        // The required entries describe coverage categories, while real test
+        // functions normally add a descriptive suffix (for example,
+        // crai_e2e_startup_boots_game_plugin). Match the category prefix at an
+        // identifier boundary and record the canonical category name.
+        let required_category = REQUIRED_GAME_E2E_TESTS.iter().copied().find(|required| {
+            name == *required
+                || name
+                    .strip_prefix(*required)
+                    .is_some_and(|suffix| suffix.starts_with('_'))
+        });
+        if let Some(required_category) = required_category {
             let attribute_start = sanitized[..function_position]
                 .rfind('}')
                 .map(|position| position + 1)
@@ -786,7 +796,7 @@ fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
                 || attributes.contains("#[tokio::test]");
             let ignored = attributes.contains("#[ignore");
             if has_test && !ignored {
-                found.insert(name.to_string());
+                found.insert(required_category.to_string());
             }
         }
 

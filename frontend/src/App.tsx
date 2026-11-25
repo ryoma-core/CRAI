@@ -339,11 +339,7 @@ function App() {
   const activeConversationProjectIdRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (backendStatus !== 'connected') {
-      setRuntimeProfile(null)
-      setRuntimeProfileError('')
-      return
-    }
+    if (backendStatus !== 'connected') return
     const desiredProfile = activeView === 'assets' ? 'asset' : 'general'
     runtimeProfileQueueRef.current = runtimeProfileQueueRef.current
       .catch(() => undefined)
@@ -1728,8 +1724,8 @@ ${fileContext}`
           </div>
 
           <div className="topbar-right">
-            {runtimeProfileError && <div className="runtime-profile-error" title={runtimeProfileError}>RUNTIME ERROR</div>}
-            {runtimeProfile && !runtimeProfileError && <div className="runtime-profile-label">{runtimeProfile === 'asset' ? 'VISION RUNTIME' : 'TEXT RUNTIME'}</div>}
+            {backendStatus === 'connected' && runtimeProfileError && <div className="runtime-profile-error" title={runtimeProfileError}>RUNTIME ERROR</div>}
+            {backendStatus === 'connected' && runtimeProfile && !runtimeProfileError && <div className="runtime-profile-label">{runtimeProfile === 'asset' ? 'VISION RUNTIME' : 'TEXT RUNTIME'}</div>}
             <div className="privacy-label">
               <span className="privacy-dot" />
               로컬 · 비공개
