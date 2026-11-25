@@ -21,7 +21,7 @@ Set this environment variable for the Backend process and restart it:
 $env:CRAI_PROMPT_POLICY_COMPARE = "1"
 ```
 
-For each chat request, CRAI builds two copies of the same assembled request:
+For each chat request and Agent follow-up, CRAI builds two copies of the same assembled request:
 
 1. A legacy full-policy baseline containing the complete Coding Profile and Engineering Rules.
 2. The role/intent/stage-resolved policy.
@@ -34,7 +34,7 @@ crai_context_budget.prompt_policy_comparison
 
 The report includes baseline and compact token estimates, the tokenizer method, whether the exact runtime tokenizer was used, and the token delta. The existing safety margin is included in both counts. If `exact_runtime_tokenizer` is false, the result is a conservative character estimate and must not be treated as an actual tokenizer comparison.
 
-The comparison is opt-in because it adds two tokenizer requests per chat. Disable it by removing the environment variable or setting it to `0`.
+The comparison is opt-in because it adds two tokenizer requests per chat or Agent follow-up. Disable it by removing the environment variable or setting it to `0`.
 
 ## Quality regression
 

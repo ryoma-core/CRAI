@@ -2303,7 +2303,7 @@ fn build_resumable_request_payload(request_payload: &Value) -> Option<String> {
         key.as_str(),
         "model"|"messages"|"max_tokens"|"temperature"|"top_p"|"top_k"|"min_p"|
         "typical_p"|"repeat_penalty"|"presence_penalty"|"frequency_penalty"|"seed"|"stop"|
-        "crai_active_task_id"|"crai_task_dispatch_id"|"crai_task_id"
+        "crai_active_task_id"|"crai_task_dispatch_id"|"crai_task_id"|"crai_cognitive_intent"
     ));
     object.insert("stream".to_string(),json!(false));
     let serialized = serde_json::to_string(&bounded).ok()?;
