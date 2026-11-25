@@ -297,6 +297,9 @@ pub async fn create_job(State(state):State<Arc<AppState>>,Path(id):Path<String>,
         }
     }
     if job_type=="rig_retargeting" || (job_type=="asset_pipeline_e2e" && params.get("blender_job_type").and_then(Value::as_str)==Some("rig_retargeting")) {
+        if params.get("foot_lock").is_some_and(|value| !value.is_boolean()) {
+            return Err(err(StatusCode::BAD_REQUEST,"foot_lock must be a boolean"));
+        }
         if let Some(policy)=params.get("root_motion").and_then(Value::as_str) {
             if !matches!(policy,"in_place"|"preserve"|"extract") {
                 return Err(err(StatusCode::BAD_REQUEST,"root_motion must be in_place, preserve, or extract"));

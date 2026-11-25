@@ -363,6 +363,24 @@ def inspect_scene(require_rig=False, require_animation=False):
     if non_finite_vertex_count:
         issues.append({"severity": "error", "code": "non_finite_mesh_vertices",
                        "message": f"{non_finite_vertex_count} mesh vertices contain non-finite coordinates."})
+    if any(item["invalid_weight_vertex_count"] > 0 for item in skin_weight_reports):
+        issues.append({
+            "severity": "error",
+            "code": "invalid_skin_weights",
+            "message": "One or more rigged meshes contain negative or non-finite deform-bone weights."
+        })
+    if any(item["over_influenced_vertex_count"] > 0 for item in skin_weight_reports):
+        issues.append({
+            "severity": "warning",
+            "code": "skin_weight_influence_limit",
+            "message": "One or more vertices use more than four deform-bone influences; verify target-engine influence limits."
+        })
+    if any(item["non_normalized_vertex_count"] > 0 for item in skin_weight_reports):
+        issues.append({
+            "severity": "warning",
+            "code": "non_normalized_skin_weights",
+            "message": "One or more weighted vertices have deform-bone weights outside the 1.0 +/- 0.05 normalization tolerance."
+        })
     if any(item["non_manifold_edge_count"] > 0 for item in topology_reports):
         issues.append({
             "severity": "warning",
