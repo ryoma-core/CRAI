@@ -12,7 +12,7 @@ param(
     [int]$VisionContextSize = 8192,
     [ValidateRange(0, 999)]
     [int]$GpuLayers = 99,
-    [ValidateRange(1, 16)]
+    [ValidateRange(1, 1)]
     [int]$MaxLoadedModels = 1,
     [ValidateRange(30, 600)]
     [int]$StartupTimeoutSeconds = 90
