@@ -28,7 +28,9 @@ Presence of these modules does not by itself prove that production Knowledge Sea
 
 ## Production route semantics
 
-`POST /api/knowledge/search` is the production hybrid route and may fall back to BM25 if query embedding fails. `POST /api/knowledge/search/vector` is a diagnostic vector-only route: it does not fall back to BM25 and returns an error if the loaded ANN index is unavailable. A successful vector-only query proves the live embedding-to-HNSW-to-chunk lookup path, but it does not establish relevance quality.
+`POST /api/knowledge/search` is the production hybrid route and may fall back to BM25 if query embedding fails. `POST /api/knowledge/search/vector` is a diagnostic vector-only route: it does not fall back to BM25 and returns an error if the ANN artifact is unavailable, its model identity differs from the active embedding provider, query embedding fails, or an ANN hit cannot be resolved in the active generation. A valid query with no neighbors is returned as an empty result, distinct from a retrieval failure. A successful vector-only query proves the live embedding-to-HNSW-to-chunk lookup path, but it does not establish relevance quality.
+
+The retriever does not spend CPU on query embedding when there is no usable ANN artifact or when the provider model ID differs from the artifact model ID. In that case hybrid search goes directly to BM25. `/api/embedding/status` exposes provider, retriever and ANN model IDs separately; all three must match for vector retrieval to be considered ready.
 
 ## Quality and performance metrics
 

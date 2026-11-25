@@ -357,6 +357,9 @@ impl Retriever {
         query: &str,
         top_k: usize,
     ) -> Result<Vec<RetrievedChunk>, String> {
+        if query.trim().is_empty() {
+            return Err("Vector-only search query cannot be empty".to_string());
+        }
         if top_k == 0 {
             return Ok(Vec::new());
         }
@@ -436,6 +439,9 @@ impl Retriever {
     /// Uses the configured embedding provider for a single query. Any provider
     /// error is non-fatal and falls back to the established BM25 path.
     pub async fn search_hybrid(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
+        if top_k == 0 || query.trim().is_empty() {
+            return Vec::new();
+        }
         let Some(provider) = self.embedding_provider.as_ref() else {
             return self.search(query, top_k);
         };

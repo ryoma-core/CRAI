@@ -413,8 +413,8 @@ pub async fn run(
         let candidates = match retrieval_mode {
             RetrievalMode::Bm25 => retriever.search(&case.question, candidate_k),
             RetrievalMode::VectorOnly => {
-                if !retriever.has_vector_index() {
-                    return Err("Vector-only evaluation requires a ready vector index".to_string());
+                if !retriever.vector_index_usable() {
+                    return Err("Vector-only evaluation requires a model-compatible ready ANN index".to_string());
                 }
                 retriever.search_vector_only_checked(&case.question, candidate_k).await?
             }

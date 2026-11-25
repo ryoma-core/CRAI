@@ -1,4 +1,4 @@
-"""Transparent source-mesh payload estimates; not measured GPU/VRAM usage."""
+"""Transparent mesh-geometry payload estimates; not measured GPU/VRAM usage."""
 
 
 def estimate_geometry_payload(
