@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$SkipUpdate,
     [switch]$SkipFrontendInstall
@@ -52,35 +52,52 @@ try {
 
     $root = (& $Git -C $RepoRoot rev-parse --show-toplevel 2>$null)
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($root)) {
-        throw "스크립트 위치가 Git 저장소가 아닙니다: $RepoRoot"
+        throw "Script directory is not a Git repository: $RepoRoot"
     }
     if (([IO.Path]::GetFullPath($root.Trim())) -ne ([IO.Path]::GetFullPath($RepoRoot))) {
-        throw "스크립트는 CRAI 저장소 루트에 있어야 합니다."
+        throw "Run this script from the CRAI repository root."
     }
 
     $currentBranch = (& $Git -C $RepoRoot branch --show-current).Trim()
     if ($LASTEXITCODE -ne 0 -or $currentBranch -ne 'master') {
-        throw "현재 브랜치가 master가 아닙니다. 현재 브랜치: $currentBranch"
-    }
-
-    $dirty = @(& $Git -C $RepoRoot status --porcelain)
-    if ($LASTEXITCODE -ne 0) { throw "Git working tree 상태를 확인하지 못했습니다." }
-    if ($dirty.Count -gt 0) {
-        throw "Working tree에 변경 사항이 있습니다. 먼저 커밋하거나 별도 보관한 뒤 다시 실행하세요. 자동으로 덮어쓰지 않습니다."
+        throw "Current branch must be master. Current branch: $currentBranch"
     }
 
     if (-not $SkipUpdate) {
         Write-Host "Fetching origin/master..."
         & $Git -C $RepoRoot fetch origin master
-        if ($LASTEXITCODE -ne 0) { throw "git fetch 실패" }
+        if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+    }
 
+    $dirty = @(& $Git -C $RepoRoot status --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw "Could not inspect Git working tree." }
+    $unexpectedChanges = @()
+    foreach ($entry in $dirty) {
+        if ($entry.Length -lt 4) {
+            $unexpectedChanges += $entry
+            continue
+        }
+        $changedPath = $entry.Substring(3).Trim('"')
+        if ($changedPath -notin @('backend/Cargo.lock', 'asset-agent/Cargo.lock')) {
+            $unexpectedChanges += $entry
+        }
+    }
+    if ($unexpectedChanges.Count -gt 0) {
+        $details = $unexpectedChanges -join [Environment]::NewLine
+        throw ("Uncommitted source changes detected. Preserve or commit them before running validation:" + [Environment]::NewLine + $details)
+    }
+    if ($dirty.Count -gt 0) {
+        Write-Warning "Cargo.lock changes detected. They will be preserved; the updater will not reset or clean them."
+    }
+
+    if (-not $SkipUpdate) {
         & $Git -C $RepoRoot merge-base --is-ancestor HEAD origin/master
         if ($LASTEXITCODE -ne 0) {
-            throw "Local master가 origin/master의 조상이 아닙니다. Diverged/ahead 상태이므로 자동 병합하지 않습니다."
+            throw "Local master is not an ancestor of origin/master. Refusing to merge divergent history."
         }
 
         & $Git -C $RepoRoot merge --ff-only origin/master
-        if ($LASTEXITCODE -ne 0) { throw "Fast-forward update 실패" }
+        if ($LASTEXITCODE -ne 0) { throw "Fast-forward update failed. Local changes were not discarded." }
     }
 
     Write-Host ("Repository: {0}" -f $RepoRoot)
