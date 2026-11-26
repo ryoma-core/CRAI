@@ -125,6 +125,13 @@ pub async fn run(
             if response.claims.len() > MAX_CLAIMS_PER_RESPONSE {
                 return Err(format!("Model {} returned too many claims for case {}", config.model_id, case.id));
             }
+            if response.claims.iter().any(|claim| claim.text.trim().is_empty()
+                || claim.text.len() > 4_096
+                || claim.citation_ids.len() > 16)
+                || response.reasoning_steps.len() > MAX_CLAIMS_PER_RESPONSE
+            {
+                return Err(format!("Model {} returned malformed or oversized claims/reasoning for case {}", config.model_id, case.id));
+            }
             response.case_id = case.id.clone();
             response.model_id = config.model_id.clone();
             let mut claim_id_map = HashMap::new();
@@ -145,7 +152,7 @@ pub async fn run(
             }
             for step in &mut response.reasoning_steps {
                 for claim_id in &mut step.supports_claim_ids {
-                    if let Some(stable_id) = claim_id_map.get(claim_id) {
+                    if let Some(stable_id) = claim_id_map.get(claim_id.as_str()) {
                         *claim_id = stable_id.clone();
                     }
                 }
@@ -316,12 +323,11 @@ async fn generate_answer(
     {
         return Err(format!("Model {} returned an invalid answer benchmark schema", model.model_id));
     }
-    if value.get("reasoning_steps").is_none() {
+    if !value.get("reasoning_steps").and_then(Value::as_array).is_some() {
         value["reasoning_steps"] = json!([]);
     }
-    if value.get("claim_reviews").is_none() {
-        value["claim_reviews"] = json!([]);
-    }
+    // The answer model cannot submit its own Reviewer decisions or citation registry.
+    value["claim_reviews"] = json!([]);
     value["citation_sources"] = json!(case.evidence.iter().map(|item| json!({
         "id": item.id,
         "source_path": item.source_path
@@ -408,7 +414,9 @@ async fn review_claims(
         let evidence_ids = verdict.get("evidence_ids").and_then(Value::as_array)
             .into_iter().flatten().filter_map(Value::as_str).map(str::to_string)
             .collect::<Vec<_>>();
-        if evidence_ids.iter().any(|id| !claim.citation_ids.contains(id) || !evidence_by_id.contains_key(id.as_str())) {
+        let unique_evidence_ids = evidence_ids.iter().collect::<HashSet<_>>();
+        if unique_evidence_ids.len() != evidence_ids.len()
+            || evidence_ids.iter().any(|id| !claim.citation_ids.contains(id) || !evidence_by_id.contains_key(id.as_str())) {
             return Err(format!("Reviewer cited evidence not attached to claim {claim_id}"));
         }
         if matches!(parsed_verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && evidence_ids.is_empty() {
