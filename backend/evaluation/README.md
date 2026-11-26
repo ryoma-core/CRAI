@@ -627,7 +627,7 @@ The benchmark replaces these potentially descriptive IDs with opaque ordinal IDs
 
 ### Repeated model benchmark
 
-Use `POST /api/evaluation/answers/benchmark/repeated` with the same dataset and model IDs plus `repeats` from 2 to 10. Each repetition performs fresh inference for every selected model and every case with the same dataset fingerprint, evidence, generation parameters, and Reviewer configuration. The endpoint persists the complete report under `Data/Evaluations/AnswerReports`.
+Use `POST /api/evaluation/answers/benchmark/repeated` with the same dataset and model IDs plus `repeats` from 2 to 10. The endpoint caps the total answer-generation workload at 2,000 case/model/repetition combinations. Each repetition performs fresh inference for every selected model and every case with the same dataset fingerprint, evidence, generation parameters, and Reviewer configuration. The endpoint persists the complete report under `Data/Evaluations/AnswerReports`.
 
 The response contains per-run evaluation reports and generation/Reviewer latency and token usage. Paired metric deltas are reported as raw model-B minus model-A values; consult each metric's `higher_is_better` flag when interpreting the sign. Token counts are nullable when the OpenAI-compatible runtime does not return the corresponding `usage` fields. `run_to_run_variance` reports mean, sample variance, standard deviation, minimum, and maximum for quality, latency, and token metrics.
 
