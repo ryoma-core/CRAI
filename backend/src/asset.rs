@@ -673,7 +673,7 @@ pub async fn next_command(
     // never both receive the same pending command.
     let claimed = sqlx::query(
         "UPDATE asset_agent_commands
-         SET status='running',claimed_at_unix=?
+         SET status='running',claimed_at_unix=?,claim_epoch=claim_epoch+1
          WHERE id=(
              SELECT id FROM asset_agent_commands
              WHERE agent_id=? AND status='pending'
@@ -681,7 +681,7 @@ pub async fn next_command(
              LIMIT 1
          )
          AND agent_id=? AND status='pending'
-         RETURNING id,command_type,payload_json",
+         RETURNING id,command_type,payload_json,claim_epoch",
     )
     .bind(timestamp)
     .bind(&device_id)
@@ -694,10 +694,12 @@ pub async fn next_command(
         let id: String = row.get("id");
         let kind: String = row.get("command_type");
         let payload: String = row.get("payload_json");
+        let claim_epoch: i64 = row.get("claim_epoch");
         Ok(Json(json!({
             "command":{
                 "id":id,
                 "type":kind,
+                "claim_epoch":claim_epoch,
                 "payload":serde_json::from_str::<Value>(&payload).unwrap_or(json!({}))
             }
         })))
@@ -714,6 +716,7 @@ pub struct CommandResult {
     game_project_id: Option<String>,
     promotion_id: Option<String>,
     error: Option<String>,
+    claim_epoch: Option<i64>,
 }
 pub async fn complete_command(
     State(state): State<Arc<AppState>>,
@@ -722,32 +725,30 @@ pub async fn complete_command(
     Json(p): Json<CommandResult>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let claim_epoch = p.claim_epoch.ok_or_else(|| err(StatusCode::BAD_REQUEST, "claim_epoch is required for command completion"))?;
+    let timestamp = now();
+    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    // The conditional UPDATE is the linearization point. Only the current
+    // claimant may finalize the command and apply its side effects.
     let row = sqlx::query(
-        "SELECT command_type,payload_json FROM asset_agent_commands
-         WHERE id=? AND agent_id=? AND asset_project_id=? AND status='running'",
+        "UPDATE asset_agent_commands
+         SET status=?,result_json=?,completed_at_unix=?
+         WHERE id=? AND agent_id=? AND asset_project_id=? AND status='running' AND claim_epoch=?
+         RETURNING command_type,payload_json",
     )
+    .bind(if p.success { "completed" } else { "failed" })
+    .bind(json!({"success":p.success,"error":p.error}).to_string())
+    .bind(timestamp)
     .bind(&command_id)
     .bind(&device_id)
     .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
+    .bind(claim_epoch)
+    .fetch_optional(&mut *tx).await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| {
-        err(
-            StatusCode::NOT_FOUND,
-            "Command not found, expired, or already completed",
-        )
-    })?;
+    .ok_or_else(|| err(StatusCode::CONFLICT, "Command claim expired or was superseded; stale completion rejected"))?;
     let command_type: String = row.get("command_type");
     let payload_raw: String = row.get("payload_json");
     let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
-    let timestamp = now();
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
     if p.success && command_type == "select_directory" {
         let directory_id = p
             .directory_id
@@ -855,24 +856,6 @@ pub async fn complete_command(
         }
     }
 
-    let updated = sqlx::query(
-        "UPDATE asset_agent_commands SET status=?,result_json=?,completed_at_unix=?
-         WHERE id=? AND agent_id=? AND status='running'",
-    )
-    .bind(if p.success { "completed" } else { "failed" })
-    .bind(json!({"success":p.success,"error":p.error}).to_string())
-    .bind(timestamp)
-    .bind(&command_id)
-    .bind(&device_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if updated.rows_affected() == 0 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Agent command completion raced with another response",
-        ));
-    }
     tx.commit()
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
