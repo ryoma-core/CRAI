@@ -2363,7 +2363,6 @@ mod tests {
         }
     }
 
-
     struct TestWorkspace {
         root: PathBuf,
         source: PathBuf,

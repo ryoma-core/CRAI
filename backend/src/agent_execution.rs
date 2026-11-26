@@ -11248,14 +11248,9 @@ mod tests {
                     cleanup_error = None;
                     break;
                 }
-                Err(error)
-                    if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)) =>
-                {
+                Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)) => {
                     cleanup_error = Some(error);
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        25 * (attempt + 1),
-                    ))
-                    .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(25 * (attempt + 1))).await;
                 }
                 Err(error) => panic!("Repair race test cleanup failed: {error}"),
             }
