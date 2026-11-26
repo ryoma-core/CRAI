@@ -87,7 +87,8 @@ fn verify_configuration(c: &DomainCheck, answer: &str) -> Result<DomainCheckResu
     if c.config_requirements.is_empty() { return Err(format!("Configuration check {} requires config_requirements", c.id)); }
     let mut observed = std::collections::HashMap::new();
     for line in answer.lines() {
-        let trimmed = line.trim().trim_matches(|ch| ch == ',' || ch == '{' || ch == '}');
+        let trimmed = line.trim().trim_start_matches("- ").trim()
+            .trim_matches(|ch| ch == ',' || ch == '{' || ch == '}');
         if let Some((key, value)) = trimmed.split_once('=').or_else(|| trimmed.split_once(':')) {
             let key = key.trim().trim_matches('"').trim_matches('\'').to_lowercase();
             let value = value.trim().trim_end_matches(',').trim().trim_matches('"').trim_matches('\'').to_lowercase();
