@@ -2240,6 +2240,40 @@ pub fn activate_generation(knowledge_root: &Path, generation_id: &str) -> Result
 }
 
 #[cfg(windows)]
+fn windows_extended_path(path: &Path) -> Result<Vec<u16>, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("Current directory lookup failed: {error}"))?
+            .join(path)
+    };
+    let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    let extended_prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let unc_prefix: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    let normal_prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+
+    // Check the extended prefix before the generic UNC prefix. An already
+    // extended path begins with two backslashes too; treating it as ordinary
+    // UNC would produce an invalid prefix and ERROR_INVALID_NAME.
+    let mut result = if wide.starts_with(&extended_prefix) {
+        wide
+    } else if wide.starts_with(&[b'\\' as u16, b'\\' as u16]) {
+        let mut value = unc_prefix;
+        value.extend_from_slice(&wide[2..]);
+        value
+    } else {
+        let mut value = normal_prefix;
+        value.extend_from_slice(&wide);
+        value
+    };
+    result.push(0);
+    Ok(result)
+}
+
+#[cfg(windows)]
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
 
@@ -2257,34 +2291,8 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
 
     // Direct Win32 calls do not inherit Rust's long-path handling. Generation
     // staging paths under the system temp directory can exceed MAX_PATH.
-    fn extended_path(path: &Path) -> Result<Vec<u16>, String> {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map_err(|error| format!("Current directory lookup failed: {error}"))?
-                .join(path)
-        };
-        let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-        let unc_prefix: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
-        let normal_prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
-        let mut result = if wide.starts_with(&[b'\\' as u16, b'\\' as u16]) {
-            let mut value = unc_prefix;
-            value.extend_from_slice(&wide[2..]);
-            value
-        } else if wide.starts_with(&normal_prefix) {
-            wide
-        } else {
-            let mut value = normal_prefix;
-            value.extend_from_slice(&wide);
-            value
-        };
-        result.push(0);
-        Ok(result)
-    }
-
-    let source_wide = extended_path(source)?;
-    let target_wide = extended_path(target)?;
+    let source_wide = windows_extended_path(source)?;
+    let target_wide = windows_extended_path(target)?;
 
     let result = unsafe {
         MoveFileExW(
@@ -2324,6 +2332,37 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn windows_extended_path_preserves_existing_drive_and_unc_prefixes() {
+        let cases = [
+            (
+                Path::new(r"C:\crai\state\active-generation.txt"),
+                r"\\?\C:\crai\state\active-generation.txt",
+            ),
+            (
+                Path::new(r"\\server\share\crai\active-generation.txt"),
+                r"\\?\UNC\server\share\crai\active-generation.txt",
+            ),
+            (
+                Path::new(r"\\?\C:\crai\state\active-generation.txt"),
+                r"\\?\C:\crai\state\active-generation.txt",
+            ),
+            (
+                Path::new(r"\\?\UNC\server\share\crai\active-generation.txt"),
+                r"\\?\UNC\server\share\crai\active-generation.txt",
+            ),
+        ];
+
+        for (path, expected) in cases {
+            let actual = windows_extended_path(path).unwrap();
+            assert_eq!(
+                String::from_utf16(&actual[..actual.len() - 1]).unwrap(),
+                expected
+            );
+        }
+    }
+
 
     struct TestWorkspace {
         root: PathBuf,
