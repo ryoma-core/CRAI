@@ -4057,7 +4057,7 @@ async fn run_tool_followup_inner(
             "runtime_identity":runtime_identity.clone(),
             "prompt_policy":prompt_policy_metadata.clone()
         }),
-    , request_payload)
+        request_payload)
     .await?;
     if matches!(role, AgentRole::Reviewer | AgentRole::Tester)
         && runtime_identity
@@ -4214,7 +4214,7 @@ async fn run_tool_followup_inner(
             "arbitration":arbitration,
             "specialist_findings":specialist_findings
         }),
-    , request_payload)
+        request_payload)
     .await?;
     Ok((content, next_actions, deferred, budget))
 }

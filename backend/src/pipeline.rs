@@ -2915,6 +2915,8 @@ mod tests {
             None,
             &generation_dir,
             &checkpoint_dir,
+            &journal,
+            &journal_entries,
         )
         .unwrap();
         assert!(resumed.4, "completed document must be resumed from checkpoint");
@@ -2932,6 +2934,8 @@ mod tests {
             None,
             &generation_dir,
             &checkpoint_dir,
+            &journal,
+            &journal_entries,
         )
         .unwrap();
         assert!(!changed.4, "changed source must be extracted again");
