@@ -723,6 +723,9 @@ async fn persist_agent_role_state_fenced(
     request_payload: &Value,
 ) -> Result<(), String> {
     let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
+        if request_payload.get("crai_task_id").or_else(|| request_payload.get("crai_active_task_id")).and_then(Value::as_str).is_some() {
+            return Err("Task-scoped role checkpoint is missing its dispatch lease identity".into());
+        }
         return persist_agent_role_state(pool, project_id, run_id, role, stage, cycle, status, output).await;
     };
     let lease_owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
@@ -1012,6 +1015,9 @@ async fn set_execution_stage_fenced(
     request_payload: &Value,
 ) -> Result<(), String> {
     let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
+        if request_payload.get("crai_task_id").or_else(|| request_payload.get("crai_active_task_id")).and_then(Value::as_str).is_some() {
+            return Err("Task-scoped execution stage update is missing its dispatch lease identity".into());
+        }
         return set_execution_stage(pool, project_id, run_id, stage).await;
     };
     let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
@@ -5943,7 +5949,12 @@ async fn persist_run_feedback(
 async fn guard_dispatch_lease_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, project_id: &str, request_payload: &Value,
 ) -> Result<(), String> {
-    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else { return Ok(()); };
+    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
+        if request_payload.get("crai_task_id").or_else(|| request_payload.get("crai_active_task_id")).and_then(Value::as_str).is_some() {
+            return Err("Task-scoped DAG mutation is missing its dispatch lease identity".into());
+        }
+        return Ok(());
+    };
     let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
         .filter(|value| !value.is_empty()).ok_or_else(|| "Dispatch lease guard has no owner".to_string())?;
     let epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
