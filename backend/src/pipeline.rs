@@ -1193,6 +1193,7 @@ pub fn build_generation(
         ));
     }
 
+    let inventory_started = std::time::Instant::now();
     let active = load_active_manifest(knowledge_root)?;
     let previous = match mode {
         BuildMode::Incremental => active,
@@ -1262,6 +1263,11 @@ pub fn build_generation(
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
     files.sort_by(|left, right| left.0.cmp(&right.0));
+    eprintln!(
+        "Knowledge inventory complete: files={}, elapsed_ms={}",
+        files.len(),
+        inventory_started.elapsed().as_millis()
+    );
 
     let mode_name = match mode {
         BuildMode::Incremental => "incremental",
@@ -1353,6 +1359,7 @@ pub fn build_generation(
         write_json_atomically(&metadata_path, &expected_metadata)?;
     }
 
+    let extraction_started = std::time::Instant::now();
     let worker_count = knowledge_worker_count().min(files.len().max(1));
     let next_file = AtomicUsize::new(0);
     let processed = Mutex::new(Vec::with_capacity(files.len()));
@@ -1398,6 +1405,11 @@ pub fn build_generation(
         Ok(())
     })?;
 
+    eprintln!(
+        "Knowledge extraction workers complete: files={}, elapsed_ms={}",
+        files.len(),
+        extraction_started.elapsed().as_millis()
+    );
     let processed = processed
         .into_inner()
         .map_err(|_| "Knowledge worker result lock poisoned".to_string())?;
@@ -1449,9 +1461,20 @@ pub fn build_generation(
             .count();
     }
 
+    let validation_started = std::time::Instant::now();
     stats.total_chunks = validate_generation(&generation_dir, &mut manifest)?;
+    eprintln!(
+        "Knowledge generation validation complete: chunks={}, elapsed_ms={}",
+        stats.total_chunks,
+        validation_started.elapsed().as_millis()
+    );
     write_json_atomically(&generation_dir.join("manifest.json"), &manifest)?;
+    let aggregate_started = std::time::Instant::now();
     write_aggregate(&generation_dir, &manifest)?;
+    eprintln!(
+        "Knowledge aggregate write complete: elapsed_ms={}",
+        aggregate_started.elapsed().as_millis()
+    );
 
     let aggregate = generation_dir.join("chunks.jsonl");
     if !aggregate.exists() {
