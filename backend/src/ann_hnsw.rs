@@ -1066,7 +1066,7 @@ pub fn paired_search_after_reload_with_ef(
 
         let ann_started = Instant::now();
         let ann_ids = hnsw
-            .search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)))
+            .search(query, k, ef_search)
             .into_iter()
             .filter_map(|hit| vectors.get(hit.d_id).map(|vector| vector.chunk_id.clone()))
             .collect();
@@ -1088,6 +1088,7 @@ pub fn paired_search_after_reload_with_ef(
 /// Embeds each Query Set entry exactly once, then feeds the resulting vectors
 /// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
 /// benchmark metrics; unreviewed synthetic questions contribute agreement only.
+
 pub async fn run_query_set_benchmark(
     artifact_path: &Path,
     embeddings_path: &Path,
@@ -1095,40 +1096,39 @@ pub async fn run_query_set_benchmark(
     query_set: &crate::ann_dataset::AnnQuerySet,
     provider: &dyn crate::embedding::EmbeddingProvider,
 ) -> Result<crate::ann_evaluation::AnnBenchmarkReport, String> {
+    let ef_search = HNSW_EF_SEARCH.max(query_set.k.saturating_add(1));
+    run_query_set_benchmark_with_ef(artifact_path, embeddings_path, generation_id, query_set, provider, ef_search).await
+}
+
+/// Runs a Query Set benchmark with a caller-selected HNSW exploration breadth.
+/// Query embeddings are generated once and shared by Exact and HNSW.
+pub async fn run_query_set_benchmark_with_ef(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    query_set: &crate::ann_dataset::AnnQuerySet,
+    provider: &dyn crate::embedding::EmbeddingProvider,
+    ef_search: usize,
+) -> Result<crate::ann_evaluation::AnnBenchmarkReport, String> {
+    validate_search_parameters(query_set.k, ef_search)?;
     if query_set.generation_id != generation_id {
         return Err("Query Set Generation ID does not match active Generation".into());
     }
     if query_set.embedding_model_id != provider.model_id() {
         return Err("Query Set Embedding Model ID does not match configured provider".into());
     }
-    let query_ids = query_set
-        .cases
-        .iter()
-        .map(|case| case.query_id.clone())
-        .collect::<Vec<_>>();
-    let query_texts = query_set
-        .cases
-        .iter()
-        .map(|case| case.query.clone())
-        .collect::<Vec<_>>();
+    if query_set.cases.is_empty() {
+        return Err("Query Set benchmark requires at least one query".into());
+    }
+    let query_ids = query_set.cases.iter().map(|case| case.query_id.clone()).collect::<Vec<_>>();
+    let query_texts = query_set.cases.iter().map(|case| case.query.clone()).collect::<Vec<_>>();
     let query_vectors = provider.embed(&query_texts).await?;
-    if query_vectors.len() != query_texts.len() {
-        return Err("Embedding provider returned a mismatched query vector count".into());
+    if query_vectors.len() != query_texts.len() || query_vectors.iter().any(|vector| vector.len() != query_set.dimensions) {
+        return Err("Query embedding count/dimensions do not match Query Set".into());
     }
-    if query_vectors
-        .iter()
-        .any(|vector| vector.len() != query_set.dimensions)
-    {
-        return Err("Query embedding dimensions do not match Query Set metadata".into());
-    }
-    let mut measurements = paired_search_after_reload(
-        artifact_path,
-        embeddings_path,
-        generation_id,
-        provider.model_id(),
-        &query_ids,
-        &query_vectors,
-        query_set.k,
+    let mut measurements = paired_search_after_reload_with_ef(
+        artifact_path, embeddings_path, generation_id, provider.model_id(),
+        &query_ids, &query_vectors, query_set.k, ef_search,
     )?;
     for (measurement, case) in measurements.iter_mut().zip(query_set.cases.iter()) {
         if case.label_status == crate::ann_dataset::RelevanceLabelStatus::Reviewed {
@@ -1136,12 +1136,85 @@ pub async fn run_query_set_benchmark(
         }
     }
     crate::ann_evaluation::evaluate(crate::ann_evaluation::AnnBenchmarkInput {
+        generation_id: generation_id.into(), k: query_set.k, queries: measurements,
+        build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnHnswEfSweepEntry {
+    pub ef_search: usize,
+    pub report: crate::ann_evaluation::AnnBenchmarkReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnHnswEfSweepReport {
+    pub generation_id: String,
+    pub embedding_model_id: String,
+    pub query_set_id: String,
+    pub query_set_fingerprint_sha256: String,
+    pub k: usize,
+    pub entries: Vec<AnnHnswEfSweepEntry>,
+    pub measurement_provenance: String,
+}
+
+/// Embeds the Query Set once and compares all requested ef_search values on
+/// the same Generation, model, corpus artifact, and query vectors.
+pub async fn run_hnsw_ef_sweep(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    query_set: &crate::ann_dataset::AnnQuerySet,
+    provider: &dyn crate::embedding::EmbeddingProvider,
+    ef_search_values: &[usize],
+) -> Result<AnnHnswEfSweepReport, String> {
+    if query_set.generation_id != generation_id || query_set.embedding_model_id != provider.model_id() {
+        return Err("HNSW ef sweep Generation/Embedding Model metadata mismatch".into());
+    }
+    if query_set.cases.is_empty() || ef_search_values.is_empty() {
+        return Err("HNSW ef sweep requires a non-empty Query Set and ef_search list".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for &ef in ef_search_values {
+        validate_search_parameters(query_set.k, ef)?;
+        if !seen.insert(ef) {
+            return Err(format!("HNSW ef sweep contains duplicate ef_search value: {ef}"));
+        }
+    }
+    let canonical = serde_json::to_vec(query_set)
+        .map_err(|error| format!("Query Set fingerprint serialization failed: {error}"))?;
+    let query_set_fingerprint_sha256 = hex::encode(Sha256::digest(canonical));
+    let query_ids = query_set.cases.iter().map(|case| case.query_id.clone()).collect::<Vec<_>>();
+    let query_texts = query_set.cases.iter().map(|case| case.query.clone()).collect::<Vec<_>>();
+    let query_vectors = provider.embed(&query_texts).await?;
+    if query_vectors.len() != query_texts.len() || query_vectors.iter().any(|v| v.len() != query_set.dimensions) {
+        return Err("HNSW ef sweep query embedding count/dimensions mismatch".into());
+    }
+    let mut entries = Vec::with_capacity(ef_search_values.len());
+    for &ef_search in ef_search_values {
+        let mut measurements = paired_search_after_reload_with_ef(
+            artifact_path, embeddings_path, generation_id, provider.model_id(),
+            &query_ids, &query_vectors, query_set.k, ef_search,
+        )?;
+        for (measurement, case) in measurements.iter_mut().zip(query_set.cases.iter()) {
+            if case.label_status == crate::ann_dataset::RelevanceLabelStatus::Reviewed {
+                measurement.relevant_ids = case.relevant_chunk_ids.clone();
+            }
+        }
+        let report = crate::ann_evaluation::evaluate(crate::ann_evaluation::AnnBenchmarkInput {
+            generation_id: generation_id.into(), k: query_set.k, queries: measurements,
+            build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
+        })?;
+        entries.push(AnnHnswEfSweepEntry { ef_search, report });
+    }
+    Ok(AnnHnswEfSweepReport {
         generation_id: generation_id.into(),
+        embedding_model_id: provider.model_id().into(),
+        query_set_id: query_set.dataset_id.clone(),
+        query_set_fingerprint_sha256,
         k: query_set.k,
-        queries: measurements,
-        build_duration_ms: None,
-        resident_memory_bytes: None,
-        artifact_size_bytes: None,
+        entries,
+        measurement_provenance: "live_exact_and_reloaded_hnsw_search_same_query_vectors; query_embedding_excluded_from_latency; relevance_metrics_require_reviewed_labels".into(),
     })
 }
 
