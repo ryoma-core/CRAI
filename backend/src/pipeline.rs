@@ -726,7 +726,7 @@ enum DocumentProcessStatus {
 
 fn knowledge_worker_count() -> usize {
     let available = std::thread::available_parallelism()
-        .map(usize::from)
+        .map(|value| value.get())
         .unwrap_or(4);
     std::env::var("CRAI_KNOWLEDGE_WORKERS")
         .ok()
