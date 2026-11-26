@@ -605,12 +605,32 @@ Each gold label must declare provenance:
 
 The report includes accuracy, per-class TP/FP/FN, precision, recall, F1, macro averages, a multiclass Brier score normalized to [0,1], Expected Calibration Error (ECE), and ten-bin reliability data. Lower Brier/ECE values indicate better probability calibration; higher F1 indicates better classification. It also distinguishes adjudicated labels from single-annotator reference labels. Macro averages include classes present in the gold set. Missing predictions, malformed/non-normalized probabilities, unknown evidence, duplicate labels, and non-independent Reviewer identities invalidate the calibration run. The Reviewer must return a four-class probability distribution that sums to one, with the selected verdict as its maximum-probability class.
 
+Example human-label record:
+
+~~~json
+{
+  "reviewer_gold_claims": [
+    {
+      "id": "label-kerberos-001",
+      "text": "The KDC issues a ticket-granting ticket.",
+      "evidence_ids": ["E1"],
+      "verdict": "supported",
+      "annotator_ids": ["annotator-a", "annotator-b"],
+      "adjudicated": true
+    }
+  ]
+}
+~~~
+
+The benchmark replaces these potentially descriptive IDs with opaque ordinal IDs before sending the blind task to the Reviewer. Annotator IDs and adjudication metadata are never sent to the Reviewer. Brier/ECE are calibration diagnostics; they do not automatically fine-tune the Reviewer weights or change the live Answer Gate threshold.
+
+
 ### Repeated model benchmark
 
 Use `POST /api/evaluation/answers/benchmark/repeated` with the same dataset and model IDs plus `repeats` from 2 to 10. Each repetition performs fresh inference for every selected model and every case with the same dataset fingerprint, evidence, generation parameters, and Reviewer configuration. The endpoint persists the complete report under `Data/Evaluations/AnswerReports`.
 
-The response contains per-run evaluation reports and generation/Reviewer latency and token usage. Token counts are nullable when the OpenAI-compatible runtime does not return the corresponding `usage` fields. `run_to_run_variance` reports mean, sample variance, standard deviation, minimum, and maximum for quality, latency, and token metrics.
+The response contains per-run evaluation reports and generation/Reviewer latency and token usage. Paired metric deltas are reported as raw model-B minus model-A values; consult each metric's `higher_is_better` flag when interpreting the sign. Token counts are nullable when the OpenAI-compatible runtime does not return the corresponding `usage` fields. `run_to_run_variance` reports mean, sample variance, standard deviation, minimum, and maximum for quality, latency, and token metrics.
 
-`hierarchical_comparisons` resamples runs first and cases within each sampled run second, preserving the repeated-measures structure. Its confidence interval estimates both run-to-run and case-sampling uncertainty. The run-level sign test and Holm-adjusted p-values are reported separately. Brier score and ECE are lower-is-better metrics, unlike coverage/F1. Two to ten repetitions are still a limited experiment; use the largest practical repeat count and interpret results with dataset size, per-run scorecards, model temperature, and Reviewer calibration. These statistics do not prove causal model superiority.
+`hierarchical_comparisons` uses 2,000 bootstrap resamples, drawing runs first and cases within each sampled run second, preserving the repeated-measures structure. Its confidence interval estimates both run-to-run and case-sampling uncertainty. The run-level sign test and Holm-adjusted p-values are reported separately. Brier score and ECE are lower-is-better metrics, unlike coverage/F1. Two to ten repetitions are still a limited experiment; use the largest practical repeat count and interpret results with dataset size, per-run scorecards, model temperature, and Reviewer calibration. These statistics do not prove causal model superiority.
 
 The original `POST /api/evaluation/answers/benchmark` remains a single-run endpoint and retains its paired case-level bootstrap report.
