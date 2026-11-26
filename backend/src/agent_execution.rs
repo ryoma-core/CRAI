@@ -7497,15 +7497,30 @@ async fn claim_agent_run_resume(
     repair_budget_exhausted: bool,
 ) -> Result<bool, String> {
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let now = now_unix();
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
          WHERE id=? AND project_id=? AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
-    ).bind(now_unix()).bind(run_id).bind(project_id)
+    ).bind(now).bind(run_id).bind(project_id)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
         return Ok(false);
     }
+    // A Repair Run interrupted by the previous process is reactivated only
+    // when its owning Agent Run is successfully claimed for explicit resume.
+    // This shares the transaction with the Agent Run state change and audit.
+    sqlx::query(
+        "UPDATE agent_repair_runs
+         SET status='active',updated_at_unix=?
+         WHERE project_id=? AND run_id=? AND status IN ('interrupted','awaiting_approval')",
+    )
+    .bind(now)
+    .bind(project_id)
+    .bind(run_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,
         project_id,
@@ -9541,6 +9556,16 @@ mod tests {
              VALUES('resume-audit-run','resume-audit-project','failed','resume',?,?)"
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
         sqlx::query(
+            "INSERT INTO agent_repair_runs
+             (id,project_id,run_id,status,started_at_unix,updated_at_unix)
+             VALUES('resume-repair-record','resume-audit-project','resume-audit-run','interrupted',?,?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&databases.agent)
+        .await
+        .unwrap();
+        sqlx::query(
             "CREATE TRIGGER fail_resume_audit BEFORE INSERT ON project_execution_audit
              BEGIN SELECT RAISE(ABORT,'audit unavailable'); END",
         )
@@ -9561,6 +9586,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(after_failure, "failed");
+        let repair_after_failure: String = sqlx::query_scalar(
+            "SELECT status FROM agent_repair_runs WHERE id='resume-repair-record'",
+        )
+        .fetch_one(&databases.agent)
+        .await
+        .unwrap();
+        assert_eq!(repair_after_failure, "interrupted");
         sqlx::query("DROP TRIGGER fail_resume_audit")
             .execute(&databases.agent)
             .await
@@ -9579,6 +9611,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(after_success, "running");
+        let repair_after_success: String = sqlx::query_scalar(
+            "SELECT status FROM agent_repair_runs WHERE id='resume-repair-record'",
+        )
+        .fetch_one(&databases.agent)
+        .await
+        .unwrap();
+        assert_eq!(repair_after_success, "active");
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id='resume-audit-project' AND event_type='agent_run.resumed'"
         ).fetch_one(&databases.agent).await.unwrap();
