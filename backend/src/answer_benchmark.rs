@@ -65,6 +65,7 @@ pub struct RepeatedBenchmarkOutput {
     pub dataset_fingerprint: String,
     pub runs: Vec<RepeatedBenchmarkRun>,
     pub run_to_run_variance: Vec<RunToRunVariance>,
+    pub hierarchical_comparisons: Vec<crate::answer_statistics::HierarchicalMetricComparison>,
     pub inference_scope: &'static str,
 }
 
@@ -166,8 +167,10 @@ pub async fn run_repeated(
             maximum:values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         })
     }).collect();
+    let case_runs = runs.iter().map(|run| run.report.cases.clone()).collect::<Vec<_>>();
+    let hierarchical_comparisons = crate::answer_statistics::compare_hierarchical(&case_runs, &dataset_fingerprint);
     Ok(RepeatedBenchmarkOutput {
-        repeat_count:repeats, dataset_fingerprint, runs, run_to_run_variance,
+        repeat_count:repeats, dataset_fingerprint, runs, run_to_run_variance, hierarchical_comparisons,
         inference_scope:"independent_sequential_generation_runs_with_fixed_dataset_evidence_and_reviewer_configuration",
     })
 }

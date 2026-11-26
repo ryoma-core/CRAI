@@ -302,6 +302,25 @@ mod tests {
     }
 
     #[test]
+    fn hierarchical_bootstrap_resamples_runs_and_paired_cases() {
+        let runs = vec![
+            vec![case("c1","a",0.0),case("c2","a",0.5),case("c1","b",1.0),case("c2","b",1.0)],
+            vec![case("c1","a",0.5),case("c2","a",0.5),case("c1","b",1.0),case("c2","b",1.0)],
+            vec![case("c1","a",0.0),case("c2","a",0.0),case("c1","b",0.5),case("c2","b",1.0)],
+        ];
+        let first = compare_hierarchical(&runs,"dataset");
+        let second = compare_hierarchical(&runs,"dataset");
+        assert_eq!(first.len(),second.len());
+        let coverage = first.iter().find(|item| item.metric=="expected_claim_coverage").unwrap();
+        assert_eq!(coverage.paired_run_count,3);
+        assert_eq!(coverage.unique_paired_case_count,2);
+        assert_eq!(coverage.paired_observation_count,6);
+        assert!(coverage.bootstrap_ci_lower <= coverage.mean_delta_b_minus_a);
+        assert!(coverage.bootstrap_ci_upper >= coverage.mean_delta_b_minus_a);
+        assert_eq!(coverage.bootstrap_ci_lower,second.iter().find(|item|item.metric=="expected_claim_coverage").unwrap().bootstrap_ci_lower);
+    }
+
+    #[test]
     fn compares_models_on_paired_case_ids_and_is_reproducible() {
         let cases = vec![
             case("c1", "a", 0.0), case("c2", "a", 0.5), case("c3", "a", 1.0),
