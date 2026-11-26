@@ -715,6 +715,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adaptive_batch_size_grows_and_shrinks_with_provider_latency() {
+        assert_eq!(
+            adapt_embedding_batch_size(128, 512, Duration::from_secs(1)),
+            160
+        );
+        assert_eq!(
+            adapt_embedding_batch_size(128, 512, Duration::from_secs(20)),
+            96
+        );
+        assert_eq!(
+            adapt_embedding_batch_size(500, 512, Duration::from_secs(1)),
+            512
+        );
+        assert_eq!(
+            adapt_embedding_batch_size(128, 128, Duration::from_secs(1)),
+            128
+        );
+    }
+
+    #[test]
     fn parses_chunk_lines_and_skips_blank_lines() {
         assert!(parse_chunk_line("  ", 1).unwrap().is_none());
         let chunk = parse_chunk_line(r#"{"chunk_id":"a","content":"alpha"}"#, 2)
