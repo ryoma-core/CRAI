@@ -426,7 +426,10 @@ CRAI_AGENT_CITATION_REVIEWER_URL, CRAI_AGENT_CITATION_REVIEWER_MODEL, and
 CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256. The Reviewer must have a distinct
 runtime URL, model ID, and model-file fingerprint, and its identity must be
 reported by /models or /v1/models. Missing identity or fingerprint information
-is not treated as a successful review.
+is not treated as a successful review. The backend does not start or unload model
+processes; both Answer and Reviewer runtimes must already be reachable and expose
+an OpenAI-compatible /v1/chat/completions endpoint. The fingerprint fields are
+deployment-owned attestations, not hashes fetched from the running process.
 
 When retrieved evidence is present, any unreviewed, unsupported, partially
 supported, contradicted, or insufficient-evidence claim triggers one bounded
