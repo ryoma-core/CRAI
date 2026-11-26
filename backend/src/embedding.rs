@@ -1,7 +1,7 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{HashMap, HashSet},
     future::Future,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -219,7 +219,7 @@ pub struct EmbeddingRecord {
 pub struct EmbeddingStore {
     model_id: String,
     dimensions: Option<usize>,
-    records: BTreeMap<String, EmbeddingRecord>,
+    records: HashMap<String, EmbeddingRecord>,
 }
 
 impl EmbeddingStore {
@@ -232,7 +232,7 @@ impl EmbeddingStore {
         Ok(Self {
             model_id,
             dimensions: None,
-            records: BTreeMap::new(),
+            records: HashMap::new(),
         })
     }
 
@@ -434,7 +434,12 @@ impl EmbeddingStore {
                         |error| format!("Embedding store temp file creation failed: {error}"),
                     )?);
 
-                for record in self.records.values() {
+                // HashMap avoids one tree node allocation per embedding during
+                // multi-million-record cache restoration. Sort lightweight references
+                // at serialization time to preserve the deterministic JSONL order.
+                let mut ordered: Vec<_> = self.records.values().collect();
+                ordered.sort_unstable_by(|left, right| left.chunk_id.cmp(&right.chunk_id));
+                for record in ordered {
                     serde_json::to_writer(&mut writer, record)
                         .map_err(|error| format!("Embedding serialization failed: {error}"))?;
                     use std::io::Write;
@@ -692,6 +697,36 @@ mod tests {
                 record("chunk-a", "test-model", &[0.3, 0.4]),
             ])
             .is_err());
+    }
+
+    #[test]
+    fn store_serialization_is_deterministic_across_insertion_orders() {
+        let first_path = std::env::temp_dir().join(format!(
+            "crai-embeddings-order-a-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        let second_path = std::env::temp_dir().join(format!(
+            "crai-embeddings-order-b-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        let records = [
+            record("chunk-c", "test-model", &[0.5, 0.6]),
+            record("chunk-a", "test-model", &[0.1, 0.2]),
+            record("chunk-b", "test-model", &[0.3, 0.4]),
+        ];
+        let mut first = EmbeddingStore::new("test-model").unwrap();
+        first.upsert(records.clone()).unwrap();
+        let mut second = EmbeddingStore::new("test-model").unwrap();
+        second.upsert(records.into_iter().rev()).unwrap();
+
+        first.save(&first_path).unwrap();
+        second.save(&second_path).unwrap();
+        assert_eq!(
+            std::fs::read(&first_path).unwrap(),
+            std::fs::read(&second_path).unwrap()
+        );
+        let _ = std::fs::remove_file(first_path);
+        let _ = std::fs::remove_file(second_path);
     }
 
     #[test]
