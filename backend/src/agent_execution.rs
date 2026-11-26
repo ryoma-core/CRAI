@@ -3928,6 +3928,10 @@ async fn run_tool_followup_inner(
             .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
     let timeout_seconds =
         bounded_followup_timeout(configured_timeout_seconds, remaining_before_dispatch)?;
+    let runtime_request_started = std::time::Instant::now();
+    let request_started_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis() as u64;
     let request = async {
         let response = state
             .client
@@ -3951,6 +3955,14 @@ async fn run_tool_followup_inner(
         request,
     )
     .await?;
+    let request_finished_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis() as u64;
+    runtime_identity["role"] = json!(role.as_str());
+    runtime_identity["request_started_unix_ms"] = json!(request_started_unix_ms);
+    runtime_identity["request_finished_unix_ms"] = json!(request_finished_unix_ms);
+    runtime_identity["request_elapsed_ms"] = json!(runtime_request_started.elapsed().as_millis() as u64);
+    budget["runtime_identity"] = runtime_identity.clone();
     require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
     if !status.is_success() {
         return Err(format!(
@@ -4029,6 +4041,7 @@ async fn run_tool_followup_inner(
             "next_action_count":next_actions.len(),
             "actions_deferred":deferred,
             "context_budget":budget,
+            "runtime_execution":runtime_identity.clone(),
             "arbitration":arbitration,
             "specialist_findings":specialist_findings
         }),
