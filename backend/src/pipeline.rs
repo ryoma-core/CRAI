@@ -1016,6 +1016,44 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
     }
     file.flush()
         .map_err(|error| format!("Checkpoint flush failed: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("Checkpoint durable flush failed: {error}"))?;
+    drop(file);
+    replace_file(&temporary, path)
+        .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
+}
+
+fn write_checkpoint_atomically_unflushed<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Checkpoint path has no parent: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("Checkpoint directory creation failed: {error}"))?;
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("checkpoint"),
+        Uuid::new_v4()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Checkpoint temporary file creation failed: {error}"))?;
+    if let Err(error) = serde_json::to_writer(&mut file, value) {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Checkpoint serialization failed: {error}"));
+    }
+    if let Err(error) = file.write_all(b"\\n") {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Checkpoint write failed: {error}"));
+    }
+    file.flush()
+        .map_err(|error| format!("Checkpoint flush failed: {error}"))?;
     drop(file);
     replace_file(&temporary, path)
         .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
