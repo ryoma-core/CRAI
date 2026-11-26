@@ -11,6 +11,7 @@ pub struct HierarchicalMetricComparison {
     pub model_a: String,
     pub model_b: String,
     pub metric: String,
+    pub higher_is_better: bool,
     pub paired_run_count: usize,
     pub unique_paired_case_count: usize,
     pub paired_observation_count: usize,
@@ -31,6 +32,7 @@ pub struct PairedMetricComparison {
     pub model_a: String,
     pub model_b: String,
     pub metric: String,
+    pub higher_is_better: bool,
     pub paired_case_count: usize,
     /// Positive values mean model_b is better than model_a for every metric.
     pub mean_delta_b_minus_a: f64,
@@ -73,6 +75,10 @@ const METRICS: &[Metric] = &[
 
 /// Paired, case-level bootstrap comparisons. Case IDs are the pairing key,
 /// preventing comparisons over different question subsets.
+fn higher_is_better(metric: &str) -> bool {
+    !matches!(metric, "reviewer_human_gold_brier_score" | "reviewer_human_gold_ece")
+}
+
 pub fn compare_hierarchical(
     repeated_runs: &[Vec<AnswerCaseResult>],
     dataset_fingerprint: &str,
@@ -115,12 +121,14 @@ pub fn compare_hierarchical(
                 let mut wins_a=0usize;let mut wins_b=0usize;let mut ties=0usize;
                 for values in &run_deltas {
                     let run_mean=values.iter().sum::<f64>()/values.len() as f64;
-                    if run_mean>TIE_EPSILON {wins_b+=1;} else if run_mean< -TIE_EPSILON {wins_a+=1;} else {ties+=1;}
+                    let oriented=if higher_is_better(metric.name) {run_mean} else {-run_mean};
+                    if oriented>TIE_EPSILON {wins_b+=1;} else if oriented< -TIE_EPSILON {wins_a+=1;} else {ties+=1;}
                 }
                 let seed=stable_seed(dataset_fingerprint,model_a,model_b,metric.name);
                 let (lower,upper)=hierarchical_bootstrap_interval(&run_deltas,seed);
                 output.push(HierarchicalMetricComparison {
                     model_a:model_a.to_string(),model_b:model_b.to_string(),metric:metric.name.to_string(),
+                    higher_is_better:higher_is_better(metric.name),
                     paired_run_count:run_deltas.len(),unique_paired_case_count:unique_cases.len(),
                     paired_observation_count:observations,mean_delta_b_minus_a:mean,
                     confidence_level:0.95,bootstrap_ci_lower:lower,bootstrap_ci_upper:upper,
@@ -194,8 +202,9 @@ pub fn compare(cases: &[AnswerCaseResult], dataset_fingerprint: &str) -> Vec<Pai
                 let mut wins_b = 0usize;
                 let mut ties = 0usize;
                 for delta in &paired {
-                    if *delta > TIE_EPSILON { wins_b += 1; }
-                    else if *delta < -TIE_EPSILON { wins_a += 1; }
+                    let oriented=if higher_is_better(metric.name) {*delta} else {-*delta};
+                    if oriented > TIE_EPSILON { wins_b += 1; }
+                    else if oriented < -TIE_EPSILON { wins_a += 1; }
                     else { ties += 1; }
                 }
                 let seed = stable_seed(dataset_fingerprint, model_a, model_b, metric.name);
@@ -204,6 +213,7 @@ pub fn compare(cases: &[AnswerCaseResult], dataset_fingerprint: &str) -> Vec<Pai
                     model_a: model_a.to_string(),
                     model_b: model_b.to_string(),
                     metric: metric.name.to_string(),
+                    higher_is_better: higher_is_better(metric.name),
                     paired_case_count: paired.len(),
                     mean_delta_b_minus_a: mean_delta,
                     confidence_level: 0.95,
