@@ -390,3 +390,87 @@ fn parse_json_object(content: &str) -> Result<Value, String> {
     }
     Ok(value)
 }
+
+
+pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
+    let claims = response.pointer("/crai_project_grounding/claims")
+        .and_then(Value::as_array)?;
+    if claims.is_empty() {
+        return Some("no_verifiable_claims_were_extracted".to_string());
+    }
+    let audit = response.pointer("/crai_project_grounding/semantic_verification");
+    if audit.and_then(|value| value.get("independent_from_primary")).and_then(Value::as_bool) != Some(true) {
+        return Some("independent_reviewer_identity_or_runtime_not_verified".to_string());
+    }
+    let status = audit.and_then(|value| value.get("status")).and_then(Value::as_str)
+        .unwrap_or("unavailable");
+    if status != "all_cited_claims_reviewed" {
+        return Some(format!("semantic_review_not_complete:{status}"));
+    }
+    for (index, claim) in claims.iter().enumerate() {
+        let verdict = claim.get("semantic_status").and_then(Value::as_str).unwrap_or("not_reviewed");
+        if verdict != "supported" {
+            return Some(format!("claim_{}:{verdict}", index + 1));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod answer_gate_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn answer_gate_accepts_only_fully_reviewed_supported_claims() {
+        let response = json!({
+            "crai_project_grounding": {
+                "claims": [{"semantic_status":"supported"}],
+                "semantic_verification": {
+                    "status":"all_cited_claims_reviewed",
+                    "independent_from_primary":true
+                }
+            }
+        });
+        assert_eq!(answer_gate_rejection_reason(&response), None);
+    }
+
+    #[test]
+    fn answer_gate_rejects_contradicted_claims() {
+        let response = json!({
+            "crai_project_grounding": {
+                "claims": [{"semantic_status":"contradicted"}],
+                "semantic_verification": {
+                    "status":"warnings_found",
+                    "independent_from_primary":true
+                }
+            }
+        });
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("claim_1:contradicted"));
+    }
+
+    #[test]
+    fn answer_gate_rejects_unverified_reviewer_identity() {
+        let response = json!({
+            "crai_project_grounding": {
+                "claims": [{"semantic_status":"supported"}],
+                "semantic_verification": {
+                    "status":"all_cited_claims_reviewed",
+                    "independent_from_primary":false
+                }
+            }
+        });
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("independent_reviewer"));
+    }
+
+    #[test]
+    fn answer_gate_rejects_missing_claim_extraction() {
+        let response = json!({
+            "crai_project_grounding": {
+                "claims": [],
+                "semantic_verification": {"status":"not_applicable"}
+            }
+        });
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("no_verifiable_claims"));
+    }
+}

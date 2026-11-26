@@ -369,7 +369,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
-        .route("/api/evaluation/answers/benchmark", post(run_answer_benchmark))
+        .route("/api/evaluation/answers/benchmark", post(run_answer_benchmark).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route(
             "/api/evaluation/intent-top-k/run",
             post(run_intent_top_k_evaluation),
@@ -5761,6 +5761,80 @@ async fn chat(
         completeness_validator::validate_response(&mut body, &question);
         if let Some(evidence) = project_evidence_metadata.as_ref() {
             verify_project_claim_semantics(&state, &mut body, evidence, &payload).await;
+            let initial_gate_reason = answer_benchmark::answer_gate_rejection_reason(&body);
+            if let Some(reason) = initial_gate_reason.as_ref() {
+                let original_answer = body.pointer("/choices/0/message/content")
+                    .and_then(Value::as_str).unwrap_or_default().to_string();
+                let audit = body.pointer("/crai_project_grounding/semantic_verification")
+                    .cloned().unwrap_or(Value::Null);
+                let mut retry_attempted = false;
+
+                if !original_answer.trim().is_empty() {
+                    let mut retry_payload = payload.clone();
+                    if let Some(messages) = retry_payload.get_mut("messages").and_then(Value::as_array_mut) {
+                        messages.push(json!({"role":"assistant","content":original_answer}));
+                        messages.push(json!({
+                            "role":"user",
+                            "content":format!(
+                                "The independent evidence review rejected or could not verify part of your previous answer. Produce a corrected answer using only the evidence already present in this conversation. Remove contradicted or unsupported claims, add no new unsupported facts, cite every factual claim, and explicitly abstain where evidence is insufficient. Do not mention private reasoning. Review result: {}",
+                                audit
+                            )
+                        }));
+                        retry_payload["temperature"] = json!(0);
+                        retry_payload["stream"] = json!(false);
+                        let retry_url = format!("{}/v1/chat/completions", chat_runtime_url.trim_end_matches('/'));
+                        if let Ok(http) = state.client.post(retry_url)
+                            .timeout(Duration::from_secs(180))
+                            .json(&retry_payload)
+                            .send().await
+                        {
+                            if http.status().is_success() {
+                                if let Ok(mut revised_body) = http.json::<Value>().await {
+                                    for field in ["crai_context_budget", "crai_completion"] {
+                                        if let Some(value) = body.get(field).cloned() {
+                                            revised_body[field] = value;
+                                        }
+                                    }
+                                    context_builder::validate_response(&mut revised_body, &citation_sources);
+                                    validate_acquisition_citations(&mut revised_body, &acquisition_citations);
+                                    project_evidence::validate_response_citations(&mut revised_body, evidence);
+                                    completeness_validator::validate_response(&mut revised_body, &question);
+                                    verify_project_claim_semantics(&state, &mut revised_body, evidence, &retry_payload).await;
+                                    body = revised_body;
+                                    retry_attempted = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let final_gate_reason = answer_benchmark::answer_gate_rejection_reason(&body);
+                if let Some(final_reason) = final_gate_reason {
+                    body["choices"][0]["message"]["content"] = json!(
+                        "근거 검증을 통과하지 못해 답변을 보류했습니다. 독립 Reviewer가 모든 핵심 주장을 근거로 확인하지 못했거나, 모순 또는 근거 부족을 발견했습니다."
+                    );
+                    body["crai_answer_gate"] = json!({
+                        "status":"blocked",
+                        "retry_attempted":retry_attempted,
+                        "initial_rejection_reason":reason,
+                        "final_rejection_reason":final_reason,
+                        "policy":"fail_closed_on_unreviewed_or_non_supported_project_claims"
+                    });
+                } else {
+                    body["crai_answer_gate"] = json!({
+                        "status":"regenerated_and_accepted",
+                        "retry_attempted":retry_attempted,
+                        "initial_rejection_reason":reason,
+                        "policy":"independent_reviewer_required_all_project_claims_supported"
+                    });
+                }
+            } else {
+                body["crai_answer_gate"] = json!({
+                    "status":"accepted",
+                    "retry_attempted":false,
+                    "policy":"independent_reviewer_required_all_project_claims_supported"
+                });
+            }
         }
     }
 
