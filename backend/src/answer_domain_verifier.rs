@@ -6,6 +6,7 @@ pub struct DomainCheck {
     pub kind: String,
     #[serde(default)] pub expression: Option<String>,
     #[serde(default)] pub assertion: Option<String>,
+    #[serde(default)] pub tolerance: Option<f64>,
     #[serde(default)] pub input_value: Option<f64>,
     #[serde(default)] pub input_unit: Option<String>,
     #[serde(default)] pub output_unit: Option<String>,
@@ -26,6 +27,9 @@ pub fn evaluate(checks: &[DomainCheck], answer: &str) -> Result<Vec<DomainCheckR
     let mut seen = std::collections::HashSet::new();
     let mut output = Vec::with_capacity(checks.len());
     for check in checks {
+        if check.tolerance.is_some_and(|value| !value.is_finite() || value < 0.0 || value > 1_000_000.0) {
+            return Err(format!("Domain check {} has an invalid numeric tolerance", check.id));
+        }
         if check.id.trim().is_empty() || check.id.len() > 128 || !seen.insert(check.id.trim()) {
             return Err("Domain check IDs must be non-empty, unique and at most 128 bytes".into());
         }
@@ -60,7 +64,7 @@ fn verify_arithmetic(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult,
     let expected = ArithmeticParser::new(expression).parse().filter(|v| v.is_finite())
         .ok_or_else(|| format!("Arithmetic check {} has an invalid expression or non-finite result", c.id))?;
     let scope = assertion_scope(c, answer);
-    let observed = scope.and_then(|text| find_numeric_answer(text, expected));
+    let observed = scope.and_then(|text| find_numeric_answer(text, expected, c.tolerance.unwrap_or(1e-9)));
     Ok(result(c, if observed.is_some() {"passed"} else {"failed"}, Some(expected), observed,
         if observed.is_some() {"The answer contains the independently computed arithmetic result."}
         else {"The answer does not contain the independently computed arithmetic result."}))
@@ -74,7 +78,7 @@ fn verify_unit_conversion(c: &DomainCheck, answer: &str) -> Result<DomainCheckRe
         .ok_or_else(|| format!("Unit conversion {} uses unsupported or incompatible units", c.id))?;
     let scope = assertion_scope(c, answer).unwrap_or("");
     let unit_present = scope.to_lowercase().split(|ch: char| !(ch.is_alphanumeric() || ch == '°')).any(|token| token == to.to_lowercase());
-    let observed = find_numeric_answer(scope, expected);
+    let observed = find_numeric_answer(scope, expected, c.tolerance.unwrap_or_else(|| (expected.abs()*0.001).max(1e-9)));
     let passed = unit_present && observed.is_some();
     Ok(result(c, if passed {"passed"} else {"failed"}, Some(expected), observed,
         if passed {"The converted value and target unit are both present."} else {"The answer must contain both the independently converted value and target unit."}))
@@ -224,7 +228,7 @@ fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, 
     Ok((exit_code, stdout_text, stderr_text))
 }
 
-fn find_numeric_answer(answer: &str, expected: f64) -> Option<f64> {
+fn find_numeric_answer(answer: &str, expected: f64, tolerance: f64) -> Option<f64> {
     let mut token = String::new(); let mut values = Vec::new();
     let mut sanitized = String::with_capacity(answer.len());
     let mut rest = answer;
@@ -249,7 +253,7 @@ fn find_numeric_answer(answer: &str, expected: f64) -> Option<f64> {
             token.clear();
         }
     }
-    values.into_iter().find(|v| (v - expected).abs() <= 1e-9_f64.max(expected.abs() * 1e-9))
+    values.into_iter().find(|v| (v - expected).abs() <= tolerance)
 }
 fn convert_unit(value: f64, from: &str, to: &str) -> Option<f64> {
     let unit = |name: &str| -> Option<(&'static str, f64, f64)> { Some(match name.trim().to_ascii_lowercase().as_str() {
@@ -287,6 +291,14 @@ mod tests {
     #[test] fn arithmetic_rejects_wrong_value(){let mut c=check("arithmetic");c.expression=Some("2*8".into());assert_eq!(evaluate(&[c],"The result is 15.").unwrap()[0].status,"failed");}
     #[test] fn unit_conversion_is_independently_calculated(){let mut c=check("unit_conversion");c.input_value=Some(1.0);c.input_unit=Some("km".into());c.output_unit=Some("m".into());assert_eq!(evaluate(&[c],"1 km equals 1000 m.").unwrap()[0].status,"passed");}
     #[test] fn config_pairs_are_checked(){let mut c=check("configuration");c.config_requirements=vec![ConfigRequirement{key:"MaxConnections".into(),value:"200".into()}];assert_eq!(evaluate(&[c],"MaxConnections = 200").unwrap()[0].status,"passed");}
+    #[test] fn unit_conversion_accepts_explicit_rounding_tolerance(){
+        let mut c=check("unit_conversion");c.input_value=Some(1.0);c.input_unit=Some("ft".into());c.output_unit=Some("m".into());
+        assert_eq!(evaluate(&[c],"1 foot is approximately 0.305 m.").unwrap()[0].status,"passed");
+    }
+    #[test] fn invalid_tolerance_is_rejected(){
+        let mut c=check("arithmetic");c.expression=Some("2+2".into());c.tolerance=Some(f64::NAN);
+        assert!(evaluate(&[c],"4").is_err());
+    }
     #[test] fn arithmetic_assertion_scope_prevents_unrelated_number_match(){
         let mut c=check("arithmetic");c.expression=Some("6*7".into());c.assertion=Some("the calculated result is".into());
         assert_eq!(evaluate(&[c],"The version is 42. The calculated result is 41.").unwrap()[0].status,"failed");
