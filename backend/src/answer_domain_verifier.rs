@@ -33,6 +33,14 @@ pub fn evaluate(checks: &[DomainCheck], answer: &str) -> Result<Vec<DomainCheckR
         if check.id.trim().is_empty() || check.id.len() > 128 || !seen.insert(check.id.trim()) {
             return Err("Domain check IDs must be non-empty, unique and at most 128 bytes".into());
         }
+        if check.expression.as_ref().is_some_and(|value| value.len() > 512)
+            || check.assertion.as_ref().is_some_and(|value| value.len() > 1024)
+            || check.input_unit.as_ref().is_some_and(|value| value.len() > 32)
+            || check.output_unit.as_ref().is_some_and(|value| value.len() > 32)
+            || check.language.as_ref().is_some_and(|value| value.len() > 32)
+            || check.config_requirements.len() > 64
+            || check.config_requirements.iter().any(|pair| pair.key.trim().is_empty() || pair.key.len() > 512 || pair.value.len() > 512)
+        { return Err(format!("Domain check {} exceeds a supported field limit", check.id)); }
         output.push(match check.kind.as_str() {
             "arithmetic" => verify_arithmetic(check, answer)?,
             "unit_conversion" => verify_unit_conversion(check, answer)?,
