@@ -5332,7 +5332,9 @@ async fn verify_knowledge_answer_semantics(
                                 if id.trim().is_empty() || description.trim().is_empty()
                                     || !completeness_ids.insert(id.to_string()) || covered.is_none() || supporting.is_none()
                                 { completeness_valid = false; continue; }
-                                let supporting_ids = supporting.unwrap().iter()
+                                let raw_supporting = supporting.unwrap();
+                                if raw_supporting.iter().any(|value| value.as_str().is_none()) { completeness_valid = false; }
+                                let supporting_ids = raw_supporting.iter()
                                     .filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
                                 let unique_supporting = supporting_ids.iter().collect::<std::collections::HashSet<_>>();
                                 if unique_supporting.len() != supporting_ids.len()
