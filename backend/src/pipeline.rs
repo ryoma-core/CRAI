@@ -905,10 +905,28 @@ impl CheckpointJournal {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Checkpoint journal directory creation failed: {error}"))?;
         let mut entries = BTreeMap::new();
+        let mut repair_to = None;
+        let mut append_newline = false;
         if path.is_file() {
             let bytes = fs::read(path)
                 .map_err(|error| format!("Checkpoint journal read failed: {error}"))?;
-            for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+            let mut parse_len = bytes.len();
+            if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                let tail_start = bytes.iter().rposition(|byte| *byte == b'\n')
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+                let tail = &bytes[tail_start..];
+                if serde_json::from_slice::<CheckpointJournalEntry>(tail).is_ok() {
+                    // A complete final JSON record without its delimiter is recoverable.
+                    append_newline = true;
+                } else {
+                    // Remove only the incomplete final record. Earlier complete records
+                    // remain untouched and can still be used for resumable extraction.
+                    parse_len = tail_start;
+                    repair_to = Some(tail_start as u64);
+                }
+            }
+            for (index, line) in bytes[..parse_len].split(|byte| *byte == b'\n').enumerate() {
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
@@ -917,18 +935,38 @@ impl CheckpointJournal {
                         entries.insert(entry.document_id.clone(), entry);
                     }
                     Err(error) => {
-                        // A torn final append is expected after an interrupted batch.
-                        // Invalid records are never trusted; their documents are reprocessed.
+                        // A malformed complete record is not trusted. Its document is reprocessed.
                         eprintln!("Ignoring invalid checkpoint journal record at line {}: {error}", index + 1);
                     }
                 }
             }
+            if append_newline {
+                let tail_start = bytes.iter().rposition(|byte| *byte == b'\n')
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+                let tail = &bytes[tail_start..];
+                if let Ok(entry) = serde_json::from_slice::<CheckpointJournalEntry>(tail) {
+                    entries.insert(entry.document_id.clone(), entry);
+                }
+            }
         }
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(path)
             .map_err(|error| format!("Checkpoint journal open failed: {error}"))?;
+        if let Some(valid_len) = repair_to {
+            file.set_len(valid_len)
+                .and_then(|_| file.sync_all())
+                .map_err(|error| format!("Checkpoint journal torn-tail repair failed: {error}"))?;
+            eprintln!("Repaired torn checkpoint journal tail: valid_bytes={valid_len}");
+        } else if append_newline {
+            file.write_all(b"\n")
+                .and_then(|_| file.flush())
+                .and_then(|_| file.sync_all())
+                .map_err(|error| format!("Checkpoint journal delimiter recovery failed: {error}"))?;
+        }
         Ok(Self {
             file,
             entries,
@@ -2439,10 +2477,28 @@ mod tests {
             .write_all(b"{partial")
             .unwrap();
 
-        let reopened = CheckpointJournal::open(&path, 1).unwrap();
+        let mut reopened = CheckpointJournal::open(&path, 1).unwrap();
         assert_eq!(reopened.entries.len(), 1);
         assert!(reopened.entries.contains_key("doc-a"));
+
+        // Appending after recovery must start on a fresh JSONL record. Without
+        // repairing the torn tail, this record would be concatenated to "{partial".
+        let mut second = checkpoint.clone();
+        second.source_sha256 = "source-b".into();
+        second.document.document_id = "doc-b".into();
+        second.document.source_path = "b.md".into();
+        second.document.sha256 = "source-b".into();
+        second.document.artifact = "documents/doc-b.jsonl".into();
+        second.document.artifact_sha256 = "artifact-b".into();
+        reopened.append(&second).unwrap();
+        reopened.flush().unwrap();
         drop(reopened);
+
+        let recovered_again = CheckpointJournal::open(&path, 1).unwrap();
+        assert_eq!(recovered_again.entries.len(), 2);
+        assert!(recovered_again.entries.contains_key("doc-a"));
+        assert!(recovered_again.entries.contains_key("doc-b"));
+        drop(recovered_again);
         fs::remove_dir_all(root).unwrap();
     }
 
