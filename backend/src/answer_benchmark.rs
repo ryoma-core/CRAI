@@ -521,8 +521,8 @@ async fn review_claims(
             "For each gold verdict, return a calibrated probability distribution over all four labels. Probabilities must be finite, between 0 and 1, sum to 1, and the selected verdict must have the highest probability."
         ],
         "claims":review_claims,
-        "human_gold_claims":case.reviewer_gold_claims.iter().map(|gold| json!({
-            "gold_claim_id":gold.id,
+        "human_gold_claims":case.reviewer_gold_claims.iter().enumerate().map(|(index,gold)| json!({
+            "gold_claim_id":format!("gold-{}", index + 1),
             "claim":gold.text,
             "evidence":gold.evidence_ids.iter().filter_map(|id| evidence_by_id.get(id.as_str()))
                 .map(|item| json!({"id":item.id,"source_path":item.source_path,"text":item.text}))
@@ -700,9 +700,12 @@ async fn review_claims(
     for item in gold_verdicts {
         let id = item.get("gold_claim_id").and_then(Value::as_str)
             .ok_or_else(|| "Reviewer gold verdict is missing gold_claim_id".to_string())?;
-        let gold = case.reviewer_gold_claims.iter().find(|claim| claim.id == id)
+        let index = id.strip_prefix("gold-").and_then(|value| value.parse::<usize>().ok())
+            .and_then(|value| value.checked_sub(1))
+            .ok_or_else(|| format!("Reviewer returned invalid opaque human gold claim ID {id}"))?;
+        let gold = case.reviewer_gold_claims.get(index)
             .ok_or_else(|| format!("Reviewer returned unknown human gold claim {id}"))?;
-        if !gold_seen.insert(id.to_string()) { return Err(format!("Duplicate reviewer gold verdict for {id}")); }
+        if !gold_seen.insert(gold.id.clone()) { return Err(format!("Duplicate reviewer gold verdict for {id}")); }
         let verdict = match item.get("verdict").and_then(Value::as_str).unwrap_or_default() {
             "supported" => ClaimVerdict::Supported,
             "contradicted" => ClaimVerdict::Contradicted,
@@ -722,7 +725,7 @@ async fn review_claims(
             || (matches!(verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && evidence_ids.is_empty())
         { return Err(format!("Reviewer returned invalid evidence for human gold claim {id}")); }
         calibration.push(ReviewerCalibrationReview {
-            gold_claim_id:id.to_string(), reviewer_model_id:reviewer.model_id.clone(), verdict, evidence_ids, probabilities
+            gold_claim_id:gold.id.clone(), reviewer_model_id:reviewer.model_id.clone(), verdict, evidence_ids, probabilities
         });
     }
     if gold_seen.len() != case.reviewer_gold_claims.len() {
