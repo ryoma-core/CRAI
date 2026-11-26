@@ -127,11 +127,28 @@ pub async fn run(
             }
             response.case_id = case.id.clone();
             response.model_id = config.model_id.clone();
+            let mut claim_id_map = HashMap::new();
+            let mut original_claim_ids = HashSet::new();
+            for (index, claim) in response.claims.iter().enumerate() {
+                if !claim.id.trim().is_empty() {
+                    if !original_claim_ids.insert(claim.id.clone()) {
+                        return Err(format!("Model {} returned duplicate claim IDs for case {}", config.model_id, case.id));
+                    }
+                    claim_id_map.insert(claim.id.clone(), format!("observed-{}", index + 1));
+                }
+            }
             for (index, claim) in response.claims.iter_mut().enumerate() {
                 // IDs are assigned by the harness so the answer model cannot
                 // spoof review identities or assert hidden expected-claim IDs.
                 claim.id = format!("observed-{}", index + 1);
                 claim.expected_claim_id = None;
+            }
+            for step in &mut response.reasoning_steps {
+                for claim_id in &mut step.supports_claim_ids {
+                    if let Some(stable_id) = claim_id_map.get(claim_id) {
+                        *claim_id = stable_id.clone();
+                    }
+                }
             }
             response.citation_sources = case.evidence.iter().map(|item| CitationSource {
                 id: item.id.clone(),
@@ -272,6 +289,7 @@ async fn generate_answer(
             "Do not see or infer the hidden expected claims. They are not part of this request.",
             "Every factual claim must cite one or more evidence IDs from the supplied evidence.",
             "Do not invent citation IDs or source paths.",
+            "Use stable claim IDs such as observed-1 and reference those IDs from reasoning_steps.supports_claim_ids.",
             "Return concise, externally verifiable reasoning steps, not private chain-of-thought."
         ],
         "required_json_schema": {
