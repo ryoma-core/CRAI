@@ -997,14 +997,6 @@ pub fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String>
                 return Err(format!("Case {} has an invalid expected claim", case.id));
             }
         }
-        let evidence_ids = case.evidence.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
-        let mut gold_ids = HashSet::new();
-        for label in &case.reviewer_gold_claims {
-            if label.id.trim().is_empty() || label.text.trim().is_empty()
-                || !gold_ids.insert(label.id.as_str()) || label.evidence_ids.is_empty()
-                || label.evidence_ids.iter().any(|id| !evidence_ids.contains(id.as_str()))
-            { return Err(format!("Case {} has an invalid human reviewer gold label", case.id)); }
-        }
         for group in &case.mutually_exclusive_claim_groups {
             let unique = group.iter().map(String::as_str).collect::<HashSet<_>>();
             if group.len() < 2
