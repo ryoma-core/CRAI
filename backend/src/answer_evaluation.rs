@@ -589,8 +589,13 @@ fn evaluate_completeness_reviews(
 }
 
 fn mean_optional(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    let values = values.flatten().collect::<Vec<_>>();
-    if values.is_empty() { None } else { Some(values.iter().sum::<f64>() / values.len() as f64) }
+    let values = values.collect::<Vec<_>>();
+    if values.is_empty() || values.iter().any(Option::is_none) {
+        None
+    } else {
+        let present = values.into_iter().flatten().collect::<Vec<_>>();
+        Some(present.iter().sum::<f64>() / present.len() as f64)
+    }
 }
 
 fn validate_reasoning_graph(
@@ -962,6 +967,111 @@ mod tests {
             rationale: None,
         });
         assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
+    fn semantic_completeness_uses_independent_criterion_reviews() {
+        let (dataset, mut response) = fixture();
+        response.completeness_reviews = vec![
+            CompletenessReview {
+                criterion_id: "claim-1".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                covered: true,
+                supporting_claim_ids: vec!["observed-1".into()],
+                rationale: Some("The answer addresses the first required point.".into()),
+            },
+            CompletenessReview {
+                criterion_id: "claim-2".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                covered: false,
+                supporting_claim_ids: Vec::new(),
+                rationale: Some("The answer omits the second required point.".into()),
+            },
+        ];
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.metrics.semantic_completeness_coverage, Some(0.5));
+        assert_eq!(report.metrics.completeness, 0.5);
+        assert_eq!(report.model_comparison["fixture-model"].semantic_completeness_coverage, Some(0.5));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_self_authored_completeness_reviews() {
+        let (dataset, mut response) = fixture();
+        response.completeness_reviews = vec![CompletenessReview {
+            criterion_id: "claim-1".into(),
+            reviewer_model_id: "independent-reviewer".into(),
+            covered: true,
+            supporting_claim_ids: vec!["observed-1".into()],
+            rationale: None,
+        }];
+        assert!(evaluate(dataset.clone(), vec![response.clone()]).is_err());
+
+        response.completeness_reviews = vec![
+            CompletenessReview {
+                criterion_id: "claim-1".into(),
+                reviewer_model_id: "fixture-model".into(),
+                covered: true,
+                supporting_claim_ids: vec!["observed-1".into()],
+                rationale: None,
+            },
+            CompletenessReview {
+                criterion_id: "claim-2".into(),
+                reviewer_model_id: "fixture-model".into(),
+                covered: false,
+                supporting_claim_ids: Vec::new(),
+                rationale: None,
+            },
+        ];
+        assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
+    fn semantic_completeness_is_not_averaged_when_any_case_is_unreviewed() {
+        let (mut dataset, mut response) = fixture();
+        dataset.cases.push(AnswerEvaluationCase {
+            id: "case-2".into(),
+            question: "Second question".into(),
+            evidence: Vec::new(),
+            expected_claims: vec![ExpectedClaim {
+                id: "claim-3".into(),
+                text: "Second expected claim".into(),
+                required_sources: vec!["Security/second.md".into()],
+            }],
+            mutually_exclusive_claim_groups: Vec::new(),
+        });
+        let second = AnswerResponse {
+            case_id: "case-2".into(),
+            model_id: "fixture-model".into(),
+            answer: "Second expected claim".into(),
+            claims: vec![ObservedClaim {
+                id: "observed-1".into(),
+                text: "Second expected claim".into(),
+                citation_ids: vec![],
+                expected_claim_id: Some("claim-3".into()),
+            }],
+            citation_sources: vec![],
+            reasoning_steps: vec![],
+            claim_reviews: vec![],
+            completeness_reviews: vec![],
+        };
+        response.completeness_reviews = vec![
+            CompletenessReview {
+                criterion_id: "claim-1".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                covered: true,
+                supporting_claim_ids: vec!["observed-1".into()],
+                rationale: None,
+            },
+            CompletenessReview {
+                criterion_id: "claim-2".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                covered: true,
+                supporting_claim_ids: vec!["observed-2".into()],
+                rationale: None,
+            },
+        ];
+        let report = evaluate(dataset, vec![response, second]).unwrap();
+        assert_eq!(report.metrics.semantic_completeness_coverage, None);
     }
 
     #[test]
