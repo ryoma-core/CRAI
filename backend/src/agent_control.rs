@@ -1,7 +1,7 @@
 use crate::AppState;
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use serde::Deserialize;
@@ -25,6 +25,27 @@ fn now() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
+fn require_control_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
+    let expected = std::env::var("CRAI_CONTROL_TOKEN").unwrap_or_default();
+    if expected.len() < 32 || expected.len() > 256 {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Grant administration is disabled: configure CRAI_CONTROL_TOKEN (32-256 characters)",
+        ));
+    }
+    let supplied = headers
+        .get("x-crai-control-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let matches = supplied.len() == expected.len()
+        && supplied.bytes().zip(expected.bytes())
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right)) == 0;
+    if !matches {
+        return Err(err(StatusCode::UNAUTHORIZED, "Valid CRAI control token required"));
+    }
+    Ok(())
+}
+
 fn valid_capability(value: &str) -> bool {
     matches!(
         value,
@@ -182,7 +203,9 @@ pub struct CreateGrant {
 pub async fn list_grants(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult {
+    require_control_auth(&headers)?;
     let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let grants:Vec<Value>=rows.into_iter().map(|r|{
@@ -205,8 +228,10 @@ pub async fn list_grants(
 pub async fn create_grant(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
+    headers: HeaderMap,
     Json(p): Json<CreateGrant>,
 ) -> ApiResult {
+    require_control_auth(&headers)?;
     let scope = p.resource_scope.as_deref().unwrap_or("project").trim();
     if scope != "project"
         && (scope.is_empty()
@@ -270,7 +295,9 @@ pub async fn create_grant(
 pub async fn revoke_grant(
     State(state): State<Arc<AppState>>,
     Path((project_id, grant_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> ApiResult {
+    require_control_auth(&headers)?;
     let mut tx = state
         .agent_db
         .begin()
@@ -301,7 +328,9 @@ pub async fn revoke_grant(
 pub async fn verify_audit(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult {
+    require_control_auth(&headers)?;
     require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
         "SELECT id,event_type,resource_id,details_json,previous_hash,event_hash,created_at_unix
@@ -368,7 +397,9 @@ pub async fn record_event(
 pub async fn list_audit(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult {
+    require_control_auth(&headers)?;
     require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 500")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
