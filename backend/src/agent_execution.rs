@@ -7500,19 +7500,15 @@ async fn execute_resumable_round(
         .map(|row| row.get::<i64, _>("action_index") as usize)
         .collect();
     let next_action_index = next_uncompleted_action_index(round_actions.len(), &completed);
-    sqlx::query(
-        "UPDATE agent_run_execution_state
-         SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1
-         WHERE run_id=? AND project_id=?",
-    )
-    .bind(action_round as i64)
-    .bind(next_action_index as i64)
-    .bind(now_unix())
-    .bind(run_id)
-    .bind(project_id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| error.to_string())?;
+    {
+        let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+        guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+        sqlx::query(
+            "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
+        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id).bind(project_id)
+         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        tx.commit().await.map_err(|error| error.to_string())?;
+    }
     for (index, action) in round_actions.iter().enumerate() {
         if completed.contains(&index) {
             continue;
@@ -7563,17 +7559,13 @@ async fn execute_resumable_round(
         .await?;
     }
     require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
+    let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     sqlx::query(
-        "UPDATE agent_run_rounds SET status='completed',updated_at_unix=?
-         WHERE run_id=? AND project_id=? AND action_round=?",
-    )
-    .bind(now_unix())
-    .bind(run_id)
-    .bind(project_id)
-    .bind(action_round as i64)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| error.to_string())?;
+        "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
+    ).bind(now_unix()).bind(run_id).bind(project_id).bind(action_round as i64)
+     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
 }
 
