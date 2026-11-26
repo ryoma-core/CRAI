@@ -275,10 +275,12 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
     )
 }
 
-fn read_source_text(path: &Path) -> Result<(String, bool), String> {
+fn read_source_text(path: &Path) -> Result<(String, bool, String), String> {
     let bytes = fs::read(path)
         .map_err(|error| format!("Source read failed for {}: {error}", path.display()))?;
-    Ok(decode_text_bytes(&bytes))
+    let source_hash = hex::encode(Sha256::digest(&bytes));
+    let (content, lossy_decoded) = decode_text_bytes(&bytes);
+    Ok((content, lossy_decoded, source_hash))
 }
 
 fn is_supported(path: &Path) -> bool {
@@ -421,7 +423,13 @@ fn build_document(
     source_hash: &str,
     generation_dir: &Path,
 ) -> Result<(DocumentManifest, bool), String> {
-    let (content, lossy_decoded) = read_source_text(source)?;
+    let (content, lossy_decoded, actual_source_hash) = read_source_text(source)?;
+    if actual_source_hash != source_hash {
+        return Err(format!(
+            "Source changed between inventory scan and Extraction: {}",
+            source.display()
+        ));
+    }
 
     let id = document_id(relative_path);
 
@@ -979,12 +987,6 @@ fn process_source_document(
     if let Some(checkpoint) =
         load_document_checkpoint(checkpoint_dir, &id, source_hash, generation_dir)?
     {
-        let hash_after_restore = sha256_file(source)?;
-        if hash_after_restore != source_hash {
-            return Err(format!(
-                "Source changed while restoring its Extraction checkpoint: {relative}"
-            ));
-        }
         let status = if old.is_some_and(|document| document.sha256 == source_hash) {
             DocumentProcessStatus::Unchanged
         } else if old.is_some() {
@@ -1019,13 +1021,8 @@ fn process_source_document(
         build_document(source, &relative, source_hash, generation_dir)?
     };
 
-    // Do not checkpoint output if a source changed while it was being read.
-    let hash_after_processing = sha256_file(source)?;
-    if hash_after_processing != source_hash {
-        return Err(format!(
-            "Source changed during Extraction; retrying on the next Sync: {relative}"
-        ));
-    }
+    // build_document verifies the content hash from the same byte buffer it decodes.
+    // Unchanged artifacts are reused against the hash captured by the inventory scan.
 
     let checkpoint = DocumentCheckpoint {
         source_sha256: source_hash.to_string(),
