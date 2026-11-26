@@ -6,7 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicUsize, Ordering}, Mutex, OnceLock},
+    sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex, OnceLock},
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -16,6 +16,7 @@ const CHUNK_OVERLAP: usize = 100;
 const MIN_CHUNK_SIZE: usize = 100;
 const MANIFEST_VERSION: u32 = 1;
 const ARTIFACT_AUDIT_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
+const CHECKPOINT_JOURNAL_BATCH_SIZE: usize = 32;
 
 // Serializes active-pointer replacement within this process. Generation builds
 // remain concurrent; only the short publication critical section is guarded.
@@ -878,6 +879,105 @@ struct DocumentCheckpoint {
     source_sha256: String,
     document: DocumentManifest,
     lossy_decoded: bool,
+    #[serde(default)]
+    durability_version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CheckpointJournalEntry {
+    document_id: String,
+    source_sha256: String,
+    artifact_sha256: String,
+    artifact_size_bytes: u64,
+    committed_at_unix: u64,
+}
+
+struct CheckpointJournal {
+    file: File,
+    entries: BTreeMap<String, CheckpointJournalEntry>,
+    pending: usize,
+    batch_size: usize,
+}
+
+impl CheckpointJournal {
+    fn open(path: &Path, batch_size: usize) -> Result<Self, String> {
+        let parent = path.parent().ok_or("Checkpoint journal has no parent")?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Checkpoint journal directory creation failed: {error}"))?;
+        let mut entries = BTreeMap::new();
+        if path.is_file() {
+            let bytes = fs::read(path)
+                .map_err(|error| format!("Checkpoint journal read failed: {error}"))?;
+            for (index, line) in bytes.split(|byte| *byte == b'\\n').enumerate() {
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                match serde_json::from_slice::<CheckpointJournalEntry>(line) {
+                    Ok(entry) => {
+                        entries.insert(entry.document_id.clone(), entry);
+                    }
+                    Err(error) => {
+                        // A torn final append is expected after an interrupted batch.
+                        // Invalid records are never trusted; their documents are reprocessed.
+                        eprintln!("Ignoring invalid checkpoint journal record at line {}: {error}", index + 1);
+                    }
+                }
+            }
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|error| format!("Checkpoint journal open failed: {error}"))?;
+        Ok(Self {
+            file,
+            entries,
+            pending: 0,
+            batch_size: batch_size.max(1),
+        })
+    }
+
+    fn contains(&self, checkpoint: &DocumentCheckpoint) -> bool {
+        self.entries.get(&checkpoint.document.document_id).is_some_and(|entry| {
+            entry.source_sha256 == checkpoint.source_sha256
+                && entry.artifact_sha256 == checkpoint.document.artifact_sha256
+                && entry.artifact_size_bytes == checkpoint.document.artifact_size_bytes
+        })
+    }
+
+    fn append(&mut self, checkpoint: &DocumentCheckpoint) -> Result<(), String> {
+        let entry = CheckpointJournalEntry {
+            document_id: checkpoint.document.document_id.clone(),
+            source_sha256: checkpoint.source_sha256.clone(),
+            artifact_sha256: checkpoint.document.artifact_sha256.clone(),
+            artifact_size_bytes: checkpoint.document.artifact_size_bytes,
+            committed_at_unix: now_unix(),
+        };
+        serde_json::to_writer(&mut self.file, &entry)
+            .map_err(|error| format!("Checkpoint journal serialization failed: {error}"))?;
+        self.file
+            .write_all(b"\\n")
+            .map_err(|error| format!("Checkpoint journal append failed: {error}"))?;
+        self.entries.insert(entry.document_id.clone(), entry);
+        self.pending += 1;
+        if self.pending >= self.batch_size {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        if self.pending == 0 {
+            return Ok(());
+        }
+        self.file
+            .flush()
+            .and_then(|_| self.file.sync_all())
+            .map_err(|error| format!("Checkpoint journal group commit failed: {error}"))?;
+        eprintln!("Knowledge checkpoint journal group committed: records={}", self.pending);
+        self.pending = 0;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -925,12 +1025,46 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
         .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
 }
 
+fn write_checkpoint_atomically_unflushed<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Checkpoint path has no parent: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("Checkpoint directory creation failed: {error}"))?;
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("checkpoint"),
+        Uuid::new_v4()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Checkpoint temporary file creation failed: {error}"))?;
+    if let Err(error) = serde_json::to_writer(&mut file, value)
+        .and_then(|_| file.write_all(b"\\n").map_err(serde_json::Error::io))
+    {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Checkpoint serialization failed: {error}"));
+    }
+    file.flush()
+        .map_err(|error| format!("Checkpoint flush failed: {error}"))?;
+    drop(file);
+    replace_file(&temporary, path)
+        .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
+}
+
 fn load_document_checkpoint(
     checkpoint_dir: &Path,
     document_id: &str,
     source_path: &str,
     source_hash: &str,
     generation_dir: &Path,
+    journal_entries: &BTreeMap<String, CheckpointJournalEntry>,
 ) -> Result<Option<DocumentCheckpoint>, String> {
     let checkpoint_path = checkpoint_dir.join(format!("{document_id}.json"));
     if !checkpoint_path.is_file() {
@@ -970,6 +1104,15 @@ fn load_document_checkpoint(
     let actual_size = fs::metadata(&artifact_path)
         .map_err(|error| format!("Checkpoint artifact metadata read failed: {error}"))?
         .len();
+    if checkpoint.durability_version >= 1
+        && !journal_entries.get(document_id).is_some_and(|entry| {
+            entry.source_sha256 == checkpoint.source_sha256
+                && entry.artifact_sha256 == checkpoint.document.artifact_sha256
+                && entry.artifact_size_bytes == checkpoint.document.artifact_size_bytes
+        })
+    {
+        return Ok(None);
+    }
     if checkpoint.document.validation_version >= 1
         && checkpoint.document.artifact_size_bytes == actual_size
         && !checkpoint.document.artifact_sha256.is_empty()
@@ -1024,6 +1167,7 @@ fn load_document_checkpoint(
     checkpoint.document.artifact_sha256 = sha256_file(&artifact_path)?;
     checkpoint.document.artifact_verified_at = now_unix();
     checkpoint.document.validation_version = 1;
+    checkpoint.durability_version = 0;
     write_json_atomically(&checkpoint_path, &checkpoint)?;
     Ok(Some(checkpoint))
 }
@@ -1164,6 +1308,8 @@ fn process_source_document(
     previous_dir: Option<&Path>,
     generation_dir: &Path,
     checkpoint_dir: &Path,
+    journal: &Arc<Mutex<CheckpointJournal>>,
+    journal_entries: &BTreeMap<String, CheckpointJournalEntry>,
 ) -> Result<(String, DocumentManifest, DocumentProcessStatus, bool, bool), String> {
     let relative = source
         .strip_prefix(source_root)
@@ -1174,7 +1320,7 @@ fn process_source_document(
     let old = previous_docs.and_then(|documents| documents.get(&id));
 
     if let Some(checkpoint) =
-        load_document_checkpoint(checkpoint_dir, &id, &relative, source_hash, generation_dir)?
+        load_document_checkpoint(checkpoint_dir, &id, &relative, source_hash, generation_dir, journal_entries)?
     {
         let status = if old.is_some_and(|document| document.sha256 == source_hash) {
             DocumentProcessStatus::Unchanged
@@ -1228,11 +1374,16 @@ fn process_source_document(
         source_sha256: source_hash.to_string(),
         document: document.clone(),
         lossy_decoded: lossy,
+        durability_version: 1,
     };
-    write_json_atomically(
+    write_checkpoint_atomically_unflushed(
         &checkpoint_dir.join(format!("{id}.json")),
         &checkpoint,
     )?;
+    journal
+        .lock()
+        .map_err(|_| "Checkpoint journal lock poisoned".to_string())?
+        .append(&checkpoint)?;
 
     let status = if old.is_some_and(|document| document.sha256 == source_hash) {
         DocumentProcessStatus::Unchanged
@@ -1557,6 +1708,15 @@ pub fn build_generation(
     }
 
     let extraction_started = std::time::Instant::now();
+    let checkpoint_journal = Arc::new(Mutex::new(CheckpointJournal::open(
+        &generation_dir.join(".resume").join("checkpoint-journal.jsonl"),
+        CHECKPOINT_JOURNAL_BATCH_SIZE,
+    )?));
+    let journal_entries = checkpoint_journal
+        .lock()
+        .map_err(|_| "Checkpoint journal lock poisoned".to_string())?
+        .entries
+        .clone();
     let worker_count = knowledge_worker_count().min(files.len().max(1));
     let next_file = AtomicUsize::new(0);
     let processed = Mutex::new(Vec::with_capacity(files.len()));
@@ -1568,7 +1728,7 @@ pub fn build_generation(
         generation_dir.display()
     );
 
-    std::thread::scope(|scope| -> Result<(), String> {
+    let worker_result = std::thread::scope(|scope| -> Result<(), String> {
         let mut workers = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             workers.push(scope.spawn(|| -> Result<(), String> {
@@ -1585,6 +1745,8 @@ pub fn build_generation(
                         previous_dir,
                         &generation_dir,
                         &checkpoint_dir,
+                        &checkpoint_journal,
+                        &journal_entries,
                     );
                     processed
                         .lock()
@@ -1600,7 +1762,13 @@ pub fn build_generation(
                 .map_err(|_| "Knowledge extraction worker panicked".to_string())??;
         }
         Ok(())
-    })?;
+    });
+    let journal_flush_result = checkpoint_journal
+        .lock()
+        .map_err(|_| "Checkpoint journal lock poisoned".to_string())?
+        .flush();
+    worker_result?;
+    journal_flush_result?;
 
     eprintln!(
         "Knowledge extraction workers complete: files={}, elapsed_ms={}",
