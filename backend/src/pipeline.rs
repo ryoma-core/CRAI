@@ -659,9 +659,36 @@ fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), Str
 
     for document in manifest.documents.values() {
         let artifact = generation_dir.join(&document.artifact);
-        let mut reader = File::open(artifact).map_err(|e| e.to_string())?;
-        std::io::copy(&mut reader, &mut writer)
-            .map_err(|e| format!("Aggregate artifact copy failed: {e}"))?;
+        let file = File::open(artifact).map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::with_capacity(8192);
+        loop {
+            line.clear();
+            let bytes_read = reader
+                .read_until(b'\n', &mut line)
+                .map_err(|error| format!("Aggregate artifact read failed: {error}"))?;
+            if bytes_read == 0 {
+                break;
+            }
+            let mut content_end = line.len();
+            if content_end > 0 && line[content_end - 1] == b'\n' {
+                content_end -= 1;
+            }
+            if content_end > 0 && line[content_end - 1] == b'\r' {
+                content_end -= 1;
+            }
+            if std::str::from_utf8(&line[..content_end])
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(true)
+            {
+                writer
+                    .write_all(&line[..content_end])
+                    .map_err(|error| format!("Aggregate write failed: {error}"))?;
+                writer
+                    .write_all(b"\n")
+                    .map_err(|error| format!("Aggregate newline write failed: {error}"))?;
+            }
+        }
     }
 
     writer.flush().map_err(|e| e.to_string())?;
