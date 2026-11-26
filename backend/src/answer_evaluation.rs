@@ -36,6 +36,26 @@ pub struct AnswerResponse {
     pub citation_sources: Vec<CitationSource>,
     #[serde(default)]
     pub reasoning_steps: Vec<ReasoningStep>,
+    #[serde(default)]
+    pub claim_reviews: Vec<ClaimReview>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimVerdict {
+    Supported,
+    Contradicted,
+    InsufficientEvidence,
+    Unverifiable,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ClaimReview {
+    pub claim_id: String,
+    pub reviewer_model_id: String,
+    pub verdict: ClaimVerdict,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -84,6 +104,10 @@ pub struct AnswerEvaluationMetrics {
     pub observed_claim_precision: f64,
     pub reasoning_structure_validity: Option<f64>,
     pub contradiction_count: usize,
+    pub semantic_review_coverage: Option<f64>,
+    pub supported_claim_rate: Option<f64>,
+    pub contradicted_claim_rate: Option<f64>,
+    pub insufficient_evidence_claim_rate: Option<f64>,
     pub semantic_correctness: &'static str,
 }
 
@@ -96,6 +120,11 @@ pub struct ModelQualityMetrics {
     pub unsupported_claim_rate: f64,
     pub reasoning_structure_validity: Option<f64>,
     pub reasoning_evaluated_case_count: usize,
+    pub semantic_review_coverage: Option<f64>,
+    pub supported_claim_rate: Option<f64>,
+    pub contradicted_claim_rate: Option<f64>,
+    pub insufficient_evidence_claim_rate: Option<f64>,
+    pub semantic_reviewed_claim_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +143,12 @@ pub struct AnswerCaseResult {
     pub invalid_reasoning_dependencies: Vec<String>,
     pub reasoning_cycle: bool,
     pub contradiction_count: usize,
+    pub semantic_review_coverage: Option<f64>,
+    pub supported_claim_rate: Option<f64>,
+    pub contradicted_claim_rate: Option<f64>,
+    pub insufficient_evidence_claim_rate: Option<f64>,
+    pub semantic_reviewed_claim_count: usize,
+    pub semantic_reviewer_ids: Vec<String>,
     pub invalid_citation_ids: Vec<String>,
     pub unmatched_claims: Vec<String>,
 }
@@ -192,6 +227,11 @@ pub fn evaluate(
             unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
             reasoning_structure_validity,
             reasoning_evaluated_case_count: reasoning_cases.len(),
+            semantic_review_coverage: mean_optional(model_results.iter().map(|case| case.semantic_review_coverage)),
+            supported_claim_rate: mean_optional(model_results.iter().map(|case| case.supported_claim_rate)),
+            contradicted_claim_rate: mean_optional(model_results.iter().map(|case| case.contradicted_claim_rate)),
+            insufficient_evidence_claim_rate: mean_optional(model_results.iter().map(|case| case.insufficient_evidence_claim_rate)),
+            semantic_reviewed_claim_count: model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum(),
         })
     }).collect();
 
@@ -219,6 +259,10 @@ pub fn evaluate(
         ).count() as f64 / reasoning_cases.len() as f64)
     };
     let contradiction_count = cases.iter().map(|case| case.contradiction_count).sum();
+    let semantic_review_coverage = mean_optional(cases.iter().map(|case| case.semantic_review_coverage));
+    let supported_claim_rate = mean_optional(cases.iter().map(|case| case.supported_claim_rate));
+    let contradicted_claim_rate = mean_optional(cases.iter().map(|case| case.contradicted_claim_rate));
+    let insufficient_evidence_claim_rate = mean_optional(cases.iter().map(|case| case.insufficient_evidence_claim_rate));
 
     let created_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -240,7 +284,15 @@ pub fn evaluate(
             observed_claim_precision,
             reasoning_structure_validity,
             contradiction_count,
-            semantic_correctness: "not_evaluated_requires_human_review_or_independent_judge",
+            semantic_review_coverage,
+            supported_claim_rate,
+            contradicted_claim_rate,
+            insufficient_evidence_claim_rate,
+            semantic_correctness: if semantic_review_coverage.is_some() {
+                "externally_supplied_independent_review_recorded_not_intrinsically_verified"
+            } else {
+                "not_evaluated_requires_human_review_or_independent_judge"
+            },
         },
         cases,
         model_comparison,
@@ -366,6 +418,42 @@ fn evaluate_case(
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
         .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
         .count();
+    let mut reviewed_claim_ids = HashSet::new();
+    let mut reviewer_ids = HashSet::new();
+    let mut supported_reviews = 0usize;
+    let mut contradicted_reviews = 0usize;
+    let mut insufficient_reviews = 0usize;
+    for review in &response.claim_reviews {
+        if review.reviewer_model_id.trim().is_empty()
+            || review.reviewer_model_id.trim() == model_id
+            || !expected_by_id.contains_key(review.claim_id.as_str())
+            || !asserted_expected_ids.contains(&review.claim_id)
+            || !reviewed_claim_ids.insert(review.claim_id.as_str())
+        {
+            return Err(format!("Case {} has an invalid or non-independent semantic review", expected.id));
+        }
+        for evidence_id in &review.evidence_ids {
+            if !citation_map.contains_key(evidence_id.as_str()) {
+                return Err(format!("Case {} review references unknown evidence ID {}", expected.id, evidence_id));
+            }
+        }
+        reviewer_ids.insert(review.reviewer_model_id.trim().to_string());
+        match review.verdict {
+            ClaimVerdict::Supported => supported_reviews += 1,
+            ClaimVerdict::Contradicted => contradicted_reviews += 1,
+            ClaimVerdict::InsufficientEvidence => insufficient_reviews += 1,
+            ClaimVerdict::Unverifiable => {}
+        }
+    }
+    let semantic_reviewed_claim_count = response.claim_reviews.len();
+    let semantic_review_coverage = if observed_count == 0 { None } else {
+        Some(semantic_reviewed_claim_count as f64 / observed_count as f64)
+    };
+    let semantic_rate = |count: usize| if semantic_reviewed_claim_count == 0 {
+        None
+    } else {
+        Some(count as f64 / semantic_reviewed_claim_count as f64)
+    };
 
     Ok(AnswerCaseResult {
         case_id: expected.id.clone(),
@@ -382,6 +470,12 @@ fn evaluate_case(
         invalid_reasoning_dependencies,
         reasoning_cycle,
         contradiction_count,
+        semantic_review_coverage,
+        supported_claim_rate: semantic_rate(supported_reviews),
+        contradicted_claim_rate: semantic_rate(contradicted_reviews),
+        insufficient_evidence_claim_rate: semantic_rate(insufficient_reviews),
+        semantic_reviewed_claim_count,
+        semantic_reviewer_ids: reviewer_ids.into_iter().collect(),
         invalid_citation_ids,
         unmatched_claims,
     })
@@ -502,6 +596,15 @@ fn tokens(value: &str) -> HashSet<String> {
         .collect()
 }
 
+fn mean_optional(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    let values = values.flatten().collect::<Vec<_>>();
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.iter().sum::<f64>() / values.len() as f64)
+    }
+}
+
 fn mean_non_empty(values: impl Iterator<Item = f64>) -> f64 {
     let values = values.collect::<Vec<_>>();
     let non_zero_cases = values.iter().filter(|value| **value != 0.0).count();
@@ -543,6 +646,7 @@ mod tests {
                 model_id: "fixture-model".into(),
                 answer: "Kerberos validates tickets and the KDC issues TGTs.".into(),
                 reasoning_steps: Vec::new(),
+                claim_reviews: Vec::new(),
                 claims: vec![
                     ObservedClaim {
                         text: "Kerberos validates tickets using the service ticket and session key".into(),
@@ -582,6 +686,44 @@ mod tests {
         let (dataset, response) = fixture();
         assert!(evaluate(dataset.clone(), Vec::new()).is_err());
         assert!(evaluate(dataset, vec![response.clone(), response]).is_err());
+    }
+
+    #[test]
+    fn accepts_independent_claim_reviews_and_reports_hallucination_signals() {
+        let (dataset, mut response) = fixture();
+        response.claim_reviews = vec![
+            ClaimReview {
+                claim_id: "claim-1".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::Supported,
+                evidence_ids: vec!["K1".into()],
+            },
+            ClaimReview {
+                claim_id: "claim-2".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::Contradicted,
+                evidence_ids: vec!["K1".into()],
+            },
+        ];
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.metrics.supported_claim_rate, Some(0.5));
+        assert_eq!(report.metrics.contradicted_claim_rate, Some(0.5));
+        assert_eq!(
+            report.metrics.semantic_correctness,
+            "externally_supplied_independent_review_recorded_not_intrinsically_verified"
+        );
+    }
+
+    #[test]
+    fn rejects_self_review_from_the_answer_model() {
+        let (dataset, mut response) = fixture();
+        response.claim_reviews.push(ClaimReview {
+            claim_id: "claim-1".into(),
+            reviewer_model_id: "fixture-model".into(),
+            verdict: ClaimVerdict::Supported,
+            evidence_ids: vec!["K1".into()],
+        });
+        assert!(evaluate(dataset, vec![response]).is_err());
     }
 
     #[test]
