@@ -152,6 +152,10 @@ pub struct AnswerCaseResult {
     pub insufficient_evidence_claim_rate: Option<f64>,
     pub unverifiable_claim_rate: Option<f64>,
     pub semantic_reviewed_claim_count: usize,
+    pub supported_claim_count: usize,
+    pub contradicted_claim_count: usize,
+    pub insufficient_evidence_claim_count: usize,
+    pub unverifiable_claim_count: usize,
     pub semantic_reviewer_ids: Vec<String>,
     pub invalid_citation_ids: Vec<String>,
     pub unmatched_claims: Vec<String>,
@@ -231,11 +235,11 @@ pub fn evaluate(
             unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
             reasoning_structure_validity,
             reasoning_evaluated_case_count: reasoning_cases.len(),
-            semantic_review_coverage: mean_optional(model_results.iter().map(|case| case.semantic_review_coverage)),
-            supported_claim_rate: mean_optional(model_results.iter().map(|case| case.supported_claim_rate)),
-            contradicted_claim_rate: mean_optional(model_results.iter().map(|case| case.contradicted_claim_rate)),
-            insufficient_evidence_claim_rate: mean_optional(model_results.iter().map(|case| case.insufficient_evidence_claim_rate)),
-            unverifiable_claim_rate: mean_optional(model_results.iter().map(|case| case.unverifiable_claim_rate)),
+            semantic_review_coverage: semantic_review_coverage(model_results.iter().copied()),
+            supported_claim_rate: semantic_rate(model_results.iter().map(|case| case.supported_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
+            contradicted_claim_rate: semantic_rate(model_results.iter().map(|case| case.contradicted_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
+            insufficient_evidence_claim_rate: semantic_rate(model_results.iter().map(|case| case.insufficient_evidence_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
+            unverifiable_claim_rate: semantic_rate(model_results.iter().map(|case| case.unverifiable_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
             semantic_reviewed_claim_count: model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum(),
         })
     }).collect();
@@ -264,12 +268,15 @@ pub fn evaluate(
         ).count() as f64 / reasoning_cases.len() as f64)
     };
     let contradiction_count = cases.iter().map(|case| case.contradiction_count).sum();
-    let semantic_review_coverage = mean_optional(cases.iter().map(|case| case.semantic_review_coverage));
-    let supported_claim_rate = mean_optional(cases.iter().map(|case| case.supported_claim_rate));
-    let contradicted_claim_rate = mean_optional(cases.iter().map(|case| case.contradicted_claim_rate));
-    let insufficient_evidence_claim_rate = mean_optional(cases.iter().map(|case| case.insufficient_evidence_claim_rate));
-    let unverifiable_claim_rate = mean_optional(cases.iter().map(|case| case.unverifiable_claim_rate));
     let semantic_reviewed_claim_count = cases.iter().map(|case| case.semantic_reviewed_claim_count).sum::<usize>();
+    let semantic_review_coverage = semantic_coverage(
+        cases.iter().map(|case| case.observed_claim_count).sum(),
+        semantic_reviewed_claim_count,
+    );
+    let supported_claim_rate = semantic_rate(cases.iter().map(|case| case.supported_claim_count).sum(), semantic_reviewed_claim_count);
+    let contradicted_claim_rate = semantic_rate(cases.iter().map(|case| case.contradicted_claim_count).sum(), semantic_reviewed_claim_count);
+    let insufficient_evidence_claim_rate = semantic_rate(cases.iter().map(|case| case.insufficient_evidence_claim_count).sum(), semantic_reviewed_claim_count);
+    let unverifiable_claim_rate = semantic_rate(cases.iter().map(|case| case.unverifiable_claim_count).sum(), semantic_reviewed_claim_count);
 
     let created_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -491,6 +498,10 @@ fn evaluate_case(
         insufficient_evidence_claim_rate: semantic_rate(insufficient_reviews),
         unverifiable_claim_rate: semantic_rate(unverifiable_reviews),
         semantic_reviewed_claim_count,
+        supported_claim_count: supported_reviews,
+        contradicted_claim_count: contradicted_reviews,
+        insufficient_evidence_claim_count: insufficient_reviews,
+        unverifiable_claim_count: unverifiable_reviews,
         semantic_reviewer_ids: {
             let mut ids = reviewer_ids.into_iter().collect::<Vec<_>>();
             ids.sort();
@@ -616,13 +627,12 @@ fn tokens(value: &str) -> HashSet<String> {
         .collect()
 }
 
-fn mean_optional(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    let values = values.flatten().collect::<Vec<_>>();
-    if values.is_empty() {
-        None
-    } else {
-        Some(values.iter().sum::<f64>() / values.len() as f64)
-    }
+fn semantic_rate(count: usize, reviewed: usize) -> Option<f64> {
+    if reviewed == 0 { None } else { Some(count as f64 / reviewed as f64) }
+}
+
+fn semantic_coverage(observed: usize, reviewed: usize) -> Option<f64> {
+    if observed == 0 { None } else { Some(reviewed as f64 / observed as f64) }
 }
 
 fn mean_non_empty(values: impl Iterator<Item = f64>) -> f64 {
