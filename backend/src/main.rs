@@ -372,6 +372,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
         .route("/api/evaluation/answers/benchmark", post(run_answer_benchmark).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
+        .route("/api/evaluation/answers/benchmark/repeated", post(run_answer_benchmark_repeated).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route(
             "/api/evaluation/intent-top-k/run",
             post(run_intent_top_k_evaluation),
@@ -3656,6 +3657,58 @@ async fn run_answer_benchmark(
         "benchmark": response,
         "report_file": result.0,
         "report_path": result.1
+    })))
+}
+
+#[derive(Deserialize)]
+struct RepeatedAnswerBenchmarkRunRequest {
+    dataset: answer_evaluation::AnswerEvaluationDataset,
+    model_ids: Vec<String>,
+    repeats: usize,
+}
+
+async fn run_answer_benchmark_repeated(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<RepeatedAnswerBenchmarkRunRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let output = answer_benchmark::run_repeated(&state.client, request.dataset, request.model_ids, request.repeats)
+        .await
+        .map_err(|error| (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error":"Repeated answer benchmark execution failed", "details":error })),
+        ))?;
+    let response = serde_json::to_value(&output).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error":"Repeated answer benchmark serialization failed", "details":error.to_string() })),
+    ))?;
+    let persisted = response.clone();
+    let filename_seed = output.runs.first().map(|run| run.report.run_id.clone()).unwrap_or_else(||Uuid::new_v4().to_string());
+    let result = tokio::task::spawn_blocking(move || {
+        let reports_dir = evaluation_root_dir().join("AnswerReports");
+        std::fs::create_dir_all(&reports_dir)
+            .map_err(|error| format!("Failed to create answer report directory: {error}"))?;
+        let filename = format!("repeated_benchmark_{}.json", filename_seed);
+        let path = reports_dir.join(&filename);
+        let temporary = path.with_extension("json.tmp");
+        let serialized = serde_json::to_vec_pretty(&persisted)
+            .map_err(|error| format!("Failed to serialize repeated benchmark report: {error}"))?;
+        std::fs::write(&temporary, serialized)
+            .map_err(|error| format!("Failed to write repeated benchmark report: {error}"))?;
+        std::fs::rename(&temporary, &path)
+            .map_err(|error| format!("Failed to finalize repeated benchmark report: {error}"))?;
+        Ok::<_, String>((filename, path))
+    }).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error":"Repeated benchmark persistence task failed", "details":error.to_string() })),
+    ))?.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error":"Repeated benchmark persistence failed", "details":error })),
+    ))?;
+    Ok(Json(json!({
+        "success":true,
+        "benchmark":response,
+        "report_file":result.0,
+        "report_path":result.1
     })))
 }
 
