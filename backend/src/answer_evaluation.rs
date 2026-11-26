@@ -1165,6 +1165,16 @@ fn mean_non_empty(values: impl Iterator<Item = f64>) -> f64 {
 mod tests {
     use super::*;
 
+    fn confident_probabilities(verdict: ClaimVerdict) -> VerdictProbabilities {
+        let low=0.03;let other=0.04;
+        match verdict {
+            ClaimVerdict::Supported => VerdictProbabilities { supported:0.90, contradicted:low, insufficient_evidence:other, unverifiable:low },
+            ClaimVerdict::Contradicted => VerdictProbabilities { supported:low, contradicted:0.90, insufficient_evidence:other, unverifiable:low },
+            ClaimVerdict::InsufficientEvidence => VerdictProbabilities { supported:low, contradicted:other, insufficient_evidence:0.90, unverifiable:low },
+            ClaimVerdict::Unverifiable => VerdictProbabilities { supported:low, contradicted:other, insufficient_evidence:low, unverifiable:0.90 },
+        }
+    }
+
     fn fixture() -> (AnswerEvaluationDataset, AnswerResponse) {
         (
             AnswerEvaluationDataset {
@@ -1472,8 +1482,8 @@ mod tests {
         ];
         response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
         response.reviewer_calibration_reviews = vec![
-            ReviewerCalibrationReview { gold_claim_id:"gold-supported".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["E1".into()] },
-            ReviewerCalibrationReview { gold_claim_id:"gold-contradicted".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Contradicted, evidence_ids:vec!["E1".into()] },
+            ReviewerCalibrationReview { gold_claim_id:"gold-supported".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["E1".into()], probabilities:confident_probabilities(ClaimVerdict::Supported) },
+            ReviewerCalibrationReview { gold_claim_id:"gold-contradicted".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Contradicted, evidence_ids:vec!["E1".into()], probabilities:confident_probabilities(ClaimVerdict::Contradicted) },
         ];
         let report = evaluate(dataset, vec![response]).unwrap();
         let calibration = report.metrics.reviewer_calibration.unwrap();
@@ -1494,7 +1504,26 @@ mod tests {
         response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
         response.reviewer_calibration_reviews = vec![ReviewerCalibrationReview {
             gold_claim_id:"gold-1".into(), reviewer_model_id:"independent-reviewer".into(),
-            verdict:ClaimVerdict::Supported, evidence_ids:vec!["unknown".into()]
+            verdict:ClaimVerdict::Supported, evidence_ids:vec!["unknown".into()], probabilities:confident_probabilities(ClaimVerdict::Supported)
+        }];
+        assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
+    fn rejects_non_normalized_reviewer_probabilities() {
+        let (mut dataset, mut response) = fixture();
+        dataset.cases[0].evidence = vec![EvaluationEvidence {
+            id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
+        }];
+        dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
+            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported,
+            annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true
+        }];
+        response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
+        response.reviewer_calibration_reviews = vec![ReviewerCalibrationReview {
+            gold_claim_id:"gold-1".into(), reviewer_model_id:"independent-reviewer".into(),
+            verdict:ClaimVerdict::Supported, evidence_ids:vec!["E1".into()],
+            probabilities:VerdictProbabilities { supported:0.5, contradicted:0.1, insufficient_evidence:0.1, unverifiable:0.1 }
         }];
         assert!(evaluate(dataset, vec![response]).is_err());
     }
