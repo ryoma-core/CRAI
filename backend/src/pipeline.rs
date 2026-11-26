@@ -733,6 +733,7 @@ fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
 struct ResumeMetadata {
     version: u32,
     resume_key: String,
+    inventory_fingerprint: String,
     generation_id: String,
     source_root: String,
     mode: String,
@@ -860,6 +861,22 @@ fn source_inventory_fingerprint(
         hasher.update(hash.as_bytes());
         hasher.update([0]);
     }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn source_resume_key(
+    source_root: &Path,
+    mode: &str,
+    base_generation_id: Option<&str>,
+) -> Result<String, String> {
+    let canonical_root = fs::canonicalize(source_root)
+        .map_err(|error| format!("Knowledge source root canonicalization failed: {error}"))?;
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_root.to_string_lossy().as_bytes());
+    hasher.update([0]);
+    hasher.update(mode.as_bytes());
+    hasher.update([0]);
+    hasher.update(base_generation_id.unwrap_or("no-active-generation").as_bytes());
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -1049,9 +1066,10 @@ pub fn build_generation(
     };
     let previous_docs = previous.as_ref().map(|(_, manifest)| &manifest.documents);
     let previous_dir = previous.as_ref().map(|(directory, _)| directory.as_path());
-    let base_generation_id = previous
-        .as_ref()
-        .map(|(_, manifest)| manifest.generation_id.as_str());
+    // The active generation is part of the build identity even for FullRebuild.
+    // This makes a retry idempotent before activation while allowing an explicit
+    // later FullRebuild to create a fresh Generation after activation.
+    let base_generation_id = read_active_id(knowledge_root)?;
 
     let generations_root = knowledge_root.join("Generations");
     fs::create_dir_all(&generations_root)
@@ -1115,13 +1133,18 @@ pub fn build_generation(
         BuildMode::Incremental => "incremental",
         BuildMode::FullRebuild => "full-rebuild",
     };
-    let resume_key = source_inventory_fingerprint(
+    let inventory_fingerprint = source_inventory_fingerprint(
         source_root,
         &files,
         mode_name,
-        base_generation_id,
+        base_generation_id.as_deref(),
     )?;
-    let generation_id = format!("generation-{resume_key}");
+    let resume_key = source_resume_key(
+        source_root,
+        mode_name,
+        base_generation_id.as_deref(),
+    )?;
+    let generation_id = format!("generation-{inventory_fingerprint}");
     let published_generation_dir = generations_root.join(&generation_id);
 
     // If the process died after publishing Extraction but before Embedding or
@@ -1164,6 +1187,7 @@ pub fn build_generation(
     let expected_metadata = ResumeMetadata {
         version: 1,
         resume_key: resume_key.clone(),
+        inventory_fingerprint: inventory_fingerprint.clone(),
         generation_id: generation_id.clone(),
         source_root: canonical_root,
         mode: mode_name.to_string(),
@@ -1177,12 +1201,19 @@ pub fn build_generation(
         .map_err(|error| format!("Generation resume metadata parse failed: {error}"))?;
         if existing.version != 1
             || existing.resume_key != expected_metadata.resume_key
-            || existing.generation_id != expected_metadata.generation_id
             || existing.source_root != expected_metadata.source_root
             || existing.mode != expected_metadata.mode
             || existing.base_generation_id != expected_metadata.base_generation_id
         {
             return Err("Existing staging Generation belongs to a different Sync identity".into());
+        }
+        if existing.inventory_fingerprint != expected_metadata.inventory_fingerprint
+            || existing.generation_id != expected_metadata.generation_id
+        {
+            // The source inventory changed between attempts. Keep the staging
+            // directory and all per-document checkpoints; each checkpoint is
+            // independently revalidated against the current source SHA-256.
+            write_json_atomically(&metadata_path, &expected_metadata)?;
         }
     } else {
         write_json_atomically(&metadata_path, &expected_metadata)?;
@@ -1833,10 +1864,11 @@ mod tests {
             ),
         ];
         files.sort_by(|left, right| left.0.cmp(&right.0));
-        let resume_key =
+        let inventory_fingerprint =
             source_inventory_fingerprint(&workspace.source, &files, "full-rebuild", None)
                 .unwrap();
-        let generation_id = format!("generation-{resume_key}");
+        let resume_key = source_resume_key(&workspace.source, "full-rebuild", None).unwrap();
+        let generation_id = format!("generation-{inventory_fingerprint}");
         let generation_dir = workspace
             .knowledge
             .join("Generations")
@@ -1848,6 +1880,7 @@ mod tests {
         let metadata = ResumeMetadata {
             version: 1,
             resume_key,
+            inventory_fingerprint,
             generation_id,
             source_root: fs::canonicalize(&workspace.source)
                 .unwrap()
@@ -1870,6 +1903,10 @@ mod tests {
             &checkpoint_dir,
         )
         .unwrap();
+
+        // A source inventory change must not discard checkpoints for unchanged
+        // documents in the same source root and build base.
+        workspace.write_source("b.md", "Newly changed source after simulated crash");
 
         let resumed = build_generation(
             &workspace.source,
