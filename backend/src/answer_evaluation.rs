@@ -19,6 +19,8 @@ pub struct AnswerEvaluationCase {
     pub evidence: Vec<EvaluationEvidence>,
     #[serde(default)]
     pub mutually_exclusive_claim_groups: Vec<Vec<String>>,
+    #[serde(default)]
+    pub domain_checks: Vec<crate::answer_domain_verifier::DomainCheck>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -149,6 +151,8 @@ pub struct AnswerEvaluationMetrics {
     pub reasoning_review_coverage: Option<f64>,
     pub reasoning_semantic_validity: Option<f64>,
     pub reasoning_reviewed_step_count: usize,
+    pub domain_check_pass_rate: Option<f64>,
+    pub domain_check_unavailable_count: usize,
     pub observed_claim_precision: f64,
     pub reasoning_structure_validity: Option<f64>,
     pub contradiction_count: usize,
@@ -169,6 +173,8 @@ pub struct ModelQualityMetrics {
     pub reasoning_review_coverage: Option<f64>,
     pub reasoning_semantic_validity: Option<f64>,
     pub reasoning_reviewed_step_count: usize,
+    pub domain_check_pass_rate: Option<f64>,
+    pub domain_check_unavailable_count: usize,
     pub observed_claim_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
@@ -194,6 +200,9 @@ pub struct AnswerCaseResult {
     pub reasoning_review_coverage: Option<f64>,
     pub reasoning_semantic_validity: Option<f64>,
     pub reasoning_reviewed_step_count: usize,
+    pub domain_check_pass_rate: Option<f64>,
+    pub domain_check_unavailable_count: usize,
+    pub domain_check_results: Vec<crate::answer_domain_verifier::DomainCheckResult>,
     pub citation_source_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
@@ -290,6 +299,8 @@ pub fn evaluate(
             reasoning_review_coverage: mean_optional(model_results.iter().map(|case| case.reasoning_review_coverage)),
             reasoning_semantic_validity: mean_optional(model_results.iter().map(|case| case.reasoning_semantic_validity)),
             reasoning_reviewed_step_count: model_results.iter().map(|case| case.reasoning_reviewed_step_count).sum(),
+            domain_check_pass_rate: mean_optional(model_results.iter().map(|case| case.domain_check_pass_rate)),
+            domain_check_unavailable_count: model_results.iter().map(|case| case.domain_check_unavailable_count).sum(),
             observed_claim_precision: avg(|case| case.observed_claim_precision),
             citation_id_validity: avg(|case| case.citation_id_validity),
             unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
@@ -314,6 +325,8 @@ pub fn evaluate(
     let reasoning_review_coverage = mean_optional(cases.iter().map(|case| case.reasoning_review_coverage));
     let reasoning_semantic_validity = mean_optional(cases.iter().map(|case| case.reasoning_semantic_validity));
     let reasoning_reviewed_step_count = cases.iter().map(|case| case.reasoning_reviewed_step_count).sum();
+    let domain_check_pass_rate = mean_optional(cases.iter().map(|case| case.domain_check_pass_rate));
+    let domain_check_unavailable_count = cases.iter().map(|case| case.domain_check_unavailable_count).sum();
     let citation_source_precision =
         mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
     let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
@@ -365,6 +378,8 @@ pub fn evaluate(
             reasoning_review_coverage,
             reasoning_semantic_validity,
             reasoning_reviewed_step_count,
+            domain_check_pass_rate,
+            domain_check_unavailable_count,
             observed_claim_precision,
             reasoning_structure_validity,
             contradiction_count,
@@ -507,6 +522,12 @@ fn evaluate_case(
         validate_reasoning_graph(&response.reasoning_steps, &expected_by_id, &observed_claim_ids);
     let (reasoning_review_coverage, reasoning_semantic_validity, reasoning_reviewed_step_count) =
         evaluate_reasoning_reviews(expected, response, model_id)?;
+    let domain_check_results = crate::answer_domain_verifier::evaluate(&expected.domain_checks, &response.answer)?;
+    let domain_check_unavailable_count = domain_check_results.iter().filter(|item| item.status == "unavailable").count();
+    let domain_check_evaluated = domain_check_results.iter().filter(|item| item.status == "passed" || item.status == "failed").collect::<Vec<_>>();
+    let domain_check_pass_rate = if domain_check_evaluated.is_empty() { None } else {
+        Some(domain_check_evaluated.iter().filter(|item| item.status == "passed").count() as f64 / domain_check_evaluated.len() as f64)
+    };
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
         .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
         .count();
@@ -565,6 +586,9 @@ fn evaluate_case(
         reasoning_review_coverage,
         reasoning_semantic_validity,
         reasoning_reviewed_step_count,
+        domain_check_pass_rate,
+        domain_check_unavailable_count,
+        domain_check_results,
         citation_source_precision,
         citation_id_validity,
         unsupported_claim_rate,
