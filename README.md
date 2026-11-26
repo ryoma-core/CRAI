@@ -538,3 +538,5 @@ Set-Location D:\SaveProject\AI\CRAI
 6. 마지막으로 Vector Retrieval 연결, 품질 및 성능 연구
 
 각 항목은 실제 로컬 실행 결과를 확인한 뒤 체크한다. 다운로드 예정 자료, 실패한 수집, Sync 미실행, Vector 검증 미완료 상태를 완료로 표시하지 않는다.
+
+<!-- knowledge-published-generation-recovery-policy -->
