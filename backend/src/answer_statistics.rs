@@ -317,6 +317,25 @@ mod tests {
     }
 
     #[test]
+    fn lower_is_better_calibration_metrics_reverse_win_direction() {
+        let mut a=case("c1","a",0.9);
+        let mut b=case("c1","b",0.8);
+        let metrics=|brier,ece| crate::answer_evaluation::ReviewerCalibrationMetrics {
+            label_count:4,adjudicated_label_count:4,single_annotator_label_count:0,
+            gold_standard_status:"fully_adjudicated_multi_annotator",accuracy:0.9,
+            macro_precision:0.9,macro_recall:0.9,macro_f1:0.9,brier_score:brier,
+            expected_calibration_error:ece,reliability_bins:Vec::new(),per_class:Vec::new()
+        };
+        a.reviewer_calibration=Some(metrics(0.2,0.15));
+        b.reviewer_calibration=Some(metrics(0.1,0.05));
+        let comparisons=compare(&[a,b],"fingerprint");
+        let brier=comparisons.iter().find(|item|item.metric=="reviewer_human_gold_brier_score").unwrap();
+        assert!(!brier.higher_is_better);
+        assert!(brier.mean_delta_b_minus_a<0.0);
+        assert_eq!(brier.model_b_wins,1);
+    }
+
+    #[test]
     fn hierarchical_bootstrap_resamples_runs_and_paired_cases() {
         let runs = vec![
             vec![case("c1","a",0.0),case("c2","a",0.5),case("c1","b",1.0),case("c2","b",1.0)],
