@@ -4682,7 +4682,7 @@ async fn verify_project_claim_semantics(
                 .and_then(Value::as_str)
         })
         .unwrap_or_default();
-    let independent_weights = agent_execution::is_sha256_fingerprint(primary_hash)
+    let independent_weights = agent_execution::is_sha256_fingerprint(&primary_hash)
         && agent_execution::is_sha256_fingerprint(reviewer_hash)
         && !primary_hash.eq_ignore_ascii_case(reviewer_hash);
     let reviewer_independent = independent_url && independent_model && independent_weights;
