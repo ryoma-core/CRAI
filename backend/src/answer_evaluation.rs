@@ -1086,11 +1086,12 @@ pub fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String>
         let mut gold_ids = HashSet::new();
         for label in &case.reviewer_gold_claims {
             let annotators = label.annotator_ids.iter().collect::<HashSet<_>>();
-            if label.id.trim().is_empty() || label.text.trim().is_empty() || label.text.len() > 4096
+            if label.id.trim().is_empty() || label.id.len() > 128 || label.text.trim().is_empty() || label.text.len() > 4096
                 || !gold_ids.insert(label.id.as_str()) || label.evidence_ids.is_empty()
                 || label.evidence_ids.len() > 16
                 || label.evidence_ids.iter().any(|id| !evidence_ids.contains(id.as_str()))
-                || label.annotator_ids.is_empty() || label.annotator_ids.iter().any(|id| id.trim().is_empty())
+                || label.annotator_ids.is_empty() || label.annotator_ids.len() > 8
+                || label.annotator_ids.iter().any(|id| id.trim().is_empty() || id.len() > 128)
                 || annotators.len() != label.annotator_ids.len()
                 || (label.adjudicated && label.annotator_ids.len() < 2)
                 || (!label.adjudicated && label.annotator_ids.len() != 1)
