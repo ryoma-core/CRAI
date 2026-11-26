@@ -1337,7 +1337,7 @@ fn evaluate_reviewer_calibration(
         .iter()
         .filter(|(id, actual)| {
             predictions
-                .get(&id)
+                .get(*id)
                 .is_some_and(|review| review.verdict == actual.verdict)
         })
         .count() as f64
