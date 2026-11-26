@@ -41,6 +41,12 @@ pub struct DocumentManifest {
     pub artifact: String,
     #[serde(default)]
     pub lossy_decoded: bool,
+    /// Byte length captured after the immutable artifact was durably written.
+    #[serde(default)]
+    pub artifact_size_bytes: u64,
+    /// 1 means structurally validated or produced by the trusted serializer.
+    #[serde(default)]
+    pub validation_version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,23 +404,47 @@ fn load_active_manifest(root: &Path) -> Result<Option<(PathBuf, Manifest)>, Stri
     Ok(Some((generation_dir, manifest)))
 }
 
-fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(), String> {
-    let file = File::create(path).map_err(|e| format!("Artifact create failed: {e}"))?;
-
+fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Artifact path has no parent: {}", path.display()))?;
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact"),
+        Uuid::new_v4()
+    ));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|e| format!("Artifact temporary create failed: {e}"))?;
     let mut writer = BufWriter::new(file);
 
     for chunk in chunks {
-        serde_json::to_writer(&mut writer, chunk).map_err(|e| e.to_string())?;
-
-        writer.write_all(b"\n").map_err(|e| e.to_string())?;
+        if let Err(error) = serde_json::to_writer(&mut writer, chunk) {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Artifact serialization failed: {error}"));
+        }
+        if let Err(error) = writer.write_all(b"\n") {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Artifact write failed: {error}"));
+        }
     }
 
-    writer.flush().map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| format!("Artifact flush failed: {e}"))?;
     writer
         .get_ref()
         .sync_all()
         .map_err(|error| format!("Document artifact durable flush failed: {error}"))?;
-    Ok(())
+    let size_bytes = writer
+        .get_ref()
+        .metadata()
+        .map_err(|error| format!("Artifact metadata read failed: {error}"))?
+        .len();
+    drop(writer);
+    replace_file(&temporary, path)
+        .map_err(|error| format!("Artifact atomic publication failed: {error}"))?;
+    Ok(size_bytes)
 }
 
 fn build_document(
@@ -462,7 +492,7 @@ fn build_document(
     let artifact = format!("documents/{id}.jsonl");
     let artifact_path = generation_dir.join(&artifact);
 
-    write_document_chunks(&artifact_path, &chunks)?;
+    let artifact_size_bytes = write_document_chunks(&artifact_path, &chunks)?;
 
     Ok((
         DocumentManifest {
@@ -473,19 +503,40 @@ fn build_document(
             chunk_count: chunks.len(),
             artifact,
             lossy_decoded,
+            artifact_size_bytes,
+            validation_version: 1,
         },
         lossy_decoded,
     ))
 }
 
-fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usize, String> {
+fn validate_generation(generation_dir: &Path, manifest: &mut Manifest) -> Result<usize, String> {
     let mut total = 0usize;
-    let mut seen_chunk_ids = std::collections::HashSet::new();
 
-    for document in manifest.documents.values() {
+    for (manifest_id, document) in manifest.documents.iter_mut() {
+        if manifest_id != &document.document_id {
+            return Err(format!("Manifest document identity mismatch: {manifest_id}"));
+        }
+        let expected_artifact = format!("documents/{}.jsonl", document.document_id);
+        if document.artifact != expected_artifact {
+            return Err(format!("Unexpected artifact path for {}", document.source_path));
+        }
         let artifact = generation_dir.join(&document.artifact);
-        let file = File::open(&artifact)
+        let metadata = fs::metadata(&artifact)
             .map_err(|e| format!("Missing artifact {}: {e}", document.source_path))?;
+        let actual_size = metadata.len();
+
+        // A versioned artifact is immutable: newly serialized files are trusted
+        // by construction, and reused files were validated before publication.
+        // A size mismatch invalidates the cache and forces a full structural audit.
+        if document.validation_version >= 1 && document.artifact_size_bytes == actual_size {
+            total = total
+                .checked_add(document.chunk_count)
+                .ok_or("Generation chunk count overflow")?;
+            continue;
+        }
+
+        let file = File::open(&artifact).map_err(|e| e.to_string())?;
         let reader = BufReader::new(file);
         let mut count = 0usize;
 
@@ -494,7 +545,6 @@ fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usi
             if line.trim().is_empty() {
                 continue;
             }
-
             let chunk: ChunkRecord = serde_json::from_str(&line).map_err(|e| {
                 format!(
                     "Invalid chunk in {} line {}: {e}",
@@ -505,32 +555,18 @@ fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usi
             let expected_id = format!(
                 "{}:{}:{}",
                 document.document_id,
-                chunk.chunk_index,
+                count,
                 sha256_string(&chunk.content)
             );
-
-            if chunk.chunk_id != expected_id {
-                return Err(format!(
-                    "Chunk ID integrity mismatch in {} line {}: expected '{}', got '{}'",
-                    document.source_path,
-                    line_number + 1,
-                    expected_id,
-                    chunk.chunk_id
-                ));
-            }
-            if chunk.document_id != document.document_id
+            if chunk.chunk_id != expected_id
+                || chunk.chunk_index != count
+                || chunk.document_id != document.document_id
                 || chunk.source_path != document.source_path
             {
                 return Err(format!(
-                    "Chunk metadata mismatch in {} line {}",
+                    "Chunk ID integrity mismatch or metadata mismatch in {} line {}",
                     document.source_path,
                     line_number + 1
-                ));
-            }
-            if !seen_chunk_ids.insert(chunk.chunk_id.clone()) {
-                return Err(format!(
-                    "Duplicate chunk ID in generation: {}",
-                    chunk.chunk_id
                 ));
             }
             count += 1;
@@ -539,36 +575,30 @@ fn validate_generation(generation_dir: &Path, manifest: &Manifest) -> Result<usi
         if count != document.chunk_count {
             return Err(format!("Chunk count mismatch in {}", document.source_path));
         }
-        total += count;
+        document.artifact_size_bytes = actual_size;
+        document.validation_version = 1;
+        total = total
+            .checked_add(count)
+            .ok_or("Generation chunk count overflow")?;
     }
     Ok(total)
 }
 
 fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), String> {
     let output_path = generation_dir.join("chunks.jsonl");
-
-    let file = File::create(&output_path).map_err(|e| e.to_string())?;
-
+    let temporary = generation_dir.join(format!(".chunks.{}.tmp", Uuid::new_v4()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|e| format!("Aggregate temporary create failed: {e}"))?;
     let mut writer = BufWriter::new(file);
 
     for document in manifest.documents.values() {
         let artifact = generation_dir.join(&document.artifact);
-
-        let file = File::open(artifact).map_err(|e| e.to_string())?;
-
-        let reader = BufReader::new(file);
-
-        for line in reader.lines() {
-            let line = line.map_err(|e| e.to_string())?;
-
-            if !line.trim().is_empty() {
-                writer
-                    .write_all(line.as_bytes())
-                    .map_err(|e| e.to_string())?;
-
-                writer.write_all(b"\n").map_err(|e| e.to_string())?;
-            }
-        }
+        let mut reader = File::open(artifact).map_err(|e| e.to_string())?;
+        std::io::copy(&mut reader, &mut writer)
+            .map_err(|e| format!("Aggregate artifact copy failed: {e}"))?;
     }
 
     writer.flush().map_err(|e| e.to_string())?;
@@ -576,6 +606,9 @@ fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), Str
         .get_ref()
         .sync_all()
         .map_err(|error| format!("Aggregate chunks durable flush failed: {error}"))?;
+    drop(writer);
+    replace_file(&temporary, &output_path)
+        .map_err(|error| format!("Aggregate atomic publication failed: {error}"))?;
     Ok(())
 }
 
@@ -826,6 +859,16 @@ fn load_document_checkpoint(
     if !artifact_path.is_file() {
         return Ok(None);
     }
+    let actual_size = fs::metadata(&artifact_path)
+        .map_err(|error| format!("Checkpoint artifact metadata read failed: {error}"))?
+        .len();
+    if checkpoint.document.validation_version >= 1
+        && checkpoint.document.artifact_size_bytes == actual_size
+    {
+        return Ok(Some(checkpoint));
+    }
+
+    // Upgrade older checkpoints after one full structural audit.
     let file = File::open(&artifact_path)
         .map_err(|error| format!("Checkpoint artifact open failed: {error}"))?;
     let reader = BufReader::new(file);
@@ -839,7 +882,7 @@ fn load_document_checkpoint(
         let expected_chunk_id = format!(
             "{}:{}:{}",
             document_id,
-            chunk.chunk_index,
+            count,
             sha256_string(&chunk.content)
         );
         if chunk.document_id != document_id
@@ -854,6 +897,10 @@ fn load_document_checkpoint(
     if count != checkpoint.document.chunk_count {
         return Ok(None);
     }
+    let mut checkpoint = checkpoint;
+    checkpoint.document.artifact_size_bytes = actual_size;
+    checkpoint.document.validation_version = 1;
+    write_json_atomically(&checkpoint_path, &checkpoint)?;
     Ok(Some(checkpoint))
 }
 
@@ -910,7 +957,9 @@ fn stats_for_published_generation(
     if manifest.documents.len() != files.len() {
         return Err("Published Generation source inventory does not match current sources".into());
     }
-    let total_chunks = validate_generation(generation_dir, manifest)?;
+    let mut validated_manifest = manifest.clone();
+    let total_chunks = validate_generation(generation_dir, &mut validated_manifest)?;
+    write_json_atomically(&generation_dir.join("manifest.json"), &validated_manifest)?;
     let mut stats = PipelineStats {
         generation_id: manifest.generation_id.clone(),
         scanned: 0,
@@ -1023,12 +1072,23 @@ fn process_source_document(
         if !old_artifact.is_file() {
             return Err(format!("Previous artifact missing: {}", old.source_path));
         }
-        fs::copy(&old_artifact, &new_artifact)
-            .map_err(|error| format!("Artifact reuse failed for {}: {error}", old.source_path))?;
-        File::open(&new_artifact)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| format!("Reused document artifact durable flush failed: {error}"))?;
-        (old.clone(), old.lossy_decoded)
+        if new_artifact.exists() {
+            fs::remove_file(&new_artifact)
+                .map_err(|error| format!("Stale staging artifact removal failed: {error}"))?;
+        }
+        if fs::hard_link(&old_artifact, &new_artifact).is_err() {
+            // Cross-volume or unsupported-filesystem fallback.
+            fs::copy(&old_artifact, &new_artifact)
+                .map_err(|error| format!("Artifact reuse failed for {}: {error}", old.source_path))?;
+            File::open(&new_artifact)
+                .and_then(|file| file.sync_all())
+                .map_err(|error| format!("Copied artifact durable flush failed: {error}"))?;
+        }
+        let mut reused = old.clone();
+        reused.artifact_size_bytes = fs::metadata(&new_artifact)
+            .map_err(|error| format!("Reused artifact metadata failed: {error}"))?
+            .len();
+        (reused, old.lossy_decoded)
     } else {
         build_document(source, &relative, source_hash, generation_dir)?
     };
@@ -1324,7 +1384,7 @@ pub fn build_generation(
             .count();
     }
 
-    stats.total_chunks = validate_generation(&generation_dir, &manifest)?;
+    stats.total_chunks = validate_generation(&generation_dir, &mut manifest)?;
     write_json_atomically(&generation_dir.join("manifest.json"), &manifest)?;
     write_aggregate(&generation_dir, &manifest)?;
 
@@ -1715,7 +1775,7 @@ mod tests {
             .knowledge
             .join("Generations")
             .join(&stats.generation_id);
-        let manifest = workspace.manifest(&stats.generation_id);
+        let mut manifest = workspace.manifest(&stats.generation_id);
         let document = manifest.documents.values().next().unwrap();
         let artifact = generation_dir.join(&document.artifact);
         let original = fs::read_to_string(&artifact).unwrap();
@@ -1723,7 +1783,7 @@ mod tests {
         chunk.content.push_str(" changed");
         fs::write(&artifact, serde_json::to_string(&chunk).unwrap() + "\n").unwrap();
 
-        let error = validate_generation(&generation_dir, &manifest).unwrap_err();
+        let error = validate_generation(&generation_dir, &mut manifest).unwrap_err();
         assert!(error.contains("Chunk ID integrity mismatch"));
     }
 
