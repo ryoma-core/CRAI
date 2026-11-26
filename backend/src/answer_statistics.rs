@@ -52,6 +52,7 @@ struct Metric {
 
 const METRICS: &[Metric] = &[
     Metric { name: "expected_claim_coverage", score: |c| Some(c.expected_claim_coverage) },
+    Metric { name: "semantic_completeness_coverage", score: |c| c.semantic_completeness_coverage },
     Metric { name: "observed_claim_precision", score: |c| Some(c.observed_claim_precision) },
     Metric { name: "citation_id_validity", score: |c| Some(c.citation_id_validity) },
     Metric { name: "grounded_claim_rate", score: |c| Some(1.0 - c.unsupported_claim_rate) },
@@ -62,6 +63,8 @@ const METRICS: &[Metric] = &[
             else { Some(if c.invalid_reasoning_dependencies.is_empty() && !c.reasoning_cycle { 1.0 } else { 0.0 }) },
     },
     Metric { name: "semantic_supported_claim_rate", score: |c| c.supported_claim_rate },
+    Metric { name: "reasoning_semantic_validity", score: |c| c.reasoning_semantic_validity },
+    Metric { name: "reviewer_human_gold_macro_f1", score: |c| c.reviewer_calibration.as_ref().map(|m| m.macro_f1) },
     Metric { name: "deterministic_domain_check_pass_rate", score: |c| c.domain_check_pass_rate },
     Metric { name: "reviewer_human_gold_macro_f1", score: |c| c.reviewer_calibration.as_ref().map(|m| m.macro_f1) },
 ];

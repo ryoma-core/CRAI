@@ -138,6 +138,7 @@ pub async fn run_repeated(
             add("observed_claim_precision", Some(metrics.observed_claim_precision));
             add("semantic_completeness_coverage", metrics.semantic_completeness_coverage);
             add("reasoning_semantic_validity", metrics.reasoning_semantic_validity);
+            add("reasoning_dependency_consistency", metrics.reasoning_consistency_validity);
             add("deterministic_domain_check_pass_rate", metrics.domain_check_pass_rate);
             add("reviewer_human_gold_macro_f1", metrics.reviewer_calibration.as_ref().map(|value| value.macro_f1));
         }
