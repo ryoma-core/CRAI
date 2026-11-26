@@ -779,6 +779,20 @@ fn validate_search_parameters(k: usize, ef_search: usize) -> Result<(), String> 
     Ok(())
 }
 
+fn validate_ef_sweep_values(k: usize, ef_search_values: &[usize]) -> Result<(), String> {
+    if ef_search_values.is_empty() {
+        return Err("HNSW ef sweep requires at least one ef_search value".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for &ef_search in ef_search_values {
+        validate_search_parameters(k, ef_search)?;
+        if !seen.insert(ef_search) {
+            return Err(format!("HNSW ef sweep contains duplicate ef_search value: {ef_search}"));
+        }
+    }
+    Ok(())
+}
+
 /// Searches using the default HNSW search breadth (at least k + 1).
 pub fn search_batch_from_validated_artifact(
     artifact_path: &Path,
@@ -1171,16 +1185,10 @@ pub async fn run_hnsw_ef_sweep(
     if query_set.generation_id != generation_id || query_set.embedding_model_id != provider.model_id() {
         return Err("HNSW ef sweep Generation/Embedding Model metadata mismatch".into());
     }
-    if query_set.cases.is_empty() || ef_search_values.is_empty() {
-        return Err("HNSW ef sweep requires a non-empty Query Set and ef_search list".into());
+    if query_set.cases.is_empty() {
+        return Err("HNSW ef sweep requires at least one Query Set case".into());
     }
-    let mut seen = std::collections::HashSet::new();
-    for &ef in ef_search_values {
-        validate_search_parameters(query_set.k, ef)?;
-        if !seen.insert(ef) {
-            return Err(format!("HNSW ef sweep contains duplicate ef_search value: {ef}"));
-        }
-    }
+    validate_ef_sweep_values(query_set.k, ef_search_values)?;
     let canonical = serde_json::to_vec(query_set)
         .map_err(|error| format!("Query Set fingerprint serialization failed: {error}"))?;
     let query_set_fingerprint_sha256 = hex::encode(Sha256::digest(canonical));
@@ -1505,6 +1513,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn hnsw_ef_sweep_rejects_empty_invalid_and_duplicate_values() {
+        assert!(validate_ef_sweep_values(10, &[]).is_err());
+        assert!(validate_ef_sweep_values(10, &[9, 32]).is_err());
+        assert!(validate_ef_sweep_values(10, &[32, 32]).is_err());
+        assert!(validate_ef_sweep_values(10, &[10, 32, 64]).is_ok());
+    }
 
     #[test]
     fn hnsw_build_vector_budget_uses_checked_raw_payload_estimate() {
