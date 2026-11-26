@@ -100,6 +100,7 @@ pub struct ModelQualityMetrics {
 #[derive(Debug, Clone, Serialize)]
 pub struct AnswerCaseResult {
     pub case_id: String,
+    pub model_id: String,
     pub expected_claim_count: usize,
     pub observed_claim_count: usize,
     pub matched_expected_claims: usize,
@@ -127,35 +128,63 @@ pub fn evaluate(
         .map_err(|error| format!("Could not fingerprint answer dataset: {error}"))?;
     let dataset_fingerprint = hex::encode(Sha256::digest(&fingerprint_bytes));
 
-    let mut response_by_id = HashMap::new();
-    for response in responses {
-        if response_by_id
-            .insert(response.case_id.clone(), response)
-            .is_some()
-        {
-            return Err("Duplicate response case_id".to_string());
-        }
-    }
-
     let expected_ids = dataset
         .cases
         .iter()
         .map(|case| case.id.as_str())
         .collect::<HashSet<_>>();
-    if response_by_id
-        .keys()
-        .any(|id| !expected_ids.contains(id.as_str()))
-    {
-        return Err("Response contains a case_id not present in the dataset".to_string());
+    let mut response_by_model_case = HashMap::new();
+    let mut model_ids = HashSet::new();
+    for response in responses {
+        let model_id = if response.model_id.trim().is_empty() {
+            "unspecified".to_string()
+        } else {
+            response.model_id.trim().to_string()
+        };
+        if !expected_ids.contains(response.case_id.as_str()) {
+            return Err("Response contains a case_id not present in the dataset".to_string());
+        }
+        let key = (model_id.clone(), response.case_id.clone());
+        if response_by_model_case.insert(key, response).is_some() {
+            return Err("Duplicate response for the same model_id and case_id".to_string());
+        }
+        model_ids.insert(model_id);
+    }
+    if model_ids.is_empty() {
+        return Err("At least one model response is required".to_string());
     }
 
-    let mut cases = Vec::with_capacity(dataset.cases.len());
-    for case in &dataset.cases {
-        let response = response_by_id
-            .get(&case.id)
-            .ok_or_else(|| format!("Missing response for case {}", case.id))?;
-        cases.push(evaluate_case(case, response)?);
+    let mut cases = Vec::with_capacity(dataset.cases.len() * model_ids.len());
+    for model_id in &model_ids {
+        for case in &dataset.cases {
+            let response = response_by_model_case
+                .get(&(model_id.clone(), case.id.clone()))
+                .ok_or_else(|| format!("Missing response for model {} and case {}", model_id, case.id))?;
+            cases.push(evaluate_case(case, response, model_id)?);
+        }
     }
+
+    let mut model_cases: HashMap<String, Vec<&AnswerCaseResult>> = HashMap::new();
+    for case in &cases {
+        model_cases.entry(case.model_id.clone()).or_default().push(case);
+    }
+    let model_comparison = model_cases.into_iter().map(|(model_id, model_results)| {
+        let n = model_results.len() as f64;
+        let avg = |f: fn(&AnswerCaseResult) -> f64| model_results.iter().map(|case| f(case)).sum::<f64>() / n;
+        let reasoning = model_results.iter().map(|case| {
+            if case.reasoning_step_count == 0 { 0.0 }
+            else if case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle { 1.0 }
+            else { 0.0 }
+        }).sum::<f64>() / n;
+        (model_id, ModelQualityMetrics {
+            response_count: model_results.len(),
+            expected_claim_coverage: avg(|case| case.expected_claim_coverage),
+            observed_claim_precision: avg(|case| case.observed_claim_precision),
+            citation_id_validity: avg(|case| case.citation_id_validity),
+            unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
+            reasoning_structure_validity: reasoning,
+        })
+    }).collect();
 
     let count = cases.len() as f64;
     let expected_claim_coverage = cases
@@ -237,6 +266,7 @@ pub fn evaluate(
 fn evaluate_case(
     expected: &AnswerEvaluationCase,
     response: &AnswerResponse,
+    model_id: &str,
 ) -> Result<AnswerCaseResult, String> {
     let citation_map = response
         .citation_sources
@@ -355,6 +385,7 @@ fn evaluate_case(
 
     Ok(AnswerCaseResult {
         case_id: expected.id.clone(),
+        model_id: model_id.to_string(),
         expected_claim_count: expected_count,
         observed_claim_count: observed_count,
         matched_expected_claims: matched_expected.len(),
@@ -611,6 +642,17 @@ mod tests {
         ];
         let (_, cycle) = validate_reasoning_graph(&cyclic, &expected);
         assert!(cycle);
+    }
+
+    #[test]
+    fn compares_multiple_models_on_the_same_complete_case_set() {
+        let (dataset, response) = fixture();
+        let mut second = response.clone();
+        second.model_id = "second-model".into();
+        let report = evaluate(dataset, vec![response, second]).unwrap();
+        assert_eq!(report.model_comparison["fixture-model"].response_count, 1);
+        assert_eq!(report.model_comparison["second-model"].response_count, 1);
+        assert_eq!(report.cases.len(), 2);
     }
 
     #[test]
