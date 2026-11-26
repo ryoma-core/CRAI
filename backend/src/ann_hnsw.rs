@@ -1189,9 +1189,18 @@ pub async fn run_hnsw_ef_sweep(
         return Err("HNSW ef sweep requires at least one Query Set case".into());
     }
     validate_ef_sweep_values(query_set.k, ef_search_values)?;
-    let canonical = serde_json::to_vec(query_set)
-        .map_err(|error| format!("Query Set fingerprint serialization failed: {error}"))?;
-    let query_set_fingerprint_sha256 = hex::encode(Sha256::digest(canonical));
+    let (source_vectors, _) = read_source_vectors(embeddings_path, provider.model_id())?;
+    let available_chunk_ids = source_vectors
+        .into_iter()
+        .map(|vector| vector.chunk_id)
+        .collect::<std::collections::HashSet<_>>();
+    let validation = query_set.validate(&crate::ann_dataset::AnnQuerySetExpectation {
+        generation_id,
+        embedding_model_id: provider.model_id(),
+        dimensions: query_set.dimensions,
+        available_chunk_ids: &available_chunk_ids,
+    })?;
+    let query_set_fingerprint_sha256 = validation.fingerprint_sha256;
     let query_ids = query_set.cases.iter().map(|case| case.query_id.clone()).collect::<Vec<_>>();
     let query_texts = query_set.cases.iter().map(|case| case.query.clone()).collect::<Vec<_>>();
     let query_vectors = provider.embed(&query_texts).await?;
