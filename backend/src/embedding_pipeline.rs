@@ -76,11 +76,8 @@ pub async fn build_generation_embeddings(
     let api_key = std::env::var("CRAI_EMBEDDING_API_KEY").ok();
     // Knowledge Sync has no request deadline. Transient transport/server failures
     // retain the current batch and retry with backoff; permanent 4xx errors still fail.
-    let provider = OpenAiCompatibleEmbeddingProvider::new_unbounded(
-        base_url,
-        model_id.clone(),
-        api_key,
-    )?;
+    let provider =
+        OpenAiCompatibleEmbeddingProvider::new_unbounded(base_url, model_id.clone(), api_key)?;
 
     let chunks_path = generation_dir.join("chunks.jsonl");
     let embedding_path = generation_dir.join("embeddings.jsonl");
@@ -329,7 +326,10 @@ fn is_retryable_embedding_error(error: &str) -> bool {
     let Some((_, status_text)) = error.split_once("HTTP ") else {
         return true;
     };
-    let Some(status) = status_text.get(..3).and_then(|value| value.parse::<u16>().ok()) else {
+    let Some(status) = status_text
+        .get(..3)
+        .and_then(|value| value.parse::<u16>().ok())
+    else {
         return true;
     };
     status == 408 || status == 429 || status >= 500
@@ -395,11 +395,18 @@ fn latest_published_embeddings_path(knowledge_root: &Path) -> Result<Option<Path
         .map_err(|error| format!("Embedding Generation scan failed: {error}"))?
     {
         let entry = entry.map_err(|error| format!("Embedding Generation entry failed: {error}"))?;
-        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() {
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
             continue;
         }
         let name = entry.file_name();
-        if !name.to_str().is_some_and(|name| name.starts_with("generation-")) {
+        if !name
+            .to_str()
+            .is_some_and(|name| name.starts_with("generation-"))
+        {
             continue;
         }
         let embeddings = entry.path().join("embeddings.jsonl");
@@ -758,26 +765,33 @@ mod tests {
         fs::create_dir_all(knowledge_root.join("State")).unwrap();
 
         let mut active = EmbeddingStore::new("test-model").unwrap();
-        active.upsert([EmbeddingRecord {
-            chunk_id: "old-chunk".into(),
-            model_id: "test-model".into(),
-            dimensions: 2,
-            embedding: vec![0.1, 0.2],
-        }]).unwrap();
+        active
+            .upsert([EmbeddingRecord {
+                chunk_id: "old-chunk".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.1, 0.2],
+            }])
+            .unwrap();
         active.save(&active_dir.join("embeddings.jsonl")).unwrap();
         fs::write(
             knowledge_root.join("State").join("active-generation.txt"),
             "generation-active",
-        ).unwrap();
+        )
+        .unwrap();
 
         let mut published = EmbeddingStore::new("test-model").unwrap();
-        published.upsert([EmbeddingRecord {
-            chunk_id: "new-chunk".into(),
-            model_id: "test-model".into(),
-            dimensions: 2,
-            embedding: vec![0.8, 0.9],
-        }]).unwrap();
-        published.save(&generation_dir.join("embeddings.jsonl")).unwrap();
+        published
+            .upsert([EmbeddingRecord {
+                chunk_id: "new-chunk".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.8, 0.9],
+            }])
+            .unwrap();
+        published
+            .save(&generation_dir.join("embeddings.jsonl"))
+            .unwrap();
 
         let (reused, source) =
             load_generation_or_previous_store(&generation_dir, &knowledge_root, "test-model")
@@ -792,12 +806,24 @@ mod tests {
 
     #[test]
     fn embedding_retry_policy_retries_transient_failures_only() {
-        assert!(is_retryable_embedding_error("Embedding request failed: connection reset"));
-        assert!(is_retryable_embedding_error("Embedding server returned HTTP 408: timeout"));
-        assert!(is_retryable_embedding_error("Embedding server returned HTTP 429: busy"));
-        assert!(is_retryable_embedding_error("Embedding server returned HTTP 503: unavailable"));
-        assert!(!is_retryable_embedding_error("Embedding server returned HTTP 400: invalid input"));
-        assert!(!is_retryable_embedding_error("Embedding server returned HTTP 401: unauthorized"));
+        assert!(is_retryable_embedding_error(
+            "Embedding request failed: connection reset"
+        ));
+        assert!(is_retryable_embedding_error(
+            "Embedding server returned HTTP 408: timeout"
+        ));
+        assert!(is_retryable_embedding_error(
+            "Embedding server returned HTTP 429: busy"
+        ));
+        assert!(is_retryable_embedding_error(
+            "Embedding server returned HTTP 503: unavailable"
+        ));
+        assert!(!is_retryable_embedding_error(
+            "Embedding server returned HTTP 400: invalid input"
+        ));
+        assert!(!is_retryable_embedding_error(
+            "Embedding server returned HTTP 401: unauthorized"
+        ));
     }
 
     #[test]

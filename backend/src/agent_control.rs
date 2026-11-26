@@ -29,8 +29,11 @@ fn control_token_matches(expected: &str, supplied: &str) -> bool {
     if !(32..=256).contains(&expected.len()) || supplied.len() != expected.len() {
         return false;
     }
-    supplied.bytes().zip(expected.bytes())
-        .fold(0u8, |difference, (left, right)| difference | (left ^ right)) == 0
+    supplied
+        .bytes()
+        .zip(expected.bytes())
+        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+        == 0
 }
 
 fn require_control_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
@@ -46,7 +49,10 @@ fn require_control_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Val
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     if !control_token_matches(&expected, supplied) {
-        return Err(err(StatusCode::UNAUTHORIZED, "Valid CRAI control token required"));
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "Valid CRAI control token required",
+        ));
     }
     Ok(())
 }
@@ -484,7 +490,10 @@ mod control_auth_tests {
     fn control_token_requires_configured_length_and_exact_match() {
         let token = "crai-control-token-for-local-operator-2026";
         assert!(control_token_matches(token, token));
-        assert!(!control_token_matches(token, "crai-control-token-for-local-operator-2025"));
+        assert!(!control_token_matches(
+            token,
+            "crai-control-token-for-local-operator-2025"
+        ));
         assert!(!control_token_matches(token, "short"));
         assert!(!control_token_matches("short", "short"));
     }

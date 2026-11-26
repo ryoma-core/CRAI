@@ -779,7 +779,12 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
             {
                 let cited = extract_citation_ids(sentence);
                 if cited.is_empty() {
-                    let candidate = sentence.trim().trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>')).trim();
+                    let candidate = sentence
+                        .trim()
+                        .trim_start_matches(|character: char| {
+                            matches!(character, '#' | '-' | '*' | '>')
+                        })
+                        .trim();
                     let is_substantive = candidate.chars().count() >= 36
                         && !candidate.ends_with('?')
                         && !candidate.ends_with('？');
@@ -1094,7 +1099,8 @@ mod citation_tests {
             source_path: "Security/Identity/kerberos.md".to_string(),
             chunk_index: 0,
             score: 0.9,
-            evidence_content: "Global Catalog availability affects universal group membership lookup.".into(),
+            evidence_content:
+                "Global Catalog availability affects universal group membership lookup.".into(),
         }];
 
         validate_response(&mut response, &citations);
@@ -1103,10 +1109,7 @@ mod citation_tests {
             response["crai_grounding"]["status"],
             "uncited_claim_candidates_detected"
         );
-        assert_eq!(
-            response["crai_evidence_gate"]["status"],
-            "review_required"
-        );
+        assert_eq!(response["crai_evidence_gate"]["status"], "review_required");
         assert_eq!(
             response["crai_evidence_gate"]["uncited_claim_candidate_count"],
             1

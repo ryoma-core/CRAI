@@ -710,7 +710,6 @@ async fn persist_agent_role_state(
     Ok(())
 }
 
-
 async fn persist_agent_role_state_fenced(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -722,26 +721,53 @@ async fn persist_agent_role_state_fenced(
     output: &Value,
     request_payload: &Value,
 ) -> Result<(), String> {
-    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
-        if request_payload.get("crai_task_id").and_then(Value::as_str).is_some() {
-            return Err("Task-scoped role checkpoint is missing its dispatch lease identity".into());
+    let Some(dispatch_id) = request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+    else {
+        if request_payload
+            .get("crai_task_id")
+            .and_then(Value::as_str)
+            .is_some()
+        {
+            return Err(
+                "Task-scoped role checkpoint is missing its dispatch lease identity".into(),
+            );
         }
-        return persist_agent_role_state(pool, project_id, run_id, role, stage, cycle, status, output).await;
+        return persist_agent_role_state(
+            pool, project_id, run_id, role, stage, cycle, status, output,
+        )
+        .await;
     };
-    let lease_owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
-        .filter(|value| !value.is_empty()).ok_or_else(|| "Role checkpoint has no lease owner".to_string())?;
-    let lease_epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
-        .filter(|epoch| *epoch >= 1).ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
+    let lease_owner = request_payload
+        .get("crai_task_lease_owner")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Role checkpoint has no lease owner".to_string())?;
+    let lease_epoch = request_payload
+        .get("crai_task_lease_epoch")
+        .and_then(Value::as_i64)
+        .filter(|epoch| *epoch >= 1)
+        .ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let lease = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND status='running' AND lease_owner=?
            AND lease_epoch=? AND lease_expires_at_unix>=?",
-    ).bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch).bind(now_unix())
-     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    )
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(now_unix())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     if lease.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
-        return Err("Dispatch lease expired or was reassigned; stale role checkpoint rejected".into());
+        return Err(
+            "Dispatch lease expired or was reassigned; stale role checkpoint rejected".into(),
+        );
     }
     let role_name = role.as_str();
     let task_id = output
@@ -1006,7 +1032,6 @@ async fn set_execution_stage(
     Ok(())
 }
 
-
 async fn set_execution_stage_fenced(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -1014,26 +1039,51 @@ async fn set_execution_stage_fenced(
     stage: &str,
     request_payload: &Value,
 ) -> Result<(), String> {
-    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
-        if request_payload.get("crai_task_id").and_then(Value::as_str).is_some() {
-            return Err("Task-scoped execution stage update is missing its dispatch lease identity".into());
+    let Some(dispatch_id) = request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+    else {
+        if request_payload
+            .get("crai_task_id")
+            .and_then(Value::as_str)
+            .is_some()
+        {
+            return Err(
+                "Task-scoped execution stage update is missing its dispatch lease identity".into(),
+            );
         }
         return set_execution_stage(pool, project_id, run_id, stage).await;
     };
-    let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
-        .filter(|value| !value.is_empty()).ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
-    let epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
-        .filter(|epoch| *epoch >= 1).ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
+    let owner = request_payload
+        .get("crai_task_lease_owner")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
+    let epoch = request_payload
+        .get("crai_task_lease_epoch")
+        .and_then(Value::as_i64)
+        .filter(|epoch| *epoch >= 1)
+        .ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let guard = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND status='running' AND lease_owner=?
            AND lease_epoch=? AND lease_expires_at_unix>=?",
-    ).bind(dispatch_id).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
-     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    )
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(owner)
+    .bind(epoch)
+    .bind(now_unix())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     if guard.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
-        return Err("Dispatch lease expired or was reassigned; stale execution-stage update rejected".into());
+        return Err(
+            "Dispatch lease expired or was reassigned; stale execution-stage update rejected"
+                .into(),
+        );
     }
     let now = now_unix();
     let budget = execution_stage_budget_seconds(stage);
@@ -3776,7 +3826,8 @@ async fn run_tool_followup_inner(
             "action_count":current_action_count,
             "task_id":request_payload.get("crai_active_task_id")
         }),
-        request_payload)
+        request_payload,
+    )
     .await?;
     set_execution_stage_fenced(&state.agent_db, project_id, run_id, stage, request_payload).await?;
     let remaining = execution_stage_budget_remaining(&state.agent_db, project_id, run_id)
@@ -4057,7 +4108,8 @@ async fn run_tool_followup_inner(
             "runtime_identity":runtime_identity.clone(),
             "prompt_policy":prompt_policy_metadata.clone()
         }),
-        request_payload)
+        request_payload,
+    )
     .await?;
     if matches!(role, AgentRole::Reviewer | AgentRole::Tester)
         && runtime_identity
@@ -4075,7 +4127,8 @@ async fn run_tool_followup_inner(
             current_action_count,
             "warning",
             &json!({"error":error.clone(),"runtime_identity":runtime_identity.clone()}),
-            request_payload)
+            request_payload,
+        )
         .await?;
         return Err(error);
     }
@@ -4100,7 +4153,8 @@ async fn run_tool_followup_inner(
     let runtime_request_started = std::time::Instant::now();
     let request_started_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default().as_millis() as u64;
+        .unwrap_or_default()
+        .as_millis() as u64;
     let request = async {
         let response = state
             .client
@@ -4126,11 +4180,13 @@ async fn run_tool_followup_inner(
     .await?;
     let request_finished_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default().as_millis() as u64;
+        .unwrap_or_default()
+        .as_millis() as u64;
     runtime_identity["role"] = json!(role.as_str());
     runtime_identity["request_started_unix_ms"] = json!(request_started_unix_ms);
     runtime_identity["request_finished_unix_ms"] = json!(request_finished_unix_ms);
-    runtime_identity["request_elapsed_ms"] = json!(runtime_request_started.elapsed().as_millis() as u64);
+    runtime_identity["request_elapsed_ms"] =
+        json!(runtime_request_started.elapsed().as_millis() as u64);
     budget["runtime_identity"] = runtime_identity.clone();
     require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
     if !status.is_success() {
@@ -4214,7 +4270,8 @@ async fn run_tool_followup_inner(
             "arbitration":arbitration,
             "specialist_findings":specialist_findings
         }),
-        request_payload)
+        request_payload,
+    )
     .await?;
     Ok((content, next_actions, deferred, budget))
 }
@@ -5543,7 +5600,11 @@ async fn record_repair_strategy_outcomes(
     )
     .bind(repair_run_status)
     .bind(now_unix())
-    .bind(if outcome == "unresolved" { summary.as_str() } else { "" })
+    .bind(if outcome == "unresolved" {
+        summary.as_str()
+    } else {
+        ""
+    })
     .bind(&verification_evidence_json)
     .bind(&verification_evidence_sha256)
     .bind(project_id)
@@ -5553,7 +5614,10 @@ async fn record_repair_strategy_outcomes(
     .map_err(|error| error.to_string())?;
 
     // Intermediate states are durable, but they must not update strategy memory.
-    if matches!(outcome, "pending" | "unverified" | "awaiting_user_verification") {
+    if matches!(
+        outcome,
+        "pending" | "unverified" | "awaiting_user_verification"
+    ) {
         return tx.commit().await.map_err(|error| error.to_string());
     }
     let rows = sqlx::query(
@@ -5815,9 +5879,15 @@ async fn finalize_agent_run(
              WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
         )
-        .bind(dispatch_id).bind(project_id).bind(run_id).bind(lease_owner)
-        .bind(lease_epoch).bind(now_unix())
-        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        .bind(dispatch_id)
+        .bind(project_id)
+        .bind(run_id)
+        .bind(lease_owner)
+        .bind(lease_epoch)
+        .bind(now_unix())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
         if checked.rows_affected() != 1 {
             tx.rollback().await.map_err(|error| error.to_string())?;
             return Err("Task dispatch lease expired or was reassigned; stale Agent Run finalization rejected".into());
@@ -5921,8 +5991,13 @@ async fn finalize_agent_run(
                  WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
                    AND project_id=? AND status='in_progress'",
             )
-            .bind(task_status).bind(dispatch_id).bind(project_id).bind(project_id)
-            .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            .bind(task_status)
+            .bind(dispatch_id)
+            .bind(project_id)
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
         }
     }
     let terminal_stage = if cancelled {
@@ -5984,28 +6059,55 @@ async fn persist_run_feedback(
 }
 
 async fn guard_dispatch_lease_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, project_id: &str, request_payload: &Value,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    project_id: &str,
+    request_payload: &Value,
 ) -> Result<(), String> {
-    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
-        if request_payload.get("crai_task_id").and_then(Value::as_str).is_some() {
+    let Some(dispatch_id) = request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+    else {
+        if request_payload
+            .get("crai_task_id")
+            .and_then(Value::as_str)
+            .is_some()
+        {
             return Err("Task-scoped DAG mutation is missing its dispatch lease identity".into());
         }
         return Ok(());
     };
-    let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
-        .filter(|value| !value.is_empty()).ok_or_else(|| "Dispatch lease guard has no owner".to_string())?;
-    let epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
-        .filter(|value| *value >= 1).ok_or_else(|| "Dispatch lease guard has no positive epoch".to_string())?;
+    let owner = request_payload
+        .get("crai_task_lease_owner")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Dispatch lease guard has no owner".to_string())?;
+    let epoch = request_payload
+        .get("crai_task_lease_epoch")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 1)
+        .ok_or_else(|| "Dispatch lease guard has no positive epoch".to_string())?;
     let guarded = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
     ).bind(dispatch_id).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
      .execute(&mut **tx).await.map_err(|error| error.to_string())?;
-    if guarded.rows_affected() != 1 { return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into()); }
+    if guarded.rows_affected() != 1 {
+        return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());
+    }
     Ok(())
 }
-async fn assert_dispatch_lease(pool: &sqlx::SqlitePool, project_id: &str, request_payload: &Value) -> Result<(), String> {
-    if request_payload.get("crai_task_dispatch_id").and_then(Value::as_str).is_none() { return Ok(()); }
+async fn assert_dispatch_lease(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    request_payload: &Value,
+) -> Result<(), String> {
+    if request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+        .is_none()
+    {
+        return Ok(());
+    }
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     tx.commit().await.map_err(|error| error.to_string())
@@ -6496,8 +6598,17 @@ pub async fn process_chat_response(
             );
         }
         if !actions.is_empty() {
-            if let Err(error) =
-                persist_round_plan(state, project_id, &run_id, 1, &actions, &actions, None, &request_payload).await
+            if let Err(error) = persist_round_plan(
+                state,
+                project_id,
+                &run_id,
+                1,
+                &actions,
+                &actions,
+                None,
+                &request_payload,
+            )
+            .await
             {
                 checkpoint_failed = true;
                 results.push(
@@ -6937,19 +7048,39 @@ pub async fn process_chat_response(
             .to_string()
     };
     let dispatch_lease = if let Some(dispatch_id) = request_payload
-        .get("crai_task_dispatch_id").and_then(Value::as_str)
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
     {
-        let lease_owner = request_payload.get("crai_task_lease_owner")
-            .and_then(Value::as_str).filter(|value| !value.is_empty())
-            .ok_or_else(|| api_error(StatusCode::CONFLICT, "Task dispatch lost its lease owner token"))?;
-        let lease_epoch = request_payload.get("crai_task_lease_epoch")
-            .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
-            .ok_or_else(|| api_error(StatusCode::CONFLICT, "Task dispatch lost its positive lease epoch"))?;
-        Some((dispatch_id.to_string(), lease_owner.to_string(), lease_epoch))
+        let lease_owner = request_payload
+            .get("crai_task_lease_owner")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::CONFLICT,
+                    "Task dispatch lost its lease owner token",
+                )
+            })?;
+        let lease_epoch = request_payload
+            .get("crai_task_lease_epoch")
+            .and_then(Value::as_i64)
+            .filter(|epoch| *epoch >= 1)
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::CONFLICT,
+                    "Task dispatch lost its positive lease epoch",
+                )
+            })?;
+        Some((
+            dispatch_id.to_string(),
+            lease_owner.to_string(),
+            lease_epoch,
+        ))
     } else {
         None
     };
-    let dispatch_lease_ref = dispatch_lease.as_ref()
+    let dispatch_lease_ref = dispatch_lease
+        .as_ref()
         .map(|(id, owner, epoch)| (id.as_str(), owner.as_str(), *epoch));
     let (status, cancelled) = finalize_agent_run(
         &state.agent_db,
@@ -7626,7 +7757,11 @@ async fn execute_resumable_round(
         .collect();
     let next_action_index = next_uncompleted_action_index(round_actions.len(), &completed);
     {
-        let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+        let mut tx = state
+            .agent_db
+            .begin()
+            .await
+            .map_err(|error| error.to_string())?;
         guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
@@ -7684,7 +7819,11 @@ async fn execute_resumable_round(
         .await?;
     }
     require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
-    let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
@@ -8573,19 +8712,34 @@ pub(crate) async fn resume_run_impl(
     };
     let actions_json = serde_json::to_string(&all_actions).unwrap_or_else(|_| "[]".into());
     let dispatch_lease = if let Some(dispatch_id) = request_payload
-        .get("crai_task_dispatch_id").and_then(Value::as_str)
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
     {
-        let owner = resume_lease_owner.as_deref()
+        let owner = resume_lease_owner
+            .as_deref()
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| api_error(StatusCode::CONFLICT, "Resumed task dispatch has no lease owner token"))?;
-        let epoch = request_payload.get("crai_task_lease_epoch")
-            .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
-            .ok_or_else(|| api_error(StatusCode::CONFLICT, "Resumed task dispatch has no positive lease epoch"))?;
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::CONFLICT,
+                    "Resumed task dispatch has no lease owner token",
+                )
+            })?;
+        let epoch = request_payload
+            .get("crai_task_lease_epoch")
+            .and_then(Value::as_i64)
+            .filter(|epoch| *epoch >= 1)
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::CONFLICT,
+                    "Resumed task dispatch has no positive lease epoch",
+                )
+            })?;
         Some((dispatch_id.to_string(), owner.to_string(), epoch))
     } else {
         None
     };
-    let dispatch_lease_ref = dispatch_lease.as_ref()
+    let dispatch_lease_ref = dispatch_lease
+        .as_ref()
         .map(|(id, owner, epoch)| (id.as_str(), owner.as_str(), *epoch));
     let (status, cancelled) = finalize_agent_run(
         &state.agent_db,
@@ -9497,7 +9651,7 @@ mod tests {
             &mut results,
             &mut error,
             &mut answer,
-            None
+            None,
         )
         .await
         .unwrap();

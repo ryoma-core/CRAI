@@ -92,20 +92,20 @@ impl DiskBm25Index {
     /// A content fingerprint is part of the artifact name, so a generation
     /// rebuild never overwrites an index belonging to another source revision.
     fn ensure_source_hash_unchanged(
-    source_path: &Path,
-    expected_hash: &str,
-    stage: &str,
-) -> Result<(), String> {
-    let current_hash = sha256_file(source_path)?;
-    if current_hash != expected_hash {
-        return Err(format!(
-            "BM25 Chunk source changed {stage}; refusing to use a stale byte-offset index"
-        ));
+        source_path: &Path,
+        expected_hash: &str,
+        stage: &str,
+    ) -> Result<(), String> {
+        let current_hash = sha256_file(source_path)?;
+        if current_hash != expected_hash {
+            return Err(format!(
+                "BM25 Chunk source changed {stage}; refusing to use a stale byte-offset index"
+            ));
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
+    pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         let source_hash = sha256_file(chunks_path)?;
         let file_name = format!("bm25-v3-{source_hash}.sqlite");
         let artifact_path = chunks_path
@@ -1118,7 +1118,8 @@ mod tests {
 
         fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"after\"}\\n").unwrap();
 
-        let error = DiskBm25Index::ensure_source_hash_unchanged(&source, &expected, "during test").unwrap_err();
+        let error = DiskBm25Index::ensure_source_hash_unchanged(&source, &expected, "during test")
+            .unwrap_err();
         assert!(error.contains("refusing to use a stale byte-offset index"));
         fs::remove_dir_all(root).unwrap();
     }

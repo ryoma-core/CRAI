@@ -3725,7 +3725,10 @@ pub async fn rollback_patch_batch(
         match tokio::fs::read(&item.file).await {
             Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {}
             Ok(_) => postflight_errors.push(format!("{}: restored hash mismatch", item.path)),
-            Err(error) => postflight_errors.push(format!("{}: restored file read failed: {}", item.path, error)),
+            Err(error) => postflight_errors.push(format!(
+                "{}: restored file read failed: {}",
+                item.path, error
+            )),
         }
     }
     if !postflight_errors.is_empty() {
@@ -3734,11 +3737,15 @@ pub async fn rollback_patch_batch(
             match tokio::fs::read(&item.file).await {
                 Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
                     if let Err(error) = atomic_replace(&item.file, item.proposed.as_bytes()).await {
-                        compensation_errors.push(format!("{}: compensation failed: {}", item.path, error));
+                        compensation_errors
+                            .push(format!("{}: compensation failed: {}", item.path, error));
                     }
                 }
                 Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
-                _ => compensation_errors.push(format!("{}: content changed; compensation refused", item.path)),
+                _ => compensation_errors.push(format!(
+                    "{}: content changed; compensation refused",
+                    item.path
+                )),
             }
         }
         for held in &locked {
@@ -3751,7 +3758,11 @@ pub async fn rollback_patch_batch(
         };
         return Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Batch rollback post-write verification failed: {}{}", postflight_errors.join(", "), detail),
+            format!(
+                "Batch rollback post-write verification failed: {}{}",
+                postflight_errors.join(", "),
+                detail
+            ),
         ));
     }
 
@@ -4110,7 +4121,9 @@ pub async fn apply_patch_batch(
         match tokio::fs::read(&patch.file).await {
             Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {}
             Ok(_) => postflight_errors.push(format!("{}: post-write hash mismatch", patch.path)),
-            Err(error) => postflight_errors.push(format!("{}: post-write read failed: {}", patch.path, error)),
+            Err(error) => {
+                postflight_errors.push(format!("{}: post-write read failed: {}", patch.path, error))
+            }
         }
     }
     if !postflight_errors.is_empty() {
@@ -4118,11 +4131,16 @@ pub async fn apply_patch_batch(
         for patch in prepared.iter().rev() {
             match tokio::fs::read(&patch.file).await {
                 Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
-                    if let Err(error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
-                        rollback_errors.push(format!("{}: compensation failed: {}", patch.path, error));
+                    if let Err(error) = atomic_replace(&patch.file, patch.original.as_bytes()).await
+                    {
+                        rollback_errors
+                            .push(format!("{}: compensation failed: {}", patch.path, error));
                     }
                 }
-                _ => rollback_errors.push(format!("{}: content changed; compensation refused", patch.path)),
+                _ => rollback_errors.push(format!(
+                    "{}: content changed; compensation refused",
+                    patch.path
+                )),
             }
         }
         for held in &locked {
@@ -4135,7 +4153,11 @@ pub async fn apply_patch_batch(
         };
         return Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Batch post-write verification failed: {}{}", postflight_errors.join(", "), detail),
+            format!(
+                "Batch post-write verification failed: {}{}",
+                postflight_errors.join(", "),
+                detail
+            ),
         ));
     }
 

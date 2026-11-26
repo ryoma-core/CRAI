@@ -1,4 +1,3 @@
-mod answer_domain_verifier;
 mod agent_control;
 mod agent_execution;
 mod ann_api;
@@ -6,9 +5,10 @@ mod ann_artifact;
 mod ann_dataset;
 mod ann_evaluation;
 mod ann_hnsw;
+mod answer_benchmark;
+mod answer_domain_verifier;
 mod answer_evaluation;
 mod answer_statistics;
-mod answer_benchmark;
 mod asset;
 mod bm25;
 mod cognitive_core;
@@ -319,7 +319,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             HeaderValue::from_static("http://localhost:5173"),
         ])
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE, header::HeaderName::from_static("x-crai-control-token")]);
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static("x-crai-control-token"),
+        ]);
 
     // Router
     let app = Router::new()
@@ -371,8 +374,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
-        .route("/api/evaluation/answers/benchmark", post(run_answer_benchmark).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
-        .route("/api/evaluation/answers/benchmark/repeated", post(run_answer_benchmark_repeated).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
+        .route(
+            "/api/evaluation/answers/benchmark",
+            post(run_answer_benchmark).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
+            "/api/evaluation/answers/benchmark/repeated",
+            post(run_answer_benchmark_repeated).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route(
             "/api/evaluation/intent-top-k/run",
             post(run_intent_top_k_evaluation),
@@ -3609,7 +3618,6 @@ async fn run_intent_top_k_evaluation(
     Ok(Json(json!({ "success": true, "report": report })))
 }
 
-
 #[derive(Deserialize)]
 struct AnswerBenchmarkRunRequest {
     dataset: answer_evaluation::AnswerEvaluationDataset,
@@ -3622,10 +3630,12 @@ async fn run_answer_benchmark(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let output = answer_benchmark::run(&state.client, request.dataset, request.model_ids)
         .await
-        .map_err(|error| (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": "Answer benchmark execution failed", "details": error })),
-        ))?;
+        .map_err(|error| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": "Answer benchmark execution failed", "details": error })),
+            )
+        })?;
     let response = serde_json::to_value(&output).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Answer benchmark report serialization failed", "details": error.to_string() })),
@@ -3671,18 +3681,29 @@ async fn run_answer_benchmark_repeated(
     State(state): State<Arc<AppState>>,
     Json(request): Json<RepeatedAnswerBenchmarkRunRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let output = answer_benchmark::run_repeated(&state.client, request.dataset, request.model_ids, request.repeats)
-        .await
-        .map_err(|error| (
+    let output = answer_benchmark::run_repeated(
+        &state.client,
+        request.dataset,
+        request.model_ids,
+        request.repeats,
+    )
+    .await
+    .map_err(|error| {
+        (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "error":"Repeated answer benchmark execution failed", "details":error })),
-        ))?;
+        )
+    })?;
     let response = serde_json::to_value(&output).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error":"Repeated answer benchmark serialization failed", "details":error.to_string() })),
     ))?;
     let persisted = response.clone();
-    let filename_seed = output.runs.first().map(|run| run.report.run_id.clone()).unwrap_or_else(||Uuid::new_v4().to_string());
+    let filename_seed = output
+        .runs
+        .first()
+        .map(|run| run.report.run_id.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let result = tokio::task::spawn_blocking(move || {
         let reports_dir = evaluation_root_dir().join("AnswerReports");
         std::fs::create_dir_all(&reports_dir)
@@ -4742,8 +4763,12 @@ async fn verify_project_claim_semantics(
         && agent_execution::is_sha256_fingerprint(reviewer_hash)
         && !primary_hash.eq_ignore_ascii_case(reviewer_hash);
     let reviewer_independent = independent_url && independent_model && independent_weights;
-    let question = request_payload.get("messages").and_then(Value::as_array)
-        .into_iter().flatten().rev()
+    let question = request_payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .rev()
         .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
         .and_then(|message| message.get("content").and_then(Value::as_str))
         .unwrap_or_default();
@@ -4957,29 +4982,58 @@ async fn verify_project_claim_semantics(
             }
         }
     }
-    let raw_requirements = audit.pointer("/completeness/requirements").and_then(Value::as_array);
+    let raw_requirements = audit
+        .pointer("/completeness/requirements")
+        .and_then(Value::as_array);
     let mut requirement_ids = std::collections::HashSet::new();
     let mut completeness_requirements = Vec::new();
-    let mut completeness_valid = raw_requirements.is_some_and(|items| !items.is_empty() && items.len() <= 32);
+    let mut completeness_valid =
+        raw_requirements.is_some_and(|items| !items.is_empty() && items.len() <= 32);
     if let Some(requirements) = raw_requirements {
         for requirement in requirements {
-            let id = requirement.get("requirement_id").and_then(Value::as_str).unwrap_or_default();
-            let description = requirement.get("description").and_then(Value::as_str).unwrap_or_default();
+            let id = requirement
+                .get("requirement_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let description = requirement
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let covered = requirement.get("covered").and_then(Value::as_bool);
-            let supporting = requirement.get("supporting_claim_indices").and_then(Value::as_array);
-            if id.trim().is_empty() || description.trim().is_empty()
-                || !requirement_ids.insert(id.to_string()) || covered.is_none() || supporting.is_none()
-            { completeness_valid = false; continue; }
+            let supporting = requirement
+                .get("supporting_claim_indices")
+                .and_then(Value::as_array);
+            if id.trim().is_empty()
+                || description.trim().is_empty()
+                || !requirement_ids.insert(id.to_string())
+                || covered.is_none()
+                || supporting.is_none()
+            {
+                completeness_valid = false;
+                continue;
+            }
             let raw_indices = supporting.unwrap();
-            if raw_indices.iter().any(|value| value.as_u64().is_none()) { completeness_valid = false; }
-            let indices = raw_indices.iter().filter_map(Value::as_u64)
-                .map(|value| value as usize).collect::<Vec<_>>();
+            if raw_indices.iter().any(|value| value.as_u64().is_none()) {
+                completeness_valid = false;
+            }
+            let indices = raw_indices
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|value| value as usize)
+                .collect::<Vec<_>>();
             let unique_indices = indices.iter().collect::<std::collections::HashSet<_>>();
             if unique_indices.len() != indices.len()
-                || indices.iter().any(|index| !source_evidence_by_claim.get(index).copied().unwrap_or(false))
+                || indices.iter().any(|index| {
+                    !source_evidence_by_claim
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false)
+                })
                 || (covered == Some(true) && indices.is_empty())
                 || (covered == Some(false) && !indices.is_empty())
-            { completeness_valid = false; }
+            {
+                completeness_valid = false;
+            }
             completeness_requirements.push(json!({
                 "requirement_id":id,
                 "description":description.chars().take(1024).collect::<String>(),
@@ -4989,8 +5043,11 @@ async fn verify_project_claim_semantics(
             }));
         }
     }
-    let completeness_complete = completeness_valid && !completeness_requirements.is_empty()
-        && completeness_requirements.iter().all(|item| item["covered"] == true);
+    let completeness_complete = completeness_valid
+        && !completeness_requirements.is_empty()
+        && completeness_requirements
+            .iter()
+            .all(|item| item["covered"] == true);
     audit["completeness"] = json!({
         "status":if completeness_complete {"complete"} else if completeness_valid {"incomplete"} else {"invalid_review"},
         "required_requirement_count":completeness_requirements.len(),
@@ -5033,7 +5090,6 @@ async fn verify_project_claim_semantics(
     }
 }
 
-
 fn primary_model_sha256(model_id: &str, request_payload: &Value) -> String {
     if let Some(fingerprint) = request_payload
         .pointer("/crai_agent_runtime_model_sha256/primary")
@@ -5056,7 +5112,9 @@ fn answer_sentence_citation_ids(sentence: &str) -> Vec<String> {
     let mut remaining = sentence;
     while let Some(position) = remaining.find("[K") {
         let after = &remaining[position + 2..];
-        let Some(close) = after.find(']') else { break; };
+        let Some(close) = after.find(']') else {
+            break;
+        };
         let digits = &after[..close];
         if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
             let id = format!("K{digits}");
@@ -5099,13 +5157,18 @@ async fn verify_knowledge_answer_semantics(
     if citations.is_empty() {
         return;
     }
-    let answer = response.pointer("/choices/0/message/content")
-        .and_then(Value::as_str).unwrap_or_default();
+    let answer = response
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let mut extracted = Vec::new();
-    for sentence in answer.split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？')) {
+    for sentence in
+        answer.split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？'))
+    {
         let claim = strip_answer_citation_markers(sentence)
-            .trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>' ))
-            .trim().to_string();
+            .trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>'))
+            .trim()
+            .to_string();
         let citation_ids = answer_sentence_citation_ids(sentence);
         if claim.is_empty() || (claim.chars().count() < 36 && citation_ids.is_empty()) {
             continue;
@@ -5144,31 +5207,47 @@ async fn verify_knowledge_answer_semantics(
     }
 
     let fallback_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &state.runtime_url);
-    let reviewer_url = configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &fallback_url);
-    let primary_model = response.get("model").and_then(Value::as_str)
+    let reviewer_url =
+        configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &fallback_url);
+    let primary_model = response
+        .get("model")
+        .and_then(Value::as_str)
         .or_else(|| request_payload.get("model").and_then(Value::as_str))
-        .unwrap_or_default().to_string();
-    let fallback_model = configured_agent_runtime_model("CRAI_AGENT_REVIEWER_MODEL", &primary_model);
-    let mut reviewer_model = configured_agent_runtime_model("CRAI_AGENT_CITATION_REVIEWER_MODEL", &fallback_model);
+        .unwrap_or_default()
+        .to_string();
+    let fallback_model =
+        configured_agent_runtime_model("CRAI_AGENT_REVIEWER_MODEL", &primary_model);
+    let mut reviewer_model =
+        configured_agent_runtime_model("CRAI_AGENT_CITATION_REVIEWER_MODEL", &fallback_model);
     let reviewer_identity = probe_agent_runtime(
         &state.client,
         "citation_reviewer",
         reviewer_url.clone(),
         reviewer_model.clone(),
-    ).await;
-    if let Some(selected) = reviewer_identity.get("selected_model").and_then(Value::as_str) {
+    )
+    .await;
+    if let Some(selected) = reviewer_identity
+        .get("selected_model")
+        .and_then(Value::as_str)
+    {
         reviewer_model = selected.to_string();
     }
-    let identity_verified = reviewer_identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
+    let identity_verified = reviewer_identity
+        .get("identity_verified")
+        .and_then(Value::as_bool)
+        == Some(true);
     let primary_hash = primary_model_sha256(&primary_model, request_payload);
     let reviewer_hash = std::env::var("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256")
-        .or_else(|_| std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256")).unwrap_or_default();
-    let different_runtime = reviewer_url.trim_end_matches('/') != primary_runtime_url.trim_end_matches('/');
+        .or_else(|_| std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256"))
+        .unwrap_or_default();
+    let different_runtime =
+        reviewer_url.trim_end_matches('/') != primary_runtime_url.trim_end_matches('/');
     let different_model = !primary_model.is_empty() && reviewer_model != primary_model;
     let different_weights = agent_execution::is_sha256_fingerprint(&primary_hash)
         && agent_execution::is_sha256_fingerprint(&reviewer_hash)
         && !primary_hash.eq_ignore_ascii_case(&reviewer_hash);
-    let independent = identity_verified && different_runtime && different_model && different_weights;
+    let independent =
+        identity_verified && different_runtime && different_model && different_weights;
 
     let mut audit = if !identity_verified {
         json!({
@@ -5199,12 +5278,16 @@ async fn verify_knowledge_answer_semantics(
             "runtime_identity":reviewer_identity
         })
     } else {
-        let question = request_payload.get("messages").and_then(Value::as_array)
-        .into_iter().flatten().rev()
-        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .and_then(|message| message.get("content").and_then(Value::as_str))
-        .unwrap_or_default();
-    let task = json!({
+        let question = request_payload
+            .get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+            .and_then(|message| message.get("content").and_then(Value::as_str))
+            .unwrap_or_default();
+        let task = json!({
             "task":"independent_claim_evidence_entailment_review",
             "question":question,
             "answer":answer,
@@ -5259,29 +5342,50 @@ async fn verify_knowledge_answer_semantics(
             "stream":false,
             "response_format":{"type":"json_object"}
         });
-        let review_response = state.client.post(format!("{}/v1/chat/completions", reviewer_url.trim_end_matches('/')))
+        let review_response = state
+            .client
+            .post(format!(
+                "{}/v1/chat/completions",
+                reviewer_url.trim_end_matches('/')
+            ))
             .timeout(Duration::from_secs(45))
             .json(&request)
-            .send().await;
+            .send()
+            .await;
         match review_response {
             Ok(http) if http.status().is_success() => match http.json::<Value>().await {
                 Ok(body) => {
-                    let raw = body.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default().trim();
+                    let raw = body
+                        .pointer("/choices/0/message/content")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
                     let parsed = serde_json::from_str::<Value>(raw).ok().or_else(|| {
                         let start = raw.find('{')?;
                         let end = raw.rfind('}')?;
                         serde_json::from_str::<Value>(&raw[start..=end]).ok()
                     });
                     if let Some(parsed) = parsed {
-                        let verdicts = parsed.get("verdicts").and_then(Value::as_array).cloned().unwrap_or_default();
-                        let expected_ids = extracted.iter()
-                            .filter_map(|item| item.get("claim_id").and_then(Value::as_str).map(str::to_string))
+                        let verdicts = parsed
+                            .get("verdicts")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let expected_ids = extracted
+                            .iter()
+                            .filter_map(|item| {
+                                item.get("claim_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
                             .collect::<std::collections::HashSet<_>>();
                         let mut by_id = std::collections::HashMap::new();
                         let mut invalid_verdict_ids = false;
                         for verdict in verdicts {
                             if let Some(id) = verdict.get("claim_id").and_then(Value::as_str) {
-                                if !expected_ids.contains(id) || by_id.insert(id.to_string(), verdict).is_some() {
+                                if !expected_ids.contains(id)
+                                    || by_id.insert(id.to_string(), verdict).is_some()
+                                {
                                     invalid_verdict_ids = true;
                                     break;
                                 }
@@ -5291,16 +5395,27 @@ async fn verify_knowledge_answer_semantics(
                             }
                         }
                         let mut cross_claim_contradictions = Vec::new();
-                        let contradiction_pairs = parsed.get("cross_claim_contradictions").and_then(Value::as_array);
+                        let contradiction_pairs = parsed
+                            .get("cross_claim_contradictions")
+                            .and_then(Value::as_array);
                         if contradiction_pairs.is_none() {
                             invalid_verdict_ids = true;
                         }
                         if let Some(pairs) = contradiction_pairs {
                             for pair in pairs {
-                                let ids = pair.get("claim_ids").and_then(Value::as_array)
-                                    .into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
-                                let rationale = pair.get("rationale").and_then(Value::as_str).unwrap_or_default();
-                                if ids.len() != 2 || ids[0] == ids[1]
+                                let ids = pair
+                                    .get("claim_ids")
+                                    .and_then(Value::as_array)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>();
+                                let rationale = pair
+                                    .get("rationale")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                if ids.len() != 2
+                                    || ids[0] == ids[1]
                                     || !expected_ids.contains(ids[0])
                                     || !expected_ids.contains(ids[1])
                                     || rationale.trim().is_empty()
@@ -5321,27 +5436,56 @@ async fn verify_knowledge_answer_semantics(
                         let mut completeness_requirements = Vec::new();
                         let mut completeness_ids = std::collections::HashSet::new();
                         let mut completeness_valid = true;
-                        let requirements = parsed.pointer("/completeness/requirements").and_then(Value::as_array);
+                        let requirements = parsed
+                            .pointer("/completeness/requirements")
+                            .and_then(Value::as_array);
                         if let Some(requirements) = requirements {
-                            if requirements.is_empty() || requirements.len() > 32 { completeness_valid = false; }
+                            if requirements.is_empty() || requirements.len() > 32 {
+                                completeness_valid = false;
+                            }
                             for requirement in requirements {
-                                let id = requirement.get("requirement_id").and_then(Value::as_str).unwrap_or_default();
-                                let description = requirement.get("description").and_then(Value::as_str).unwrap_or_default();
+                                let id = requirement
+                                    .get("requirement_id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                let description = requirement
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
                                 let covered = requirement.get("covered").and_then(Value::as_bool);
-                                let supporting = requirement.get("supporting_claim_ids").and_then(Value::as_array);
-                                if id.trim().is_empty() || description.trim().is_empty()
-                                    || !completeness_ids.insert(id.to_string()) || covered.is_none() || supporting.is_none()
-                                { completeness_valid = false; continue; }
+                                let supporting = requirement
+                                    .get("supporting_claim_ids")
+                                    .and_then(Value::as_array);
+                                if id.trim().is_empty()
+                                    || description.trim().is_empty()
+                                    || !completeness_ids.insert(id.to_string())
+                                    || covered.is_none()
+                                    || supporting.is_none()
+                                {
+                                    completeness_valid = false;
+                                    continue;
+                                }
                                 let raw_supporting = supporting.unwrap();
-                                if raw_supporting.iter().any(|value| value.as_str().is_none()) { completeness_valid = false; }
-                                let supporting_ids = raw_supporting.iter()
-                                    .filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
-                                let unique_supporting = supporting_ids.iter().collect::<std::collections::HashSet<_>>();
+                                if raw_supporting.iter().any(|value| value.as_str().is_none()) {
+                                    completeness_valid = false;
+                                }
+                                let supporting_ids = raw_supporting
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect::<Vec<_>>();
+                                let unique_supporting = supporting_ids
+                                    .iter()
+                                    .collect::<std::collections::HashSet<_>>();
                                 if unique_supporting.len() != supporting_ids.len()
-                                    || supporting_ids.iter().any(|claim_id| !expected_ids.contains(claim_id))
+                                    || supporting_ids
+                                        .iter()
+                                        .any(|claim_id| !expected_ids.contains(claim_id))
                                     || (covered == Some(true) && supporting_ids.is_empty())
                                     || (covered == Some(false) && !supporting_ids.is_empty())
-                                { completeness_valid = false; }
+                                {
+                                    completeness_valid = false;
+                                }
                                 completeness_requirements.push(json!({
                                     "requirement_id":id,
                                     "description":description.chars().take(1024).collect::<String>(),
@@ -5350,10 +5494,14 @@ async fn verify_knowledge_answer_semantics(
                                     "rationale":requirement.get("rationale").cloned().unwrap_or(Value::Null)
                                 }));
                             }
-                        } else { completeness_valid = false; }
+                        } else {
+                            completeness_valid = false;
+                        }
                         let completeness_covered = completeness_valid
                             && !completeness_requirements.is_empty()
-                            && completeness_requirements.iter().all(|item| item["covered"] == true);
+                            && completeness_requirements
+                                .iter()
+                                .all(|item| item["covered"] == true);
                         let completeness_audit = json!({
                             "status":if completeness_covered {"complete"} else if completeness_valid {"incomplete"} else {"invalid_review"},
                             "required_requirement_count":completeness_requirements.len(),
@@ -5365,34 +5513,65 @@ async fn verify_knowledge_answer_semantics(
                             && cross_claim_contradictions.is_empty()
                             && completeness_covered;
                         for item in &extracted {
-                            let id = item.get("claim_id").and_then(Value::as_str).unwrap_or_default();
-                            let source_ids = item.get("cited_evidence").and_then(Value::as_array)
-                                .into_iter().flatten().filter_map(|source| source.get("id").and_then(Value::as_str))
+                            let id = item
+                                .get("claim_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let source_ids = item
+                                .get("cited_evidence")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|source| source.get("id").and_then(Value::as_str))
                                 .collect::<std::collections::HashSet<_>>();
                             let review = by_id.get(id);
-                            let mut verdict = review.and_then(|value| value.get("verdict")).and_then(Value::as_str)
-                                .unwrap_or("not_reviewed").to_string();
-                            let evidence_ids = review.and_then(|value| value.get("evidence_ids")).and_then(Value::as_array)
-                                .into_iter().flatten().filter_map(Value::as_str).map(str::to_string)
+                            let mut verdict = review
+                                .and_then(|value| value.get("verdict"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("not_reviewed")
+                                .to_string();
+                            let evidence_ids = review
+                                .and_then(|value| value.get("evidence_ids"))
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
                                 .collect::<Vec<_>>();
-                            let invalid_evidence = evidence_ids.iter().any(|evidence_id| !source_ids.contains(evidence_id.as_str()));
+                            let invalid_evidence = evidence_ids
+                                .iter()
+                                .any(|evidence_id| !source_ids.contains(evidence_id.as_str()));
                             if invalid_evidence {
                                 verdict = "not_reviewed".to_string();
                             }
-                            let has_source_text = item.get("cited_evidence").and_then(Value::as_array)
+                            let has_source_text = item
+                                .get("cited_evidence")
+                                .and_then(Value::as_array)
                                 .is_some_and(|items| !items.is_empty());
-                            if !has_source_text && matches!(verdict.as_str(), "supported" | "contradicted") {
-                                verdict = "insufficient_evidence".to_string();
-                            }
-                            if matches!(verdict.as_str(), "supported" | "contradicted") && evidence_ids.is_empty() {
-                                verdict = "insufficient_evidence".to_string();
-                            }
-                            if !matches!(verdict.as_str(),
-                                "supported" | "partially_supported" | "unsupported" | "contradicted" | "insufficient_evidence" | "unverifiable")
+                            if !has_source_text
+                                && matches!(verdict.as_str(), "supported" | "contradicted")
                             {
+                                verdict = "insufficient_evidence".to_string();
+                            }
+                            if matches!(verdict.as_str(), "supported" | "contradicted")
+                                && evidence_ids.is_empty()
+                            {
+                                verdict = "insufficient_evidence".to_string();
+                            }
+                            if !matches!(
+                                verdict.as_str(),
+                                "supported"
+                                    | "partially_supported"
+                                    | "unsupported"
+                                    | "contradicted"
+                                    | "insufficient_evidence"
+                                    | "unverifiable"
+                            ) {
                                 verdict = "not_reviewed".to_string();
                             }
-                            if verdict != "supported" { all_supported = false; }
+                            if verdict != "supported" {
+                                all_supported = false;
+                            }
                             reviewed_claims.push(json!({
                                 "claim_id":id,
                                 "claim":item.get("claim"),
@@ -5402,7 +5581,9 @@ async fn verify_knowledge_answer_semantics(
                                 "rationale":review.and_then(|value| value.get("rationale")).cloned().unwrap_or(Value::Null)
                             }));
                         }
-                        let complete = reviewed_claims.iter().all(|claim| claim["verdict"] != "not_reviewed");
+                        let complete = reviewed_claims
+                            .iter()
+                            .all(|claim| claim["verdict"] != "not_reviewed");
                         json!({
                             "status":if complete && all_supported {"all_claims_supported"} else if complete {"warnings_found"} else {"incomplete_review"},
                             "reviewed_claims":reviewed_claims.iter().filter(|claim| claim["verdict"] != "not_reviewed").count(),
@@ -5431,26 +5612,33 @@ async fn verify_knowledge_answer_semantics(
                         json!({"status":"invalid_reviewer_output","reviewed_claims":0,"claims":[],"independent_from_primary":true,"error":"Reviewer output was not valid JSON"})
                     }
                 }
-                Err(error) => json!({"status":"invalid_http_response","reviewed_claims":0,"claims":[],"independent_from_primary":true,"error":error.to_string()}),
+                Err(error) => {
+                    json!({"status":"invalid_http_response","reviewed_claims":0,"claims":[],"independent_from_primary":true,"error":error.to_string()})
+                }
             },
-            Ok(http) => json!({"status":"reviewer_http_error","reviewed_claims":0,"claims":[],"independent_from_primary":true,"http_status":http.status().as_u16()}),
-            Err(error) => json!({"status":"reviewer_unavailable","reviewed_claims":0,"claims":[],"independent_from_primary":true,"error":error.to_string()}),
+            Ok(http) => {
+                json!({"status":"reviewer_http_error","reviewed_claims":0,"claims":[],"independent_from_primary":true,"http_status":http.status().as_u16()})
+            }
+            Err(error) => {
+                json!({"status":"reviewer_unavailable","reviewed_claims":0,"claims":[],"independent_from_primary":true,"error":error.to_string()})
+            }
         }
     };
 
     if !audit.get("independent_from_primary").is_some() {
         audit["independent_from_primary"] = json!(false);
     }
-    let semantic_verified = audit.get("status").and_then(Value::as_str) == Some("all_claims_supported");
+    let semantic_verified =
+        audit.get("status").and_then(Value::as_str) == Some("all_claims_supported");
     response["crai_grounding"]["semantic_verification"] = audit;
     response["crai_evidence_gate"]["semantic_entailment_verified"] = json!(semantic_verified);
     response["crai_evidence_gate"]["enforcement"] = json!("fail_closed_with_one_regeneration");
-    response["crai_evidence_gate"]["reason"] = json!(
-        if semantic_verified { "All extracted Knowledge claims were supported by independently reviewed cited evidence." }
-        else { "Independent semantic review did not support every extracted Knowledge claim." }
-    );
+    response["crai_evidence_gate"]["reason"] = json!(if semantic_verified {
+        "All extracted Knowledge claims were supported by independently reviewed cited evidence."
+    } else {
+        "Independent semantic review did not support every extracted Knowledge claim."
+    });
 }
-
 
 async fn enforce_answer_gate(
     state: &AppState,
@@ -5468,10 +5656,14 @@ async fn enforce_answer_gate(
         return;
     }
     let Some(initial_reason) = answer_benchmark::answer_gate_rejection_reason(response) else {
-        let has_reviewed_claims = response.pointer("/crai_project_grounding/claims")
-            .and_then(Value::as_array).is_some_and(|claims| !claims.is_empty())
-            || response.pointer("/crai_grounding/semantic_verification/claims")
-                .and_then(Value::as_array).is_some_and(|claims| !claims.is_empty());
+        let has_reviewed_claims = response
+            .pointer("/crai_project_grounding/claims")
+            .and_then(Value::as_array)
+            .is_some_and(|claims| !claims.is_empty())
+            || response
+                .pointer("/crai_grounding/semantic_verification/claims")
+                .and_then(Value::as_array)
+                .is_some_and(|claims| !claims.is_empty());
         response["crai_answer_gate"] = json!({
             "status":if has_reviewed_claims {"accepted"} else {"not_applicable"},
             "retry_attempted":false,
@@ -5480,8 +5672,11 @@ async fn enforce_answer_gate(
         return;
     };
 
-    let original_answer = response.pointer("/choices/0/message/content")
-        .and_then(Value::as_str).unwrap_or_default().to_string();
+    let original_answer = response
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let review_context = json!({
         "knowledge":response.pointer("/crai_grounding/semantic_verification"),
         "project":response.pointer("/crai_project_grounding/semantic_verification")
@@ -5490,7 +5685,10 @@ async fn enforce_answer_gate(
 
     if !original_answer.trim().is_empty() {
         let mut retry_payload = request_payload.clone();
-        if let Some(messages) = retry_payload.get_mut("messages").and_then(Value::as_array_mut) {
+        if let Some(messages) = retry_payload
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+        {
             messages.push(json!({"role":"assistant","content":original_answer}));
             messages.push(json!({
                 "role":"user",
@@ -5507,13 +5705,23 @@ async fn enforce_answer_gate(
                 chat_runtime_url,
                 &mut retry_payload,
                 effective_tokens,
-            ).await;
-            let evidence_context_trimmed = retry_context_budget.get("trimmed_blocks")
+            )
+            .await;
+            let evidence_context_trimmed = retry_context_budget
+                .get("trimmed_blocks")
                 .and_then(Value::as_array)
-                .is_some_and(|blocks| blocks.iter().any(|block| {
-                    matches!(block.get("block").and_then(Value::as_str), Some("KNOWLEDGE" | "PROJECT_EVIDENCE"))
-                }));
-            if retry_context_budget.get("within_budget").and_then(Value::as_bool) == Some(true)
+                .is_some_and(|blocks| {
+                    blocks.iter().any(|block| {
+                        matches!(
+                            block.get("block").and_then(Value::as_str),
+                            Some("KNOWLEDGE" | "PROJECT_EVIDENCE")
+                        )
+                    })
+                });
+            if retry_context_budget
+                .get("within_budget")
+                .and_then(Value::as_bool)
+                == Some(true)
                 && !evidence_context_trimmed
             {
                 if let Some(object) = retry_payload.as_object_mut() {
@@ -5530,29 +5738,51 @@ async fn enforce_answer_gate(
                         object.remove(key);
                     }
                 }
-                let retry_url = format!("{}/v1/chat/completions", chat_runtime_url.trim_end_matches('/'));
-                if let Ok(http) = state.client.post(retry_url)
+                let retry_url = format!(
+                    "{}/v1/chat/completions",
+                    chat_runtime_url.trim_end_matches('/')
+                );
+                if let Ok(http) = state
+                    .client
+                    .post(retry_url)
                     .timeout(Duration::from_secs(180))
                     .json(&retry_payload)
-                    .send().await
+                    .send()
+                    .await
                 {
                     if http.status().is_success() {
                         if let Ok(mut revised) = http.json::<Value>().await {
-                            if revised.pointer("/choices/0/message/content").and_then(Value::as_str)
+                            if revised
+                                .pointer("/choices/0/message/content")
+                                .and_then(Value::as_str)
                                 .is_some_and(|content| !content.trim().is_empty())
                             {
                                 revised["crai_context_budget"] = retry_context_budget;
                                 context_builder::validate_response(&mut revised, citations);
                                 validate_acquisition_citations(&mut revised, acquisition_citations);
                                 if let Some(evidence) = project_evidence {
-                                    project_evidence::validate_response_citations(&mut revised, evidence);
+                                    project_evidence::validate_response_citations(
+                                        &mut revised,
+                                        evidence,
+                                    );
                                 }
                                 completeness_validator::validate_response(&mut revised, question);
                                 verify_knowledge_answer_semantics(
-                                    state, &mut revised, citations, &verification_payload, chat_runtime_url
-                                ).await;
+                                    state,
+                                    &mut revised,
+                                    citations,
+                                    &verification_payload,
+                                    chat_runtime_url,
+                                )
+                                .await;
                                 if let Some(evidence) = project_evidence {
-                                    verify_project_claim_semantics(state, &mut revised, evidence, &verification_payload).await;
+                                    verify_project_claim_semantics(
+                                        state,
+                                        &mut revised,
+                                        evidence,
+                                        &verification_payload,
+                                    )
+                                    .await;
                                 }
                                 *response = revised;
                                 retry_attempted = true;
@@ -5566,7 +5796,9 @@ async fn enforce_answer_gate(
 
     if let Some(final_reason) = answer_benchmark::answer_gate_rejection_reason(response) {
         let blocked_message = "근거 검증을 통과하지 못해 답변을 보류했습니다. 독립 Reviewer가 핵심 주장을 근거로 확인하지 못했거나, 모순 또는 근거 부족을 발견했습니다.";
-        let has_choice = response.get("choices").and_then(Value::as_array)
+        let has_choice = response
+            .get("choices")
+            .and_then(Value::as_array)
             .is_some_and(|choices| !choices.is_empty());
         if has_choice {
             response["choices"][0]["message"]["content"] = json!(blocked_message);
@@ -6440,8 +6672,13 @@ async fn chat(
     }
 
     verify_knowledge_answer_semantics(
-        &state, &mut body, &citation_sources, &payload, &chat_runtime_url
-    ).await;
+        &state,
+        &mut body,
+        &citation_sources,
+        &payload,
+        &chat_runtime_url,
+    )
+    .await;
     enforce_answer_gate(
         &state,
         &mut body,
@@ -6452,7 +6689,8 @@ async fn chat(
         project_evidence_metadata.as_ref(),
         &question,
         effective_tokens,
-    ).await;
+    )
+    .await;
 
     Ok(Json(body))
 }

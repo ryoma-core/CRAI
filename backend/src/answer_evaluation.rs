@@ -90,7 +90,12 @@ pub struct VerdictProbabilities {
 
 impl VerdictProbabilities {
     fn values(&self) -> [f64; 4] {
-        [self.supported, self.contradicted, self.insufficient_evidence, self.unverifiable]
+        [
+            self.supported,
+            self.contradicted,
+            self.insufficient_evidence,
+            self.unverifiable,
+        ]
     }
     fn for_verdict(&self, verdict: ClaimVerdict) -> f64 {
         match verdict {
@@ -368,57 +373,167 @@ pub fn evaluate(
         for case in &dataset.cases {
             let response = response_by_model_case
                 .get(&(model_id.clone(), case.id.clone()))
-                .ok_or_else(|| format!("Missing response for model {} and case {}", model_id, case.id))?;
+                .ok_or_else(|| {
+                    format!(
+                        "Missing response for model {} and case {}",
+                        model_id, case.id
+                    )
+                })?;
             cases.push(evaluate_case(case, response, model_id)?);
         }
     }
 
     let mut model_cases: HashMap<String, Vec<&AnswerCaseResult>> = HashMap::new();
     for case in &cases {
-        model_cases.entry(case.model_id.clone()).or_default().push(case);
+        model_cases
+            .entry(case.model_id.clone())
+            .or_default()
+            .push(case);
     }
-    let model_comparison = model_cases.into_iter().map(|(model_id, model_results)| {
-        let n = model_results.len() as f64;
-        let avg = |f: fn(&AnswerCaseResult) -> f64| model_results.iter().map(|case| f(case)).sum::<f64>() / n;
-        let reasoning_cases = model_results.iter().copied()
-            .filter(|case| case.reasoning_step_count > 0)
-            .collect::<Vec<_>>();
-        let reasoning_structure_validity = if reasoning_cases.is_empty() {
-            None
-        } else {
-            Some(reasoning_cases.iter().filter(|case|
-                case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle
-            ).count() as f64 / reasoning_cases.len() as f64)
-        };
-        (model_id, ModelQualityMetrics {
-            response_count: model_results.len(),
-            expected_claim_coverage: avg(|case| case.expected_claim_coverage),
-            semantic_completeness_coverage: mean_optional(model_results.iter().map(|case| case.semantic_completeness_coverage)),
-            reasoning_review_coverage: mean_present(model_results.iter().map(|case| case.reasoning_review_coverage)),
-            reasoning_semantic_validity: mean_present(model_results.iter().map(|case| case.reasoning_semantic_validity)),
-            reasoning_consistency_validity: mean_present(model_results.iter().map(|case| case.reasoning_consistency_validity)),
-            reasoning_reviewed_step_count: model_results.iter().map(|case| case.reasoning_reviewed_step_count).sum(),
-            domain_check_pass_rate: {
-                let evaluated=model_results.iter().map(|case|case.domain_check_evaluated_count).sum::<usize>();
-                if evaluated==0 {None} else {Some(model_results.iter().map(|case|case.domain_check_passed_count).sum::<usize>() as f64/evaluated as f64)}
-            },
-            domain_check_passed_count:model_results.iter().map(|case|case.domain_check_passed_count).sum(),
-            domain_check_evaluated_count:model_results.iter().map(|case|case.domain_check_evaluated_count).sum(),
-            domain_check_unavailable_count: model_results.iter().map(|case| case.domain_check_unavailable_count).sum(),
-            reviewer_calibration: combine_reviewer_calibration(model_results.iter().filter_map(|case| case.reviewer_calibration.as_ref())),
-            observed_claim_precision: avg(|case| case.observed_claim_precision),
-            citation_id_validity: avg(|case| case.citation_id_validity),
-            unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
-            reasoning_structure_validity,
-            reasoning_evaluated_case_count: reasoning_cases.len(),
-            semantic_review_coverage: semantic_review_coverage(model_results.iter().copied()),
-            supported_claim_rate: semantic_rate(model_results.iter().map(|case| case.supported_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
-            contradicted_claim_rate: semantic_rate(model_results.iter().map(|case| case.contradicted_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
-            insufficient_evidence_claim_rate: semantic_rate(model_results.iter().map(|case| case.insufficient_evidence_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
-            unverifiable_claim_rate: semantic_rate(model_results.iter().map(|case| case.unverifiable_claim_count).sum(), model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum()),
-            semantic_reviewed_claim_count: model_results.iter().map(|case| case.semantic_reviewed_claim_count).sum(),
+    let model_comparison = model_cases
+        .into_iter()
+        .map(|(model_id, model_results)| {
+            let n = model_results.len() as f64;
+            let avg = |f: fn(&AnswerCaseResult) -> f64| {
+                model_results.iter().map(|case| f(case)).sum::<f64>() / n
+            };
+            let reasoning_cases = model_results
+                .iter()
+                .copied()
+                .filter(|case| case.reasoning_step_count > 0)
+                .collect::<Vec<_>>();
+            let reasoning_structure_validity = if reasoning_cases.is_empty() {
+                None
+            } else {
+                Some(
+                    reasoning_cases
+                        .iter()
+                        .filter(|case| {
+                            case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle
+                        })
+                        .count() as f64
+                        / reasoning_cases.len() as f64,
+                )
+            };
+            (
+                model_id,
+                ModelQualityMetrics {
+                    response_count: model_results.len(),
+                    expected_claim_coverage: avg(|case| case.expected_claim_coverage),
+                    semantic_completeness_coverage: mean_optional(
+                        model_results
+                            .iter()
+                            .map(|case| case.semantic_completeness_coverage),
+                    ),
+                    reasoning_review_coverage: mean_present(
+                        model_results
+                            .iter()
+                            .map(|case| case.reasoning_review_coverage),
+                    ),
+                    reasoning_semantic_validity: mean_present(
+                        model_results
+                            .iter()
+                            .map(|case| case.reasoning_semantic_validity),
+                    ),
+                    reasoning_consistency_validity: mean_present(
+                        model_results
+                            .iter()
+                            .map(|case| case.reasoning_consistency_validity),
+                    ),
+                    reasoning_reviewed_step_count: model_results
+                        .iter()
+                        .map(|case| case.reasoning_reviewed_step_count)
+                        .sum(),
+                    domain_check_pass_rate: {
+                        let evaluated = model_results
+                            .iter()
+                            .map(|case| case.domain_check_evaluated_count)
+                            .sum::<usize>();
+                        if evaluated == 0 {
+                            None
+                        } else {
+                            Some(
+                                model_results
+                                    .iter()
+                                    .map(|case| case.domain_check_passed_count)
+                                    .sum::<usize>() as f64
+                                    / evaluated as f64,
+                            )
+                        }
+                    },
+                    domain_check_passed_count: model_results
+                        .iter()
+                        .map(|case| case.domain_check_passed_count)
+                        .sum(),
+                    domain_check_evaluated_count: model_results
+                        .iter()
+                        .map(|case| case.domain_check_evaluated_count)
+                        .sum(),
+                    domain_check_unavailable_count: model_results
+                        .iter()
+                        .map(|case| case.domain_check_unavailable_count)
+                        .sum(),
+                    reviewer_calibration: combine_reviewer_calibration(
+                        model_results
+                            .iter()
+                            .filter_map(|case| case.reviewer_calibration.as_ref()),
+                    ),
+                    observed_claim_precision: avg(|case| case.observed_claim_precision),
+                    citation_id_validity: avg(|case| case.citation_id_validity),
+                    unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
+                    reasoning_structure_validity,
+                    reasoning_evaluated_case_count: reasoning_cases.len(),
+                    semantic_review_coverage: semantic_review_coverage(
+                        model_results.iter().copied(),
+                    ),
+                    supported_claim_rate: semantic_rate(
+                        model_results
+                            .iter()
+                            .map(|case| case.supported_claim_count)
+                            .sum(),
+                        model_results
+                            .iter()
+                            .map(|case| case.semantic_reviewed_claim_count)
+                            .sum(),
+                    ),
+                    contradicted_claim_rate: semantic_rate(
+                        model_results
+                            .iter()
+                            .map(|case| case.contradicted_claim_count)
+                            .sum(),
+                        model_results
+                            .iter()
+                            .map(|case| case.semantic_reviewed_claim_count)
+                            .sum(),
+                    ),
+                    insufficient_evidence_claim_rate: semantic_rate(
+                        model_results
+                            .iter()
+                            .map(|case| case.insufficient_evidence_claim_count)
+                            .sum(),
+                        model_results
+                            .iter()
+                            .map(|case| case.semantic_reviewed_claim_count)
+                            .sum(),
+                    ),
+                    unverifiable_claim_rate: semantic_rate(
+                        model_results
+                            .iter()
+                            .map(|case| case.unverifiable_claim_count)
+                            .sum(),
+                        model_results
+                            .iter()
+                            .map(|case| case.semantic_reviewed_claim_count)
+                            .sum(),
+                    ),
+                    semantic_reviewed_claim_count: model_results
+                        .iter()
+                        .map(|case| case.semantic_reviewed_claim_count)
+                        .sum(),
+                },
+            )
         })
-    }).collect();
+        .collect();
 
     let count = cases.len() as f64;
     let expected_claim_coverage = cases
@@ -426,16 +541,40 @@ pub fn evaluate(
         .map(|case| case.expected_claim_coverage)
         .sum::<f64>()
         / count;
-    let semantic_completeness_coverage = mean_optional(cases.iter().map(|case| case.semantic_completeness_coverage));
-    let reasoning_review_coverage = mean_present(cases.iter().map(|case| case.reasoning_review_coverage));
-    let reasoning_semantic_validity = mean_present(cases.iter().map(|case| case.reasoning_semantic_validity));
-    let reasoning_consistency_validity = mean_present(cases.iter().map(|case| case.reasoning_consistency_validity));
-    let reasoning_reviewed_step_count = cases.iter().map(|case| case.reasoning_reviewed_step_count).sum();
-    let domain_check_passed_count=cases.iter().map(|case|case.domain_check_passed_count).sum::<usize>();
-    let domain_check_evaluated_count=cases.iter().map(|case|case.domain_check_evaluated_count).sum::<usize>();
-    let domain_check_pass_rate=if domain_check_evaluated_count==0 {None} else {Some(domain_check_passed_count as f64/domain_check_evaluated_count as f64)};
-    let domain_check_unavailable_count = cases.iter().map(|case| case.domain_check_unavailable_count).sum();
-    let reviewer_calibration = combine_reviewer_calibration(cases.iter().filter_map(|case| case.reviewer_calibration.as_ref()));
+    let semantic_completeness_coverage =
+        mean_optional(cases.iter().map(|case| case.semantic_completeness_coverage));
+    let reasoning_review_coverage =
+        mean_present(cases.iter().map(|case| case.reasoning_review_coverage));
+    let reasoning_semantic_validity =
+        mean_present(cases.iter().map(|case| case.reasoning_semantic_validity));
+    let reasoning_consistency_validity =
+        mean_present(cases.iter().map(|case| case.reasoning_consistency_validity));
+    let reasoning_reviewed_step_count = cases
+        .iter()
+        .map(|case| case.reasoning_reviewed_step_count)
+        .sum();
+    let domain_check_passed_count = cases
+        .iter()
+        .map(|case| case.domain_check_passed_count)
+        .sum::<usize>();
+    let domain_check_evaluated_count = cases
+        .iter()
+        .map(|case| case.domain_check_evaluated_count)
+        .sum::<usize>();
+    let domain_check_pass_rate = if domain_check_evaluated_count == 0 {
+        None
+    } else {
+        Some(domain_check_passed_count as f64 / domain_check_evaluated_count as f64)
+    };
+    let domain_check_unavailable_count = cases
+        .iter()
+        .map(|case| case.domain_check_unavailable_count)
+        .sum();
+    let reviewer_calibration = combine_reviewer_calibration(
+        cases
+            .iter()
+            .filter_map(|case| case.reviewer_calibration.as_ref()),
+    );
     let citation_source_precision =
         mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
     let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
@@ -443,26 +582,51 @@ pub fn evaluate(
         mean_non_empty(cases.iter().map(|case| case.unsupported_claim_rate));
     let observed_claim_precision =
         mean_non_empty(cases.iter().map(|case| case.observed_claim_precision));
-    let reasoning_cases = cases.iter()
+    let reasoning_cases = cases
+        .iter()
         .filter(|case| case.reasoning_step_count > 0)
         .collect::<Vec<_>>();
     let reasoning_structure_validity = if reasoning_cases.is_empty() {
         None
     } else {
-        Some(reasoning_cases.iter().filter(|case|
-            case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle
-        ).count() as f64 / reasoning_cases.len() as f64)
+        Some(
+            reasoning_cases
+                .iter()
+                .filter(|case| {
+                    case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle
+                })
+                .count() as f64
+                / reasoning_cases.len() as f64,
+        )
     };
     let contradiction_count = cases.iter().map(|case| case.contradiction_count).sum();
-    let semantic_reviewed_claim_count = cases.iter().map(|case| case.semantic_reviewed_claim_count).sum::<usize>();
+    let semantic_reviewed_claim_count = cases
+        .iter()
+        .map(|case| case.semantic_reviewed_claim_count)
+        .sum::<usize>();
     let semantic_review_coverage = semantic_coverage(
         cases.iter().map(|case| case.observed_claim_count).sum(),
         semantic_reviewed_claim_count,
     );
-    let supported_claim_rate = semantic_rate(cases.iter().map(|case| case.supported_claim_count).sum(), semantic_reviewed_claim_count);
-    let contradicted_claim_rate = semantic_rate(cases.iter().map(|case| case.contradicted_claim_count).sum(), semantic_reviewed_claim_count);
-    let insufficient_evidence_claim_rate = semantic_rate(cases.iter().map(|case| case.insufficient_evidence_claim_count).sum(), semantic_reviewed_claim_count);
-    let unverifiable_claim_rate = semantic_rate(cases.iter().map(|case| case.unverifiable_claim_count).sum(), semantic_reviewed_claim_count);
+    let supported_claim_rate = semantic_rate(
+        cases.iter().map(|case| case.supported_claim_count).sum(),
+        semantic_reviewed_claim_count,
+    );
+    let contradicted_claim_rate = semantic_rate(
+        cases.iter().map(|case| case.contradicted_claim_count).sum(),
+        semantic_reviewed_claim_count,
+    );
+    let insufficient_evidence_claim_rate = semantic_rate(
+        cases
+            .iter()
+            .map(|case| case.insufficient_evidence_claim_count)
+            .sum(),
+        semantic_reviewed_claim_count,
+    );
+    let unverifiable_claim_rate = semantic_rate(
+        cases.iter().map(|case| case.unverifiable_claim_count).sum(),
+        semantic_reviewed_claim_count,
+    );
 
     let created_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -538,7 +702,9 @@ fn evaluate_case(
     let mut matched_expected = HashSet::new();
     let mut unmatched_claims = Vec::new();
     let mut unsupported_claim_count = 0usize;
-    let expected_by_id = expected.expected_claims.iter()
+    let expected_by_id = expected
+        .expected_claims
+        .iter()
         .map(|claim| (claim.id.as_str(), claim))
         .collect::<HashMap<_, _>>();
     let mut matched_observed = HashSet::new();
@@ -564,13 +730,21 @@ fn evaluate_case(
             .collect::<Vec<_>>();
 
         let best = if let Some(claim_id) = claim.expected_claim_id.as_deref() {
-            expected_by_id.get(claim_id).map(|reference| (claim_id, *reference))
+            expected_by_id
+                .get(claim_id)
+                .map(|reference| (claim_id, *reference))
         } else {
-            expected.expected_claims.iter()
+            expected
+                .expected_claims
+                .iter()
                 .map(|reference| (reference.id.as_str(), reference))
-                .max_by(|left, right| lexical_similarity(&claim.text, &left.1.text)
-                    .total_cmp(&lexical_similarity(&claim.text, &right.1.text)))
-                .filter(|(_, reference)| lexical_similarity(&claim.text, &reference.text) >= CLAIM_MATCH_THRESHOLD)
+                .max_by(|left, right| {
+                    lexical_similarity(&claim.text, &left.1.text)
+                        .total_cmp(&lexical_similarity(&claim.text, &right.1.text))
+                })
+                .filter(|(_, reference)| {
+                    lexical_similarity(&claim.text, &reference.text) >= CLAIM_MATCH_THRESHOLD
+                })
         };
 
         let matched = best;
@@ -583,7 +757,11 @@ fn evaluate_case(
             // The harness may deliberately withhold expected IDs from the model.
             // A deterministic claim match still means the response asserted it.
             asserted_expected_ids.insert(claim_id.to_string());
-            let index = expected.expected_claims.iter().position(|item| item.id == claim_id).unwrap();
+            let index = expected
+                .expected_claims
+                .iter()
+                .position(|item| item.id == claim_id)
+                .unwrap();
             matched_expected.insert(index);
             let required = reference
                 .required_sources
@@ -628,30 +806,73 @@ fn evaluate_case(
     } else {
         matched_observed.len() as f64 / observed_count as f64
     };
-    let observed_claim_ids = response.claims.iter().enumerate().map(|(index, claim)| {
-        if claim.id.trim().is_empty() { format!("observed-{}", index + 1) } else { claim.id.trim().to_string() }
-    }).collect::<HashSet<_>>();
-    let (invalid_reasoning_dependencies, reasoning_cycle) =
-        validate_reasoning_graph(&response.reasoning_steps, &expected_by_id, &observed_claim_ids);
+    let observed_claim_ids = response
+        .claims
+        .iter()
+        .enumerate()
+        .map(|(index, claim)| {
+            if claim.id.trim().is_empty() {
+                format!("observed-{}", index + 1)
+            } else {
+                claim.id.trim().to_string()
+            }
+        })
+        .collect::<HashSet<_>>();
+    let (invalid_reasoning_dependencies, reasoning_cycle) = validate_reasoning_graph(
+        &response.reasoning_steps,
+        &expected_by_id,
+        &observed_claim_ids,
+    );
     let (reasoning_review_coverage, reasoning_semantic_validity, reasoning_reviewed_step_count) =
         evaluate_reasoning_reviews(expected, response, model_id)?;
-    let reasoning_dependency_violations = validate_reasoning_verdict_propagation(&response.reasoning_steps, &response.reasoning_reviews);
+    let reasoning_dependency_violations = validate_reasoning_verdict_propagation(
+        &response.reasoning_steps,
+        &response.reasoning_reviews,
+    );
     let reasoning_consistency_validity = if response.reasoning_steps.is_empty() {
         None
     } else {
-        Some(if !response.reasoning_reviews.is_empty() && reasoning_dependency_violations.is_empty() { 1.0 } else { 0.0 })
+        Some(
+            if !response.reasoning_reviews.is_empty() && reasoning_dependency_violations.is_empty()
+            {
+                1.0
+            } else {
+                0.0
+            },
+        )
     };
-    let domain_check_results = crate::answer_domain_verifier::evaluate(&expected.domain_checks, &response.answer)?;
-    let domain_check_unavailable_count = domain_check_results.iter().filter(|item| item.status == "unavailable").count();
-    let domain_check_evaluated = domain_check_results.iter().filter(|item| matches!(item.status.as_str(), "passed" | "failed" | "timeout")).collect::<Vec<_>>();
-    let domain_check_passed_count=domain_check_evaluated.iter().filter(|item|item.status=="passed").count();
-    let domain_check_evaluated_count=domain_check_evaluated.len();
-    let domain_check_pass_rate=if domain_check_evaluated_count==0 {None} else {
-        Some(domain_check_passed_count as f64/domain_check_evaluated_count as f64)
+    let domain_check_results =
+        crate::answer_domain_verifier::evaluate(&expected.domain_checks, &response.answer)?;
+    let domain_check_unavailable_count = domain_check_results
+        .iter()
+        .filter(|item| item.status == "unavailable")
+        .count();
+    let domain_check_evaluated = domain_check_results
+        .iter()
+        .filter(|item| matches!(item.status.as_str(), "passed" | "failed" | "timeout"))
+        .collect::<Vec<_>>();
+    let domain_check_passed_count = domain_check_evaluated
+        .iter()
+        .filter(|item| item.status == "passed")
+        .count();
+    let domain_check_evaluated_count = domain_check_evaluated.len();
+    let domain_check_pass_rate = if domain_check_evaluated_count == 0 {
+        None
+    } else {
+        Some(domain_check_passed_count as f64 / domain_check_evaluated_count as f64)
     };
-    let reviewer_calibration = evaluate_reviewer_calibration(expected, response, model_id, &citation_map)?;
-    let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
-        .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
+    let reviewer_calibration =
+        evaluate_reviewer_calibration(expected, response, model_id, &citation_map)?;
+    let contradiction_count = expected
+        .mutually_exclusive_claim_groups
+        .iter()
+        .filter(|group| {
+            group
+                .iter()
+                .filter(|id| asserted_expected_ids.contains(*id))
+                .count()
+                > 1
+        })
         .count();
     let mut reviewed_claim_ids = HashSet::new();
     let mut reviewer_ids = HashSet::new();
@@ -667,16 +888,27 @@ fn evaluate_case(
                     && asserted_expected_ids.contains(&review.claim_id)))
             || !reviewed_claim_ids.insert(review.claim_id.as_str())
         {
-            return Err(format!("Case {} has an invalid or non-independent semantic review", expected.id));
+            return Err(format!(
+                "Case {} has an invalid or non-independent semantic review",
+                expected.id
+            ));
         }
-        if matches!(review.verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted)
-            && review.evidence_ids.is_empty()
+        if matches!(
+            review.verdict,
+            ClaimVerdict::Supported | ClaimVerdict::Contradicted
+        ) && review.evidence_ids.is_empty()
         {
-            return Err(format!("Case {} semantic verdict requires evidence IDs", expected.id));
+            return Err(format!(
+                "Case {} semantic verdict requires evidence IDs",
+                expected.id
+            ));
         }
         for evidence_id in &review.evidence_ids {
             if !citation_map.contains_key(evidence_id.as_str()) {
-                return Err(format!("Case {} review references unknown evidence ID {}", expected.id, evidence_id));
+                return Err(format!(
+                    "Case {} review references unknown evidence ID {}",
+                    expected.id, evidence_id
+                ));
             }
         }
         reviewer_ids.insert(review.reviewer_model_id.trim().to_string());
@@ -688,13 +920,17 @@ fn evaluate_case(
         }
     }
     let semantic_reviewed_claim_count = response.claim_reviews.len();
-    let semantic_review_coverage = if observed_count == 0 { None } else {
-        Some(semantic_reviewed_claim_count as f64 / observed_count as f64)
-    };
-    let semantic_rate = |count: usize| if semantic_reviewed_claim_count == 0 {
+    let semantic_review_coverage = if observed_count == 0 {
         None
     } else {
-        Some(count as f64 / semantic_reviewed_claim_count as f64)
+        Some(semantic_reviewed_claim_count as f64 / observed_count as f64)
+    };
+    let semantic_rate = |count: usize| {
+        if semantic_reviewed_claim_count == 0 {
+            None
+        } else {
+            Some(count as f64 / semantic_reviewed_claim_count as f64)
+        }
     };
 
     Ok(AnswerCaseResult {
@@ -704,7 +940,12 @@ fn evaluate_case(
         observed_claim_count: observed_count,
         matched_expected_claims: matched_expected.len(),
         expected_claim_coverage,
-        semantic_completeness_coverage: evaluate_completeness_reviews(expected, response, &observed_claim_ids, model_id)?,
+        semantic_completeness_coverage: evaluate_completeness_reviews(
+            expected,
+            response,
+            &observed_claim_ids,
+            model_id,
+        )?,
         reasoning_review_coverage,
         reasoning_semantic_validity,
         reasoning_consistency_validity,
@@ -747,86 +988,174 @@ fn evaluate_case(
 fn calibration_bins(
     values: impl Iterator<Item = (f64, bool)>,
 ) -> (Vec<ReviewerCalibrationBinMetrics>, f64) {
-    let mut counts=[0usize;10];
-    let mut confidence_sums=[0.0f64;10];
-    let mut correct_counts=[0usize;10];
-    let mut total=0usize;
+    let mut counts = [0usize; 10];
+    let mut confidence_sums = [0.0f64; 10];
+    let mut correct_counts = [0usize; 10];
+    let mut total = 0usize;
     for (confidence, correct) in values {
-        let index=((confidence.clamp(0.0,1.0)*10.0).floor() as usize).min(9);
-        counts[index]+=1;
-        confidence_sums[index]+=confidence;
-        if correct {correct_counts[index]+=1;}
-        total+=1;
+        let index = ((confidence.clamp(0.0, 1.0) * 10.0).floor() as usize).min(9);
+        counts[index] += 1;
+        confidence_sums[index] += confidence;
+        if correct {
+            correct_counts[index] += 1;
+        }
+        total += 1;
     }
-    let mut bins=Vec::new();
-    let mut ece=0.0;
+    let mut bins = Vec::new();
+    let mut ece = 0.0;
     for index in 0..10 {
-        if counts[index]==0 {continue;}
-        let mean_confidence=confidence_sums[index]/counts[index] as f64;
-        let accuracy=correct_counts[index] as f64/counts[index] as f64;
-        ece+=(counts[index] as f64/total as f64)*(accuracy-mean_confidence).abs();
+        if counts[index] == 0 {
+            continue;
+        }
+        let mean_confidence = confidence_sums[index] / counts[index] as f64;
+        let accuracy = correct_counts[index] as f64 / counts[index] as f64;
+        ece += (counts[index] as f64 / total as f64) * (accuracy - mean_confidence).abs();
         bins.push(ReviewerCalibrationBinMetrics {
-            bin_index:index,lower_bound:index as f64/10.0,upper_bound:(index+1) as f64/10.0,
-            count:counts[index],mean_confidence,accuracy
+            bin_index: index,
+            lower_bound: index as f64 / 10.0,
+            upper_bound: (index + 1) as f64 / 10.0,
+            count: counts[index],
+            mean_confidence,
+            accuracy,
         });
     }
-    (bins,ece)
+    (bins, ece)
 }
 
 fn combine_reviewer_calibration<'a>(
     values: impl Iterator<Item = &'a ReviewerCalibrationMetrics>,
 ) -> Option<ReviewerCalibrationMetrics> {
     let values = values.collect::<Vec<_>>();
-    if values.is_empty() { return None; }
-    let classes = [ClaimVerdict::Supported, ClaimVerdict::Contradicted, ClaimVerdict::InsufficientEvidence, ClaimVerdict::Unverifiable];
+    if values.is_empty() {
+        return None;
+    }
+    let classes = [
+        ClaimVerdict::Supported,
+        ClaimVerdict::Contradicted,
+        ClaimVerdict::InsufficientEvidence,
+        ClaimVerdict::Unverifiable,
+    ];
     let label_count = values.iter().map(|item| item.label_count).sum::<usize>();
-    let adjudicated_label_count = values.iter().map(|item| item.adjudicated_label_count).sum::<usize>();
-    let single_annotator_label_count = values.iter().map(|item| item.single_annotator_label_count).sum::<usize>();
-    if label_count == 0 { return None; }
-    let accuracy = values.iter().map(|item| item.accuracy * item.label_count as f64).sum::<f64>() / label_count as f64;
-    let brier_score = values.iter().map(|item| item.brier_score * item.label_count as f64).sum::<f64>() / label_count as f64;
-    let mut bin_counts=[0usize;10];let mut bin_confidence=[0.0f64;10];let mut bin_correct=[0usize;10];
+    let adjudicated_label_count = values
+        .iter()
+        .map(|item| item.adjudicated_label_count)
+        .sum::<usize>();
+    let single_annotator_label_count = values
+        .iter()
+        .map(|item| item.single_annotator_label_count)
+        .sum::<usize>();
+    if label_count == 0 {
+        return None;
+    }
+    let accuracy = values
+        .iter()
+        .map(|item| item.accuracy * item.label_count as f64)
+        .sum::<f64>()
+        / label_count as f64;
+    let brier_score = values
+        .iter()
+        .map(|item| item.brier_score * item.label_count as f64)
+        .sum::<f64>()
+        / label_count as f64;
+    let mut bin_counts = [0usize; 10];
+    let mut bin_confidence = [0.0f64; 10];
+    let mut bin_correct = [0usize; 10];
     for value in &values {
         for bin in &value.reliability_bins {
-            bin_counts[bin.bin_index]+=bin.count;
-            bin_confidence[bin.bin_index]+=bin.mean_confidence*bin.count as f64;
-            bin_correct[bin.bin_index]+=(bin.accuracy*bin.count as f64).round() as usize;
+            bin_counts[bin.bin_index] += bin.count;
+            bin_confidence[bin.bin_index] += bin.mean_confidence * bin.count as f64;
+            bin_correct[bin.bin_index] += (bin.accuracy * bin.count as f64).round() as usize;
         }
     }
-    let mut reliability_bins=Vec::new();
-    let mut expected_calibration_error=0.0;
+    let mut reliability_bins = Vec::new();
+    let mut expected_calibration_error = 0.0;
     for index in 0..10 {
-        if bin_counts[index]==0 {continue;}
-        let mean_confidence=bin_confidence[index]/bin_counts[index] as f64;
-        let accuracy=bin_correct[index] as f64/bin_counts[index] as f64;
-        expected_calibration_error+=(bin_counts[index] as f64/label_count as f64)*(accuracy-mean_confidence).abs();
+        if bin_counts[index] == 0 {
+            continue;
+        }
+        let mean_confidence = bin_confidence[index] / bin_counts[index] as f64;
+        let accuracy = bin_correct[index] as f64 / bin_counts[index] as f64;
+        expected_calibration_error +=
+            (bin_counts[index] as f64 / label_count as f64) * (accuracy - mean_confidence).abs();
         reliability_bins.push(ReviewerCalibrationBinMetrics {
-            bin_index:index,lower_bound:index as f64/10.0,upper_bound:(index+1) as f64/10.0,
-            count:bin_counts[index],mean_confidence,accuracy
+            bin_index: index,
+            lower_bound: index as f64 / 10.0,
+            upper_bound: (index + 1) as f64 / 10.0,
+            count: bin_counts[index],
+            mean_confidence,
+            accuracy,
         });
     }
     let mut per_class = Vec::new();
     for verdict in classes {
-        let mut tp=0usize; let mut fp=0usize; let mut fn_=0usize;
+        let mut tp = 0usize;
+        let mut fp = 0usize;
+        let mut fn_ = 0usize;
         for value in &values {
             if let Some(item) = value.per_class.iter().find(|item| item.verdict == verdict) {
-                tp += item.true_positive; fp += item.false_positive; fn_ += item.false_negative;
+                tp += item.true_positive;
+                fp += item.false_positive;
+                fn_ += item.false_negative;
             }
         }
-        let precision = if tp+fp==0 {0.0} else {tp as f64/(tp+fp) as f64};
-        let recall = if tp+fn_==0 {0.0} else {tp as f64/(tp+fn_) as f64};
-        let f1 = if precision+recall==0.0 {0.0} else {2.0*precision*recall/(precision+recall)};
-        per_class.push(ReviewerCalibrationClassMetrics { verdict, true_positive:tp, false_positive:fp, false_negative:fn_, precision, recall, f1 });
+        let precision = if tp + fp == 0 {
+            0.0
+        } else {
+            tp as f64 / (tp + fp) as f64
+        };
+        let recall = if tp + fn_ == 0 {
+            0.0
+        } else {
+            tp as f64 / (tp + fn_) as f64
+        };
+        let f1 = if precision + recall == 0.0 {
+            0.0
+        } else {
+            2.0 * precision * recall / (precision + recall)
+        };
+        per_class.push(ReviewerCalibrationClassMetrics {
+            verdict,
+            true_positive: tp,
+            false_positive: fp,
+            false_negative: fn_,
+            precision,
+            recall,
+            f1,
+        });
     }
-    let supported_classes = per_class.iter().filter(|item| item.true_positive + item.false_negative > 0).collect::<Vec<_>>();
-    let macro_precision=supported_classes.iter().map(|item|item.precision).sum::<f64>()/supported_classes.len() as f64;
-    let macro_recall=supported_classes.iter().map(|item|item.recall).sum::<f64>()/supported_classes.len() as f64;
-    let macro_f1=supported_classes.iter().map(|item|item.f1).sum::<f64>()/supported_classes.len() as f64;
+    let supported_classes = per_class
+        .iter()
+        .filter(|item| item.true_positive + item.false_negative > 0)
+        .collect::<Vec<_>>();
+    let macro_precision = supported_classes
+        .iter()
+        .map(|item| item.precision)
+        .sum::<f64>()
+        / supported_classes.len() as f64;
+    let macro_recall = supported_classes
+        .iter()
+        .map(|item| item.recall)
+        .sum::<f64>()
+        / supported_classes.len() as f64;
+    let macro_f1 =
+        supported_classes.iter().map(|item| item.f1).sum::<f64>() / supported_classes.len() as f64;
     Some(ReviewerCalibrationMetrics {
-        label_count, adjudicated_label_count, single_annotator_label_count,
-        gold_standard_status:if single_annotator_label_count == 0 {"fully_adjudicated_multi_annotator"} else {"contains_single_annotator_reference_labels"},
-        accuracy, macro_precision, macro_recall, macro_f1, brier_score,
-        expected_calibration_error, reliability_bins, per_class
+        label_count,
+        adjudicated_label_count,
+        single_annotator_label_count,
+        gold_standard_status: if single_annotator_label_count == 0 {
+            "fully_adjudicated_multi_annotator"
+        } else {
+            "contains_single_annotator_reference_labels"
+        },
+        accuracy,
+        macro_precision,
+        macro_recall,
+        macro_f1,
+        brier_score,
+        expected_calibration_error,
+        reliability_bins,
+        per_class,
     })
 }
 
@@ -838,7 +1167,10 @@ fn evaluate_reviewer_calibration(
 ) -> Result<Option<ReviewerCalibrationMetrics>, String> {
     if expected.reviewer_gold_claims.is_empty() {
         if !response.reviewer_calibration_reviews.is_empty() {
-            return Err(format!("Case {} has reviewer calibration output without human gold labels", expected.id));
+            return Err(format!(
+                "Case {} has reviewer calibration output without human gold labels",
+                expected.id
+            ));
         }
         return Ok(None);
     }
@@ -846,82 +1178,199 @@ fn evaluate_reviewer_calibration(
     let mut adjudicated_label_count = 0usize;
     let mut single_annotator_label_count = 0usize;
     for label in &expected.reviewer_gold_claims {
-        if label.id.trim().is_empty() || label.text.trim().is_empty()
+        if label.id.trim().is_empty()
+            || label.text.trim().is_empty()
             || gold.insert(label.id.as_str(), label).is_some()
             || label.evidence_ids.is_empty()
-            || label.evidence_ids.iter().any(|id| !citation_map.contains_key(id.as_str()))
+            || label
+                .evidence_ids
+                .iter()
+                .any(|id| !citation_map.contains_key(id.as_str()))
             || label.annotator_ids.is_empty()
             || label.annotator_ids.iter().any(|id| id.trim().is_empty())
             || label.annotator_ids.iter().collect::<HashSet<_>>().len() != label.annotator_ids.len()
             || (label.adjudicated && label.annotator_ids.len() < 2)
             || (!label.adjudicated && label.annotator_ids.len() != 1)
-        { return Err(format!("Case {} has invalid human reviewer gold label {}", expected.id, label.id)); }
-        if label.adjudicated { adjudicated_label_count += 1; } else { single_annotator_label_count += 1; }
+        {
+            return Err(format!(
+                "Case {} has invalid human reviewer gold label {}",
+                expected.id, label.id
+            ));
+        }
+        if label.adjudicated {
+            adjudicated_label_count += 1;
+        } else {
+            single_annotator_label_count += 1;
+        }
     }
     let mut predictions = HashMap::new();
     for review in &response.reviewer_calibration_reviews {
-        if review.reviewer_model_id.trim().is_empty() || review.reviewer_model_id.trim() == answer_model_id
+        if review.reviewer_model_id.trim().is_empty()
+            || review.reviewer_model_id.trim() == answer_model_id
             || !gold.contains_key(review.gold_claim_id.as_str())
-            || predictions.insert(review.gold_claim_id.as_str(), review).is_some()
-        { return Err(format!("Case {} has invalid or non-independent reviewer calibration output", expected.id)); }
+            || predictions
+                .insert(review.gold_claim_id.as_str(), review)
+                .is_some()
+        {
+            return Err(format!(
+                "Case {} has invalid or non-independent reviewer calibration output",
+                expected.id
+            ));
+        }
         let label = gold[review.gold_claim_id.as_str()];
-        let probabilities=review.probabilities.values();
-        let probability_sum=probabilities.iter().sum::<f64>();
-        if probabilities.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
-            || (probability_sum-1.0).abs()>0.001
-            || review.probabilities.for_verdict(review.verdict)+1e-9 < probabilities.iter().copied().fold(0.0,f64::max)
-        { return Err(format!("Case {} reviewer returned invalid or non-normalized probabilities for {}", expected.id, label.id)); }
+        let probabilities = review.probabilities.values();
+        let probability_sum = probabilities.iter().sum::<f64>();
+        if probabilities
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+            || (probability_sum - 1.0).abs() > 0.001
+            || review.probabilities.for_verdict(review.verdict) + 1e-9
+                < probabilities.iter().copied().fold(0.0, f64::max)
+        {
+            return Err(format!(
+                "Case {} reviewer returned invalid or non-normalized probabilities for {}",
+                expected.id, label.id
+            ));
+        }
         let unique = review.evidence_ids.iter().collect::<HashSet<_>>();
         if unique.len() != review.evidence_ids.len()
-            || review.evidence_ids.iter().any(|id| !label.evidence_ids.contains(id) || !citation_map.contains_key(id.as_str()))
-            || (matches!(review.verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && review.evidence_ids.is_empty())
-        { return Err(format!("Case {} reviewer calibration cited evidence outside gold claim {}", expected.id, label.id)); }
+            || review.evidence_ids.iter().any(|id| {
+                !label.evidence_ids.contains(id) || !citation_map.contains_key(id.as_str())
+            })
+            || (matches!(
+                review.verdict,
+                ClaimVerdict::Supported | ClaimVerdict::Contradicted
+            ) && review.evidence_ids.is_empty())
+        {
+            return Err(format!(
+                "Case {} reviewer calibration cited evidence outside gold claim {}",
+                expected.id, label.id
+            ));
+        }
     }
     if predictions.len() != gold.len() {
-        return Err(format!("Case {} reviewer calibrated {} of {} human-labelled claims", expected.id, predictions.len(), gold.len()));
+        return Err(format!(
+            "Case {} reviewer calibrated {} of {} human-labelled claims",
+            expected.id,
+            predictions.len(),
+            gold.len()
+        ));
     }
-    let classes = [ClaimVerdict::Supported, ClaimVerdict::Contradicted, ClaimVerdict::InsufficientEvidence, ClaimVerdict::Unverifiable];
-    let mut brier_total=0.0f64;
-    let mut confidence_observations=Vec::new();
+    let classes = [
+        ClaimVerdict::Supported,
+        ClaimVerdict::Contradicted,
+        ClaimVerdict::InsufficientEvidence,
+        ClaimVerdict::Unverifiable,
+    ];
+    let mut brier_total = 0.0f64;
+    let mut confidence_observations = Vec::new();
     for (id, actual) in &gold {
-        let review=predictions.get(id).ok_or_else(||format!("Missing reviewer prediction for {id}"))?;
-        let probabilities=review.probabilities.values();
-        let actual_index=match actual.verdict {ClaimVerdict::Supported=>0,ClaimVerdict::Contradicted=>1,ClaimVerdict::InsufficientEvidence=>2,ClaimVerdict::Unverifiable=>3};
-        brier_total+=probabilities.iter().enumerate().map(|(index,value)|{
-            let target=if index==actual_index {1.0} else {0.0};(value-target).powi(2)
-        }).sum::<f64>()/2.0;
-        let confidence=probabilities.iter().copied().fold(0.0,f64::max);
-        confidence_observations.push((confidence,review.verdict==actual.verdict));
+        let review = predictions
+            .get(id)
+            .ok_or_else(|| format!("Missing reviewer prediction for {id}"))?;
+        let probabilities = review.probabilities.values();
+        let actual_index = match actual.verdict {
+            ClaimVerdict::Supported => 0,
+            ClaimVerdict::Contradicted => 1,
+            ClaimVerdict::InsufficientEvidence => 2,
+            ClaimVerdict::Unverifiable => 3,
+        };
+        brier_total += probabilities
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let target = if index == actual_index { 1.0 } else { 0.0 };
+                (value - target).powi(2)
+            })
+            .sum::<f64>()
+            / 2.0;
+        let confidence = probabilities.iter().copied().fold(0.0, f64::max);
+        confidence_observations.push((confidence, review.verdict == actual.verdict));
     }
-    let brier_score=brier_total/gold.len() as f64;
-    let (reliability_bins,expected_calibration_error)=calibration_bins(confidence_observations.into_iter());
+    let brier_score = brier_total / gold.len() as f64;
+    let (reliability_bins, expected_calibration_error) =
+        calibration_bins(confidence_observations.into_iter());
     let mut per_class = Vec::new();
     for class in classes {
-        let mut tp=0usize; let mut fp=0usize; let mut fn_=0usize;
+        let mut tp = 0usize;
+        let mut fp = 0usize;
+        let mut fn_ = 0usize;
         for (id, actual) in &gold {
-            let predicted = predictions.get(id).ok_or_else(|| format!("Missing reviewer prediction for {id}"))?.verdict;
-            if actual.verdict == class && predicted == class { tp+=1; }
-            else if actual.verdict != class && predicted == class { fp+=1; }
-            else if actual.verdict == class && predicted != class { fn_+=1; }
+            let predicted = predictions
+                .get(id)
+                .ok_or_else(|| format!("Missing reviewer prediction for {id}"))?
+                .verdict;
+            if actual.verdict == class && predicted == class {
+                tp += 1;
+            } else if actual.verdict != class && predicted == class {
+                fp += 1;
+            } else if actual.verdict == class && predicted != class {
+                fn_ += 1;
+            }
         }
-        let precision = if tp+fp==0 {0.0} else {tp as f64/(tp+fp) as f64};
-        let recall = if tp+fn_==0 {0.0} else {tp as f64/(tp+fn_) as f64};
-        let f1 = if precision+recall==0.0 {0.0} else {2.0*precision*recall/(precision+recall)};
-        per_class.push(ReviewerCalibrationClassMetrics { verdict:class,true_positive:tp,false_positive:fp,false_negative:fn_,precision,recall,f1 });
+        let precision = if tp + fp == 0 {
+            0.0
+        } else {
+            tp as f64 / (tp + fp) as f64
+        };
+        let recall = if tp + fn_ == 0 {
+            0.0
+        } else {
+            tp as f64 / (tp + fn_) as f64
+        };
+        let f1 = if precision + recall == 0.0 {
+            0.0
+        } else {
+            2.0 * precision * recall / (precision + recall)
+        };
+        per_class.push(ReviewerCalibrationClassMetrics {
+            verdict: class,
+            true_positive: tp,
+            false_positive: fp,
+            false_negative: fn_,
+            precision,
+            recall,
+            f1,
+        });
     }
-    let accuracy = gold.iter().filter(|(id, actual)| predictions.get(&id).is_some_and(|review| review.verdict == actual.verdict)).count() as f64 / gold.len() as f64;
-    let supported_classes=per_class.iter().filter(|item|item.true_positive+item.false_negative>0).collect::<Vec<_>>();
-    let count=supported_classes.len() as f64;
+    let accuracy = gold
+        .iter()
+        .filter(|(id, actual)| {
+            predictions
+                .get(&id)
+                .is_some_and(|review| review.verdict == actual.verdict)
+        })
+        .count() as f64
+        / gold.len() as f64;
+    let supported_classes = per_class
+        .iter()
+        .filter(|item| item.true_positive + item.false_negative > 0)
+        .collect::<Vec<_>>();
+    let count = supported_classes.len() as f64;
     Ok(Some(ReviewerCalibrationMetrics {
-        label_count:gold.len(), adjudicated_label_count, single_annotator_label_count,
-        gold_standard_status:if single_annotator_label_count == 0 {"fully_adjudicated_multi_annotator"} else {"contains_single_annotator_reference_labels"},
+        label_count: gold.len(),
+        adjudicated_label_count,
+        single_annotator_label_count,
+        gold_standard_status: if single_annotator_label_count == 0 {
+            "fully_adjudicated_multi_annotator"
+        } else {
+            "contains_single_annotator_reference_labels"
+        },
         accuracy,
         brier_score,
         expected_calibration_error,
         reliability_bins,
-        macro_precision:supported_classes.iter().map(|item|item.precision).sum::<f64>()/count,
-        macro_recall:supported_classes.iter().map(|item|item.recall).sum::<f64>()/count,
-        macro_f1:supported_classes.iter().map(|item|item.f1).sum::<f64>()/count,
+        macro_precision: supported_classes
+            .iter()
+            .map(|item| item.precision)
+            .sum::<f64>()
+            / count,
+        macro_recall: supported_classes
+            .iter()
+            .map(|item| item.recall)
+            .sum::<f64>()
+            / count,
+        macro_f1: supported_classes.iter().map(|item| item.f1).sum::<f64>() / count,
         per_class,
     }))
 }
@@ -940,23 +1389,42 @@ fn evaluate_completeness_reviews(
     for review in &response.completeness_reviews {
         if review.reviewer_model_id.trim().is_empty()
             || review.reviewer_model_id.trim() == answer_model_id
-            || !expected.expected_claims.iter().any(|item| item.id == review.criterion_id)
+            || !expected
+                .expected_claims
+                .iter()
+                .any(|item| item.id == review.criterion_id)
             || !seen.insert(review.criterion_id.as_str())
         {
-            return Err(format!("Case {} has an invalid or non-independent completeness review", expected.id));
+            return Err(format!(
+                "Case {} has an invalid or non-independent completeness review",
+                expected.id
+            ));
         }
         let unique = review.supporting_claim_ids.iter().collect::<HashSet<_>>();
         if unique.len() != review.supporting_claim_ids.len()
-            || review.supporting_claim_ids.iter().any(|id| !observed_claim_ids.contains(id))
+            || review
+                .supporting_claim_ids
+                .iter()
+                .any(|id| !observed_claim_ids.contains(id))
             || (review.covered && review.supporting_claim_ids.is_empty())
             || (!review.covered && !review.supporting_claim_ids.is_empty())
         {
-            return Err(format!("Case {} has invalid completeness evidence for criterion {}", expected.id, review.criterion_id));
+            return Err(format!(
+                "Case {} has invalid completeness evidence for criterion {}",
+                expected.id, review.criterion_id
+            ));
         }
-        if review.covered { covered += 1; }
+        if review.covered {
+            covered += 1;
+        }
     }
     if seen.len() != expected.expected_claims.len() {
-        return Err(format!("Case {} completeness reviewer covered {} of {} required criteria", expected.id, seen.len(), expected.expected_claims.len()));
+        return Err(format!(
+            "Case {} completeness reviewer covered {} of {} required criteria",
+            expected.id,
+            seen.len(),
+            expected.expected_claims.len()
+        ));
     }
     Ok(Some(covered as f64 / expected.expected_claims.len() as f64))
 }
@@ -965,18 +1433,26 @@ fn validate_reasoning_verdict_propagation(
     steps: &[ReasoningStep],
     reviews: &[ReasoningReview],
 ) -> Vec<String> {
-    let verdicts = reviews.iter().map(|review| (review.step_id.as_str(), review.verdict))
+    let verdicts = reviews
+        .iter()
+        .map(|review| (review.step_id.as_str(), review.verdict))
         .collect::<HashMap<_, _>>();
     let mut violations = Vec::new();
     for step in steps {
-        if verdicts.get(step.id.as_str()) != Some(&ClaimVerdict::Supported) { continue; }
+        if verdicts.get(step.id.as_str()) != Some(&ClaimVerdict::Supported) {
+            continue;
+        }
         for dependency in &step.depends_on {
             match verdicts.get(dependency.as_str()) {
                 Some(ClaimVerdict::Supported) => {}
                 Some(verdict) => violations.push(format!(
-                    "supported_step_depends_on_non_supported_premise:{}:{}:{verdict:?}", step.id, dependency
+                    "supported_step_depends_on_non_supported_premise:{}:{}:{verdict:?}",
+                    step.id, dependency
                 )),
-                None => violations.push(format!("supported_step_depends_on_unreviewed_premise:{}:{}", step.id, dependency)),
+                None => violations.push(format!(
+                    "supported_step_depends_on_unreviewed_premise:{}:{}",
+                    step.id, dependency
+                )),
             }
         }
     }
@@ -989,37 +1465,85 @@ fn evaluate_reasoning_reviews(
     answer_model_id: &str,
 ) -> Result<(Option<f64>, Option<f64>, usize), String> {
     if response.reasoning_steps.is_empty() {
-        if !response.reasoning_reviews.is_empty() { return Err(format!("Case {} has reasoning reviews without steps", expected.id)); }
+        if !response.reasoning_reviews.is_empty() {
+            return Err(format!(
+                "Case {} has reasoning reviews without steps",
+                expected.id
+            ));
+        }
         return Ok((None, None, 0));
     }
-    if response.reasoning_reviews.is_empty() { return Ok((Some(0.0), Some(0.0), 0)); }
-    let step_evidence: HashMap<&str, HashSet<&str>> = response.reasoning_steps.iter()
-        .map(|step| (step.id.as_str(), step.evidence_ids.iter().map(String::as_str).collect()))
+    if response.reasoning_reviews.is_empty() {
+        return Ok((Some(0.0), Some(0.0), 0));
+    }
+    let step_evidence: HashMap<&str, HashSet<&str>> = response
+        .reasoning_steps
+        .iter()
+        .map(|step| {
+            (
+                step.id.as_str(),
+                step.evidence_ids.iter().map(String::as_str).collect(),
+            )
+        })
         .collect();
-    let available = response.citation_sources.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
+    let available = response
+        .citation_sources
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect::<HashSet<_>>();
     let mut seen = HashSet::new();
     let mut supported = 0usize;
     for review in &response.reasoning_reviews {
         let Some(allowed) = step_evidence.get(review.step_id.as_str()) else {
-            return Err(format!("Case {} reviewer referenced unknown step {}", expected.id, review.step_id));
+            return Err(format!(
+                "Case {} reviewer referenced unknown step {}",
+                expected.id, review.step_id
+            ));
         };
-        if review.reviewer_model_id.trim().is_empty() || review.reviewer_model_id.trim() == answer_model_id
+        if review.reviewer_model_id.trim().is_empty()
+            || review.reviewer_model_id.trim() == answer_model_id
             || !seen.insert(review.step_id.as_str())
-            || review.evidence_ids.iter().any(|id| !allowed.contains(id.as_str()) || !available.contains(id.as_str()))
-            || (matches!(review.verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && review.evidence_ids.is_empty())
-        { return Err(format!("Case {} has invalid reasoning review for {}", expected.id, review.step_id)); }
-        if review.verdict == ClaimVerdict::Supported { supported += 1; }
+            || review
+                .evidence_ids
+                .iter()
+                .any(|id| !allowed.contains(id.as_str()) || !available.contains(id.as_str()))
+            || (matches!(
+                review.verdict,
+                ClaimVerdict::Supported | ClaimVerdict::Contradicted
+            ) && review.evidence_ids.is_empty())
+        {
+            return Err(format!(
+                "Case {} has invalid reasoning review for {}",
+                expected.id, review.step_id
+            ));
+        }
+        if review.verdict == ClaimVerdict::Supported {
+            supported += 1;
+        }
     }
     if seen.len() != response.reasoning_steps.len() {
-        return Err(format!("Case {} reasoning reviewer covered {} of {} steps", expected.id, seen.len(), response.reasoning_steps.len()));
+        return Err(format!(
+            "Case {} reasoning reviewer covered {} of {} steps",
+            expected.id,
+            seen.len(),
+            response.reasoning_steps.len()
+        ));
     }
     let total = response.reasoning_steps.len();
-    Ok((Some(seen.len() as f64 / total as f64), Some(supported as f64 / total as f64), total))
+    Ok((
+        Some(seen.len() as f64 / total as f64),
+        Some(supported as f64 / total as f64),
+        total,
+    ))
 }
 
 fn mean_present(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    let values=values.flatten().collect::<Vec<_>>();
-    if values.is_empty() {None} else {Some(values.iter().sum::<f64>()/values.len() as f64)}
+    let values = values.flatten().collect::<Vec<_>>();
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.iter().sum::<f64>() / values.len() as f64)
+    }
 }
 
 fn mean_optional(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
@@ -1051,14 +1575,20 @@ fn validate_reasoning_graph(
             }
         }
     }
-    let step_ids = steps.iter().map(|step| step.id.as_str()).collect::<HashSet<_>>();
+    let step_ids = steps
+        .iter()
+        .map(|step| step.id.as_str())
+        .collect::<HashSet<_>>();
     let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
     for step in steps {
         for dependency in &step.depends_on {
             if !step_ids.contains(dependency.as_str()) {
                 invalid.push(format!("unknown_dependency:{}:{}", step.id, dependency));
             } else {
-                edges.entry(step.id.as_str()).or_default().push(dependency.as_str());
+                edges
+                    .entry(step.id.as_str())
+                    .or_default()
+                    .push(dependency.as_str());
             }
         }
     }
@@ -1069,10 +1599,17 @@ fn validate_reasoning_graph(
         visiting: &mut HashSet<&'a str>,
         visited: &mut HashSet<&'a str>,
     ) -> bool {
-        if visiting.contains(node) { return true; }
-        if visited.contains(node) { return false; }
+        if visiting.contains(node) {
+            return true;
+        }
+        if visited.contains(node) {
+            return false;
+        }
         visiting.insert(node);
-        if edges.get(node).is_some_and(|next| next.iter().any(|child| visit(child, edges, visiting, visited))) {
+        if edges.get(node).is_some_and(|next| {
+            next.iter()
+                .any(|child| visit(child, edges, visiting, visited))
+        }) {
             return true;
         }
         visiting.remove(node);
@@ -1082,7 +1619,9 @@ fn validate_reasoning_graph(
 
     let mut visiting = HashSet::new();
     let mut visited = HashSet::new();
-    let cycle = steps.iter().any(|step| visit(step.id.as_str(), &edges, &mut visiting, &mut visited));
+    let cycle = steps
+        .iter()
+        .any(|step| visit(step.id.as_str(), &edges, &mut visiting, &mut visited));
     (invalid, cycle)
 }
 
@@ -1101,39 +1640,79 @@ pub fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String>
                 case.id
             ));
         }
-        if case.expected_claims.is_empty() || case.expected_claims.len() > 64 || case.question.len() > 16_384 {
-            return Err(format!("Case {} has no expected claims or exceeds question/claim limits", case.id));
+        if case.expected_claims.is_empty()
+            || case.expected_claims.len() > 64
+            || case.question.len() > 16_384
+        {
+            return Err(format!(
+                "Case {} has no expected claims or exceeds question/claim limits",
+                case.id
+            ));
         }
-        let evidence_ids = case.evidence.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
-        if case.evidence.len() > 64 || evidence_ids.len() != case.evidence.len()
-            || case.evidence.iter().any(|item| item.id.trim().is_empty() || item.id.len() > 128
-                || item.source_path.trim().is_empty() || item.source_path.len() > 1024
-                || item.text.trim().is_empty() || item.text.len() > 32_768)
-        { return Err(format!("Case {} has invalid or oversized evidence", case.id)); }
+        let evidence_ids = case
+            .evidence
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<HashSet<_>>();
+        if case.evidence.len() > 64
+            || evidence_ids.len() != case.evidence.len()
+            || case.evidence.iter().any(|item| {
+                item.id.trim().is_empty()
+                    || item.id.len() > 128
+                    || item.source_path.trim().is_empty()
+                    || item.source_path.len() > 1024
+                    || item.text.trim().is_empty()
+                    || item.text.len() > 32_768
+            })
+        {
+            return Err(format!(
+                "Case {} has invalid or oversized evidence",
+                case.id
+            ));
+        }
         if case.reviewer_gold_claims.len() > 64 {
             return Err(format!("Case {} exceeds 64 reviewer gold labels", case.id));
         }
         let mut gold_ids = HashSet::new();
         for label in &case.reviewer_gold_claims {
             let annotators = label.annotator_ids.iter().collect::<HashSet<_>>();
-            if label.id.trim().is_empty() || label.id.len() > 128 || label.text.trim().is_empty() || label.text.len() > 4096
-                || !gold_ids.insert(label.id.as_str()) || label.evidence_ids.is_empty()
+            if label.id.trim().is_empty()
+                || label.id.len() > 128
+                || label.text.trim().is_empty()
+                || label.text.len() > 4096
+                || !gold_ids.insert(label.id.as_str())
+                || label.evidence_ids.is_empty()
                 || label.evidence_ids.len() > 16
-                || label.evidence_ids.iter().any(|id| !evidence_ids.contains(id.as_str()))
-                || label.annotator_ids.is_empty() || label.annotator_ids.len() > 8
-                || label.annotator_ids.iter().any(|id| id.trim().is_empty() || id.len() > 128)
+                || label
+                    .evidence_ids
+                    .iter()
+                    .any(|id| !evidence_ids.contains(id.as_str()))
+                || label.annotator_ids.is_empty()
+                || label.annotator_ids.len() > 8
+                || label
+                    .annotator_ids
+                    .iter()
+                    .any(|id| id.trim().is_empty() || id.len() > 128)
                 || annotators.len() != label.annotator_ids.len()
                 || (label.adjudicated && label.annotator_ids.len() < 2)
                 || (!label.adjudicated && label.annotator_ids.len() != 1)
-            { return Err(format!("Case {} has an invalid human gold label {}", case.id, label.id)); }
+            {
+                return Err(format!(
+                    "Case {} has an invalid human gold label {}",
+                    case.id, label.id
+                ));
+            }
         }
         crate::answer_domain_verifier::evaluate(&case.domain_checks, "")?;
         let mut claim_ids = HashSet::new();
         for claim in &case.expected_claims {
-            if claim.id.trim().is_empty() || claim.id.len() > 128
+            if claim.id.trim().is_empty()
+                || claim.id.len() > 128
                 || !claim_ids.insert(claim.id.as_str())
-                || claim.text.trim().is_empty() || claim.text.len() > 4096
-                || claim.required_sources.is_empty() || claim.required_sources.len() > 16
+                || claim.text.trim().is_empty()
+                || claim.text.len() > 4096
+                || claim.required_sources.is_empty()
+                || claim.required_sources.len() > 16
             {
                 return Err(format!("Case {} has an invalid expected claim", case.id));
             }
@@ -1144,7 +1723,10 @@ pub fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String>
                 || unique.len() != group.len()
                 || group.iter().any(|id| !claim_ids.contains(id.as_str()))
             {
-                return Err(format!("Case {} has an invalid mutually exclusive claim group", case.id));
+                return Err(format!(
+                    "Case {} has an invalid mutually exclusive claim group",
+                    case.id
+                ));
             }
         }
     }
@@ -1175,16 +1757,27 @@ fn tokens(value: &str) -> HashSet<String> {
 }
 
 fn semantic_rate(count: usize, reviewed: usize) -> Option<f64> {
-    if reviewed == 0 { None } else { Some(count as f64 / reviewed as f64) }
+    if reviewed == 0 {
+        None
+    } else {
+        Some(count as f64 / reviewed as f64)
+    }
 }
 
 fn semantic_coverage(observed: usize, reviewed: usize) -> Option<f64> {
-    if observed == 0 { None } else { Some(reviewed as f64 / observed as f64) }
+    if observed == 0 {
+        None
+    } else {
+        Some(reviewed as f64 / observed as f64)
+    }
 }
 
 fn semantic_review_coverage<'a>(cases: impl Iterator<Item = &'a AnswerCaseResult>) -> Option<f64> {
     let (observed, reviewed) = cases.fold((0usize, 0usize), |(observed, reviewed), case| {
-        (observed + case.observed_claim_count, reviewed + case.semantic_reviewed_claim_count)
+        (
+            observed + case.observed_claim_count,
+            reviewed + case.semantic_reviewed_claim_count,
+        )
     });
     semantic_coverage(observed, reviewed)
 }
@@ -1204,12 +1797,33 @@ mod tests {
     use super::*;
 
     fn confident_probabilities(verdict: ClaimVerdict) -> VerdictProbabilities {
-        let low=0.03;let other=0.04;
+        let low = 0.03;
+        let other = 0.04;
         match verdict {
-            ClaimVerdict::Supported => VerdictProbabilities { supported:0.90, contradicted:low, insufficient_evidence:other, unverifiable:low },
-            ClaimVerdict::Contradicted => VerdictProbabilities { supported:low, contradicted:0.90, insufficient_evidence:other, unverifiable:low },
-            ClaimVerdict::InsufficientEvidence => VerdictProbabilities { supported:low, contradicted:other, insufficient_evidence:0.90, unverifiable:low },
-            ClaimVerdict::Unverifiable => VerdictProbabilities { supported:low, contradicted:other, insufficient_evidence:low, unverifiable:0.90 },
+            ClaimVerdict::Supported => VerdictProbabilities {
+                supported: 0.90,
+                contradicted: low,
+                insufficient_evidence: other,
+                unverifiable: low,
+            },
+            ClaimVerdict::Contradicted => VerdictProbabilities {
+                supported: low,
+                contradicted: 0.90,
+                insufficient_evidence: other,
+                unverifiable: low,
+            },
+            ClaimVerdict::InsufficientEvidence => VerdictProbabilities {
+                supported: low,
+                contradicted: other,
+                insufficient_evidence: 0.90,
+                unverifiable: low,
+            },
+            ClaimVerdict::Unverifiable => VerdictProbabilities {
+                supported: low,
+                contradicted: other,
+                insufficient_evidence: low,
+                unverifiable: 0.90,
+            },
         }
     }
 
@@ -1380,7 +1994,8 @@ mod tests {
         expected.insert("known", &claim);
         let steps = vec![ReasoningStep {
             id: "step-1".into(),
-            assertion: String::new(), evidence_ids: Vec::new(),
+            assertion: String::new(),
+            evidence_ids: Vec::new(),
             depends_on: vec!["missing-step".into()],
             supports_claim_ids: vec!["missing-claim".into()],
         }];
@@ -1393,16 +2008,40 @@ mod tests {
     fn validates_reasoning_dependency_graph_and_detects_cycles() {
         let expected = HashMap::new();
         let valid = vec![
-            ReasoningStep { id: "premise".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec![], supports_claim_ids: vec![] },
-            ReasoningStep { id: "conclusion".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec!["premise".into()], supports_claim_ids: vec![] },
+            ReasoningStep {
+                id: "premise".into(),
+                assertion: String::new(),
+                evidence_ids: vec![],
+                depends_on: vec![],
+                supports_claim_ids: vec![],
+            },
+            ReasoningStep {
+                id: "conclusion".into(),
+                assertion: String::new(),
+                evidence_ids: vec![],
+                depends_on: vec!["premise".into()],
+                supports_claim_ids: vec![],
+            },
         ];
         let (invalid, cycle) = validate_reasoning_graph(&valid, &expected, &HashSet::new());
         assert!(invalid.is_empty());
         assert!(!cycle);
 
         let cyclic = vec![
-            ReasoningStep { id: "a".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec!["b".into()], supports_claim_ids: vec![] },
-            ReasoningStep { id: "b".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec!["a".into()], supports_claim_ids: vec![] },
+            ReasoningStep {
+                id: "a".into(),
+                assertion: String::new(),
+                evidence_ids: vec![],
+                depends_on: vec!["b".into()],
+                supports_claim_ids: vec![],
+            },
+            ReasoningStep {
+                id: "b".into(),
+                assertion: String::new(),
+                evidence_ids: vec![],
+                depends_on: vec!["a".into()],
+                supports_claim_ids: vec![],
+            },
         ];
         let (_, cycle) = validate_reasoning_graph(&cyclic, &expected, &HashSet::new());
         assert!(cycle);
@@ -1473,7 +2112,10 @@ mod tests {
         let report = evaluate(dataset, vec![response]).unwrap();
         assert_eq!(report.metrics.semantic_completeness_coverage, Some(0.5));
         assert_eq!(report.metrics.completeness, 0.5);
-        assert_eq!(report.model_comparison["fixture-model"].semantic_completeness_coverage, Some(0.5));
+        assert_eq!(
+            report.model_comparison["fixture-model"].semantic_completeness_coverage,
+            Some(0.5)
+        );
     }
 
     #[test]
@@ -1511,17 +2153,47 @@ mod tests {
     fn scores_reviewer_against_blind_human_gold_labels() {
         let (mut dataset, mut response) = fixture();
         dataset.cases[0].evidence = vec![EvaluationEvidence {
-            id:"E1".into(), source_path:"Security/kerberos.md".into(),
-            text:"The source states that Kerberos validates service tickets.".into()
+            id: "E1".into(),
+            source_path: "Security/kerberos.md".into(),
+            text: "The source states that Kerberos validates service tickets.".into(),
         }];
         dataset.cases[0].reviewer_gold_claims = vec![
-            ReviewerGoldClaim { id:"gold-supported".into(), text:"Kerberos validates service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported, annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true },
-            ReviewerGoldClaim { id:"gold-contradicted".into(), text:"Kerberos never uses service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Contradicted, annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true },
+            ReviewerGoldClaim {
+                id: "gold-supported".into(),
+                text: "Kerberos validates service tickets.".into(),
+                evidence_ids: vec!["E1".into()],
+                verdict: ClaimVerdict::Supported,
+                annotator_ids: vec!["annotator-1".into(), "annotator-2".into()],
+                adjudicated: true,
+            },
+            ReviewerGoldClaim {
+                id: "gold-contradicted".into(),
+                text: "Kerberos never uses service tickets.".into(),
+                evidence_ids: vec!["E1".into()],
+                verdict: ClaimVerdict::Contradicted,
+                annotator_ids: vec!["annotator-1".into(), "annotator-2".into()],
+                adjudicated: true,
+            },
         ];
-        response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
+        response.citation_sources = vec![CitationSource {
+            id: "E1".into(),
+            source_path: "Security/kerberos.md".into(),
+        }];
         response.reviewer_calibration_reviews = vec![
-            ReviewerCalibrationReview { gold_claim_id:"gold-supported".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["E1".into()], probabilities:confident_probabilities(ClaimVerdict::Supported) },
-            ReviewerCalibrationReview { gold_claim_id:"gold-contradicted".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Contradicted, evidence_ids:vec!["E1".into()], probabilities:confident_probabilities(ClaimVerdict::Contradicted) },
+            ReviewerCalibrationReview {
+                gold_claim_id: "gold-supported".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::Supported,
+                evidence_ids: vec!["E1".into()],
+                probabilities: confident_probabilities(ClaimVerdict::Supported),
+            },
+            ReviewerCalibrationReview {
+                gold_claim_id: "gold-contradicted".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::Contradicted,
+                evidence_ids: vec!["E1".into()],
+                probabilities: confident_probabilities(ClaimVerdict::Contradicted),
+            },
         ];
         let report = evaluate(dataset, vec![response]).unwrap();
         let calibration = report.metrics.reviewer_calibration.unwrap();
@@ -1537,15 +2209,28 @@ mod tests {
     fn rejects_reviewer_calibration_with_wrong_gold_verdict_evidence() {
         let (mut dataset, mut response) = fixture();
         dataset.cases[0].evidence = vec![EvaluationEvidence {
-            id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
+            id: "E1".into(),
+            source_path: "Security/kerberos.md".into(),
+            text: "Evidence".into(),
         }];
         dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
-            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported, annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true
+            id: "gold-1".into(),
+            text: "Claim".into(),
+            evidence_ids: vec!["E1".into()],
+            verdict: ClaimVerdict::Supported,
+            annotator_ids: vec!["annotator-1".into(), "annotator-2".into()],
+            adjudicated: true,
         }];
-        response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
+        response.citation_sources = vec![CitationSource {
+            id: "E1".into(),
+            source_path: "Security/kerberos.md".into(),
+        }];
         response.reviewer_calibration_reviews = vec![ReviewerCalibrationReview {
-            gold_claim_id:"gold-1".into(), reviewer_model_id:"independent-reviewer".into(),
-            verdict:ClaimVerdict::Supported, evidence_ids:vec!["unknown".into()], probabilities:confident_probabilities(ClaimVerdict::Supported)
+            gold_claim_id: "gold-1".into(),
+            reviewer_model_id: "independent-reviewer".into(),
+            verdict: ClaimVerdict::Supported,
+            evidence_ids: vec!["unknown".into()],
+            probabilities: confident_probabilities(ClaimVerdict::Supported),
         }];
         assert!(evaluate(dataset, vec![response]).is_err());
     }
@@ -1554,17 +2239,33 @@ mod tests {
     fn rejects_non_normalized_reviewer_probabilities() {
         let (mut dataset, mut response) = fixture();
         dataset.cases[0].evidence = vec![EvaluationEvidence {
-            id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
+            id: "E1".into(),
+            source_path: "Security/kerberos.md".into(),
+            text: "Evidence".into(),
         }];
         dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
-            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported,
-            annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true
+            id: "gold-1".into(),
+            text: "Claim".into(),
+            evidence_ids: vec!["E1".into()],
+            verdict: ClaimVerdict::Supported,
+            annotator_ids: vec!["annotator-1".into(), "annotator-2".into()],
+            adjudicated: true,
         }];
-        response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
+        response.citation_sources = vec![CitationSource {
+            id: "E1".into(),
+            source_path: "Security/kerberos.md".into(),
+        }];
         response.reviewer_calibration_reviews = vec![ReviewerCalibrationReview {
-            gold_claim_id:"gold-1".into(), reviewer_model_id:"independent-reviewer".into(),
-            verdict:ClaimVerdict::Supported, evidence_ids:vec!["E1".into()],
-            probabilities:VerdictProbabilities { supported:0.5, contradicted:0.1, insufficient_evidence:0.1, unverifiable:0.1 }
+            gold_claim_id: "gold-1".into(),
+            reviewer_model_id: "independent-reviewer".into(),
+            verdict: ClaimVerdict::Supported,
+            evidence_ids: vec!["E1".into()],
+            probabilities: VerdictProbabilities {
+                supported: 0.5,
+                contradicted: 0.1,
+                insufficient_evidence: 0.1,
+                unverifiable: 0.1,
+            },
         }];
         assert!(evaluate(dataset, vec![response]).is_err());
     }
@@ -1573,11 +2274,17 @@ mod tests {
     fn rejects_missing_reviewer_gold_predictions() {
         let (mut dataset, response) = fixture();
         dataset.cases[0].evidence = vec![EvaluationEvidence {
-            id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
+            id: "E1".into(),
+            source_path: "Security/kerberos.md".into(),
+            text: "Evidence".into(),
         }];
         dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
-            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported,
-            annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true
+            id: "gold-1".into(),
+            text: "Claim".into(),
+            evidence_ids: vec!["E1".into()],
+            verdict: ClaimVerdict::Supported,
+            annotator_ids: vec!["annotator-1".into(), "annotator-2".into()],
+            adjudicated: true,
         }];
         assert!(evaluate(dataset, vec![response]).is_err());
     }
@@ -1586,7 +2293,9 @@ mod tests {
     fn evaluates_deterministic_arithmetic_domain_checks() {
         let (mut dataset, mut response) = fixture();
         dataset.cases[0].domain_checks = vec![crate::answer_domain_verifier::DomainCheck {
-            id:"math-1".into(), kind:"arithmetic".into(), expression:Some("6*7".into()),
+            id: "math-1".into(),
+            kind: "arithmetic".into(),
+            expression: Some("6*7".into()),
             ..Default::default()
         }];
         response.answer = "The answer is 42.".into();
@@ -1651,12 +2360,36 @@ mod tests {
     fn evaluates_semantic_reasoning_steps_with_independent_reviews() {
         let (dataset, mut response) = fixture();
         response.reasoning_steps = vec![
-            ReasoningStep { id:"step-1".into(), assertion:"The cited source establishes premise A.".into(), evidence_ids:vec!["K1".into()], depends_on:vec![], supports_claim_ids:vec!["observed-1".into()] },
-            ReasoningStep { id:"step-2".into(), assertion:"Premise A supports conclusion B.".into(), evidence_ids:vec!["K1".into()], depends_on:vec!["step-1".into()], supports_claim_ids:vec!["observed-1".into()] },
+            ReasoningStep {
+                id: "step-1".into(),
+                assertion: "The cited source establishes premise A.".into(),
+                evidence_ids: vec!["K1".into()],
+                depends_on: vec![],
+                supports_claim_ids: vec!["observed-1".into()],
+            },
+            ReasoningStep {
+                id: "step-2".into(),
+                assertion: "Premise A supports conclusion B.".into(),
+                evidence_ids: vec!["K1".into()],
+                depends_on: vec!["step-1".into()],
+                supports_claim_ids: vec!["observed-1".into()],
+            },
         ];
         response.reasoning_reviews = vec![
-            ReasoningReview { step_id:"step-1".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["K1".into()], rationale:None },
-            ReasoningReview { step_id:"step-2".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::InsufficientEvidence, evidence_ids:vec![], rationale:None },
+            ReasoningReview {
+                step_id: "step-1".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::Supported,
+                evidence_ids: vec!["K1".into()],
+                rationale: None,
+            },
+            ReasoningReview {
+                step_id: "step-2".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::InsufficientEvidence,
+                evidence_ids: vec![],
+                rationale: None,
+            },
         ];
         let report = evaluate(dataset, vec![response]).unwrap();
         assert_eq!(report.cases[0].reasoning_review_coverage, Some(1.0));
@@ -1668,15 +2401,40 @@ mod tests {
     fn detects_unsupported_premise_propagation_into_supported_conclusion() {
         let (dataset, mut response) = fixture();
         response.citation_sources = vec![CitationSource {
-            id:"K1".into(), source_path:"Security/kerberos.md".into()
+            id: "K1".into(),
+            source_path: "Security/kerberos.md".into(),
         }];
         response.reasoning_steps = vec![
-            ReasoningStep { id:"premise".into(), assertion:"Premise is not established.".into(), evidence_ids:vec!["K1".into()], depends_on:vec![], supports_claim_ids:vec![] },
-            ReasoningStep { id:"conclusion".into(), assertion:"Conclusion depends on the premise.".into(), evidence_ids:vec!["K1".into()], depends_on:vec!["premise".into()], supports_claim_ids:vec![] },
+            ReasoningStep {
+                id: "premise".into(),
+                assertion: "Premise is not established.".into(),
+                evidence_ids: vec!["K1".into()],
+                depends_on: vec![],
+                supports_claim_ids: vec![],
+            },
+            ReasoningStep {
+                id: "conclusion".into(),
+                assertion: "Conclusion depends on the premise.".into(),
+                evidence_ids: vec!["K1".into()],
+                depends_on: vec!["premise".into()],
+                supports_claim_ids: vec![],
+            },
         ];
         response.reasoning_reviews = vec![
-            ReasoningReview { step_id:"premise".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::InsufficientEvidence, evidence_ids:vec![], rationale:None },
-            ReasoningReview { step_id:"conclusion".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["K1".into()], rationale:None },
+            ReasoningReview {
+                step_id: "premise".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::InsufficientEvidence,
+                evidence_ids: vec![],
+                rationale: None,
+            },
+            ReasoningReview {
+                step_id: "conclusion".into(),
+                reviewer_model_id: "independent-reviewer".into(),
+                verdict: ClaimVerdict::Supported,
+                evidence_ids: vec!["K1".into()],
+                rationale: None,
+            },
         ];
         let report = evaluate(dataset, vec![response]).unwrap();
         assert_eq!(report.cases[0].reasoning_consistency_validity, Some(0.0));
@@ -1687,12 +2445,18 @@ mod tests {
     fn rejects_reasoning_reviews_for_unknown_steps() {
         let (dataset, mut response) = fixture();
         response.reasoning_steps = vec![ReasoningStep {
-            id:"step-1".into(), assertion:"A testable proposition".into(),
-            evidence_ids:vec!["K1".into()], depends_on:vec![], supports_claim_ids:vec![],
+            id: "step-1".into(),
+            assertion: "A testable proposition".into(),
+            evidence_ids: vec!["K1".into()],
+            depends_on: vec![],
+            supports_claim_ids: vec![],
         }];
         response.reasoning_reviews = vec![ReasoningReview {
-            step_id:"unknown".into(), reviewer_model_id:"independent-reviewer".into(),
-            verdict:ClaimVerdict::Supported, evidence_ids:vec!["K1".into()], rationale:None,
+            step_id: "unknown".into(),
+            reviewer_model_id: "independent-reviewer".into(),
+            verdict: ClaimVerdict::Supported,
+            evidence_ids: vec!["K1".into()],
+            rationale: None,
         }];
         assert!(evaluate(dataset, vec![response]).is_err());
     }

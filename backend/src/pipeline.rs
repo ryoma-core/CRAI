@@ -6,7 +6,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -77,16 +80,26 @@ pub struct PipelineStats {
     pub decode_warnings: Vec<String>,
     #[serde(default)]
     pub reused_active_generation: bool,
-    #[serde(default)] pub source_bytes: u64,
-    #[serde(default)] pub source_hash_bytes_read: u64,
-    #[serde(default)] pub hash_cache_hits: usize,
-    #[serde(default)] pub hash_cache_misses: usize,
-    #[serde(default)] pub inventory_elapsed_ms: u64,
-    #[serde(default)] pub extraction_elapsed_ms: u64,
-    #[serde(default)] pub validation_elapsed_ms: u64,
-    #[serde(default)] pub aggregate_elapsed_ms: u64,
-    #[serde(default)] pub artifact_bytes: u64,
-    #[serde(default)] pub total_elapsed_ms: u64,
+    #[serde(default)]
+    pub source_bytes: u64,
+    #[serde(default)]
+    pub source_hash_bytes_read: u64,
+    #[serde(default)]
+    pub hash_cache_hits: usize,
+    #[serde(default)]
+    pub hash_cache_misses: usize,
+    #[serde(default)]
+    pub inventory_elapsed_ms: u64,
+    #[serde(default)]
+    pub extraction_elapsed_ms: u64,
+    #[serde(default)]
+    pub validation_elapsed_ms: u64,
+    #[serde(default)]
+    pub aggregate_elapsed_ms: u64,
+    #[serde(default)]
+    pub artifact_bytes: u64,
+    #[serde(default)]
+    pub total_elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -141,9 +154,12 @@ fn sha256_source_snapshot(
 ) -> Result<String, String> {
     let mut file = File::open(path)
         .map_err(|error| format!("Cannot open source {}: {error}", path.display()))?;
-    let before = file
-        .metadata()
-        .map_err(|error| format!("Source metadata read failed for {}: {error}", path.display()))?;
+    let before = file.metadata().map_err(|error| {
+        format!(
+            "Source metadata read failed for {}: {error}",
+            path.display()
+        )
+    })?;
     if before.len() != expected_size
         || metadata_modified_unix_nanos(&before) != expected_modified_unix_nanos
     {
@@ -165,9 +181,12 @@ fn sha256_source_snapshot(
         hasher.update(&buffer[..count]);
     }
 
-    let after_handle = file
-        .metadata()
-        .map_err(|error| format!("Source metadata recheck failed for {}: {error}", path.display()))?;
+    let after_handle = file.metadata().map_err(|error| {
+        format!(
+            "Source metadata recheck failed for {}: {error}",
+            path.display()
+        )
+    })?;
     let after_path = fs::metadata(path)
         .map_err(|error| format!("Source path recheck failed for {}: {error}", path.display()))?;
     let snapshot_matches = |metadata: &fs::Metadata| {
@@ -506,7 +525,9 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, St
         .ok_or_else(|| format!("Artifact path has no parent: {}", path.display()))?;
     let temporary = parent.join(format!(
         ".{}.{}.tmp",
-        path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact"),
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("artifact"),
         Uuid::new_v4()
     ));
     let file = OpenOptions::new()
@@ -602,8 +623,7 @@ fn build_document(
     let artifact = format!("documents/{id}.jsonl");
     let artifact_path = generation_dir.join(&artifact);
 
-    let (artifact_size_bytes, artifact_sha256) =
-        write_document_chunks(&artifact_path, &chunks)?;
+    let (artifact_size_bytes, artifact_sha256) = write_document_chunks(&artifact_path, &chunks)?;
 
     Ok((
         DocumentManifest {
@@ -632,11 +652,16 @@ fn validate_generation(
 
     for (manifest_id, document) in manifest.documents.iter_mut() {
         if manifest_id != &document.document_id {
-            return Err(format!("Manifest document identity mismatch: {manifest_id}"));
+            return Err(format!(
+                "Manifest document identity mismatch: {manifest_id}"
+            ));
         }
         let expected_artifact = format!("documents/{}.jsonl", document.document_id);
         if document.artifact != expected_artifact {
-            return Err(format!("Unexpected artifact path for {}", document.source_path));
+            return Err(format!(
+                "Unexpected artifact path for {}",
+                document.source_path
+            ));
         }
         let artifact = generation_dir.join(&document.artifact);
         let metadata = fs::metadata(&artifact)
@@ -983,7 +1008,9 @@ impl CheckpointJournal {
                 .map_err(|error| format!("Checkpoint journal read failed: {error}"))?;
             let mut parse_len = bytes.len();
             if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-                let tail_start = bytes.iter().rposition(|byte| *byte == b'\n')
+                let tail_start = bytes
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
                     .map(|index| index + 1)
                     .unwrap_or(0);
                 let tail = &bytes[tail_start..];
@@ -1007,12 +1034,17 @@ impl CheckpointJournal {
                     }
                     Err(error) => {
                         // A malformed complete record is not trusted. Its document is reprocessed.
-                        eprintln!("Ignoring invalid checkpoint journal record at line {}: {error}", index + 1);
+                        eprintln!(
+                            "Ignoring invalid checkpoint journal record at line {}: {error}",
+                            index + 1
+                        );
                     }
                 }
             }
             if append_newline {
-                let tail_start = bytes.iter().rposition(|byte| *byte == b'\n')
+                let tail_start = bytes
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
                     .map(|index| index + 1)
                     .unwrap_or(0);
                 let tail = &bytes[tail_start..];
@@ -1036,7 +1068,9 @@ impl CheckpointJournal {
             file.write_all(b"\n")
                 .and_then(|_| file.flush())
                 .and_then(|_| file.sync_all())
-                .map_err(|error| format!("Checkpoint journal delimiter recovery failed: {error}"))?;
+                .map_err(|error| {
+                    format!("Checkpoint journal delimiter recovery failed: {error}")
+                })?;
         }
         Ok(Self {
             file,
@@ -1075,7 +1109,10 @@ impl CheckpointJournal {
             .flush()
             .and_then(|_| self.file.sync_all())
             .map_err(|error| format!("Checkpoint journal group commit failed: {error}"))?;
-        eprintln!("Knowledge checkpoint journal group committed: records={}", self.pending);
+        eprintln!(
+            "Knowledge checkpoint journal group committed: records={}",
+            self.pending
+        );
         self.pending = 0;
         Ok(())
     }
@@ -1105,7 +1142,9 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
         .map_err(|error| format!("Checkpoint directory creation failed: {error}"))?;
     let temporary = parent.join(format!(
         ".{}.{}.tmp",
-        path.file_name().and_then(|name| name.to_str()).unwrap_or("checkpoint"),
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("checkpoint"),
         Uuid::new_v4()
     ));
     let mut file = OpenOptions::new()
@@ -1143,7 +1182,9 @@ fn write_checkpoint_atomically_unflushed<T: Serialize>(
         .map_err(|error| format!("Checkpoint directory creation failed: {error}"))?;
     let temporary = parent.join(format!(
         ".{}.{}.tmp",
-        path.file_name().and_then(|name| name.to_str()).unwrap_or("checkpoint"),
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("checkpoint"),
         Uuid::new_v4()
     ));
     let mut file = OpenOptions::new()
@@ -1295,7 +1336,11 @@ fn source_inventory_fingerprint(
     hasher.update([0]);
     hasher.update(mode.as_bytes());
     hasher.update([0]);
-    hasher.update(base_generation_id.unwrap_or("no-active-generation").as_bytes());
+    hasher.update(
+        base_generation_id
+            .unwrap_or("no-active-generation")
+            .as_bytes(),
+    );
     hasher.update([0]);
     for (path, hash) in files {
         let relative = path
@@ -1321,7 +1366,11 @@ fn source_resume_key(
     hasher.update([0]);
     hasher.update(mode.as_bytes());
     hasher.update([0]);
-    hasher.update(base_generation_id.unwrap_or("no-active-generation").as_bytes());
+    hasher.update(
+        base_generation_id
+            .unwrap_or("no-active-generation")
+            .as_bytes(),
+    );
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -1353,7 +1402,11 @@ fn stats_for_published_generation(
         lossy_decoded_files: 0,
         decode_warnings: Vec::new(),
         reused_active_generation: false,
-        source_bytes: manifest.documents.values().map(|document| document.size_bytes).sum(),
+        source_bytes: manifest
+            .documents
+            .values()
+            .map(|document| document.size_bytes)
+            .sum(),
         source_hash_bytes_read: 0,
         hash_cache_hits: 0,
         hash_cache_misses: 0,
@@ -1361,7 +1414,11 @@ fn stats_for_published_generation(
         extraction_elapsed_ms: 0,
         validation_elapsed_ms: 0,
         aggregate_elapsed_ms: 0,
-        artifact_bytes: manifest.documents.values().map(|document| document.artifact_size_bytes).sum(),
+        artifact_bytes: manifest
+            .documents
+            .values()
+            .map(|document| document.artifact_size_bytes)
+            .sum(),
         total_elapsed_ms: 0,
     };
     for (source, source_hash) in files {
@@ -1376,7 +1433,9 @@ fn stats_for_published_generation(
             .get(&id)
             .ok_or_else(|| format!("Published Generation is missing source: {relative}"))?;
         if document.sha256 != *source_hash {
-            return Err(format!("Published Generation source hash mismatch: {relative}"));
+            return Err(format!(
+                "Published Generation source hash mismatch: {relative}"
+            ));
         }
         stats.scanned += 1;
         match previous_docs.and_then(|documents| documents.get(&id)) {
@@ -1439,9 +1498,14 @@ fn process_source_document(
     let id = document_id(&relative);
     let old = previous_docs.and_then(|documents| documents.get(&id));
 
-    if let Some(checkpoint) =
-        load_document_checkpoint(checkpoint_dir, &id, &relative, source_hash, generation_dir, journal_entries)?
-    {
+    if let Some(checkpoint) = load_document_checkpoint(
+        checkpoint_dir,
+        &id,
+        &relative,
+        source_hash,
+        generation_dir,
+        journal_entries,
+    )? {
         let status = if old.is_some_and(|document| document.sha256 == source_hash) {
             DocumentProcessStatus::Unchanged
         } else if old.is_some() {
@@ -1472,13 +1536,14 @@ fn process_source_document(
         }
         if fs::hard_link(&old_artifact, &new_artifact).is_err() {
             // Cross-volume or unsupported-filesystem fallback.
-            fs::copy(&old_artifact, &new_artifact)
-                .map_err(|error| format!("Artifact reuse failed for {}: {error}", old.source_path))?;
+            fs::copy(&old_artifact, &new_artifact).map_err(|error| {
+                format!("Artifact reuse failed for {}: {error}", old.source_path)
+            })?;
             File::open(&new_artifact)
                 .and_then(|file| file.sync_all())
                 .map_err(|error| format!("Copied artifact durable flush failed: {error}"))?;
         }
-            let mut reused = old.clone();
+        let mut reused = old.clone();
         reused.artifact_size_bytes = fs::metadata(&new_artifact)
             .map_err(|error| format!("Reused artifact metadata failed: {error}"))?
             .len();
@@ -1496,10 +1561,7 @@ fn process_source_document(
         lossy_decoded: lossy,
         durability_version: 1,
     };
-    write_checkpoint_atomically_unflushed(
-        &checkpoint_dir.join(format!("{id}.json")),
-        &checkpoint,
-    )?;
+    write_checkpoint_atomically_unflushed(&checkpoint_dir.join(format!("{id}.json")), &checkpoint)?;
     journal
         .lock()
         .map_err(|_| "Checkpoint journal lock poisoned".to_string())?
@@ -1572,8 +1634,10 @@ pub fn build_generation(
     let mut source_cache = if cache_path.is_file() {
         match fs::read(&cache_path)
             .map_err(|error| error.to_string())
-            .and_then(|bytes| serde_json::from_slice::<SourceInventoryCache>(&bytes).map_err(|error| error.to_string()))
-        {
+            .and_then(|bytes| {
+                serde_json::from_slice::<SourceInventoryCache>(&bytes)
+                    .map_err(|error| error.to_string())
+            }) {
             Ok(cache) if cache.version == 1 && cache.source_root == canonical_source_root => cache,
             Ok(_) => SourceInventoryCache {
                 version: 1,
@@ -1607,8 +1671,12 @@ pub fn build_generation(
     let mut source_bytes_total = 0u64;
 
     for source in &sources {
-        let metadata = fs::metadata(source)
-            .map_err(|error| format!("Source metadata read failed for {}: {error}", source.display()))?;
+        let metadata = fs::metadata(source).map_err(|error| {
+            format!(
+                "Source metadata read failed for {}: {error}",
+                source.display()
+            )
+        })?;
         source_bytes_total = source_bytes_total.saturating_add(metadata.len());
         let relative = source
             .strip_prefix(source_root)
@@ -1632,11 +1700,17 @@ pub fn build_generation(
             next_cache_entries.insert(relative, entry);
             reused_hashes += 1;
         } else {
-            sources_to_hash.push((source.clone(), relative, metadata.len(), modified_unix_nanos));
+            sources_to_hash.push((
+                source.clone(),
+                relative,
+                metadata.len(),
+                modified_unix_nanos,
+            ));
         }
     }
 
-    let source_hash_bytes_read = sources_to_hash.iter()
+    let source_hash_bytes_read = sources_to_hash
+        .iter()
         .fold(0u64, |total, (_, _, size, _)| total.saturating_add(*size));
     let hash_cache_misses = sources_to_hash.len();
     let hash_workers = knowledge_worker_count().min(sources_to_hash.len().max(1));
@@ -1653,14 +1727,16 @@ pub fn build_generation(
                     else {
                         break;
                     };
-                    let result = sha256_source_snapshot(
-                        source,
-                        *size_bytes,
-                        *modified_unix_nanos,
-                    )
-                    .map(|hash| {
-                        (source.clone(), relative.clone(), *size_bytes, *modified_unix_nanos, hash)
-                    });
+                    let result = sha256_source_snapshot(source, *size_bytes, *modified_unix_nanos)
+                        .map(|hash| {
+                            (
+                                source.clone(),
+                                relative.clone(),
+                                *size_bytes,
+                                *modified_unix_nanos,
+                                hash,
+                            )
+                        });
                     hashed_sources
                         .lock()
                         .map_err(|_| "Knowledge hash result lock poisoned".to_string())?
@@ -1695,8 +1771,8 @@ pub fn build_generation(
         files.push((source, sha256));
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
-    let cache_changed = !sources_to_hash.is_empty()
-        || source_cache.entries.len() != next_cache_entries.len();
+    let cache_changed =
+        !sources_to_hash.is_empty() || source_cache.entries.len() != next_cache_entries.len();
     source_cache.entries = next_cache_entries;
     if cache_changed {
         write_json_atomically(&cache_path, &source_cache)?;
@@ -1761,11 +1837,7 @@ pub fn build_generation(
         mode_name,
         base_generation_id.as_deref(),
     )?;
-    let resume_key = source_resume_key(
-        source_root,
-        mode_name,
-        base_generation_id.as_deref(),
-    )?;
+    let resume_key = source_resume_key(source_root, mode_name, base_generation_id.as_deref())?;
     let generation_id = format!("generation-{inventory_fingerprint}");
     let published_generation_dir = generations_root.join(&generation_id);
 
@@ -1849,7 +1921,9 @@ pub fn build_generation(
 
     let extraction_started = std::time::Instant::now();
     let checkpoint_journal = Arc::new(Mutex::new(CheckpointJournal::open(
-        &generation_dir.join(".resume").join("checkpoint-journal.jsonl"),
+        &generation_dir
+            .join(".resume")
+            .join("checkpoint-journal.jsonl"),
         CHECKPOINT_JOURNAL_BATCH_SIZE,
     )?));
     let journal_entries = checkpoint_journal
@@ -1980,8 +2054,9 @@ pub fn build_generation(
     let validation_started = std::time::Instant::now();
     stats.total_chunks = validate_generation(&generation_dir, &mut manifest)?.0;
     stats.validation_elapsed_ms = validation_started.elapsed().as_millis() as u64;
-    stats.artifact_bytes = manifest.documents.values()
-        .fold(0u64, |total, document| total.saturating_add(document.artifact_size_bytes));
+    stats.artifact_bytes = manifest.documents.values().fold(0u64, |total, document| {
+        total.saturating_add(document.artifact_size_bytes)
+    });
     eprintln!(
         "Knowledge generation validation complete: chunks={}, elapsed_ms={}",
         stats.total_chunks,
@@ -2053,10 +2128,9 @@ pub fn recover_stale_generation_staging(
             continue;
         }
         let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|name| name.starts_with(".staging-generation-") || name.starts_with(".resume-generation-"))
-        {
+        if name.to_str().is_some_and(|name| {
+            name.starts_with(".staging-generation-") || name.starts_with(".resume-generation-")
+        }) {
             retained += 1;
         }
     }
@@ -2496,8 +2570,7 @@ mod tests {
         let after_reuse: SourceInventoryCache =
             serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
         assert_eq!(
-            after_reuse.entries["cache.md"].verified_at_unix,
-            cached_timestamp,
+            after_reuse.entries["cache.md"].verified_at_unix, cached_timestamp,
             "unchanged size/mtime should reuse the cached digest"
         );
 
@@ -2548,10 +2621,7 @@ mod tests {
 
     #[test]
     fn checkpoint_journal_group_commits_multiple_document_checkpoints() {
-        let root = std::env::temp_dir().join(format!(
-            "crai-checkpoint-journal-{}",
-            Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("crai-checkpoint-journal-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("checkpoint-journal.jsonl");
         let make_checkpoint = |id: &str| DocumentCheckpoint {
@@ -2578,29 +2648,24 @@ mod tests {
             journal.append(&make_checkpoint("doc-a")).unwrap();
             assert_eq!(journal.pending, 1);
             journal.append(&make_checkpoint("doc-b")).unwrap();
-            assert_eq!(journal.pending, 0, "second record should group-commit both entries");
+            assert_eq!(
+                journal.pending, 0,
+                "second record should group-commit both entries"
+            );
         }
 
         let reopened = CheckpointJournal::open(&path, 2).unwrap();
         assert_eq!(reopened.entries.len(), 2);
-        assert_eq!(
-            reopened.entries["doc-a"].source_sha256,
-            "source-doc-a"
-        );
-        assert_eq!(
-            reopened.entries["doc-b"].artifact_sha256,
-            "artifact-doc-b"
-        );
+        assert_eq!(reopened.entries["doc-a"].source_sha256, "source-doc-a");
+        assert_eq!(reopened.entries["doc-b"].artifact_sha256, "artifact-doc-b");
         drop(reopened);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn checkpoint_journal_ignores_a_torn_trailing_record() {
-        let root = std::env::temp_dir().join(format!(
-            "crai-checkpoint-journal-tail-{}",
-            Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("crai-checkpoint-journal-tail-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("checkpoint-journal.jsonl");
         let checkpoint = DocumentCheckpoint {
@@ -2804,8 +2869,7 @@ mod tests {
         ];
         files.sort_by(|left, right| left.0.cmp(&right.0));
         let inventory_fingerprint =
-            source_inventory_fingerprint(&workspace.source, &files, "full-rebuild", None)
-                .unwrap();
+            source_inventory_fingerprint(&workspace.source, &files, "full-rebuild", None).unwrap();
         let resume_key = source_resume_key(&workspace.source, "full-rebuild", None).unwrap();
         let generation_id = format!("generation-{inventory_fingerprint}");
         let generation_dir = workspace
@@ -2834,9 +2898,12 @@ mod tests {
         // have reached disk, but before the complete Generation was published.
         let journal = Arc::new(Mutex::new(
             CheckpointJournal::open(
-                &generation_dir.join(".resume").join("checkpoint-journal.jsonl"),
+                &generation_dir
+                    .join(".resume")
+                    .join("checkpoint-journal.jsonl"),
                 1,
-            ).unwrap(),
+            )
+            .unwrap(),
         ));
         let journal_entries = journal.lock().unwrap().entries.clone();
         process_source_document(
@@ -2887,9 +2954,12 @@ mod tests {
         let first_hash = sha256_file(&source).unwrap();
         let journal = Arc::new(Mutex::new(
             CheckpointJournal::open(
-                &generation_dir.join(".resume").join("checkpoint-journal.jsonl"),
+                &generation_dir
+                    .join(".resume")
+                    .join("checkpoint-journal.jsonl"),
                 1,
-            ).unwrap(),
+            )
+            .unwrap(),
         ));
         let mut journal_entries = journal.lock().unwrap().entries.clone();
         let first = process_source_document(
@@ -2919,7 +2989,10 @@ mod tests {
             &journal_entries,
         )
         .unwrap();
-        assert!(resumed.4, "completed document must be resumed from checkpoint");
+        assert!(
+            resumed.4,
+            "completed document must be resumed from checkpoint"
+        );
         assert_eq!(resumed.1.sha256, first_hash);
         assert_eq!(resumed.1.chunk_count, first.1.chunk_count);
 

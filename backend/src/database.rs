@@ -983,7 +983,9 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     }
-    let has_claim_epoch = command_columns.iter().any(|row| row.get::<String, _>("name") == "claim_epoch");
+    let has_claim_epoch = command_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "claim_epoch");
     if !has_claim_epoch {
         sqlx::query("ALTER TABLE asset_agent_commands ADD COLUMN claim_epoch INTEGER NOT NULL DEFAULT 0 CHECK(claim_epoch >= 0)")
             .execute(pool).await?;
@@ -2101,10 +2103,12 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query("INSERT INTO projects(id,name) VALUES('repair-recovery-project','Repair recovery')")
-            .execute(&first.agent)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO projects(id,name) VALUES('repair-recovery-project','Repair recovery')",
+        )
+        .execute(&first.agent)
+        .await
+        .unwrap();
         let now: i64 = sqlx::query_scalar("SELECT CAST(strftime('%s','now') AS INTEGER)")
             .fetch_one(&first.agent)
             .await
@@ -2168,9 +2172,11 @@ mod tests {
         .fetch_one(&recovered.agent)
         .await
         .unwrap();
-        assert_eq!(attempt_count, 1, "startup must not replay or duplicate repair attempts");
+        assert_eq!(
+            attempt_count, 1,
+            "startup must not replay or duplicate repair attempts"
+        );
         recovered.user.close().await;
         recovered.agent.close().await;
     }
-
 }
