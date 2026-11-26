@@ -23,6 +23,19 @@ const EXACT_PHRASE_WEIGHT: f64 = 2.5;
 const IDENTIFIER_WEIGHT: f64 = 2.0;
 const RARE_TERM_WEIGHT: f64 = 0.35;
 const QUERY_CONNECTION_COUNT: usize = 4;
+const DEFAULT_BM25_CACHE_MIB: usize = 64;
+const MIN_BM25_CACHE_MIB: usize = 8;
+const MAX_BM25_CACHE_MIB: usize = 256;
+
+fn configured_bm25_cache_kib() -> i64 {
+    let cache_mib = std::env::var("CRAI_BM25_CACHE_MIB")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_BM25_CACHE_MIB)
+        .clamp(MIN_BM25_CACHE_MIB, MAX_BM25_CACHE_MIB);
+    (cache_mib.saturating_mul(1024)) as i64
+}
 
 #[derive(Debug, Clone)]
 pub struct ChunkMappingValidation {
@@ -186,7 +199,7 @@ pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
             .pragma_update(None, "temp_store", "FILE")
             .map_err(|e| format!("BM25 temp store configuration failed: {e}"))?;
         connection
-            .pragma_update(None, "cache_size", -8192i64)
+            .pragma_update(None, "cache_size", -configured_bm25_cache_kib())
             .map_err(|e| format!("BM25 cache limit failed: {e}"))?;
         connection.execute_batch(
             "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -360,8 +373,8 @@ pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
             .pragma_update(None, "temp_store", "FILE")
             .map_err(|e| format!("BM25 query temp-store configuration failed: {e}"))?;
         connection
-            .pragma_update(None, "cache_size", -8192i64)
-            .map_err(|e| format!("BM25 query cache limit failed: {e}"))?;
+            .pragma_update(None, "cache_size", -configured_bm25_cache_kib())
+            .map_err(|e| format!("BM25 query cache setting failed: {e}"))?;
         connection
             .pragma_update(None, "mmap_size", 0i64)
             .map_err(|e| format!("BM25 mmap limit failed: {e}"))?;
@@ -804,6 +817,10 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bm25_cache_budget_is_bounded_and_configurable() {
+        assert_eq!(super::configured_bm25_cache_kib(), 64 * 1024);
+    }
     use super::*;
     use crate::bm25::{Bm25Document, Bm25Index};
     use std::io::Write;
