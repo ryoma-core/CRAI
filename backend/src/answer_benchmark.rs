@@ -93,6 +93,18 @@ pub async fn run(
             if case.evidence.iter().any(|item| item.text.len() > MAX_EVIDENCE_BYTES) {
                 return Err(format!("Case {} contains evidence larger than {MAX_EVIDENCE_BYTES} bytes", case.id));
             }
+            let mut evidence_ids = HashSet::new();
+            let total_evidence_bytes = case.evidence.iter().map(|item| item.text.len()).sum::<usize>();
+            if total_evidence_bytes > 64 * 1024 {
+                return Err(format!("Case {} exceeds the 64 KiB total evidence budget", case.id));
+            }
+            if case.evidence.iter().any(|item| item.id.trim().is_empty()
+                || item.source_path.trim().is_empty()
+                || item.text.trim().is_empty()
+                || !evidence_ids.insert(item.id.as_str()))
+            {
+                return Err(format!("Case {} has empty or duplicate evidence IDs/fields", case.id));
+            }
 
             let mut response = generate_answer(client, config, case).await?;
             if response.claims.len() > MAX_CLAIMS_PER_RESPONSE {
@@ -101,9 +113,10 @@ pub async fn run(
             response.case_id = case.id.clone();
             response.model_id = config.model_id.clone();
             for (index, claim) in response.claims.iter_mut().enumerate() {
-                if claim.id.trim().is_empty() {
-                    claim.id = format!("observed-{}", index + 1);
-                }
+                // IDs are assigned by the harness so the answer model cannot
+                // spoof review identities or assert hidden expected-claim IDs.
+                claim.id = format!("observed-{}", index + 1);
+                claim.expected_claim_id = None;
             }
             response.citation_sources = case.evidence.iter().map(|item| CitationSource {
                 id: item.id.clone(),
@@ -260,6 +273,10 @@ async fn generate_answer(
     if value.get("claim_reviews").is_none() {
         value["claim_reviews"] = json!([]);
     }
+    value["citation_sources"] = json!(case.evidence.iter().map(|item| json!({
+        "id": item.id,
+        "source_path": item.source_path
+    })).collect::<Vec<_>>());
     value["case_id"] = json!(case.id);
     value["model_id"] = json!(model.model_id);
     serde_json::from_value(value).map_err(|error| format!("Model {} response schema could not be decoded: {error}", model.model_id))
@@ -393,8 +410,10 @@ fn parse_json_object(content: &str) -> Result<Value, String> {
 
 
 pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
-    let claims = response.pointer("/crai_project_grounding/claims")
-        .and_then(Value::as_array)?;
+    let Some(claims) = response.pointer("/crai_project_grounding/claims")
+        .and_then(Value::as_array) else {
+        return Some("project_claim_extraction_missing".to_string());
+    };
     if claims.is_empty() {
         return Some("no_verifiable_claims_were_extracted".to_string());
     }

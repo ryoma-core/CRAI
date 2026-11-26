@@ -5780,28 +5780,47 @@ async fn chat(
                                 audit
                             )
                         }));
+                        let verification_payload = retry_payload.clone();
                         retry_payload["temperature"] = json!(0);
                         retry_payload["stream"] = json!(false);
-                        let retry_url = format!("{}/v1/chat/completions", chat_runtime_url.trim_end_matches('/'));
-                        if let Ok(http) = state.client.post(retry_url)
-                            .timeout(Duration::from_secs(180))
-                            .json(&retry_payload)
-                            .send().await
-                        {
-                            if http.status().is_success() {
-                                if let Ok(mut revised_body) = http.json::<Value>().await {
-                                    for field in ["crai_context_budget", "crai_completion"] {
-                                        if let Some(value) = body.get(field).cloned() {
-                                            revised_body[field] = value;
-                                        }
+                        let retry_context_budget = context_budget::apply(
+                            &state.client,
+                            &chat_runtime_url,
+                            &mut retry_payload,
+                            effective_tokens,
+                        ).await;
+                        if retry_context_budget.get("within_budget").and_then(Value::as_bool) == Some(true) {
+                            if let Some(object) = retry_payload.as_object_mut() {
+                                for key in [
+                                    "crai_agent_runtime_urls",
+                                    "crai_agent_runtime_models",
+                                    "crai_agent_runtime_model_sha256",
+                                    "crai_cognitive_intent",
+                                    "crai_prompt_policy",
+                                    "crai_active_task_id",
+                                    "crai_task_id",
+                                    "crai_task_dispatch_id",
+                                ] {
+                                    object.remove(key);
+                                }
+                            }
+                            let retry_url = format!("{}/v1/chat/completions", chat_runtime_url.trim_end_matches('/'));
+                            if let Ok(http) = state.client.post(retry_url)
+                                .timeout(Duration::from_secs(180))
+                                .json(&retry_payload)
+                                .send().await
+                            {
+                                if http.status().is_success() {
+                                    if let Ok(mut revised_body) = http.json::<Value>().await {
+                                        revised_body["crai_context_budget"] = retry_context_budget;
+                                        context_builder::validate_response(&mut revised_body, &citation_sources);
+                                        validate_acquisition_citations(&mut revised_body, &acquisition_citations);
+                                        project_evidence::validate_response_citations(&mut revised_body, evidence);
+                                        completeness_validator::validate_response(&mut revised_body, &question);
+                                        verify_project_claim_semantics(&state, &mut revised_body, evidence, &verification_payload).await;
+                                        body = revised_body;
+                                        retry_attempted = true;
                                     }
-                                    context_builder::validate_response(&mut revised_body, &citation_sources);
-                                    validate_acquisition_citations(&mut revised_body, &acquisition_citations);
-                                    project_evidence::validate_response_citations(&mut revised_body, evidence);
-                                    completeness_validator::validate_response(&mut revised_body, &question);
-                                    verify_project_claim_semantics(&state, &mut revised_body, evidence, &retry_payload).await;
-                                    body = revised_body;
-                                    retry_attempted = true;
                                 }
                             }
                         }
