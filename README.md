@@ -492,7 +492,14 @@ Sync 응답의 success만 보지 말고 Generation ID, 처리 통계 및 오류�
 - Embedding HTTP 요청은 30일 안전 상한을 사용하고, 연결 오류/응답 오류/HTTP 408·429·5xx는 최대 60초 간격으로 계속 재시도한다. 잘못된 요청 등 HTTP 4xx는 무한 재시도하지 않는다.
 - Extraction/Chunking은 병렬 Worker로 처리한다. 기본 Worker 수는 논리 CPU 수 기준 최대 24개이며 `CRAI_KNOWLEDGE_WORKERS`로 최대 32개까지 조정할 수 있다.
 - Embedding Batch 기본값은 128개이며 `CRAI_EMBEDDING_BATCH_SIZE`로 최대 512개까지 조정할 수 있다. 실제 최적값은 Embedding Runtime의 처리량과 메모리를 측정해 결정한다.
-- 완료된 문서 Artifact는 이전 Generation에서 SHA-256이 일치하면 복사 재사용하고, 완료된 Embedding은 Chunk ID와 Model ID 기준으로 재사용한다. Batch별 Embedding Checkpoint는 요청 완료 후 저장한다.
+- 완료된 문서 Artifact는 이전 Generation에서 Source SHA-256이 일치하면 같은 볼륨의 Hard Link로 재사용하고, 지원되지 않는 파일시스템에서는 Copy로 fallback한다. 기존 Generation은 불변으로 취급한다.
+- 신규 Document Artifact와 Aggregate는 임시 파일에 완전히 기록하고 durable flush한 뒤 원자적으로 게시한다.
+- Document Manifest에 Artifact 크기, SHA-256, Validation Version을 저장한다. 신규 Artifact는 생성 시 Digest를 계산하고, 이전 버전 Artifact는 최초 1회 전체 구조 검증 후 캐시한다. 이후 매 Sync에서는 파일 크기를 확인하고, 7일마다 Artifact SHA-256 전체 Audit을 수행한다. 크기 불일치나 오래된 Manifest는 전체 구조 검증으로 fallback한다.
+- Aggregate는 소비자가 요구하는 단일 `chunks.jsonl` 형식을 유지하되, JSON line 단위 재파싱 없이 Artifact 바이트를 스트리밍 복사한다. Retriever/Embedding이 개별 Artifact를 직접 읽도록 전환하기 전까지 Aggregate 전체 쓰기 I/O는 남는다.
+- Source 파일 SHA-256은 현재 매 Sync에서 전체 계산한다. 크기/수정 시각만으로 Hash를 생략하는 방식은 같은 메타데이터를 유지한 파일 변경을 놓칠 수 있으므로 아직 적용하지 않았다. 신뢰 가능한 OS 변경 추적과 주기적 Full Audit을 결합한 뒤 적용한다.
+- 문서별 Artifact `sync_all()`은 현재 유지한다. 이를 단순히 제거하면 전원 장애 뒤 Checkpoint가 남고 Artifact 데이터가 유실되는 순서 역전이 생길 수 있다. Group Commit은 Artifact 내구성까지 보장하는 Journal/Pack 구조와 Crash Injection 테스트를 갖춘 별도 단계에서 적용한다.
+- Sync 로그는 Inventory, Extraction, Validation, Aggregate 단계별 소요 시간을 출력한다.
+- 완료된 Embedding은 Chunk ID와 Model ID 기준으로 재사용한다. Batch별 Embedding Checkpoint는 요청 완료 후 저장한다.
 - 기존 Generation은 새 Generation 검증과 Retriever 준비가 끝날 때까지 활성 상태를 유지한다.
 
 ### 6. 마지막 작업: Vector Retrieval 연구 및 실측 검증
