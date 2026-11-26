@@ -5,6 +5,7 @@ pub struct DomainCheck {
     pub id: String,
     pub kind: String,
     #[serde(default)] pub expression: Option<String>,
+    #[serde(default)] pub assertion: Option<String>,
     #[serde(default)] pub input_value: Option<f64>,
     #[serde(default)] pub input_unit: Option<String>,
     #[serde(default)] pub output_unit: Option<String>,
@@ -42,11 +43,18 @@ pub fn evaluate(checks: &[DomainCheck], answer: &str) -> Result<Vec<DomainCheckR
 fn result(c: &DomainCheck, status: &str, expected: Option<f64>, observed: Option<f64>, detail: impl Into<String>) -> DomainCheckResult {
     DomainCheckResult { check_id:c.id.clone(), kind:c.kind.clone(), status:status.into(), expected_value:expected, observed_value:observed, detail:detail.into() }
 }
+fn assertion_scope<'a>(check: &DomainCheck, answer: &'a str) -> Option<&'a str> {
+    let Some(assertion) = check.assertion.as_deref().filter(|value| !value.trim().is_empty()) else { return Some(answer); };
+    answer.split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？'))
+        .find(|sentence| sentence.to_lowercase().contains(&assertion.to_lowercase()))
+}
+
 fn verify_arithmetic(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
     let expression = c.expression.as_deref().ok_or_else(|| format!("Arithmetic check {} requires expression", c.id))?;
     let expected = ArithmeticParser::new(expression).parse().filter(|v| v.is_finite())
         .ok_or_else(|| format!("Arithmetic check {} has an invalid expression or non-finite result", c.id))?;
-    let observed = find_numeric_answer(answer, expected);
+    let scope = assertion_scope(c, answer);
+    let observed = scope.and_then(|text| find_numeric_answer(text, expected));
     Ok(result(c, if observed.is_some() {"passed"} else {"failed"}, Some(expected), observed,
         if observed.is_some() {"The answer contains the independently computed arithmetic result."}
         else {"The answer does not contain the independently computed arithmetic result."}))
@@ -56,8 +64,9 @@ fn verify_unit_conversion(c: &DomainCheck, answer: &str) -> Result<DomainCheckRe
     let from = c.input_unit.as_deref().ok_or_else(|| format!("Unit conversion {} requires input_unit", c.id))?;
     let to = c.output_unit.as_deref().ok_or_else(|| format!("Unit conversion {} requires output_unit", c.id))?;
     let expected = convert_unit(value, from, to).ok_or_else(|| format!("Unit conversion {} uses unsupported or incompatible units", c.id))?;
-    let unit_present = answer.to_lowercase().split(|ch: char| !(ch.is_alphanumeric() || ch == '°')).any(|token| token == to.to_lowercase());
-    let observed = find_numeric_answer(answer, expected);
+    let scope = assertion_scope(c, answer).unwrap_or("");
+    let unit_present = scope.to_lowercase().split(|ch: char| !(ch.is_alphanumeric() || ch == '°')).any(|token| token == to.to_lowercase());
+    let observed = find_numeric_answer(scope, expected);
     let passed = unit_present && observed.is_some();
     Ok(result(c, if passed {"passed"} else {"failed"}, Some(expected), observed,
         if passed {"The converted value and target unit are both present."} else {"The answer must contain both the independently converted value and target unit."}))
@@ -94,6 +103,7 @@ fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckR
     };
     match run_in_bubblewrap(language, code, false) {
         Ok((0, _, detail)) => Ok(result(c, "passed", None, None, detail)),
+        Ok((127, _, detail)) => Ok(result(c, "unavailable", None, None, format!("Compiler executable is missing in sandbox: {detail}"))),
         Ok((code, _, detail)) => Ok(result(c, "failed", None, None, format!("Compiler exited with {code}: {detail}"))),
         Err(SandboxFailure::Rejected(detail)) => Ok(result(c, "failed", None, None, detail)),
         Err(SandboxFailure::Unavailable(detail)) => Ok(result(c, "unavailable", None, None, detail)),
@@ -107,6 +117,7 @@ fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckRes
         return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
     };
     match run_in_bubblewrap(language, code, true) {
+        Ok((127, _, detail)) => Ok(result(c, "unavailable", None, None, format!("Execution runtime is missing in sandbox: {detail}"))),
         Ok((exit_code, stdout, detail)) => {
             let expected_exit = c.expected_exit_code.unwrap_or(0);
             let output_matches = stdout.trim() == expected_output.trim();
@@ -258,4 +269,12 @@ mod tests {
     #[test] fn unit_conversion_is_independently_calculated(){let mut c=check("unit_conversion");c.input_value=Some(1.0);c.input_unit=Some("km".into());c.output_unit=Some("m".into());assert_eq!(evaluate(&[c],"1 km equals 1000 m.").unwrap()[0].status,"passed");}
     #[test] fn config_pairs_are_checked(){let mut c=check("configuration");c.config_requirements=vec![ConfigRequirement{key:"MaxConnections".into(),value:"200".into()}];assert_eq!(evaluate(&[c],"MaxConnections = 200").unwrap()[0].status,"passed");}
     #[test] fn incompatible_units_are_rejected(){let mut c=check("unit_conversion");c.input_value=Some(1.0);c.input_unit=Some("kg".into());c.output_unit=Some("m".into());assert!(evaluate(&[c],"1").is_err());}
+    #[test] fn code_execution_requires_expected_output_and_known_runtime(){
+        let mut c=check("code_execution");c.language=Some("unknown-language".into());
+        assert!(evaluate(&[c.clone()],"answer").is_err());
+        c.expected_output=Some(String::new());
+        let tick=char::from(96);
+        let answer=format!("{tick}{tick}{tick}unknown-language\\nsource\\n{tick}{tick}{tick}");
+        assert_eq!(evaluate(&[c],&answer).unwrap()[0].status,"unavailable");
+    }
 }
