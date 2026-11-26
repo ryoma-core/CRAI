@@ -447,28 +447,36 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, St
 
     for chunk in chunks {
         if let Err(error) = serde_json::to_writer(&mut writer, chunk) {
+            drop(writer);
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact serialization failed: {error}"));
         }
         if let Err(error) = writer.write_all(b"\n") {
+            drop(writer);
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact write failed: {error}"));
         }
     }
 
-    writer.flush().map_err(|e| format!("Artifact flush failed: {e}"))?;
-    writer
-        .inner
-        .get_ref()
-        .sync_all()
-        .map_err(|error| format!("Document artifact durable flush failed: {error}"))?;
-    let size_bytes = writer
-        .inner
-        .get_ref()
-        .metadata()
-        .map_err(|error| format!("Artifact metadata read failed: {error}"))?
-        .len();
-    let artifact_sha256 = hex::encode(writer.hasher.finalize());
+    if let Err(error) = writer.flush() {
+        drop(writer);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Artifact flush failed: {error}"));
+    }
+    if let Err(error) = writer.inner.get_ref().sync_all() {
+        drop(writer);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Document artifact durable flush failed: {error}"));
+    }
+    let size_bytes = match writer.inner.get_ref().metadata() {
+        Ok(metadata) => metadata.len(),
+        Err(error) => {
+            drop(writer);
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Artifact metadata read failed: {error}"));
+        }
+    };
+    let artifact_sha256 = hex::encode(writer.hasher.clone().finalize());
     drop(writer);
     replace_file(&temporary, path)
         .map_err(|error| format!("Artifact atomic publication failed: {error}"))?;
@@ -1873,6 +1881,35 @@ mod tests {
 
         let error = validate_generation(&generation_dir, &mut manifest).unwrap_err();
         assert!(error.contains("Chunk ID integrity mismatch"));
+    }
+
+    #[test]
+    fn generation_validation_audits_same_size_artifact_modification() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("audit.md", "Chunk identity integrity fixture");
+        let stats = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+        let generation_dir = workspace
+            .knowledge
+            .join("Generations")
+            .join(&stats.generation_id);
+        let mut manifest = workspace.manifest(&stats.generation_id);
+        let document = manifest.documents.values_mut().next().unwrap();
+        let artifact = generation_dir.join(&document.artifact);
+        let original = fs::read_to_string(&artifact).unwrap();
+        let tampered = original.replace("fixture", "changed");
+        assert_ne!(original, tampered);
+        assert_eq!(original.len(), tampered.len());
+        fs::write(&artifact, tampered).unwrap();
+
+        // Force the scheduled integrity audit without waiting seven days.
+        document.artifact_verified_at = 0;
+        let error = validate_generation(&generation_dir, &mut manifest).unwrap_err();
+        assert!(error.contains("Artifact SHA-256 integrity mismatch"));
     }
 
     #[test]
