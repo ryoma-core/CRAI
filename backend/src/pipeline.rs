@@ -2354,6 +2354,99 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_journal_group_commits_multiple_document_checkpoints() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-checkpoint-journal-{}",
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("checkpoint-journal.jsonl");
+        let make_checkpoint = |id: &str| DocumentCheckpoint {
+            source_sha256: format!("source-{id}"),
+            document: DocumentManifest {
+                document_id: id.to_string(),
+                source_path: format!("{id}.md"),
+                sha256: format!("source-{id}"),
+                size_bytes: 10,
+                chunk_count: 1,
+                artifact: format!("documents/{id}.jsonl"),
+                lossy_decoded: false,
+                artifact_size_bytes: 128,
+                validation_version: 1,
+                artifact_sha256: format!("artifact-{id}"),
+                artifact_verified_at: now_unix(),
+            },
+            lossy_decoded: false,
+            durability_version: 1,
+        };
+
+        {
+            let mut journal = CheckpointJournal::open(&path, 2).unwrap();
+            journal.append(&make_checkpoint("doc-a")).unwrap();
+            assert_eq!(journal.pending, 1);
+            journal.append(&make_checkpoint("doc-b")).unwrap();
+            assert_eq!(journal.pending, 0, "second record should group-commit both entries");
+        }
+
+        let reopened = CheckpointJournal::open(&path, 2).unwrap();
+        assert_eq!(reopened.entries.len(), 2);
+        assert_eq!(
+            reopened.entries["doc-a"].source_sha256,
+            "source-doc-a"
+        );
+        assert_eq!(
+            reopened.entries["doc-b"].artifact_sha256,
+            "artifact-doc-b"
+        );
+        drop(reopened);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_journal_ignores_a_torn_trailing_record() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-checkpoint-journal-tail-{}",
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("checkpoint-journal.jsonl");
+        let checkpoint = DocumentCheckpoint {
+            source_sha256: "source-a".into(),
+            document: DocumentManifest {
+                document_id: "doc-a".into(),
+                source_path: "a.md".into(),
+                sha256: "source-a".into(),
+                size_bytes: 10,
+                chunk_count: 1,
+                artifact: "documents/doc-a.jsonl".into(),
+                lossy_decoded: false,
+                artifact_size_bytes: 128,
+                validation_version: 1,
+                artifact_sha256: "artifact-a".into(),
+                artifact_verified_at: now_unix(),
+            },
+            lossy_decoded: false,
+            durability_version: 1,
+        };
+        {
+            let mut journal = CheckpointJournal::open(&path, 1).unwrap();
+            journal.append(&checkpoint).unwrap();
+        }
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{partial")
+            .unwrap();
+
+        let reopened = CheckpointJournal::open(&path, 1).unwrap();
+        assert_eq!(reopened.entries.len(), 1);
+        assert!(reopened.entries.contains_key("doc-a"));
+        drop(reopened);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn full_rebuild_processes_all_current_documents() {
         let workspace = TestWorkspace::new();
 
