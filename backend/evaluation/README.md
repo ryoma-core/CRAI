@@ -417,8 +417,11 @@ reviewer also distinguishes supported, partially supported, unsupported,
 contradicted, insufficient-evidence, and unverifiable claims. Project Evidence
 continues to use the existing project claim reviewer.
 
-Configure the primary model fingerprint with CRAI_AGENT_ARCHITECT_MODEL_SHA256
-(or CRAI_MODEL_SHA256), and configure the Reviewer with
+Configure the selected primary model fingerprint with CRAI_PRIMARY_MODEL_SHA256
+(or CRAI_AGENT_ARCHITECT_MODEL_SHA256 / CRAI_MODEL_SHA256). For a distinct Asset
+model, set CRAI_AGENT_ASSET_MODEL and CRAI_AGENT_ASSET_MODEL_SHA256. Project
+runtime metadata takes precedence when it contains the selected primary hash.
+Configure the Reviewer with
 CRAI_AGENT_CITATION_REVIEWER_URL, CRAI_AGENT_CITATION_REVIEWER_MODEL, and
 CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256. The Reviewer must have a distinct
 runtime URL, model ID, and model-file fingerprint, and its identity must be

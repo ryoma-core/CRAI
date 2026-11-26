@@ -4672,10 +4672,7 @@ async fn verify_project_claim_semantics(
     let independent_url = reviewer_url.as_str() != primary_runtime;
     let independent_model = !primary_model.is_empty() && reviewer_model.as_str() != primary_model;
     let fingerprints = request_payload.get("crai_agent_runtime_model_sha256");
-    let primary_hash = fingerprints
-        .and_then(|value| value.get("primary"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let primary_hash = primary_model_sha256(primary_model, request_payload);
     let reviewer_hash = fingerprints
         .and_then(|value| value.get("citation_reviewer"))
         .and_then(Value::as_str)
@@ -4687,7 +4684,7 @@ async fn verify_project_claim_semantics(
         .unwrap_or_default();
     let independent_weights = agent_execution::is_sha256_fingerprint(primary_hash)
         && agent_execution::is_sha256_fingerprint(reviewer_hash)
-        && primary_hash != reviewer_hash;
+        && !primary_hash.eq_ignore_ascii_case(reviewer_hash);
     let reviewer_independent = independent_url && independent_model && independent_weights;
     let prompt = json!({
         "task":"independent_claim_evidence_entailment_review",
@@ -4919,6 +4916,23 @@ async fn verify_project_claim_semantics(
 }
 
 
+fn primary_model_sha256(model_id: &str, request_payload: &Value) -> String {
+    if let Some(fingerprint) = request_payload
+        .pointer("/crai_agent_runtime_model_sha256/primary")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        return fingerprint.to_string();
+    }
+    if std::env::var("CRAI_AGENT_ASSET_MODEL").ok().as_deref() == Some(model_id) {
+        return std::env::var("CRAI_AGENT_ASSET_MODEL_SHA256").unwrap_or_default();
+    }
+    std::env::var("CRAI_PRIMARY_MODEL_SHA256")
+        .or_else(|_| std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256"))
+        .or_else(|_| std::env::var("CRAI_MODEL_SHA256"))
+        .unwrap_or_default()
+}
+
 fn answer_sentence_citation_ids(sentence: &str) -> Vec<String> {
     let mut ids = Vec::new();
     let mut remaining = sentence;
@@ -5028,8 +5042,7 @@ async fn verify_knowledge_answer_semantics(
         reviewer_model = selected.to_string();
     }
     let identity_verified = reviewer_identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
-    let primary_hash = std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256")
-        .or_else(|_| std::env::var("CRAI_MODEL_SHA256")).unwrap_or_default();
+    let primary_hash = primary_model_sha256(&primary_model, request_payload);
     let reviewer_hash = std::env::var("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256")
         .or_else(|_| std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256")).unwrap_or_default();
     let different_runtime = reviewer_url.trim_end_matches('/') != primary_runtime_url.trim_end_matches('/');
