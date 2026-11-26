@@ -196,6 +196,7 @@ pub struct AnswerEvaluationMetrics {
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
     pub domain_check_unavailable_count: usize,
+    pub reviewer_calibration: Option<ReviewerCalibrationMetrics>,
     pub observed_claim_precision: f64,
     pub reasoning_structure_validity: Option<f64>,
     pub contradiction_count: usize,
@@ -218,6 +219,7 @@ pub struct ModelQualityMetrics {
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
     pub domain_check_unavailable_count: usize,
+    pub reviewer_calibration: Option<ReviewerCalibrationMetrics>,
     pub observed_claim_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
@@ -345,6 +347,7 @@ pub fn evaluate(
             reasoning_reviewed_step_count: model_results.iter().map(|case| case.reasoning_reviewed_step_count).sum(),
             domain_check_pass_rate: mean_optional(model_results.iter().map(|case| case.domain_check_pass_rate)),
             domain_check_unavailable_count: model_results.iter().map(|case| case.domain_check_unavailable_count).sum(),
+            reviewer_calibration: combine_reviewer_calibration(model_results.iter().filter_map(|case| case.reviewer_calibration.as_ref())),
             observed_claim_precision: avg(|case| case.observed_claim_precision),
             citation_id_validity: avg(|case| case.citation_id_validity),
             unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
@@ -371,6 +374,7 @@ pub fn evaluate(
     let reasoning_reviewed_step_count = cases.iter().map(|case| case.reasoning_reviewed_step_count).sum();
     let domain_check_pass_rate = mean_optional(cases.iter().map(|case| case.domain_check_pass_rate));
     let domain_check_unavailable_count = cases.iter().map(|case| case.domain_check_unavailable_count).sum();
+    let reviewer_calibration = combine_reviewer_calibration(cases.iter().filter_map(|case| case.reviewer_calibration.as_ref()));
     let citation_source_precision =
         mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
     let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
@@ -424,6 +428,7 @@ pub fn evaluate(
             reasoning_reviewed_step_count,
             domain_check_pass_rate,
             domain_check_unavailable_count,
+            reviewer_calibration,
             observed_claim_precision,
             reasoning_structure_validity,
             contradiction_count,
@@ -661,6 +666,34 @@ fn evaluate_case(
         invalid_citation_ids,
         unmatched_claims,
     })
+}
+
+fn combine_reviewer_calibration<'a>(
+    values: impl Iterator<Item = &'a ReviewerCalibrationMetrics>,
+) -> Option<ReviewerCalibrationMetrics> {
+    let values = values.collect::<Vec<_>>();
+    if values.is_empty() { return None; }
+    let classes = [ClaimVerdict::Supported, ClaimVerdict::Contradicted, ClaimVerdict::InsufficientEvidence, ClaimVerdict::Unverifiable];
+    let label_count = values.iter().map(|item| item.label_count).sum::<usize>();
+    if label_count == 0 { return None; }
+    let accuracy = values.iter().map(|item| item.accuracy * item.label_count as f64).sum::<f64>() / label_count as f64;
+    let mut per_class = Vec::new();
+    for verdict in classes {
+        let mut tp=0usize; let mut fp=0usize; let mut fn_=0usize;
+        for value in &values {
+            if let Some(item) = value.per_class.iter().find(|item| item.verdict == verdict) {
+                tp += item.true_positive; fp += item.false_positive; fn_ += item.false_negative;
+            }
+        }
+        let precision = if tp+fp==0 {0.0} else {tp as f64/(tp+fp) as f64};
+        let recall = if tp+fn_==0 {0.0} else {tp as f64/(tp+fn_) as f64};
+        let f1 = if precision+recall==0.0 {0.0} else {2.0*precision*recall/(precision+recall)};
+        per_class.push(ReviewerCalibrationClassMetrics { verdict, true_positive:tp, false_positive:fp, false_negative:fn_, precision, recall, f1 });
+    }
+    let macro_precision=per_class.iter().map(|item|item.precision).sum::<f64>()/per_class.len() as f64;
+    let macro_recall=per_class.iter().map(|item|item.recall).sum::<f64>()/per_class.len() as f64;
+    let macro_f1=per_class.iter().map(|item|item.f1).sum::<f64>()/per_class.len() as f64;
+    Some(ReviewerCalibrationMetrics { label_count, accuracy, macro_precision, macro_recall, macro_f1, per_class })
 }
 
 fn evaluate_reviewer_calibration(

@@ -41,6 +41,8 @@ const METRICS: &[Metric] = &[
             else { Some(if c.invalid_reasoning_dependencies.is_empty() && !c.reasoning_cycle { 1.0 } else { 0.0 }) },
     },
     Metric { name: "semantic_supported_claim_rate", score: |c| c.supported_claim_rate },
+    Metric { name: "deterministic_domain_check_pass_rate", score: |c| c.domain_check_pass_rate },
+    Metric { name: "reviewer_human_gold_macro_f1", score: |c| c.reviewer_calibration.as_ref().map(|m| m.macro_f1) },
 ];
 
 /// Paired, case-level bootstrap comparisons. Case IDs are the pairing key,
