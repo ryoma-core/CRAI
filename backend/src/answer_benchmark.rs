@@ -499,7 +499,7 @@ mod answer_gate_tests {
                 }
             }
         });
-        assert!(answer_gate_rejection_reason(&response).unwrap().contains("claim_1:contradicted"));
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("project_claim_1:contradicted"));
     }
 
     #[test]
@@ -552,6 +552,6 @@ mod answer_gate_tests {
                 "semantic_verification": {"status":"not_applicable"}
             }
         });
-        assert!(answer_gate_rejection_reason(&response).unwrap().contains("no_verifiable_claims"));
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("project_claim_extraction_empty"));
     }
 }

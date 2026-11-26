@@ -5223,7 +5223,7 @@ async fn enforce_answer_gate(
     acquisition_citations: &[Value],
     project_evidence: Option<&Value>,
     question: &str,
-    effective_tokens: usize,
+    effective_tokens: u64,
 ) {
     let gate_applicable = project_evidence.is_some() || !citations.is_empty();
     if !gate_applicable {

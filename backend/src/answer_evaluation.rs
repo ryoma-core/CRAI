@@ -822,7 +822,7 @@ mod tests {
             depends_on: vec!["missing-step".into()],
             supports_claim_ids: vec!["missing-claim".into()],
         }];
-        let (invalid, cycle) = validate_reasoning_graph(&steps, &expected);
+        let (invalid, cycle) = validate_reasoning_graph(&steps, &expected, &HashSet::new());
         assert!(!cycle);
         assert_eq!(invalid.len(), 2);
     }
@@ -834,7 +834,7 @@ mod tests {
             ReasoningStep { id: "premise".into(), depends_on: vec![], supports_claim_ids: vec![] },
             ReasoningStep { id: "conclusion".into(), depends_on: vec!["premise".into()], supports_claim_ids: vec![] },
         ];
-        let (invalid, cycle) = validate_reasoning_graph(&valid, &expected);
+        let (invalid, cycle) = validate_reasoning_graph(&valid, &expected, &HashSet::new());
         assert!(invalid.is_empty());
         assert!(!cycle);
 
@@ -842,7 +842,7 @@ mod tests {
             ReasoningStep { id: "a".into(), depends_on: vec!["b".into()], supports_claim_ids: vec![] },
             ReasoningStep { id: "b".into(), depends_on: vec!["a".into()], supports_claim_ids: vec![] },
         ];
-        let (_, cycle) = validate_reasoning_graph(&cyclic, &expected);
+        let (_, cycle) = validate_reasoning_graph(&cyclic, &expected, &HashSet::new());
         assert!(cycle);
     }
 
