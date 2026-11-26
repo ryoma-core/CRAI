@@ -39,6 +39,8 @@ pub struct DocumentManifest {
     pub size_bytes: u64,
     pub chunk_count: usize,
     pub artifact: String,
+    #[serde(default)]
+    pub lossy_decoded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +59,7 @@ pub struct PipelineStats {
     pub modified: usize,
     pub unchanged: usize,
     pub deleted: usize,
+    pub resumed_documents: usize,
     pub total_chunks: usize,
     pub lossy_decoded_files: usize,
     pub decode_warnings: Vec<String>,
@@ -457,6 +460,7 @@ fn build_document(
             size_bytes,
             chunk_count: chunks.len(),
             artifact,
+            lossy_decoded,
         },
         lossy_decoded,
     ))
@@ -717,6 +721,200 @@ fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResumeMetadata {
+    version: u32,
+    resume_key: String,
+    generation_id: String,
+    source_root: String,
+    mode: String,
+    base_generation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DocumentCheckpoint {
+    source_sha256: String,
+    document: DocumentManifest,
+    lossy_decoded: bool,
+}
+
+fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Checkpoint path has no parent: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("Checkpoint directory creation failed: {error}"))?;
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("checkpoint"),
+        Uuid::new_v4()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Checkpoint temporary file creation failed: {error}"))?;
+    if let Err(error) = serde_json::to_writer(&mut file, value) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Checkpoint serialization failed: {error}"));
+    }
+    file.write_all(b"\n")
+        .map_err(|error| format!("Checkpoint write failed: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("Checkpoint durable flush failed: {error}"))?;
+    drop(file);
+    replace_file(&temporary, path)
+        .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
+}
+
+fn load_document_checkpoint(
+    checkpoint_dir: &Path,
+    document_id: &str,
+    source_hash: &str,
+    generation_dir: &Path,
+) -> Result<Option<DocumentCheckpoint>, String> {
+    let checkpoint_path = checkpoint_dir.join(format!("{document_id}.json"));
+    if !checkpoint_path.is_file() {
+        return Ok(None);
+    }
+    let checkpoint: DocumentCheckpoint = match fs::read(&checkpoint_path)
+        .map_err(|error| format!("Document checkpoint read failed: {error}"))
+        .and_then(|bytes| {
+            serde_json::from_slice(&bytes)
+                .map_err(|error| format!("Document checkpoint parse failed: {error}"))
+        }) {
+        Ok(checkpoint) => checkpoint,
+        Err(error) => {
+            eprintln!(
+                "Ignoring invalid document checkpoint {}: {error}",
+                checkpoint_path.display()
+            );
+            let _ = fs::remove_file(&checkpoint_path);
+            return Ok(None);
+        }
+    };
+
+    let expected_artifact = format!("documents/{document_id}.jsonl");
+    if checkpoint.source_sha256 != source_hash
+        || checkpoint.document.sha256 != source_hash
+        || checkpoint.document.document_id != document_id
+        || checkpoint.document.artifact != expected_artifact
+    {
+        return Ok(None);
+    }
+
+    let artifact_path = generation_dir.join(&checkpoint.document.artifact);
+    if !artifact_path.is_file() {
+        return Ok(None);
+    }
+    let file = File::open(&artifact_path)
+        .map_err(|error| format!("Checkpoint artifact open failed: {error}"))?;
+    let reader = BufReader::new(file);
+    let mut count = 0usize;
+    for line in reader.lines() {
+        let line = line.map_err(|error| format!("Checkpoint artifact read failed: {error}"))?;
+        let chunk: ChunkRecord = match serde_json::from_str(&line) {
+            Ok(chunk) => chunk,
+            Err(_) => return Ok(None),
+        };
+        if chunk.document_id != document_id || chunk.chunk_index != count {
+            return Ok(None);
+        }
+        count += 1;
+    }
+    if count != checkpoint.document.chunk_count {
+        return Ok(None);
+    }
+    Ok(Some(checkpoint))
+}
+
+fn source_inventory_fingerprint(
+    source_root: &Path,
+    files: &[(PathBuf, String)],
+    mode: &str,
+    base_generation_id: Option<&str>,
+) -> Result<String, String> {
+    let canonical_root = fs::canonicalize(source_root)
+        .map_err(|error| format!("Knowledge source root canonicalization failed: {error}"))?;
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_root.to_string_lossy().as_bytes());
+    hasher.update([0]);
+    hasher.update(mode.as_bytes());
+    hasher.update([0]);
+    hasher.update(base_generation_id.unwrap_or("no-active-generation").as_bytes());
+    hasher.update([0]);
+    for (path, hash) in files {
+        let relative = path
+            .strip_prefix(source_root)
+            .map_err(|error| format!("Source inventory path mismatch: {error}"))?;
+        hasher.update(relative.to_string_lossy().replace('\\', "/").as_bytes());
+        hasher.update([0]);
+        hasher.update(hash.as_bytes());
+        hasher.update([0]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn stats_for_published_generation(
+    generation_dir: &Path,
+    manifest: &Manifest,
+    files: &[(PathBuf, String)],
+    source_root: &Path,
+    previous_docs: Option<&BTreeMap<String, DocumentManifest>>,
+) -> Result<PipelineStats, String> {
+    if manifest.documents.len() != files.len() {
+        return Err("Published Generation source inventory does not match current sources".into());
+    }
+    let total_chunks = validate_generation(generation_dir, manifest)?;
+    let mut stats = PipelineStats {
+        generation_id: manifest.generation_id.clone(),
+        scanned: 0,
+        added: 0,
+        modified: 0,
+        unchanged: 0,
+        deleted: 0,
+        resumed_documents: files.len(),
+        total_chunks,
+        lossy_decoded_files: 0,
+        decode_warnings: Vec::new(),
+    };
+    for (source, source_hash) in files {
+        let relative = source
+            .strip_prefix(source_root)
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let id = document_id(&relative);
+        let document = manifest
+            .documents
+            .get(&id)
+            .ok_or_else(|| format!("Published Generation is missing source: {relative}"))?;
+        if document.sha256 != *source_hash {
+            return Err(format!("Published Generation source hash mismatch: {relative}"));
+        }
+        stats.scanned += 1;
+        match previous_docs.and_then(|documents| documents.get(&id)) {
+            Some(previous) if previous.sha256 == *source_hash => stats.unchanged += 1,
+            Some(_) => stats.modified += 1,
+            None => stats.added += 1,
+        }
+        if document.lossy_decoded {
+            stats.lossy_decoded_files += 1;
+            stats.decode_warnings.push(format!(
+                "Decoded with an encoding warning: {relative}; {}",
+                encoding_failure_diagnostic(source)
+            ));
+        }
+    }
+    if let Some(previous_docs) = previous_docs {
+        stats.deleted = previous_docs
+            .keys()
+            .filter(|id| !manifest.documents.contains_key(*id))
+            .count();
+    }
+    Ok(stats)
+}
+
 #[derive(Debug, Clone, Copy)]
 enum DocumentProcessStatus {
     Added,
@@ -739,20 +937,41 @@ fn knowledge_worker_count() -> usize {
 fn process_source_document(
     source: &Path,
     source_root: &Path,
+    source_hash: &str,
     previous_docs: Option<&BTreeMap<String, DocumentManifest>>,
     previous_dir: Option<&Path>,
     generation_dir: &Path,
-) -> Result<(String, DocumentManifest, DocumentProcessStatus, bool), String> {
+    checkpoint_dir: &Path,
+) -> Result<(String, DocumentManifest, DocumentProcessStatus, bool, bool), String> {
     let relative = source
         .strip_prefix(source_root)
         .map_err(|error| error.to_string())?
         .to_string_lossy()
         .replace('\\', "/");
     let id = document_id(&relative);
-    let hash = sha256_file(source)?;
     let old = previous_docs.and_then(|documents| documents.get(&id));
 
-    if let Some(old) = old.filter(|document| document.sha256 == hash) {
+    if let Some(checkpoint) =
+        load_document_checkpoint(checkpoint_dir, &id, source_hash, generation_dir)?
+    {
+        let status = if old.is_some_and(|document| document.sha256 == source_hash) {
+            DocumentProcessStatus::Unchanged
+        } else if old.is_some() {
+            DocumentProcessStatus::Modified
+        } else {
+            DocumentProcessStatus::Added
+        };
+        return Ok((
+            id,
+            checkpoint.document,
+            status,
+            checkpoint.lossy_decoded,
+            true,
+        ));
+    }
+
+    let (document, lossy) = if let Some(old) = old.filter(|document| document.sha256 == source_hash)
+    {
         let old_dir = previous_dir.ok_or("Previous generation directory unavailable")?;
         let old_artifact = old_dir.join(&old.artifact);
         let new_artifact = generation_dir.join(&old.artifact);
@@ -761,16 +980,37 @@ fn process_source_document(
         }
         fs::copy(&old_artifact, &new_artifact)
             .map_err(|error| format!("Artifact reuse failed for {}: {error}", old.source_path))?;
-        return Ok((id, old.clone(), DocumentProcessStatus::Unchanged, false));
+        (old.clone(), old.lossy_decoded)
+    } else {
+        build_document(source, &relative, source_hash, generation_dir)?
+    };
+
+    // Do not checkpoint output if a source changed while it was being read.
+    let hash_after_processing = sha256_file(source)?;
+    if hash_after_processing != source_hash {
+        return Err(format!(
+            "Source changed during Extraction; retrying on the next Sync: {relative}"
+        ));
     }
 
-    let status = if old.is_some() {
+    let checkpoint = DocumentCheckpoint {
+        source_sha256: source_hash.to_string(),
+        document: document.clone(),
+        lossy_decoded: lossy,
+    };
+    write_json_atomically(
+        &checkpoint_dir.join(format!("{id}.json")),
+        &checkpoint,
+    )?;
+
+    let status = if old.is_some_and(|document| document.sha256 == source_hash) {
+        DocumentProcessStatus::Unchanged
+    } else if old.is_some() {
         DocumentProcessStatus::Modified
     } else {
         DocumentProcessStatus::Added
     };
-    let (document, lossy) = build_document(source, &relative, &hash, generation_dir)?;
-    Ok((id, document, status, lossy))
+    Ok((id, document, status, lossy, false))
 }
 
 pub fn build_generation(
@@ -786,184 +1026,278 @@ pub fn build_generation(
     }
 
     let active = load_active_manifest(knowledge_root)?;
-
     let previous = match mode {
         BuildMode::Incremental => active,
         BuildMode::FullRebuild => None,
     };
+    let previous_docs = previous.as_ref().map(|(_, manifest)| &manifest.documents);
+    let previous_dir = previous.as_ref().map(|(directory, _)| directory.as_path());
+    let base_generation_id = previous
+        .as_ref()
+        .map(|(_, manifest)| manifest.generation_id.as_str());
 
-    // A generation is assembled in a private sibling directory. The final
-    // Generation name is published only after all Chunk and manifest checks pass.
     let generations_root = knowledge_root.join("Generations");
     fs::create_dir_all(&generations_root)
-        .map_err(|e| format!("Generations directory creation failed: {e}"))?;
-    recover_stale_generation_staging(
-        &generations_root,
-        std::time::Duration::from_secs(7 * 24 * 60 * 60),
-    )?;
+        .map_err(|error| format!("Generations directory creation failed: {error}"))?;
 
-    let generation_id = format!("generation-{}", Uuid::new_v4());
-    let generation_dir = generations_root.join(format!(".staging-{generation_id}"));
-    let published_generation_dir = generations_root.join(&generation_id);
-    let documents_dir = generation_dir.join("documents");
-
-    fs::create_dir_all(&documents_dir)
-        .map_err(|e| format!("Generation staging directory creation failed: {e}"))?;
-
-    let result = (|| {
-        let mut manifest = Manifest {
-            version: MANIFEST_VERSION,
-            generation_id: generation_id.clone(),
-            created_at: now_unix(),
-            documents: BTreeMap::new(),
-        };
-
-        let mut stats = PipelineStats {
-            generation_id: generation_id.clone(),
-            scanned: 0,
-            added: 0,
-            modified: 0,
-            unchanged: 0,
-            deleted: 0,
-            total_chunks: 0,
-            lossy_decoded_files: 0,
-            decode_warnings: Vec::new(),
-        };
-
-        let previous_docs = previous.as_ref().map(|(_, m)| &m.documents);
-
-        let mut files = Vec::new();
-
-        for entry in WalkDir::new(source_root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|entry| source_filter::should_visit(entry, source_root))
-        {
-            let entry = entry.map_err(|e| format!("Source scan failed: {e}"))?;
-
-            if entry.file_type().is_file() {
-                let path = entry.into_path();
-
-                if is_supported(&path) && !is_metadata(&path) {
-                    files.push(path);
-                }
+    let mut sources = Vec::new();
+    for entry in WalkDir::new(source_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| source_filter::should_visit(entry, source_root))
+    {
+        let entry = entry.map_err(|error| format!("Source scan failed: {error}"))?;
+        if entry.file_type().is_file() {
+            let path = entry.into_path();
+            if is_supported(&path) && !is_metadata(&path) {
+                sources.push(path);
             }
         }
-
-        files.sort();
-
-        let worker_count = knowledge_worker_count().min(files.len().max(1));
-        let next_file = AtomicUsize::new(0);
-        let processed = Mutex::new(Vec::with_capacity(files.len()));
-        let previous_dir = previous.as_ref().map(|(directory, _)| directory.as_path());
-
-        eprintln!(
-            "Knowledge extraction started: files={}, workers={}, mode={}",
-            files.len(),
-            worker_count,
-            match mode {
-                BuildMode::Incremental => "incremental",
-                BuildMode::FullRebuild => "full-rebuild",
-            }
-        );
-
-        std::thread::scope(|scope| -> Result<(), String> {
-            let mut workers = Vec::with_capacity(worker_count);
-            for _ in 0..worker_count {
-                workers.push(scope.spawn(|| -> Result<(), String> {
-                    loop {
-                        let index = next_file.fetch_add(1, Ordering::Relaxed);
-                        let Some(source) = files.get(index) else {
-                            break;
-                        };
-                        let result = process_source_document(
-                            source,
-                            source_root,
-                            previous_docs,
-                            previous_dir,
-                            &generation_dir,
-                        );
-                        processed
-                            .lock()
-                            .map_err(|_| "Knowledge worker result lock poisoned".to_string())?
-                            .push(result);
-                    }
-                    Ok(())
-                }));
-            }
-            for worker in workers {
-                worker
-                    .join()
-                    .map_err(|_| "Knowledge extraction worker panicked".to_string())??;
-            }
-            Ok(())
-        })?;
-
-        let processed = processed
-            .into_inner()
-            .map_err(|_| "Knowledge worker result lock poisoned".to_string())?;
-        for result in processed {
-            let (id, document, status, lossy) = result?;
-            stats.scanned += 1;
-            match status {
-                DocumentProcessStatus::Added => stats.added += 1,
-                DocumentProcessStatus::Modified => stats.modified += 1,
-                DocumentProcessStatus::Unchanged => stats.unchanged += 1,
-            }
-            if lossy {
-                stats.lossy_decoded_files += 1;
-                stats.decode_warnings.push(format!(
-                    "Decoded with an encoding warning: {}; {}",
-                    document.source_path,
-                    encoding_failure_diagnostic(source_root.join(&document.source_path).as_path())
-                ));
-            }
-            manifest.documents.insert(id, document);
-        }
-
-        if let Some(previous_docs) = previous_docs {
-            stats.deleted = previous_docs
-                .keys()
-                .filter(|id| !manifest.documents.contains_key(*id))
-                .count();
-        }
-
-        stats.total_chunks = validate_generation(&generation_dir, &manifest)?;
-
-        let manifest_file =
-            File::create(generation_dir.join("manifest.json")).map_err(|e| e.to_string())?;
-
-        serde_json::to_writer_pretty(manifest_file, &manifest)
-            .map_err(|e| format!("Manifest write failed: {e}"))?;
-
-        write_aggregate(&generation_dir, &manifest)?;
-
-        let aggregate = generation_dir.join("chunks.jsonl");
-
-        if !aggregate.exists() {
-            return Err("Aggregate chunks file was not created".into());
-        }
-
-        Ok(stats)
-    })();
-
-    // Failed staging generations are retained for diagnosis and never become
-    // visible through the active-generation pointer. Successful candidates are
-    // atomically renamed into their immutable Generation directory.
-    match result {
-        Ok(stats) => {
-            if published_generation_dir.exists() {
-                return Err(format!(
-                    "Refusing to replace existing Generation: {}",
-                    published_generation_dir.display()
-                ));
-            }
-            fs::rename(&generation_dir, &published_generation_dir)
-                .map_err(|error| format!("Generation staging publication failed: {error}"))?;
-            Ok(stats)
-        }
-        Err(error) => Err(error),
     }
+    sources.sort();
+
+    // Hash the inventory in parallel. The content hashes form the resume identity,
+    // so additions, deletions, and modifications cannot accidentally attach to an
+    // unrelated interrupted Generation.
+    let hash_workers = knowledge_worker_count().min(sources.len().max(1));
+    let next_hash = AtomicUsize::new(0);
+    let hashed_sources = Mutex::new(Vec::with_capacity(sources.len()));
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut workers = Vec::with_capacity(hash_workers);
+        for _ in 0..hash_workers {
+            workers.push(scope.spawn(|| -> Result<(), String> {
+                loop {
+                    let index = next_hash.fetch_add(1, Ordering::Relaxed);
+                    let Some(source) = sources.get(index) else {
+                        break;
+                    };
+                    let result = sha256_file(source).map(|hash| (source.clone(), hash));
+                    hashed_sources
+                        .lock()
+                        .map_err(|_| "Knowledge hash result lock poisoned".to_string())?
+                        .push(result);
+                }
+                Ok(())
+            }));
+        }
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| "Knowledge hash worker panicked".to_string())??;
+        }
+        Ok(())
+    })?;
+    let mut files = hashed_sources
+        .into_inner()
+        .map_err(|_| "Knowledge hash result lock poisoned".to_string())?
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let mode_name = match mode {
+        BuildMode::Incremental => "incremental",
+        BuildMode::FullRebuild => "full-rebuild",
+    };
+    let resume_key = source_inventory_fingerprint(
+        source_root,
+        &files,
+        mode_name,
+        base_generation_id,
+    )?;
+    let generation_id = format!("generation-{resume_key}");
+    let published_generation_dir = generations_root.join(&generation_id);
+
+    // If the process died after publishing Extraction but before Embedding or
+    // Activation, reuse the already validated immutable Generation.
+    if published_generation_dir.is_dir() {
+        let manifest = load_manifest(&published_generation_dir.join("manifest.json"))?
+            .ok_or("Published resumable Generation manifest is missing")?;
+        if manifest.generation_id != generation_id {
+            return Err("Published resumable Generation identity mismatch".into());
+        }
+        let stats = stats_for_published_generation(
+            &published_generation_dir,
+            &manifest,
+            &files,
+            source_root,
+            previous_docs,
+        )?;
+        eprintln!(
+            "Knowledge Extraction resumed from published Generation: generation={}, documents={}, chunks={}",
+            generation_id, stats.resumed_documents, stats.total_chunks
+        );
+        return Ok(stats);
+    }
+
+    // Unlike legacy .staging-generation-* directories, resumable staging
+    // directories are deliberately excluded from age-based cleanup.
+    let generation_dir = generations_root.join(format!(".resume-generation-{resume_key}"));
+    let documents_dir = generation_dir.join("documents");
+    let checkpoint_dir = generation_dir.join(".resume").join("documents");
+    fs::create_dir_all(&documents_dir)
+        .map_err(|error| format!("Generation staging directory creation failed: {error}"))?;
+    fs::create_dir_all(&checkpoint_dir)
+        .map_err(|error| format!("Document checkpoint directory creation failed: {error}"))?;
+
+    let canonical_root = fs::canonicalize(source_root)
+        .map_err(|error| format!("Knowledge source root canonicalization failed: {error}"))?
+        .to_string_lossy()
+        .into_owned();
+    let metadata_path = generation_dir.join("resume.json");
+    let expected_metadata = ResumeMetadata {
+        version: 1,
+        resume_key: resume_key.clone(),
+        generation_id: generation_id.clone(),
+        source_root: canonical_root,
+        mode: mode_name.to_string(),
+        base_generation_id: base_generation_id.map(str::to_string),
+    };
+    if metadata_path.is_file() {
+        let existing: ResumeMetadata = serde_json::from_slice(
+            &fs::read(&metadata_path)
+                .map_err(|error| format!("Generation resume metadata read failed: {error}"))?,
+        )
+        .map_err(|error| format!("Generation resume metadata parse failed: {error}"))?;
+        if existing.resume_key != expected_metadata.resume_key
+            || existing.generation_id != expected_metadata.generation_id
+            || existing.source_root != expected_metadata.source_root
+            || existing.mode != expected_metadata.mode
+            || existing.base_generation_id != expected_metadata.base_generation_id
+        {
+            return Err("Existing staging Generation belongs to a different Sync identity".into());
+        }
+    } else {
+        write_json_atomically(&metadata_path, &expected_metadata)?;
+    }
+
+    let worker_count = knowledge_worker_count().min(files.len().max(1));
+    let next_file = AtomicUsize::new(0);
+    let processed = Mutex::new(Vec::with_capacity(files.len()));
+    eprintln!(
+        "Knowledge extraction started: files={}, workers={}, mode={}, resumed_stage={}",
+        files.len(),
+        worker_count,
+        mode_name,
+        generation_dir.display()
+    );
+
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            workers.push(scope.spawn(|| -> Result<(), String> {
+                loop {
+                    let index = next_file.fetch_add(1, Ordering::Relaxed);
+                    let Some((source, source_hash)) = files.get(index) else {
+                        break;
+                    };
+                    let result = process_source_document(
+                        source,
+                        source_root,
+                        source_hash,
+                        previous_docs,
+                        previous_dir,
+                        &generation_dir,
+                        &checkpoint_dir,
+                    );
+                    processed
+                        .lock()
+                        .map_err(|_| "Knowledge worker result lock poisoned".to_string())?
+                        .push(result);
+                }
+                Ok(())
+            }));
+        }
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| "Knowledge extraction worker panicked".to_string())??;
+        }
+        Ok(())
+    })?;
+
+    let processed = processed
+        .into_inner()
+        .map_err(|_| "Knowledge worker result lock poisoned".to_string())?;
+    let mut manifest = Manifest {
+        version: MANIFEST_VERSION,
+        generation_id: generation_id.clone(),
+        created_at: now_unix(),
+        documents: BTreeMap::new(),
+    };
+    let mut stats = PipelineStats {
+        generation_id: generation_id.clone(),
+        scanned: 0,
+        added: 0,
+        modified: 0,
+        unchanged: 0,
+        deleted: 0,
+        resumed_documents: 0,
+        total_chunks: 0,
+        lossy_decoded_files: 0,
+        decode_warnings: Vec::new(),
+    };
+
+    for result in processed {
+        let (id, document, status, lossy, resumed) = result?;
+        stats.scanned += 1;
+        if resumed {
+            stats.resumed_documents += 1;
+        }
+        match status {
+            DocumentProcessStatus::Added => stats.added += 1,
+            DocumentProcessStatus::Modified => stats.modified += 1,
+            DocumentProcessStatus::Unchanged => stats.unchanged += 1,
+        }
+        if lossy {
+            stats.lossy_decoded_files += 1;
+            stats.decode_warnings.push(format!(
+                "Decoded with an encoding warning: {}; {}",
+                document.source_path,
+                encoding_failure_diagnostic(source_root.join(&document.source_path).as_path())
+            ));
+        }
+        manifest.documents.insert(id, document);
+    }
+
+    if let Some(previous_docs) = previous_docs {
+        stats.deleted = previous_docs
+            .keys()
+            .filter(|id| !manifest.documents.contains_key(*id))
+            .count();
+    }
+
+    stats.total_chunks = validate_generation(&generation_dir, &manifest)?;
+    write_json_atomically(&generation_dir.join("manifest.json"), &manifest)?;
+    write_aggregate(&generation_dir, &manifest)?;
+
+    let aggregate = generation_dir.join("chunks.jsonl");
+    if !aggregate.exists() {
+        return Err("Aggregate chunks file was not created".into());
+    }
+
+    if published_generation_dir.exists() {
+        return Err(format!(
+            "Refusing to replace existing Generation: {}",
+            published_generation_dir.display()
+        ));
+    }
+    fs::rename(&generation_dir, &published_generation_dir)
+        .map_err(|error| format!("Generation staging publication failed: {error}"))?;
+
+    // Checkpoints are no longer needed once the immutable Generation has been
+    // atomically published. Cleanup is best-effort and never affects activation.
+    if let Err(error) = fs::remove_dir_all(published_generation_dir.join(".resume")) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("Published Generation checkpoint cleanup deferred: {error}");
+        }
+    }
+    let _ = fs::remove_file(published_generation_dir.join("resume.json"));
+
+    eprintln!(
+        "Knowledge extraction complete: generation={}, scanned={}, resumed={}, chunks={}",
+        stats.generation_id, stats.scanned, stats.resumed_documents, stats.total_chunks
+    );
+    Ok(stats)
 }
 
 /// Removes only abandoned private Generation staging directories older than
