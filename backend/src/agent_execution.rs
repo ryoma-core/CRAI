@@ -4678,6 +4678,7 @@ async fn run_additional_action_cycles(
             round_two_actions,
             all_actions,
             results,
+            request_payload,
         )
         .await?;
         results.push(json!({
@@ -5934,6 +5935,29 @@ async fn persist_run_feedback(
     Ok(())
 }
 
+async fn guard_dispatch_lease_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, project_id: &str, request_payload: &Value,
+) -> Result<(), String> {
+    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else { return Ok(()); };
+    let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
+        .filter(|value| !value.is_empty()).ok_or_else(|| "Dispatch lease guard has no owner".to_string())?;
+    let epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
+        .filter(|value| *value >= 1).ok_or_else(|| "Dispatch lease guard has no positive epoch".to_string())?;
+    let guarded = sqlx::query(
+        "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
+         WHERE id=? AND project_id=? AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+    ).bind(dispatch_id).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
+     .execute(&mut **tx).await.map_err(|error| error.to_string())?;
+    if guarded.rows_affected() != 1 { return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into()); }
+    Ok(())
+}
+async fn assert_dispatch_lease(pool: &sqlx::SqlitePool, project_id: &str, request_payload: &Value) -> Result<(), String> {
+    if request_payload.get("crai_task_dispatch_id").and_then(Value::as_str).is_none() { return Ok(()); }
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
 async fn persist_action_checkpoint(
     state: &AppState,
     project_id: &str,
@@ -5944,6 +5968,7 @@ async fn persist_action_checkpoint(
     action: &AgentAction,
     actions: &[AgentAction],
     results: &[Value],
+    request_payload: &Value,
 ) -> Result<(), String> {
     let action_value = serde_json::to_value(action).map_err(|error| error.to_string())?;
     let action_json = serde_json::to_string(&summarize_action_value(&action_value))
@@ -5961,6 +5986,7 @@ async fn persist_action_checkpoint(
         .begin()
         .await
         .map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_run_checkpoints
          (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
@@ -6436,6 +6462,7 @@ pub async fn process_chat_response(
                 &actions,
                 &actions,
                 &mut results,
+                &request_payload,
             )
             .await
             {
@@ -6561,6 +6588,7 @@ pub async fn process_chat_response(
                                 &round_two_actions,
                                 &actions,
                                 &mut results,
+                                &request_payload,
                             )
                             .await
                             {
@@ -7443,13 +7471,14 @@ async fn execute_resumable_round(
     round_actions: &[AgentAction],
     all_actions: &[AgentAction],
     results: &mut Vec<Value>,
+    request_payload: &Value,
 ) -> Result<(), String> {
     let stage = if action_round == 1 {
         "action_round_1"
     } else {
         "action_round_2"
     };
-    set_execution_stage(&state.agent_db, project_id, run_id, stage).await?;
+    set_execution_stage_fenced(&state.agent_db, project_id, run_id, stage, request_payload).await?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
@@ -7496,6 +7525,7 @@ async fn execute_resumable_round(
                 object.insert("superseded_on_resume".into(), json!(true));
             }
         }
+        assert_dispatch_lease(&state.agent_db, project_id, request_payload).await?;
         let action_key = format!("{run_id}:{action_round}:{index}");
         let result = match dispatch_action(
             state,
@@ -7522,6 +7552,7 @@ async fn execute_resumable_round(
             action,
             all_actions,
             results,
+            request_payload,
         )
         .await?;
     }
@@ -7931,6 +7962,7 @@ pub(crate) async fn resume_run_impl(
             actions,
             &all_actions,
             &mut results,
+            &request_payload,
         )
         .await
         {
@@ -8018,6 +8050,7 @@ pub(crate) async fn resume_run_impl(
                                 round2.as_ref().unwrap(),
                                 &all_actions,
                                 &mut results,
+                                &request_payload,
                             )
                             .await
                             {
@@ -8052,6 +8085,7 @@ pub(crate) async fn resume_run_impl(
                 actions,
                 &all_actions,
                 &mut results,
+                &request_payload,
             )
             .await
             {
@@ -8208,6 +8242,7 @@ pub(crate) async fn resume_run_impl(
                                         actions,
                                         &all_actions,
                                         &mut results,
+                                        &request_payload,
                                     )
                                     .await
                                     {
