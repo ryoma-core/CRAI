@@ -110,7 +110,7 @@ pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
                     // The SQLite index stores byte ranges into the source JSONL.
                     // Recheck after opening so a concurrent source replacement
                     // cannot pair a valid old index with a new source file.
-                    ensure_source_hash_unchanged(
+                    Self::ensure_source_hash_unchanged(
                         chunks_path,
                         &source_hash,
                         "while the cached disk index was opening",
@@ -142,7 +142,7 @@ pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         }
         // Detect source mutation between the initial fingerprint and the streamed
         // build. Never publish an index whose recorded provenance is stale.
-        if let Err(error) = ensure_source_hash_unchanged(
+        if let Err(error) = Self::ensure_source_hash_unchanged(
             chunks_path,
             &source_hash,
             "while the disk index was being built",
@@ -165,7 +165,7 @@ pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         }
         let index = Self::open_validated(&artifact_path, &source_hash, chunks_path)?;
         // Include the open/validation window in the source consistency check.
-        ensure_source_hash_unchanged(
+        Self::ensure_source_hash_unchanged(
             chunks_path,
             &source_hash,
             "while the newly built disk index was opening",
@@ -1095,7 +1095,7 @@ mod tests {
 
         fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"after\"}\\n").unwrap();
 
-        let error = ensure_source_hash_unchanged(&source, &expected, "during test").unwrap_err();
+        let error = DiskBm25Index::ensure_source_hash_unchanged(&source, &expected, "during test").unwrap_err();
         assert!(error.contains("refusing to use a stale byte-offset index"));
         fs::remove_dir_all(root).unwrap();
     }
