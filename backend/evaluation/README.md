@@ -443,6 +443,27 @@ unknown evidence IDs, runtime identity failures, and non-independent Reviewer
 configuration fail the run rather than being counted as successful reviews.
 Reports and full model responses are persisted under AnswerReports.
 
+Example PowerShell invocation:
+
+~~~powershell
+$dataset = Get-Content .\answer-golden-v1.json -Raw | ConvertFrom-Json
+$body = @{
+  dataset = $dataset
+  model_ids = @("qwen3-8b", "gemma-3-12b")
+} | ConvertTo-Json -Depth 100
+
+$result = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/evaluation/answers/benchmark" -ContentType "application/json" -Body $body
+
+$result.benchmark.report.metrics
+$result.benchmark.model_runs
+~~~
+
+The benchmark runner is implemented, but a benchmark is not considered executed
+until this endpoint has been run against a reviewed Dataset and the report's
+model identities, response counts, Reviewer coverage, and metrics have been
+inspected. The repository implementation alone is not a quality score.
+
+
 The benchmark measures the configured models on the supplied dataset and
 evidence snapshot. It does not establish general model quality, and a small or
 unreviewed dataset must not be treated as a production quality ranking. The

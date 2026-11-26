@@ -443,7 +443,7 @@ fn evaluate_case(
         matched_observed.len() as f64 / observed_count as f64
     };
     let (invalid_reasoning_dependencies, reasoning_cycle) =
-        validate_reasoning_graph(&response.reasoning_steps, &expected_by_id);
+        validate_reasoning_graph(&response.reasoning_steps, &expected_by_id, &observed_claim_ids);
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
         .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
         .count();
@@ -532,6 +532,7 @@ fn evaluate_case(
 fn validate_reasoning_graph(
     steps: &[ReasoningStep],
     expected_claims: &HashMap<&str, &ExpectedClaim>,
+    observed_claim_ids: &HashSet<String>,
 ) -> (Vec<String>, bool) {
     let mut ids = HashSet::new();
     let mut invalid = Vec::new();
@@ -540,7 +541,9 @@ fn validate_reasoning_graph(
             invalid.push(format!("duplicate_or_empty_step_id:{}", step.id));
         }
         for claim_id in &step.supports_claim_ids {
-            if !expected_claims.contains_key(claim_id.as_str()) {
+            if !expected_claims.contains_key(claim_id.as_str())
+                && !observed_claim_ids.contains(claim_id)
+            {
                 invalid.push(format!("unknown_claim:{}:{}", step.id, claim_id));
             }
         }

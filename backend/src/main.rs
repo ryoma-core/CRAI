@@ -5112,14 +5112,24 @@ async fn verify_knowledge_answer_semantics(
                     });
                     if let Some(parsed) = parsed {
                         let verdicts = parsed.get("verdicts").and_then(Value::as_array).cloned().unwrap_or_default();
+                        let expected_ids = extracted.iter()
+                            .filter_map(|item| item.get("claim_id").and_then(Value::as_str).map(str::to_string))
+                            .collect::<std::collections::HashSet<_>>();
                         let mut by_id = std::collections::HashMap::new();
+                        let mut invalid_verdict_ids = false;
                         for verdict in verdicts {
                             if let Some(id) = verdict.get("claim_id").and_then(Value::as_str) {
-                                if by_id.insert(id.to_string(), verdict).is_some() {
-                                    by_id.clear();
+                                if !expected_ids.contains(id) || by_id.insert(id.to_string(), verdict).is_some() {
+                                    invalid_verdict_ids = true;
                                     break;
                                 }
+                            } else {
+                                invalid_verdict_ids = true;
+                                break;
                             }
+                        }
+                        if invalid_verdict_ids {
+                            by_id.clear();
                         }
                         let mut reviewed_claims = Vec::new();
                         let mut all_supported = truncated_claim_count == 0;
