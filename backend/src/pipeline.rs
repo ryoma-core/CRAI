@@ -113,6 +113,67 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+fn metadata_modified_unix_nanos(metadata: &fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
+}
+
+/// Hashes one inventory file only while its opened handle remains consistent
+/// with the metadata captured by the scanner. A concurrent writer must not
+/// cause a digest to be cached under stale size/mtime metadata.
+fn sha256_source_snapshot(
+    path: &Path,
+    expected_size: u64,
+    expected_modified_unix_nanos: Option<u64>,
+) -> Result<String, String> {
+    let mut file = File::open(path)
+        .map_err(|error| format!("Cannot open source {}: {error}", path.display()))?;
+    let before = file
+        .metadata()
+        .map_err(|error| format!("Source metadata read failed for {}: {error}", path.display()))?;
+    if before.len() != expected_size
+        || metadata_modified_unix_nanos(&before) != expected_modified_unix_nanos
+    {
+        return Err(format!(
+            "Source changed after inventory scan and before hashing: {}",
+            path.display()
+        ));
+    }
+
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|error| format!("Source hash read failed for {}: {error}", path.display()))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+
+    let after_handle = file
+        .metadata()
+        .map_err(|error| format!("Source metadata recheck failed for {}: {error}", path.display()))?;
+    let after_path = fs::metadata(path)
+        .map_err(|error| format!("Source path recheck failed for {}: {error}", path.display()))?;
+    let snapshot_matches = |metadata: &fs::Metadata| {
+        metadata.len() == expected_size
+            && metadata_modified_unix_nanos(metadata) == expected_modified_unix_nanos
+    };
+    if !snapshot_matches(&after_handle) || !snapshot_matches(&after_path) {
+        return Err(format!(
+            "Source changed while inventory hashing was in progress; retry Sync: {}",
+            path.display()
+        ));
+    }
+
+    Ok(hex::encode(hasher.finalize()))
+}
+
 fn sha256_string(value: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
@@ -1531,11 +1592,7 @@ pub fn build_generation(
             .map_err(|error| error.to_string())?
             .to_string_lossy()
             .replace('\\', "/");
-        let modified_unix_nanos = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|duration| u64::try_from(duration.as_nanos()).ok());
+        let modified_unix_nanos = metadata_modified_unix_nanos(&metadata);
         let cached = source_cache.entries.get(&relative);
         let reusable = !force_hash
             && modified_unix_nanos.is_some()
@@ -1570,7 +1627,12 @@ pub fn build_generation(
                     else {
                         break;
                     };
-                    let result = sha256_file(source).map(|hash| {
+                    let result = sha256_source_snapshot(
+                        source,
+                        *size_bytes,
+                        *modified_unix_nanos,
+                    )
+                    .map(|hash| {
                         (source.clone(), relative.clone(), *size_bytes, *modified_unix_nanos, hash)
                     });
                     hashed_sources
@@ -2151,6 +2213,30 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn source_inventory_hash_rejects_stale_scan_metadata() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("snapshot.md", "stable source snapshot");
+        let source = workspace.source.join("snapshot.md");
+        let metadata = fs::metadata(&source).unwrap();
+
+        let hash = sha256_source_snapshot(
+            &source,
+            metadata.len(),
+            metadata_modified_unix_nanos(&metadata),
+        )
+        .unwrap();
+        assert_eq!(hash, sha256_file(&source).unwrap());
+
+        let error = sha256_source_snapshot(
+            &source,
+            metadata.len().saturating_add(1),
+            metadata_modified_unix_nanos(&metadata),
+        )
+        .unwrap_err();
+        assert!(error.contains("changed after inventory scan"));
     }
 
     #[test]
