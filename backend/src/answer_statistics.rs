@@ -304,7 +304,7 @@ mod tests {
             citation_id_validity: 1.0, unsupported_claim_rate: 0.0,
             observed_claim_precision: coverage, reasoning_step_count: 0,
             reasoning_review_coverage: None, reasoning_semantic_validity: None, reasoning_consistency_validity: None, reasoning_dependency_violations: Vec::new(), reasoning_reviewed_step_count: 0,
-            domain_check_pass_rate: None, domain_check_unavailable_count: 0, domain_check_results: Vec::new(), reviewer_calibration: None,
+            domain_check_pass_rate: None, domain_check_passed_count: 0, domain_check_evaluated_count: 0, domain_check_unavailable_count: 0, domain_check_results: Vec::new(), reviewer_calibration: None,
             invalid_reasoning_dependencies: Vec::new(), reasoning_cycle: false,
             contradiction_count: 0, semantic_review_coverage: None,
             supported_claim_rate: None, contradicted_claim_rate: None,

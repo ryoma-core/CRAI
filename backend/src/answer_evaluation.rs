@@ -238,6 +238,8 @@ pub struct AnswerEvaluationMetrics {
     pub reasoning_consistency_validity: Option<f64>,
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
+    pub domain_check_passed_count: usize,
+    pub domain_check_evaluated_count: usize,
     pub domain_check_unavailable_count: usize,
     pub reviewer_calibration: Option<ReviewerCalibrationMetrics>,
     pub observed_claim_precision: f64,
@@ -262,6 +264,8 @@ pub struct ModelQualityMetrics {
     pub reasoning_consistency_validity: Option<f64>,
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
+    pub domain_check_passed_count: usize,
+    pub domain_check_evaluated_count: usize,
     pub domain_check_unavailable_count: usize,
     pub reviewer_calibration: Option<ReviewerCalibrationMetrics>,
     pub observed_claim_precision: f64,
@@ -292,6 +296,8 @@ pub struct AnswerCaseResult {
     pub reasoning_dependency_violations: Vec<String>,
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
+    pub domain_check_passed_count: usize,
+    pub domain_check_evaluated_count: usize,
     pub domain_check_unavailable_count: usize,
     pub domain_check_results: Vec<crate::answer_domain_verifier::DomainCheckResult>,
     pub reviewer_calibration: Option<ReviewerCalibrationMetrics>,
@@ -392,7 +398,12 @@ pub fn evaluate(
             reasoning_semantic_validity: mean_optional(model_results.iter().map(|case| case.reasoning_semantic_validity)),
             reasoning_consistency_validity: mean_optional(model_results.iter().map(|case| case.reasoning_consistency_validity)),
             reasoning_reviewed_step_count: model_results.iter().map(|case| case.reasoning_reviewed_step_count).sum(),
-            domain_check_pass_rate: mean_optional(model_results.iter().map(|case| case.domain_check_pass_rate)),
+            domain_check_pass_rate: {
+                let evaluated=model_results.iter().map(|case|case.domain_check_evaluated_count).sum::<usize>();
+                if evaluated==0 {None} else {Some(model_results.iter().map(|case|case.domain_check_passed_count).sum::<usize>() as f64/evaluated as f64)}
+            },
+            domain_check_passed_count:model_results.iter().map(|case|case.domain_check_passed_count).sum(),
+            domain_check_evaluated_count:model_results.iter().map(|case|case.domain_check_evaluated_count).sum(),
             domain_check_unavailable_count: model_results.iter().map(|case| case.domain_check_unavailable_count).sum(),
             reviewer_calibration: combine_reviewer_calibration(model_results.iter().filter_map(|case| case.reviewer_calibration.as_ref())),
             observed_claim_precision: avg(|case| case.observed_claim_precision),
@@ -420,7 +431,9 @@ pub fn evaluate(
     let reasoning_semantic_validity = mean_optional(cases.iter().map(|case| case.reasoning_semantic_validity));
     let reasoning_consistency_validity = mean_optional(cases.iter().map(|case| case.reasoning_consistency_validity));
     let reasoning_reviewed_step_count = cases.iter().map(|case| case.reasoning_reviewed_step_count).sum();
-    let domain_check_pass_rate = mean_optional(cases.iter().map(|case| case.domain_check_pass_rate));
+    let domain_check_passed_count=cases.iter().map(|case|case.domain_check_passed_count).sum::<usize>();
+    let domain_check_evaluated_count=cases.iter().map(|case|case.domain_check_evaluated_count).sum::<usize>();
+    let domain_check_pass_rate=if domain_check_evaluated_count==0 {None} else {Some(domain_check_passed_count as f64/domain_check_evaluated_count as f64)};
     let domain_check_unavailable_count = cases.iter().map(|case| case.domain_check_unavailable_count).sum();
     let reviewer_calibration = combine_reviewer_calibration(cases.iter().filter_map(|case| case.reviewer_calibration.as_ref()));
     let citation_source_precision =
@@ -476,6 +489,8 @@ pub fn evaluate(
             reasoning_consistency_validity,
             reasoning_reviewed_step_count,
             domain_check_pass_rate,
+            domain_check_passed_count,
+            domain_check_evaluated_count,
             domain_check_unavailable_count,
             reviewer_calibration,
             observed_claim_precision,
@@ -629,8 +644,10 @@ fn evaluate_case(
     let domain_check_results = crate::answer_domain_verifier::evaluate(&expected.domain_checks, &response.answer)?;
     let domain_check_unavailable_count = domain_check_results.iter().filter(|item| item.status == "unavailable").count();
     let domain_check_evaluated = domain_check_results.iter().filter(|item| matches!(item.status.as_str(), "passed" | "failed" | "timeout")).collect::<Vec<_>>();
-    let domain_check_pass_rate = if domain_check_evaluated.is_empty() { None } else {
-        Some(domain_check_evaluated.iter().filter(|item| item.status == "passed").count() as f64 / domain_check_evaluated.len() as f64)
+    let domain_check_passed_count=domain_check_evaluated.iter().filter(|item|item.status=="passed").count();
+    let domain_check_evaluated_count=domain_check_evaluated.len();
+    let domain_check_pass_rate=if domain_check_evaluated_count==0 {None} else {
+        Some(domain_check_passed_count as f64/domain_check_evaluated_count as f64)
     };
     let reviewer_calibration = evaluate_reviewer_calibration(expected, response, model_id, &citation_map)?;
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
@@ -694,6 +711,8 @@ fn evaluate_case(
         reasoning_dependency_violations,
         reasoning_reviewed_step_count,
         domain_check_pass_rate,
+        domain_check_passed_count,
+        domain_check_evaluated_count,
         domain_check_unavailable_count,
         domain_check_results,
         reviewer_calibration,
