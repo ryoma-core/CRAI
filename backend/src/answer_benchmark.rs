@@ -41,6 +41,34 @@ pub struct BenchmarkModelRun {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RepeatedBenchmarkRun {
+    pub repeat_index: usize,
+    pub report: AnswerEvaluationReport,
+    pub model_runs: Vec<BenchmarkModelRun>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RunToRunVariance {
+    pub model_id: String,
+    pub metric: String,
+    pub observations: usize,
+    pub mean: f64,
+    pub sample_variance: f64,
+    pub standard_deviation: f64,
+    pub minimum: f64,
+    pub maximum: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepeatedBenchmarkOutput {
+    pub repeat_count: usize,
+    pub dataset_fingerprint: String,
+    pub runs: Vec<RepeatedBenchmarkRun>,
+    pub run_to_run_variance: Vec<RunToRunVariance>,
+    pub inference_scope: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AnswerBenchmarkOutput {
     pub report: AnswerEvaluationReport,
     pub model_runs: Vec<BenchmarkModelRun>,
@@ -71,6 +99,77 @@ struct ReviewerConfig {
     model_id: String,
     runtime_url: String,
     sha256: String,
+}
+
+pub async fn run_repeated(
+    client: &Client,
+    dataset: AnswerEvaluationDataset,
+    requested_model_ids: Vec<String>,
+    repeats: usize,
+) -> Result<RepeatedBenchmarkOutput, String> {
+    if !(2..=5).contains(&repeats) {
+        return Err("Repeated benchmark requires 2 to 5 complete repetitions".into());
+    }
+    let mut runs = Vec::with_capacity(repeats);
+    for repeat_index in 0..repeats {
+        let output = run(client, dataset.clone(), requested_model_ids.clone()).await
+            .map_err(|error| format!("Benchmark repetition {} failed: {error}", repeat_index + 1))?;
+        runs.push(RepeatedBenchmarkRun {
+            repeat_index: repeat_index + 1,
+            report: output.report,
+            model_runs: output.model_runs,
+        });
+    }
+    let dataset_fingerprint = runs.first().map(|run| run.report.dataset_fingerprint.clone())
+        .ok_or_else(|| "Repeated benchmark produced no runs".to_string())?;
+    if runs.iter().any(|run| run.report.dataset_fingerprint != dataset_fingerprint) {
+        return Err("Dataset fingerprint changed between repeated runs".into());
+    }
+    let mut samples: std::collections::BTreeMap<(String, String), Vec<f64>> = std::collections::BTreeMap::new();
+    for run in &runs {
+        for (model_id, metrics) in &run.report.model_comparison {
+            let mut add = |name: &str, value: Option<f64>| {
+                if let Some(value) = value.filter(|value| value.is_finite()) {
+                    samples.entry((model_id.clone(), name.to_string())).or_default().push(value);
+                }
+            };
+            add("expected_claim_coverage", Some(metrics.expected_claim_coverage));
+            add("observed_claim_precision", Some(metrics.observed_claim_precision));
+            add("semantic_completeness_coverage", metrics.semantic_completeness_coverage);
+            add("reasoning_semantic_validity", metrics.reasoning_semantic_validity);
+            add("deterministic_domain_check_pass_rate", metrics.domain_check_pass_rate);
+            add("reviewer_human_gold_macro_f1", metrics.reviewer_calibration.as_ref().map(|value| value.macro_f1));
+        }
+        for model_run in &run.model_runs {
+            let id = model_run.model_id.clone();
+            let mut add = |name: &str, value: Option<f64>| {
+                if let Some(value) = value.filter(|value| value.is_finite()) {
+                    samples.entry((id.clone(), name.to_string())).or_default().push(value);
+                }
+            };
+            add("generation_latency_ms", Some(model_run.generation_elapsed_ms as f64));
+            add("reviewer_latency_ms", Some(model_run.reviewer_elapsed_ms as f64));
+            add("generation_input_tokens", model_run.generation_input_tokens.map(|v|v as f64));
+            add("generation_output_tokens", model_run.generation_output_tokens.map(|v|v as f64));
+            add("reviewer_input_tokens", model_run.reviewer_input_tokens.map(|v|v as f64));
+            add("reviewer_output_tokens", model_run.reviewer_output_tokens.map(|v|v as f64));
+        }
+    }
+    let run_to_run_variance = samples.into_iter().filter_map(|((model_id, metric), values)| {
+        if values.len() < 2 { return None; }
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let sample_variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / (values.len() - 1) as f64;
+        Some(RunToRunVariance {
+            model_id, metric, observations:values.len(), mean, sample_variance,
+            standard_deviation:sample_variance.sqrt(),
+            minimum:values.iter().copied().fold(f64::INFINITY, f64::min),
+            maximum:values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        })
+    }).collect();
+    Ok(RepeatedBenchmarkOutput {
+        repeat_count:repeats, dataset_fingerprint, runs, run_to_run_variance,
+        inference_scope:"independent_sequential_generation_runs_with_fixed_dataset_evidence_and_reviewer_configuration",
+    })
 }
 
 pub async fn run(
