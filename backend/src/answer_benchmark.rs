@@ -419,26 +419,51 @@ fn parse_json_object(content: &str) -> Result<Value, String> {
 
 
 pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
-    let Some(claims) = response.pointer("/crai_project_grounding/claims")
-        .and_then(Value::as_array) else {
-        return Some("project_claim_extraction_missing".to_string());
-    };
-    if claims.is_empty() {
-        return Some("no_verifiable_claims_were_extracted".to_string());
+    if response.get("crai_project_grounding").is_some() {
+        let Some(claims) = response.pointer("/crai_project_grounding/claims")
+            .and_then(Value::as_array) else {
+            return Some("project_claim_extraction_missing".to_string());
+        };
+        if claims.is_empty() {
+            return Some("project_claim_extraction_empty".to_string());
+        }
+        let audit = response.pointer("/crai_project_grounding/semantic_verification");
+        if audit.and_then(|value| value.get("independent_from_primary")).and_then(Value::as_bool) != Some(true) {
+            return Some("project_independent_reviewer_identity_or_runtime_not_verified".to_string());
+        }
+        let status = audit.and_then(|value| value.get("status")).and_then(Value::as_str)
+            .unwrap_or("unavailable");
+        if status != "all_cited_claims_reviewed" {
+            return Some(format!("project_semantic_review_not_complete:{status}"));
+        }
+        for (index, claim) in claims.iter().enumerate() {
+            let verdict = claim.get("semantic_status").and_then(Value::as_str).unwrap_or("not_reviewed");
+            if verdict != "supported" {
+                return Some(format!("project_claim_{}:{verdict}", index + 1));
+            }
+        }
     }
-    let audit = response.pointer("/crai_project_grounding/semantic_verification");
-    if audit.and_then(|value| value.get("independent_from_primary")).and_then(Value::as_bool) != Some(true) {
-        return Some("independent_reviewer_identity_or_runtime_not_verified".to_string());
-    }
-    let status = audit.and_then(|value| value.get("status")).and_then(Value::as_str)
-        .unwrap_or("unavailable");
-    if status != "all_cited_claims_reviewed" {
-        return Some(format!("semantic_review_not_complete:{status}"));
-    }
-    for (index, claim) in claims.iter().enumerate() {
-        let verdict = claim.get("semantic_status").and_then(Value::as_str).unwrap_or("not_reviewed");
-        if verdict != "supported" {
-            return Some(format!("claim_{}:{verdict}", index + 1));
+
+    if let Some(audit) = response.pointer("/crai_grounding/semantic_verification") {
+        let claims = audit.get("claims").and_then(Value::as_array).cloned().unwrap_or_default();
+        let status = audit.get("status").and_then(Value::as_str).unwrap_or("unavailable");
+        if claims.is_empty() {
+            if status != "not_applicable_no_substantive_claims" {
+                return Some(format!("knowledge_semantic_review_has_no_claims:{status}"));
+            }
+        } else {
+            if audit.get("independent_from_primary").and_then(Value::as_bool) != Some(true) {
+                return Some("knowledge_independent_reviewer_identity_or_runtime_not_verified".to_string());
+            }
+            if status != "all_claims_supported" {
+                return Some(format!("knowledge_semantic_review_not_complete:{status}"));
+            }
+            for (index, claim) in claims.iter().enumerate() {
+                let verdict = claim.get("verdict").and_then(Value::as_str).unwrap_or("not_reviewed");
+                if verdict != "supported" {
+                    return Some(format!("knowledge_claim_{}:{verdict}", index + 1));
+                }
+            }
         }
     }
     None
@@ -489,6 +514,34 @@ mod answer_gate_tests {
             }
         });
         assert!(answer_gate_rejection_reason(&response).unwrap().contains("independent_reviewer"));
+    }
+
+    #[test]
+    fn answer_gate_accepts_supported_knowledge_claims() {
+        let response = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"all_claims_supported",
+                    "independent_from_primary":true,
+                    "claims":[{"verdict":"supported"}]
+                }
+            }
+        });
+        assert_eq!(answer_gate_rejection_reason(&response), None);
+    }
+
+    #[test]
+    fn answer_gate_rejects_unsupported_knowledge_claims() {
+        let response = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"warnings_found",
+                    "independent_from_primary":true,
+                    "claims":[{"verdict":"insufficient_evidence"}]
+                }
+            }
+        });
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("knowledge_claim_1"));
     }
 
     #[test]
