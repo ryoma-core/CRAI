@@ -1804,6 +1804,79 @@ mod tests {
     }
 
     #[test]
+    fn build_generation_resumes_partial_staging_generation_after_restart() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("a.md", "Already extracted before simulated crash");
+        workspace.write_source("b.md", "Not yet extracted before simulated crash");
+
+        let mut files = vec![
+            (
+                workspace.source.join("a.md"),
+                sha256_file(&workspace.source.join("a.md")).unwrap(),
+            ),
+            (
+                workspace.source.join("b.md"),
+                sha256_file(&workspace.source.join("b.md")).unwrap(),
+            ),
+        ];
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        let resume_key =
+            source_inventory_fingerprint(&workspace.source, &files, "full-rebuild", None)
+                .unwrap();
+        let generation_id = format!("generation-{resume_key}");
+        let generation_dir = workspace
+            .knowledge
+            .join("Generations")
+            .join(format!(".resume-generation-{resume_key}"));
+        let checkpoint_dir = generation_dir.join(".resume").join("documents");
+        fs::create_dir_all(generation_dir.join("documents")).unwrap();
+        fs::create_dir_all(&checkpoint_dir).unwrap();
+
+        let metadata = ResumeMetadata {
+            version: 1,
+            resume_key,
+            generation_id,
+            source_root: fs::canonicalize(&workspace.source)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            mode: "full-rebuild".into(),
+            base_generation_id: None,
+        };
+        write_json_atomically(&generation_dir.join("resume.json"), &metadata).unwrap();
+
+        // Simulate a hard stop after the first document's Artifact and Checkpoint
+        // have reached disk, but before the complete Generation was published.
+        process_source_document(
+            &files[0].0,
+            &workspace.source,
+            &files[0].1,
+            None,
+            None,
+            &generation_dir,
+            &checkpoint_dir,
+        )
+        .unwrap();
+
+        let resumed = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+
+        assert_eq!(resumed.scanned, 2);
+        assert_eq!(resumed.added, 2);
+        assert_eq!(resumed.resumed_documents, 1);
+        assert!(workspace
+            .knowledge
+            .join("Generations")
+            .join(&resumed.generation_id)
+            .join("chunks.jsonl")
+            .is_file());
+    }
+
+    #[test]
     fn document_extraction_checkpoint_survives_restart_and_invalidates_changed_source() {
         let workspace = TestWorkspace::new();
         workspace.write_source("checkpoint.md", "Initial checkpoint content");
