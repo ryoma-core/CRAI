@@ -720,11 +720,26 @@ mod answer_gate_tests {
                 "semantic_verification": {
                     "status":"all_claims_supported",
                     "independent_from_primary":true,
-                    "claims":[{"verdict":"supported"}]
+                    "claims":[{"verdict":"supported"}],
+                    "completeness":{"status":"complete","required_requirement_count":2,"covered_requirement_count":2}
                 }
             }
         });
         assert_eq!(answer_gate_rejection_reason(&response), None);
+    }
+
+    #[test]
+    fn answer_gate_rejects_missing_semantic_completeness() {
+        let response = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"all_claims_supported",
+                    "independent_from_primary":true,
+                    "claims":[{"verdict":"supported"}]
+                }
+            }
+        });
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("completeness"));
     }
 
     #[test]
