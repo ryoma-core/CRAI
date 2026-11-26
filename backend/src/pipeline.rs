@@ -1009,7 +1009,7 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
         let _ = fs::remove_file(&temporary);
         return Err(format!("Checkpoint serialization failed: {error}"));
     }
-    if let Err(error) = file.write_all(b"\\n") {
+    if let Err(error) = file.write_all(b"\n") {
         drop(file);
         let _ = fs::remove_file(&temporary);
         return Err(format!("Checkpoint write failed: {error}"));
@@ -1047,7 +1047,7 @@ fn write_checkpoint_atomically_unflushed<T: Serialize>(
         let _ = fs::remove_file(&temporary);
         return Err(format!("Checkpoint serialization failed: {error}"));
     }
-    if let Err(error) = file.write_all(b"\\n") {
+    if let Err(error) = file.write_all(b"\n") {
         drop(file);
         let _ = fs::remove_file(&temporary);
         return Err(format!("Checkpoint write failed: {error}"));
