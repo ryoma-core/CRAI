@@ -472,6 +472,10 @@ mod tests {
         let mut c=check("configuration");c.config_requirements=vec![ConfigRequirement{key:"MaxConnections".into(),value:"200".into()}];
         assert_eq!(evaluate(&[c],"MaxConnections : 200").unwrap()[0].status,"passed");
     }
+    #[test] fn arithmetic_accepts_percent_equivalent_values(){
+        let mut c=check("arithmetic");c.expression=Some("2/100".into());
+        assert_eq!(evaluate(&[c],"The result is 2%.").unwrap()[0].status,"passed");
+    }
     #[test] fn citation_markers_cannot_satisfy_numeric_domain_checks(){
         let mut c=check("arithmetic");c.expression=Some("1".into());
         assert_eq!(evaluate(&[c],"The result is 2 [K1].").unwrap()[0].status,"failed");
