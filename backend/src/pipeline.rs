@@ -408,6 +408,10 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(), Stri
     }
 
     writer.flush().map_err(|e| e.to_string())?;
+    writer
+        .get_ref()
+        .sync_all()
+        .map_err(|error| format!("Document artifact durable flush failed: {error}"))?;
     Ok(())
 }
 
@@ -560,6 +564,10 @@ fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), Str
     }
 
     writer.flush().map_err(|e| e.to_string())?;
+    writer
+        .get_ref()
+        .sync_all()
+        .map_err(|error| format!("Aggregate chunks durable flush failed: {error}"))?;
     Ok(())
 }
 
@@ -980,6 +988,9 @@ fn process_source_document(
         }
         fs::copy(&old_artifact, &new_artifact)
             .map_err(|error| format!("Artifact reuse failed for {}: {error}", old.source_path))?;
+        File::open(&new_artifact)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| format!("Reused document artifact durable flush failed: {error}"))?;
         (old.clone(), old.lossy_decoded)
     } else {
         build_document(source, &relative, source_hash, generation_dir)?
@@ -1158,7 +1169,8 @@ pub fn build_generation(
                 .map_err(|error| format!("Generation resume metadata read failed: {error}"))?,
         )
         .map_err(|error| format!("Generation resume metadata parse failed: {error}"))?;
-        if existing.resume_key != expected_metadata.resume_key
+        if existing.version != 1
+            || existing.resume_key != expected_metadata.resume_key
             || existing.generation_id != expected_metadata.generation_id
             || existing.source_root != expected_metadata.source_root
             || existing.mode != expected_metadata.mode

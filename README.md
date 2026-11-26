@@ -480,6 +480,13 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/knowledge/pipeline/status' | C
 
 Sync 응답의 success만 보지 말고 Generation ID, 처리 통계 및 오류를 함께 확인한다. 기존에 구축된 658,502개 Chunk 인덱스는 무조건 재생성하지 말고, Incremental 처리와 재사용 통계를 통해 보존 여부를 확인한다.
 
+문서 Extraction 재개:
+- 각 문서의 Chunk Artifact를 완전히 기록하고 디스크 flush한 뒤 `.resume/documents/{DocumentId}.json` Checkpoint를 원자적으로 기록한다.
+- Staging Generation은 Source Root, Sync Mode, Base Generation ID, 전체 Source Path 및 SHA-256 Inventory로 식별한다. 같은 입력으로 재시작하면 동일한 `.resume-generation-*` 디렉터리를 이어 쓴다.
+- Source가 추가/삭제/수정되면 Inventory Fingerprint가 달라져 별도 Staging Generation을 사용한다. 개별 문서 Checkpoint도 Source SHA-256을 재검증하므로 변경된 문서만 다시 Extraction한다.
+- Extraction 완료 후 Generation을 원자적으로 게시한다. 게시 직후 Backend가 종료되면 다음 Sync는 현재 Source Inventory와 게시된 Generation을 검증한 뒤 Extraction 결과를 재사용하고 Embedding 단계부터 이어간다.
+- Resumable Staging은 자동 age-based cleanup 대상에서 제외한다. 저장 공간 정리는 별도 검증된 관리 작업으로 수행한다.
+
 고성능 Sync 정책:
 - PowerShell 호출은 `-TimeoutSec 0`으로 클라이언트 측 대기 제한을 두지 않는다.
 - Embedding HTTP 요청은 30일 안전 상한을 사용하고, 연결 오류/응답 오류/HTTP 408·429·5xx는 최대 60초 간격으로 계속 재시도한다. 잘못된 요청 등 HTTP 4xx는 무한 재시도하지 않는다.
