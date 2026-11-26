@@ -28,8 +28,11 @@ const MIN_BM25_CACHE_MIB: usize = 8;
 const MAX_BM25_CACHE_MIB: usize = 256;
 
 fn configured_bm25_cache_kib() -> i64 {
-    let cache_mib = std::env::var("CRAI_BM25_CACHE_MIB")
-        .ok()
+    bm25_cache_kib_from(std::env::var("CRAI_BM25_CACHE_MIB").ok().as_deref())
+}
+
+fn bm25_cache_kib_from(value: Option<&str>) -> i64 {
+    let cache_mib = value
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_BM25_CACHE_MIB)
@@ -819,7 +822,10 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 mod tests {
     #[test]
     fn bm25_cache_budget_is_bounded_and_configurable() {
-        assert_eq!(super::configured_bm25_cache_kib(), 64 * 1024);
+        assert_eq!(super::bm25_cache_kib_from(None), 64 * 1024);
+        assert_eq!(super::bm25_cache_kib_from(Some("1")), 8 * 1024);
+        assert_eq!(super::bm25_cache_kib_from(Some("1024")), 256 * 1024);
+        assert_eq!(super::bm25_cache_kib_from(Some("invalid")), 64 * 1024);
     }
     use super::*;
     use crate::bm25::{Bm25Document, Bm25Index};
