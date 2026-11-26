@@ -4669,7 +4669,8 @@ async fn verify_project_claim_semantics(
         .and_then(Value::as_str)
         .or_else(|| request_payload.get("model").and_then(Value::as_str))
         .unwrap_or_default();
-    let independent_url = reviewer_url.as_str() != primary_runtime;
+    let independent_url =
+        reviewer_url.trim_end_matches('/') != primary_runtime.trim_end_matches('/');
     let independent_model = !primary_model.is_empty() && reviewer_model.as_str() != primary_model;
     let fingerprints = request_payload.get("crai_agent_runtime_model_sha256");
     let primary_hash = primary_model_sha256(primary_model, request_payload);
