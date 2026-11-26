@@ -65,10 +65,15 @@ pub async fn run(
         &env::var("CRAI_ANSWER_BENCHMARK_MODELS")
             .map_err(|_| "CRAI_ANSWER_BENCHMARK_MODELS is not configured".to_string())?
     ).map_err(|error| format!("CRAI_ANSWER_BENCHMARK_MODELS is invalid JSON: {error}"))?;
-    let by_id: HashMap<String, BenchmarkModelConfig> = configured
-        .into_iter()
-        .map(|config| (config.model_id.clone(), config))
-        .collect();
+    if configured.is_empty() || configured.len() > 16 {
+        return Err("Configure between 1 and 16 benchmark models".to_string());
+    }
+    let mut by_id = HashMap::new();
+    for config in configured {
+        if by_id.insert(config.model_id.clone(), config).is_some() {
+            return Err("CRAI_ANSWER_BENCHMARK_MODELS contains duplicate model IDs".to_string());
+        }
+    }
     let reviewer = reviewer_config()?;
 
     let mut responses = Vec::with_capacity(dataset.cases.len() * requested_model_ids.len());
@@ -364,11 +369,15 @@ async fn review_claims(
         if matches!(parsed_verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && evidence_ids.is_empty() {
             parsed_verdict = ClaimVerdict::InsufficientEvidence;
         }
+        let rationale = verdict.get("rationale").and_then(Value::as_str)
+            .map(str::trim).filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(2048).collect::<String>());
         output.push(ClaimReview {
             claim_id: claim_id.to_string(),
             reviewer_model_id: reviewer.model_id.clone(),
             verdict: parsed_verdict,
             evidence_ids,
+            rationale,
         });
     }
     if seen.len() != response.claims.len() {

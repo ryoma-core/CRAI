@@ -5812,6 +5812,13 @@ async fn chat(
                             {
                                 if http.status().is_success() {
                                     if let Ok(mut revised_body) = http.json::<Value>().await {
+                                        let has_assistant_content = revised_body
+                                            .pointer("/choices/0/message/content")
+                                            .and_then(Value::as_str)
+                                            .is_some();
+                                        if !has_assistant_content {
+                                            continue;
+                                        }
                                         revised_body["crai_context_budget"] = retry_context_budget;
                                         context_builder::validate_response(&mut revised_body, &citation_sources);
                                         validate_acquisition_citations(&mut revised_body, &acquisition_citations);

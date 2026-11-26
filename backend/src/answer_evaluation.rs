@@ -65,6 +65,8 @@ pub struct ClaimReview {
     pub verdict: ClaimVerdict,
     #[serde(default)]
     pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub rationale: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -671,6 +673,7 @@ mod tests {
                 cases: vec![AnswerEvaluationCase {
                     id: "case-1".into(),
                     question: "How does Kerberos validate tickets?".into(),
+                    evidence: Vec::new(),
                     mutually_exclusive_claim_groups: Vec::new(),
                     expected_claims: vec![
                         ExpectedClaim {
@@ -694,11 +697,13 @@ mod tests {
                 claim_reviews: Vec::new(),
                 claims: vec![
                     ObservedClaim {
+                        id: String::new(),
                         text: "Kerberos validates tickets using the service ticket and session key".into(),
                         citation_ids: vec!["K1".into()],
                         expected_claim_id: Some("claim-1".into()),
                     },
                     ObservedClaim {
+                        id: String::new(),
                         text: "The KDC issues ticket granting tickets".into(),
                         citation_ids: vec!["K9".into()],
                         expected_claim_id: Some("claim-2".into()),
@@ -767,6 +772,7 @@ mod tests {
             reviewer_model_id: "fixture-model".into(),
             verdict: ClaimVerdict::Supported,
             evidence_ids: vec!["K1".into()],
+            rationale: None,
         });
         assert!(evaluate(dataset, vec![response]).is_err());
     }
@@ -836,6 +842,7 @@ mod tests {
         dataset.cases.push(AnswerEvaluationCase {
             id: "case-2".into(),
             question: "Second question".into(),
+            evidence: Vec::new(),
             expected_claims: vec![ExpectedClaim {
                 id: "claim-3".into(),
                 text: "Second expected claim".into(),
@@ -854,6 +861,7 @@ mod tests {
             reviewer_model_id: "independent-reviewer".into(),
             verdict: ClaimVerdict::Supported,
             evidence_ids: Vec::new(),
+            rationale: None,
         });
         assert!(evaluate(dataset, vec![response]).is_err());
     }
