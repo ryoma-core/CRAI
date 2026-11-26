@@ -114,6 +114,9 @@ pub async fn run_repeated(
     repeats: usize,
 ) -> Result<RepeatedBenchmarkOutput, String> {
     validate_repeat_count(repeats)?;
+    if dataset.cases.len().saturating_mul(requested_model_ids.len()).saturating_mul(repeats) > 2_000 {
+        return Err("Repeated benchmark exceeds the 2,000 answer-generation workload limit; reduce cases, models, or repetitions".into());
+    }
     let mut runs = Vec::with_capacity(repeats);
     for repeat_index in 0..repeats {
         let output = run(client, dataset.clone(), requested_model_ids.clone()).await
