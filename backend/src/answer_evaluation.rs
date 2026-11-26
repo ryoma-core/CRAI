@@ -442,14 +442,14 @@ fn evaluate_case(
     } else {
         matched_observed.len() as f64 / observed_count as f64
     };
+    let observed_claim_ids = response.claims.iter().enumerate().map(|(index, claim)| {
+        if claim.id.trim().is_empty() { format!("observed-{}", index + 1) } else { claim.id.trim().to_string() }
+    }).collect::<HashSet<_>>();
     let (invalid_reasoning_dependencies, reasoning_cycle) =
         validate_reasoning_graph(&response.reasoning_steps, &expected_by_id, &observed_claim_ids);
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
         .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
         .count();
-    let observed_claim_ids = response.claims.iter().enumerate().map(|(index, claim)| {
-        if claim.id.trim().is_empty() { format!("observed-{}", index + 1) } else { claim.id.trim().to_string() }
-    }).collect::<HashSet<_>>();
     let mut reviewed_claim_ids = HashSet::new();
     let mut reviewer_ids = HashSet::new();
     let mut supported_reviews = 0usize;
