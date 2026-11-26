@@ -174,6 +174,7 @@ mod tests {
             expected_claim_coverage: coverage, semantic_completeness_coverage: None, citation_source_precision: 1.0,
             citation_id_validity: 1.0, unsupported_claim_rate: 0.0,
             observed_claim_precision: coverage, reasoning_step_count: 0,
+            reasoning_review_coverage: None, reasoning_semantic_validity: None, reasoning_reviewed_step_count: 0,
             invalid_reasoning_dependencies: Vec::new(), reasoning_cycle: false,
             contradiction_count: 0, semantic_review_coverage: None,
             supported_claim_rate: None, contradicted_claim_rate: None,

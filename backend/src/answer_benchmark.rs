@@ -1,6 +1,6 @@
 use crate::answer_evaluation::{
     self, AnswerEvaluationDataset, AnswerEvaluationReport, AnswerResponse, ClaimReview,
-    ClaimVerdict, CitationSource, CompletenessReview, ObservedClaim,
+    ClaimVerdict, CitationSource, CompletenessReview, ObservedClaim, ReasoningReview,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -129,6 +129,9 @@ pub async fn run(
                 || claim.text.len() > 4_096
                 || claim.citation_ids.len() > 16)
                 || response.reasoning_steps.len() > MAX_CLAIMS_PER_RESPONSE
+            || response.reasoning_steps.iter().any(|step| step.assertion.trim().is_empty()
+                || step.assertion.len() > 4_096 || step.evidence_ids.len() > 16
+                || step.evidence_ids.iter().any(|id| !case.evidence.iter().any(|item| item.id == *id)))
             {
                 return Err(format!("Model {} returned malformed or oversized claims/reasoning for case {}", config.model_id, case.id));
             }
@@ -163,11 +166,12 @@ pub async fn run(
             }).collect();
 
             let reviewer_started = Instant::now();
-            let (reviews, completeness_reviews) = review_claims(client, &reviewer, case, &response).await?;
+            let (reviews, completeness_reviews, reasoning_reviews) = review_claims(client, &reviewer, case, &response).await?;
             reviewer_elapsed_ms += reviewer_started.elapsed().as_millis();
-            reviewer_reviews += reviews.len() + completeness_reviews.len();
+            reviewer_reviews += reviews.len() + completeness_reviews.len() + reasoning_reviews.len();
             response.claim_reviews = reviews;
             response.completeness_reviews = completeness_reviews;
+            response.reasoning_reviews = reasoning_reviews;
             response_count += 1;
             responses.push(response);
         }
@@ -298,12 +302,13 @@ async fn generate_answer(
             "Every factual claim must cite one or more evidence IDs from the supplied evidence.",
             "Do not invent citation IDs or source paths.",
             "Use stable claim IDs such as observed-1 and reference those IDs from reasoning_steps.supports_claim_ids.",
-            "Return concise, externally verifiable reasoning steps, not private chain-of-thought."
+            "Return concise, externally verifiable reasoning steps, not private chain-of-thought.",
+            "Each reasoning step must state one checkable assertion, its supporting evidence IDs, and explicit dependency step IDs."
         ],
         "required_json_schema": {
             "answer": "string",
             "claims": [{"id":"observed-1","text":"atomic factual claim","citation_ids":["E1"],"expected_claim_id":null}],
-            "reasoning_steps": [{"id":"step-1","depends_on":[],"supports_claim_ids":[]} ]
+            "reasoning_steps": [{"id":"step-1","assertion":"checkable inference","evidence_ids":["E1"],"depends_on":[],"supports_claim_ids":["observed-1"]}]
         }
     });
     let payload = json!({
@@ -343,7 +348,7 @@ async fn review_claims(
     reviewer: &ReviewerConfig,
     case: &answer_evaluation::AnswerEvaluationCase,
     response: &AnswerResponse,
-) -> Result<(Vec<ClaimReview>, Vec<CompletenessReview>), String> {
+) -> Result<(Vec<ClaimReview>, Vec<CompletenessReview>, Vec<ReasoningReview>), String> {
     if response.claims.is_empty() {
         return Ok(Vec::new());
     }
@@ -369,9 +374,22 @@ async fn review_claims(
             "insufficient_evidence: cited evidence is absent or does not establish the claim.",
             "unverifiable: the claim cannot be evaluated from the supplied material.",
             "Do not use outside knowledge. Be conservative and explain the decisive evidence.",
-            "Return exactly one verdict for every claim_id."
+            "Return exactly one verdict for every claim_id.",
+            "For each reasoning step, assess whether its assertion follows from its cited evidence and declared dependency assertions. Never accept a conclusion that relies on an unsupported dependency."
         ],
         "claims":review_claims,
+        "reasoning_steps":response.reasoning_steps.iter().map(|step| json!({
+            "step_id":step.id,
+            "assertion":step.assertion,
+            "depends_on":step.depends_on,
+            "dependency_assertions":response.reasoning_steps.iter()
+                .filter(|candidate| step.depends_on.contains(&candidate.id))
+                .map(|candidate| json!({"step_id":candidate.id,"assertion":candidate.assertion}))
+                .collect::<Vec<_>>(),
+            "evidence":step.evidence_ids.iter().filter_map(|id| evidence_by_id.get(id.as_str()))
+                .map(|item| json!({"id":item.id,"source_path":item.source_path,"text":item.text}))
+                .collect::<Vec<_>>()
+        })).collect::<Vec<_>>(),
         "required_criteria":case.expected_claims.iter().map(|criterion| json!({
             "criterion_id":criterion.id,
             "required_content":criterion.text,
@@ -386,7 +404,8 @@ async fn review_claims(
         ],
         "required_schema":{
             "verdicts":[{"claim_id":"observed-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief evidence-grounded explanation"}],
-            "criterion_coverage":[{"criterion_id":"criterion-1","covered":true,"supporting_claim_ids":["observed-1"],"rationale":"brief requirement coverage explanation"}]
+            "criterion_coverage":[{"criterion_id":"criterion-1","covered":true,"supporting_claim_ids":["observed-1"],"rationale":"brief requirement coverage explanation"}],
+            "step_verdicts":[{"step_id":"step-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief reasoning verification"}]
         }
     });
     let payload = json!({
@@ -493,7 +512,38 @@ async fn review_claims(
     if criterion_seen.len() != case.expected_claims.len() {
         return Err(format!("Reviewer covered {} of {} required answer criteria for case {}", criterion_seen.len(), case.expected_claims.len(), case.id));
     }
-    Ok((output, completeness))
+    let step_verdicts = value.get("step_verdicts").and_then(Value::as_array)
+        .ok_or_else(|| "Reviewer response has no step_verdicts array".to_string())?;
+    let mut step_seen = HashSet::new();
+    let mut reasoning = Vec::with_capacity(response.reasoning_steps.len());
+    for item in step_verdicts {
+        let step_id = item.get("step_id").and_then(Value::as_str).ok_or_else(|| "Reasoning verdict is missing step_id".to_string())?;
+        let step = response.reasoning_steps.iter().find(|step| step.id == step_id)
+            .ok_or_else(|| format!("Reviewer returned unknown reasoning step {step_id}"))?;
+        if !step_seen.insert(step_id.to_string()) { return Err(format!("Duplicate reasoning verdict for {step_id}")); }
+        let verdict = match item.get("verdict").and_then(Value::as_str).unwrap_or_default() {
+            "supported" => ClaimVerdict::Supported,
+            "contradicted" => ClaimVerdict::Contradicted,
+            "insufficient_evidence" => ClaimVerdict::InsufficientEvidence,
+            "unverifiable" => ClaimVerdict::Unverifiable,
+            other => return Err(format!("Invalid reasoning verdict {other}")),
+        };
+        let evidence_ids = item.get("evidence_ids").and_then(Value::as_array).into_iter().flatten()
+            .map(|id| id.as_str().map(str::to_string).ok_or_else(|| format!("Invalid evidence ID for {step_id}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let unique = evidence_ids.iter().collect::<HashSet<_>>();
+        if unique.len() != evidence_ids.len()
+            || evidence_ids.iter().any(|id| !step.evidence_ids.contains(id) || !evidence_by_id.contains_key(id.as_str()))
+            || (matches!(verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && evidence_ids.is_empty())
+        { return Err(format!("Invalid reasoning evidence for {step_id}")); }
+        let rationale = item.get("rationale").and_then(Value::as_str).map(str::trim)
+            .filter(|value| !value.is_empty()).map(|value| value.chars().take(2048).collect::<String>());
+        reasoning.push(ReasoningReview { step_id:step_id.to_string(), reviewer_model_id:reviewer.model_id.clone(), verdict, evidence_ids, rationale });
+    }
+    if step_seen.len() != response.reasoning_steps.len() {
+        return Err(format!("Reviewer covered {} of {} reasoning steps for {}", step_seen.len(), response.reasoning_steps.len(), case.id));
+    }
+    Ok((output, completeness, reasoning))
 }
 
 async fn completion_content(

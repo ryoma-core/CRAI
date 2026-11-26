@@ -49,6 +49,8 @@ pub struct AnswerResponse {
     pub claim_reviews: Vec<ClaimReview>,
     #[serde(default)]
     pub completeness_reviews: Vec<CompletenessReview>,
+    #[serde(default)]
+    pub reasoning_reviews: Vec<ReasoningReview>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -97,9 +99,24 @@ pub struct ObservedClaim {
 pub struct ReasoningStep {
     pub id: String,
     #[serde(default)]
+    pub assertion: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub supports_claim_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReasoningReview {
+    pub step_id: String,
+    pub reviewer_model_id: String,
+    pub verdict: ClaimVerdict,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub rationale: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -125,11 +142,17 @@ pub struct AnswerEvaluationReport {
 pub struct AnswerEvaluationMetrics {
     pub expected_claim_coverage: f64,
     pub semantic_completeness_coverage: Option<f64>,
+    pub reasoning_review_coverage: Option<f64>,
+    pub reasoning_semantic_validity: Option<f64>,
+    pub reasoning_reviewed_step_count: usize,
     pub citation_source_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
     pub completeness: f64,
     pub semantic_completeness_coverage: Option<f64>,
+    pub reasoning_review_coverage: Option<f64>,
+    pub reasoning_semantic_validity: Option<f64>,
+    pub reasoning_reviewed_step_count: usize,
     pub observed_claim_precision: f64,
     pub reasoning_structure_validity: Option<f64>,
     pub contradiction_count: usize,
@@ -147,6 +170,9 @@ pub struct ModelQualityMetrics {
     pub response_count: usize,
     pub expected_claim_coverage: f64,
     pub semantic_completeness_coverage: Option<f64>,
+    pub reasoning_review_coverage: Option<f64>,
+    pub reasoning_semantic_validity: Option<f64>,
+    pub reasoning_reviewed_step_count: usize,
     pub observed_claim_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
@@ -261,6 +287,9 @@ pub fn evaluate(
             response_count: model_results.len(),
             expected_claim_coverage: avg(|case| case.expected_claim_coverage),
             semantic_completeness_coverage: mean_optional(model_results.iter().map(|case| case.semantic_completeness_coverage)),
+            reasoning_review_coverage: mean_optional(model_results.iter().map(|case| case.reasoning_review_coverage)),
+            reasoning_semantic_validity: mean_optional(model_results.iter().map(|case| case.reasoning_semantic_validity)),
+            reasoning_reviewed_step_count: model_results.iter().map(|case| case.reasoning_reviewed_step_count).sum(),
             observed_claim_precision: avg(|case| case.observed_claim_precision),
             citation_id_validity: avg(|case| case.citation_id_validity),
             unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
@@ -282,6 +311,9 @@ pub fn evaluate(
         .sum::<f64>()
         / count;
     let semantic_completeness_coverage = mean_optional(cases.iter().map(|case| case.semantic_completeness_coverage));
+    let reasoning_review_coverage = mean_optional(cases.iter().map(|case| case.reasoning_review_coverage));
+    let reasoning_semantic_validity = mean_optional(cases.iter().map(|case| case.reasoning_semantic_validity));
+    let reasoning_reviewed_step_count = cases.iter().map(|case| case.reasoning_reviewed_step_count).sum();
     let citation_source_precision =
         mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
     let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
@@ -330,6 +362,9 @@ pub fn evaluate(
             unsupported_claim_rate,
             completeness: semantic_completeness_coverage.unwrap_or(expected_claim_coverage),
             semantic_completeness_coverage,
+            reasoning_review_coverage,
+            reasoning_semantic_validity,
+            reasoning_reviewed_step_count,
             observed_claim_precision,
             reasoning_structure_validity,
             contradiction_count,
@@ -470,6 +505,8 @@ fn evaluate_case(
     }).collect::<HashSet<_>>();
     let (invalid_reasoning_dependencies, reasoning_cycle) =
         validate_reasoning_graph(&response.reasoning_steps, &expected_by_id, &observed_claim_ids);
+    let (reasoning_review_coverage, reasoning_semantic_validity, reasoning_reviewed_step_count) =
+        evaluate_reasoning_reviews(expected, response, model_id)?;
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
         .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
         .count();
@@ -525,6 +562,9 @@ fn evaluate_case(
         matched_expected_claims: matched_expected.len(),
         expected_claim_coverage,
         semantic_completeness_coverage: evaluate_completeness_reviews(expected, response, &observed_claim_ids, model_id)?,
+        reasoning_review_coverage,
+        reasoning_semantic_validity,
+        reasoning_reviewed_step_count,
         citation_source_precision,
         citation_id_validity,
         unsupported_claim_rate,
@@ -586,6 +626,40 @@ fn evaluate_completeness_reviews(
         return Err(format!("Case {} completeness reviewer covered {} of {} required criteria", expected.id, seen.len(), expected.expected_claims.len()));
     }
     Ok(Some(covered as f64 / expected.expected_claims.len() as f64))
+}
+
+fn evaluate_reasoning_reviews(
+    expected: &AnswerEvaluationCase,
+    response: &AnswerResponse,
+    answer_model_id: &str,
+) -> Result<(Option<f64>, Option<f64>, usize), String> {
+    if response.reasoning_steps.is_empty() {
+        if !response.reasoning_reviews.is_empty() { return Err(format!("Case {} has reasoning reviews without steps", expected.id)); }
+        return Ok((None, None, 0));
+    }
+    if response.reasoning_reviews.is_empty() { return Ok((None, None, 0)); }
+    let step_evidence: HashMap<&str, HashSet<&str>> = response.reasoning_steps.iter()
+        .map(|step| (step.id.as_str(), step.evidence_ids.iter().map(String::as_str).collect()))
+        .collect();
+    let available = response.citation_sources.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let mut supported = 0usize;
+    for review in &response.reasoning_reviews {
+        let Some(allowed) = step_evidence.get(review.step_id.as_str()) else {
+            return Err(format!("Case {} reviewer referenced unknown step {}", expected.id, review.step_id));
+        };
+        if review.reviewer_model_id.trim().is_empty() || review.reviewer_model_id.trim() == answer_model_id
+            || !seen.insert(review.step_id.as_str())
+            || review.evidence_ids.iter().any(|id| !allowed.contains(id.as_str()) || !available.contains(id.as_str()))
+            || (matches!(review.verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && review.evidence_ids.is_empty())
+        { return Err(format!("Case {} has invalid reasoning review for {}", expected.id, review.step_id)); }
+        if review.verdict == ClaimVerdict::Supported { supported += 1; }
+    }
+    if seen.len() != response.reasoning_steps.len() {
+        return Err(format!("Case {} reasoning reviewer covered {} of {} steps", expected.id, seen.len(), response.reasoning_steps.len()));
+    }
+    let total = response.reasoning_steps.len();
+    Ok((Some(seen.len() as f64 / total as f64), Some(supported as f64 / total as f64), total))
 }
 
 fn mean_optional(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
@@ -768,6 +842,7 @@ mod tests {
                 reasoning_steps: Vec::new(),
                 claim_reviews: Vec::new(),
                 completeness_reviews: Vec::new(),
+                reasoning_reviews: Vec::new(),
                 claims: vec![
                     ObservedClaim {
                         id: String::new(),
@@ -901,6 +976,7 @@ mod tests {
         expected.insert("known", &claim);
         let steps = vec![ReasoningStep {
             id: "step-1".into(),
+            assertion: String::new(), evidence_ids: Vec::new(),
             depends_on: vec!["missing-step".into()],
             supports_claim_ids: vec!["missing-claim".into()],
         }];
@@ -913,16 +989,16 @@ mod tests {
     fn validates_reasoning_dependency_graph_and_detects_cycles() {
         let expected = HashMap::new();
         let valid = vec![
-            ReasoningStep { id: "premise".into(), depends_on: vec![], supports_claim_ids: vec![] },
-            ReasoningStep { id: "conclusion".into(), depends_on: vec!["premise".into()], supports_claim_ids: vec![] },
+            ReasoningStep { id: "premise".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec![], supports_claim_ids: vec![] },
+            ReasoningStep { id: "conclusion".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec!["premise".into()], supports_claim_ids: vec![] },
         ];
         let (invalid, cycle) = validate_reasoning_graph(&valid, &expected, &HashSet::new());
         assert!(invalid.is_empty());
         assert!(!cycle);
 
         let cyclic = vec![
-            ReasoningStep { id: "a".into(), depends_on: vec!["b".into()], supports_claim_ids: vec![] },
-            ReasoningStep { id: "b".into(), depends_on: vec!["a".into()], supports_claim_ids: vec![] },
+            ReasoningStep { id: "a".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec!["b".into()], supports_claim_ids: vec![] },
+            ReasoningStep { id: "b".into(), assertion: String::new(), evidence_ids: vec![], depends_on: vec!["a".into()], supports_claim_ids: vec![] },
         ];
         let (_, cycle) = validate_reasoning_graph(&cyclic, &expected, &HashSet::new());
         assert!(cycle);
@@ -1053,6 +1129,7 @@ mod tests {
             reasoning_steps: vec![],
             claim_reviews: vec![],
             completeness_reviews: vec![],
+            reasoning_reviews: vec![],
         };
         response.completeness_reviews = vec![
             CompletenessReview {
@@ -1072,6 +1149,37 @@ mod tests {
         ];
         let report = evaluate(dataset, vec![response, second]).unwrap();
         assert_eq!(report.metrics.semantic_completeness_coverage, None);
+    }
+
+    #[test]
+    fn evaluates_semantic_reasoning_steps_with_independent_reviews() {
+        let (dataset, mut response) = fixture();
+        response.reasoning_steps = vec![
+            ReasoningStep { id:"step-1".into(), assertion:"The cited source establishes premise A.".into(), evidence_ids:vec!["K1".into()], depends_on:vec![], supports_claim_ids:vec!["observed-1".into()] },
+            ReasoningStep { id:"step-2".into(), assertion:"Premise A supports conclusion B.".into(), evidence_ids:vec!["K1".into()], depends_on:vec!["step-1".into()], supports_claim_ids:vec!["observed-1".into()] },
+        ];
+        response.reasoning_reviews = vec![
+            ReasoningReview { step_id:"step-1".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["K1".into()], rationale:None },
+            ReasoningReview { step_id:"step-2".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::InsufficientEvidence, evidence_ids:vec![], rationale:None },
+        ];
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.cases[0].reasoning_review_coverage, Some(1.0));
+        assert_eq!(report.cases[0].reasoning_semantic_validity, Some(0.5));
+        assert_eq!(report.metrics.reasoning_reviewed_step_count, 2);
+    }
+
+    #[test]
+    fn rejects_reasoning_reviews_for_unknown_steps() {
+        let (dataset, mut response) = fixture();
+        response.reasoning_steps = vec![ReasoningStep {
+            id:"step-1".into(), assertion:"A testable proposition".into(),
+            evidence_ids:vec!["K1".into()], depends_on:vec![], supports_claim_ids:vec![],
+        }];
+        response.reasoning_reviews = vec![ReasoningReview {
+            step_id:"unknown".into(), reviewer_model_id:"independent-reviewer".into(),
+            verdict:ClaimVerdict::Supported, evidence_ids:vec!["K1".into()], rationale:None,
+        }];
+        assert!(evaluate(dataset, vec![response]).is_err());
     }
 
     #[test]
