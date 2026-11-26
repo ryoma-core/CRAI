@@ -5203,6 +5203,139 @@ async fn verify_knowledge_answer_semantics(
     );
 }
 
+
+async fn enforce_answer_gate(
+    state: &AppState,
+    response: &mut Value,
+    request_payload: &Value,
+    chat_runtime_url: &str,
+    citations: &[context_builder::CitationSource],
+    acquisition_citations: &[Value],
+    project_evidence: Option<&Value>,
+    question: &str,
+    effective_tokens: usize,
+) {
+    let gate_applicable = project_evidence.is_some() || !citations.is_empty();
+    if !gate_applicable {
+        return;
+    }
+    let Some(initial_reason) = answer_benchmark::answer_gate_rejection_reason(response) else {
+        let has_reviewed_claims = response.pointer("/crai_project_grounding/claims")
+            .and_then(Value::as_array).is_some_and(|claims| !claims.is_empty())
+            || response.pointer("/crai_grounding/semantic_verification/claims")
+                .and_then(Value::as_array).is_some_and(|claims| !claims.is_empty());
+        response["crai_answer_gate"] = json!({
+            "status":if has_reviewed_claims {"accepted"} else {"not_applicable"},
+            "retry_attempted":false,
+            "policy":"independent_reviewer_required_for_retrieved_evidence_claims"
+        });
+        return;
+    };
+
+    let original_answer = response.pointer("/choices/0/message/content")
+        .and_then(Value::as_str).unwrap_or_default().to_string();
+    let review_context = json!({
+        "knowledge":response.pointer("/crai_grounding/semantic_verification"),
+        "project":response.pointer("/crai_project_grounding/semantic_verification")
+    });
+    let mut retry_attempted = false;
+
+    if !original_answer.trim().is_empty() {
+        let mut retry_payload = request_payload.clone();
+        if let Some(messages) = retry_payload.get_mut("messages").and_then(Value::as_array_mut) {
+            messages.push(json!({"role":"assistant","content":original_answer}));
+            messages.push(json!({
+                "role":"user",
+                "content":format!(
+                    "An independent evidence review rejected or could not verify claims in your previous answer. Produce one corrected answer using only evidence already present in this conversation. Remove contradicted and unsupported claims, cite every factual claim, add no unsupported facts, and explicitly abstain where evidence is insufficient. Do not reveal private chain-of-thought. Review result: {}",
+                    review_context
+                )
+            }));
+            let verification_payload = retry_payload.clone();
+            retry_payload["temperature"] = json!(0);
+            retry_payload["stream"] = json!(false);
+            let retry_context_budget = context_budget::apply(
+                &state.client,
+                chat_runtime_url,
+                &mut retry_payload,
+                effective_tokens,
+            ).await;
+            if retry_context_budget.get("within_budget").and_then(Value::as_bool) == Some(true) {
+                if let Some(object) = retry_payload.as_object_mut() {
+                    for key in [
+                        "crai_agent_runtime_urls",
+                        "crai_agent_runtime_models",
+                        "crai_agent_runtime_model_sha256",
+                        "crai_cognitive_intent",
+                        "crai_prompt_policy",
+                        "crai_active_task_id",
+                        "crai_task_id",
+                        "crai_task_dispatch_id",
+                    ] {
+                        object.remove(key);
+                    }
+                }
+                let retry_url = format!("{}/v1/chat/completions", chat_runtime_url.trim_end_matches('/'));
+                if let Ok(http) = state.client.post(retry_url)
+                    .timeout(Duration::from_secs(180))
+                    .json(&retry_payload)
+                    .send().await
+                {
+                    if http.status().is_success() {
+                        if let Ok(mut revised) = http.json::<Value>().await {
+                            if revised.pointer("/choices/0/message/content").and_then(Value::as_str).is_some() {
+                                revised["crai_context_budget"] = retry_context_budget;
+                                context_builder::validate_response(&mut revised, citations);
+                                validate_acquisition_citations(&mut revised, acquisition_citations);
+                                if let Some(evidence) = project_evidence {
+                                    project_evidence::validate_response_citations(&mut revised, evidence);
+                                }
+                                completeness_validator::validate_response(&mut revised, question);
+                                verify_knowledge_answer_semantics(
+                                    state, &mut revised, citations, &verification_payload, chat_runtime_url
+                                ).await;
+                                if let Some(evidence) = project_evidence {
+                                    verify_project_claim_semantics(state, &mut revised, evidence, &verification_payload).await;
+                                }
+                                *response = revised;
+                                retry_attempted = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(final_reason) = answer_benchmark::answer_gate_rejection_reason(response) {
+        let blocked_message = "근거 검증을 통과하지 못해 답변을 보류했습니다. 독립 Reviewer가 핵심 주장을 근거로 확인하지 못했거나, 모순 또는 근거 부족을 발견했습니다.";
+        let has_choice = response.get("choices").and_then(Value::as_array)
+            .is_some_and(|choices| !choices.is_empty());
+        if has_choice {
+            response["choices"][0]["message"]["content"] = json!(blocked_message);
+        } else {
+            response["choices"] = json!([{
+                "message":{"role":"assistant","content":blocked_message},
+                "finish_reason":"stop"
+            }]);
+        }
+        response["crai_answer_gate"] = json!({
+            "status":"blocked",
+            "retry_attempted":retry_attempted,
+            "initial_rejection_reason":initial_reason,
+            "final_rejection_reason":final_reason,
+            "policy":"fail_closed_after_one_bounded_regeneration"
+        });
+    } else {
+        response["crai_answer_gate"] = json!({
+            "status":"regenerated_and_accepted",
+            "retry_attempted":retry_attempted,
+            "initial_rejection_reason":initial_reason,
+            "policy":"independent_reviewer_required_for_retrieved_evidence_claims"
+        });
+    }
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
@@ -6046,107 +6179,23 @@ async fn chat(
         completeness_validator::validate_response(&mut body, &question);
         if let Some(evidence) = project_evidence_metadata.as_ref() {
             verify_project_claim_semantics(&state, &mut body, evidence, &payload).await;
-            let initial_gate_reason = answer_benchmark::answer_gate_rejection_reason(&body);
-            if let Some(reason) = initial_gate_reason.as_ref() {
-                let original_answer = body.pointer("/choices/0/message/content")
-                    .and_then(Value::as_str).unwrap_or_default().to_string();
-                let audit = body.pointer("/crai_project_grounding/semantic_verification")
-                    .cloned().unwrap_or(Value::Null);
-                let mut retry_attempted = false;
-
-                if !original_answer.trim().is_empty() {
-                    let mut retry_payload = payload.clone();
-                    if let Some(messages) = retry_payload.get_mut("messages").and_then(Value::as_array_mut) {
-                        messages.push(json!({"role":"assistant","content":original_answer}));
-                        messages.push(json!({
-                            "role":"user",
-                            "content":format!(
-                                "The independent evidence review rejected or could not verify part of your previous answer. Produce a corrected answer using only the evidence already present in this conversation. Remove contradicted or unsupported claims, add no new unsupported facts, cite every factual claim, and explicitly abstain where evidence is insufficient. Do not mention private reasoning. Review result: {}",
-                                audit
-                            )
-                        }));
-                        let verification_payload = retry_payload.clone();
-                        retry_payload["temperature"] = json!(0);
-                        retry_payload["stream"] = json!(false);
-                        let retry_context_budget = context_budget::apply(
-                            &state.client,
-                            &chat_runtime_url,
-                            &mut retry_payload,
-                            effective_tokens,
-                        ).await;
-                        if retry_context_budget.get("within_budget").and_then(Value::as_bool) == Some(true) {
-                            if let Some(object) = retry_payload.as_object_mut() {
-                                for key in [
-                                    "crai_agent_runtime_urls",
-                                    "crai_agent_runtime_models",
-                                    "crai_agent_runtime_model_sha256",
-                                    "crai_cognitive_intent",
-                                    "crai_prompt_policy",
-                                    "crai_active_task_id",
-                                    "crai_task_id",
-                                    "crai_task_dispatch_id",
-                                ] {
-                                    object.remove(key);
-                                }
-                            }
-                            let retry_url = format!("{}/v1/chat/completions", chat_runtime_url.trim_end_matches('/'));
-                            if let Ok(http) = state.client.post(retry_url)
-                                .timeout(Duration::from_secs(180))
-                                .json(&retry_payload)
-                                .send().await
-                            {
-                                if http.status().is_success() {
-                                    if let Ok(mut revised_body) = http.json::<Value>().await {
-                                        let has_assistant_content = revised_body
-                                            .pointer("/choices/0/message/content")
-                                            .and_then(Value::as_str)
-                                            .is_some();
-                                        if has_assistant_content {
-                                            revised_body["crai_context_budget"] = retry_context_budget;
-                                            context_builder::validate_response(&mut revised_body, &citation_sources);
-                                            validate_acquisition_citations(&mut revised_body, &acquisition_citations);
-                                            project_evidence::validate_response_citations(&mut revised_body, evidence);
-                                            completeness_validator::validate_response(&mut revised_body, &question);
-                                            verify_project_claim_semantics(&state, &mut revised_body, evidence, &verification_payload).await;
-                                            body = revised_body;
-                                            retry_attempted = true;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let final_gate_reason = answer_benchmark::answer_gate_rejection_reason(&body);
-                if let Some(final_reason) = final_gate_reason {
-                    body["choices"][0]["message"]["content"] = json!(
-                        "근거 검증을 통과하지 못해 답변을 보류했습니다. 독립 Reviewer가 모든 핵심 주장을 근거로 확인하지 못했거나, 모순 또는 근거 부족을 발견했습니다."
-                    );
-                    body["crai_answer_gate"] = json!({
-                        "status":"blocked",
-                        "retry_attempted":retry_attempted,
-                        "initial_rejection_reason":reason,
-                        "final_rejection_reason":final_reason,
-                        "policy":"fail_closed_on_unreviewed_or_non_supported_project_claims"
-                    });
-                } else {
-                    body["crai_answer_gate"] = json!({
-                        "status":"regenerated_and_accepted",
-                        "retry_attempted":retry_attempted,
-                        "initial_rejection_reason":reason,
-                        "policy":"independent_reviewer_required_all_project_claims_supported"
-                    });
-                }
-            } else {
-                body["crai_answer_gate"] = json!({
-                    "status":"accepted",
-                    "retry_attempted":false,
-                    "policy":"independent_reviewer_required_all_project_claims_supported"
-                });
-            }
         }
     }
+
+    verify_knowledge_answer_semantics(
+        &state, &mut body, &citation_sources, &payload, &chat_runtime_url
+    ).await;
+    enforce_answer_gate(
+        &state,
+        &mut body,
+        &payload,
+        &chat_runtime_url,
+        &citation_sources,
+        &acquisition_citations,
+        project_evidence_metadata.as_ref(),
+        &question,
+        effective_tokens,
+    ).await;
 
     Ok(Json(body))
 }
