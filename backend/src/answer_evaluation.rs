@@ -141,10 +141,6 @@ pub struct AnswerEvaluationReport {
 #[derive(Debug, Clone, Serialize)]
 pub struct AnswerEvaluationMetrics {
     pub expected_claim_coverage: f64,
-    pub semantic_completeness_coverage: Option<f64>,
-    pub reasoning_review_coverage: Option<f64>,
-    pub reasoning_semantic_validity: Option<f64>,
-    pub reasoning_reviewed_step_count: usize,
     pub citation_source_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
@@ -194,6 +190,10 @@ pub struct AnswerCaseResult {
     pub observed_claim_count: usize,
     pub matched_expected_claims: usize,
     pub expected_claim_coverage: f64,
+    pub semantic_completeness_coverage: Option<f64>,
+    pub reasoning_review_coverage: Option<f64>,
+    pub reasoning_semantic_validity: Option<f64>,
+    pub reasoning_reviewed_step_count: usize,
     pub citation_source_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
