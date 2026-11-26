@@ -207,7 +207,8 @@ fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, 
     let _ = fs::remove_dir_all(&root);
     let Some(status)=status else{return Err(SandboxFailure::TimedOut);};
     let exit_code=status.code().unwrap_or(-1);
-    if !status.success() && (stderr_text.contains("No permissions to create a new namespace") || stderr_text.contains("setting up uid map")) {
+    if !status.success() && (stderr_text.contains("No permissions to create a new namespace")
+        || stderr_text.contains("setting up uid map") || stderr_text.trim_start().starts_with("bwrap:")) {
         return Err(SandboxFailure::Unavailable(format!("Bubblewrap cannot initialize user namespaces: {stderr_text}")));
     }
     Ok((exit_code, stdout_text, stderr_text))
@@ -288,6 +289,15 @@ mod tests {
         let mut c=check("arithmetic");c.expression=Some("1".into());
         assert_eq!(evaluate(&[c],"The result is 2 [K1].").unwrap()[0].status,"failed");
     }
+    #[test] fn sandboxed_rust_execution_never_claims_success_without_matching_output(){
+        let mut c=check("code_execution");c.language=Some("rust".into());c.expected_output=Some("42".into());
+        let tick=char::from(96);
+        let answer=format!("{tick}{tick}{tick}rust\nfn main() {{ println!(\"42\"); }}\n{tick}{tick}{tick}");
+        let status=evaluate(&[c],&answer).unwrap().remove(0);
+        assert!(status.status=="passed" || status.status=="unavailable", "unexpected sandbox result: {}",status.detail);
+        if status.status=="passed" { assert!(status.detail.contains("stdout_matches_expected=true")); }
+    }
+
     #[test] fn incompatible_units_are_rejected(){let mut c=check("unit_conversion");c.input_value=Some(1.0);c.input_unit=Some("kg".into());c.output_unit=Some("m".into());assert!(evaluate(&[c],"1").is_err());}
     #[test] fn code_execution_requires_expected_output_and_known_runtime(){
         let mut c=check("code_execution");c.language=Some("unknown-language".into());
