@@ -1241,10 +1241,12 @@ pub async fn run_query_set_benchmark_with_ef(
             measurement.relevant_ids = case.relevant_chunk_ids.clone();
         }
     }
-    crate::ann_evaluation::evaluate(crate::ann_evaluation::AnnBenchmarkInput {
+    let mut report = crate::ann_evaluation::evaluate(crate::ann_evaluation::AnnBenchmarkInput {
         generation_id: generation_id.into(), k: query_set.k, queries: measurements,
         build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
-    })
+    })?;
+    report.measurement_status = "live_exact_and_reloaded_hnsw_search_same_query_vectors; query_embedding_excluded_from_latency; relevance_metrics_require_reviewed_labels".into();
+    Ok(report)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1310,10 +1312,11 @@ pub async fn run_hnsw_ef_sweep(
                 measurement.relevant_ids = case.relevant_chunk_ids.clone();
             }
         }
-        let report = crate::ann_evaluation::evaluate(crate::ann_evaluation::AnnBenchmarkInput {
+        let mut report = crate::ann_evaluation::evaluate(crate::ann_evaluation::AnnBenchmarkInput {
             generation_id: generation_id.into(), k: query_set.k, queries: measurements,
             build_duration_ms: None, resident_memory_bytes: None, artifact_size_bytes: None,
         })?;
+        report.measurement_status = format!("live_exact_and_reloaded_hnsw_search; ef_search={ef_search}; query_embedding_excluded_from_latency; relevance_metrics_require_reviewed_labels");
         entries.push(AnnHnswEfSweepEntry { ef_search, report });
     }
     Ok(AnnHnswEfSweepReport {
