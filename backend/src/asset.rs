@@ -655,28 +655,53 @@ pub async fn next_command(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, _) = authenticate_agent(&state, &headers).await?;
-    sqlx::query("UPDATE asset_agent_commands SET status='pending' WHERE agent_id=? AND status='running' AND created_at_unix < ?")
-        .bind(&device_id).bind(now()-900).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let row=sqlx::query("SELECT id,command_type,payload_json FROM asset_agent_commands WHERE agent_id=? AND status='pending' ORDER BY created_at_unix LIMIT 1")
-        .bind(&device_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if let Some(r) = row {
-        let id: String = r.get("id");
-        let kind: String = r.get("command_type");
-        let payload: String = r.get("payload_json");
-        sqlx::query(
-            "UPDATE asset_agent_commands SET status='running' WHERE id=? AND status='pending'",
-        )
-        .bind(&id)
-        .execute(&state.agent_db)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        Ok(Json(
-            json!({"command":{"id":id,"type":kind,"payload":serde_json::from_str::<Value>(&payload).unwrap_or(json!({}))}}),
-        ))
+    // Requeue commands whose worker stopped reporting. Claiming itself is one
+    // atomic UPDATE ... RETURNING statement: concurrent polls cannot receive
+    // the same pending command even if they selected it at the same time.
+    sqlx::query(
+        "UPDATE asset_agent_commands SET status='pending'
+         WHERE agent_id=? AND status='running' AND created_at_unix < ?",
+    )
+    .bind(&device_id)
+    .bind(now() - 900)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let claimed = sqlx::query(
+        "UPDATE asset_agent_commands
+         SET status='running'
+         WHERE id=(
+             SELECT id FROM asset_agent_commands
+             WHERE agent_id=? AND status='pending'
+             ORDER BY created_at_unix,id
+             LIMIT 1
+         )
+         AND agent_id=? AND status='pending'
+         RETURNING id,command_type,payload_json",
+    )
+    .bind(&device_id)
+    .bind(&device_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    if let Some(row) = claimed {
+        let id: String = row.get("id");
+        let kind: String = row.get("command_type");
+        let payload: String = row.get("payload_json");
+        Ok(Json(json!({
+            "command":{
+                "id":id,
+                "type":kind,
+                "payload":serde_json::from_str::<Value>(&payload).unwrap_or(json!({}))
+            }
+        })))
     } else {
         Ok(Json(json!({"command":null})))
     }
 }
+
 #[derive(Deserialize)]
 pub struct CommandResult {
     success: bool,
@@ -3110,6 +3135,61 @@ mod job_result_tests {
         assert!(result.quality_report.is_none());
         assert!(result.verification_report.is_none());
         assert!(result.bevy_version.is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod command_claim_tests {
+    use sqlx::{Connection, Row};
+
+    #[tokio::test]
+    async fn atomic_command_claim_returns_each_pending_command_to_only_one_poller() {
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE asset_agent_commands(
+                id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,status TEXT NOT NULL,
+                command_type TEXT NOT NULL,payload_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_agent_commands(id,agent_id,status,command_type,payload_json,created_at_unix)
+             VALUES('cmd-1','agent-1','pending','promote','{}',1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let claim = "UPDATE asset_agent_commands SET status='running'
+            WHERE id=(SELECT id FROM asset_agent_commands
+                WHERE agent_id=? AND status='pending' ORDER BY created_at_unix,id LIMIT 1)
+              AND agent_id=? AND status='pending'
+            RETURNING id,command_type,payload_json";
+        let first = sqlx::query(claim)
+            .bind("agent-1")
+            .bind("agent-1")
+            .fetch_optional(&db)
+            .await
+            .unwrap();
+        let second = sqlx::query(claim)
+            .bind("agent-1")
+            .bind("agent-1")
+            .fetch_optional(&db)
+            .await
+            .unwrap();
+
+        assert_eq!(first.as_ref().map(|row| row.get::<String, _>("id")).as_deref(), Some("cmd-1"));
+        assert!(second.is_none());
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM asset_agent_commands WHERE id='cmd-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(status, "running");
     }
 }
 
