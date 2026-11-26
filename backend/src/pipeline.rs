@@ -549,8 +549,12 @@ fn build_document(
     ))
 }
 
-fn validate_generation(generation_dir: &Path, manifest: &mut Manifest) -> Result<usize, String> {
+fn validate_generation(
+    generation_dir: &Path,
+    manifest: &mut Manifest,
+) -> Result<(usize, bool), String> {
     let mut total = 0usize;
+    let mut manifest_changed = false;
 
     for (manifest_id, document) in manifest.documents.iter_mut() {
         if manifest_id != &document.document_id {
@@ -584,6 +588,7 @@ fn validate_generation(generation_dir: &Path, manifest: &mut Manifest) -> Result
                     ));
                 }
                 document.artifact_verified_at = now_unix();
+                manifest_changed = true;
             }
             total = total
                 .checked_add(document.chunk_count)
@@ -634,11 +639,12 @@ fn validate_generation(generation_dir: &Path, manifest: &mut Manifest) -> Result
         document.artifact_sha256 = sha256_file(&artifact)?;
         document.artifact_verified_at = now_unix();
         document.validation_version = 1;
+        manifest_changed = true;
         total = total
             .checked_add(count)
             .ok_or("Generation chunk count overflow")?;
     }
-    Ok(total)
+    Ok((total, manifest_changed))
 }
 
 fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), String> {
@@ -1047,8 +1053,11 @@ fn stats_for_published_generation(
         return Err("Published Generation source inventory does not match current sources".into());
     }
     let mut validated_manifest = manifest.clone();
-    let total_chunks = validate_generation(generation_dir, &mut validated_manifest)?;
-    write_json_atomically(&generation_dir.join("manifest.json"), &validated_manifest)?;
+    let (total_chunks, manifest_changed) =
+        validate_generation(generation_dir, &mut validated_manifest)?;
+    if manifest_changed {
+        write_json_atomically(&generation_dir.join("manifest.json"), &validated_manifest)?;
+    }
     let mut stats = PipelineStats {
         generation_id: manifest.generation_id.clone(),
         scanned: 0,
@@ -1614,7 +1623,7 @@ pub fn build_generation(
     }
 
     let validation_started = std::time::Instant::now();
-    stats.total_chunks = validate_generation(&generation_dir, &mut manifest)?;
+    stats.total_chunks = validate_generation(&generation_dir, &mut manifest)?.0;
     eprintln!(
         "Knowledge generation validation complete: chunks={}, elapsed_ms={}",
         stats.total_chunks,
