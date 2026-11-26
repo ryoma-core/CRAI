@@ -2317,6 +2317,13 @@ mod tests {
         assert_eq!(first.modified, 0);
         assert_eq!(first.unchanged, 0);
         assert_eq!(first.deleted, 0);
+        let expected_source_bytes = fs::metadata(workspace.source.join("a.md")).unwrap().len()
+            + fs::metadata(workspace.source.join("b.md")).unwrap().len();
+        assert_eq!(first.source_bytes, expected_source_bytes);
+        assert_eq!(first.source_hash_bytes_read, expected_source_bytes);
+        assert_eq!(first.hash_cache_misses, 2);
+        assert_eq!(first.hash_cache_hits, 0);
+        assert!(first.total_elapsed_ms > 0 || first.inventory_elapsed_ms == 0);
         let published = workspace
             .knowledge
             .join("Generations")
@@ -2343,6 +2350,11 @@ mod tests {
         assert_eq!(second.modified, 0);
         assert_eq!(second.unchanged, 2);
         assert_eq!(second.deleted, 0);
+        assert!(second.reused_active_generation);
+        assert_eq!(second.source_bytes, expected_source_bytes);
+        assert_eq!(second.source_hash_bytes_read, 0);
+        assert_eq!(second.hash_cache_hits, 2);
+        assert_eq!(second.hash_cache_misses, 0);
 
         let first_manifest = workspace.manifest(&first.generation_id);
         let second_manifest = workspace.manifest(&second.generation_id);
