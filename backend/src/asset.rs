@@ -655,22 +655,25 @@ pub async fn next_command(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, _) = authenticate_agent(&state, &headers).await?;
-    // Requeue commands whose worker stopped reporting. Claiming itself is one
-    // atomic UPDATE ... RETURNING statement: concurrent polls cannot receive
-    // the same pending command even if they selected it at the same time.
+    let timestamp = now();
+    // Recovery is based on the time the command was claimed, not its creation
+    // time. Old queued commands must not be immediately reissued after claim.
     sqlx::query(
-        "UPDATE asset_agent_commands SET status='pending'
-         WHERE agent_id=? AND status='running' AND created_at_unix < ?",
+        "UPDATE asset_agent_commands
+         SET status='pending',claimed_at_unix=NULL
+         WHERE agent_id=? AND status='running' AND claimed_at_unix < ?",
     )
     .bind(&device_id)
-    .bind(now() - 900)
+    .bind(timestamp - 900)
     .execute(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    // UPDATE ... RETURNING is the atomic claim point. Competing pollers can
+    // never both receive the same pending command.
     let claimed = sqlx::query(
         "UPDATE asset_agent_commands
-         SET status='running'
+         SET status='running',claimed_at_unix=?
          WHERE id=(
              SELECT id FROM asset_agent_commands
              WHERE agent_id=? AND status='pending'
@@ -680,6 +683,7 @@ pub async fn next_command(
          AND agent_id=? AND status='pending'
          RETURNING id,command_type,payload_json",
     )
+    .bind(timestamp)
     .bind(&device_id)
     .bind(&device_id)
     .fetch_optional(&state.agent_db)
@@ -3149,7 +3153,8 @@ mod command_claim_tests {
         sqlx::query(
             "CREATE TABLE asset_agent_commands(
                 id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,status TEXT NOT NULL,
-                command_type TEXT NOT NULL,payload_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL
+                command_type TEXT NOT NULL,payload_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
+                claimed_at_unix INTEGER
             )",
         )
         .execute(&db)
@@ -3163,7 +3168,7 @@ mod command_claim_tests {
         .await
         .unwrap();
 
-        let claim = "UPDATE asset_agent_commands SET status='running'
+        let claim = "UPDATE asset_agent_commands SET status='running',claimed_at_unix=1000
             WHERE id=(SELECT id FROM asset_agent_commands
                 WHERE agent_id=? AND status='pending' ORDER BY created_at_unix,id LIMIT 1)
               AND agent_id=? AND status='pending'
