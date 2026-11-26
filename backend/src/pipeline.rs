@@ -962,6 +962,12 @@ fn process_source_document(
     if let Some(checkpoint) =
         load_document_checkpoint(checkpoint_dir, &id, source_hash, generation_dir)?
     {
+        let hash_after_restore = sha256_file(source)?;
+        if hash_after_restore != source_hash {
+            return Err(format!(
+                "Source changed while restoring its Extraction checkpoint: {relative}"
+            ));
+        }
         let status = if old.is_some_and(|document| document.sha256 == source_hash) {
             DocumentProcessStatus::Unchanged
         } else if old.is_some() {
