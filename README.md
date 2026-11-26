@@ -490,8 +490,8 @@ Sync 응답의 success만 보지 말고 Generation ID, 처리 통계 및 오류�
 고성능 Sync 정책:
 - PowerShell 호출은 `-TimeoutSec 0`으로 클라이언트 측 대기 제한을 두지 않는다.
 - Knowledge Sync의 Embedding HTTP 요청에는 고정 Timeout을 적용하지 않는다. 연결 오류/응답 오류/HTTP 408·429·5xx는 최대 60초 간격으로 계속 재시도하고, 잘못된 요청 등 영구적인 HTTP 4xx는 즉시 실패시킨다. 전체 Sync의 취소와 재시작은 Checkpoint 기반으로 처리한다.
-- Extraction/Chunking은 병렬 Worker로 처리한다. 기본 Worker 수는 논리 CPU 수 기준 최대 24개이며 `CRAI_KNOWLEDGE_WORKERS`로 최대 32개까지 조정할 수 있다.
-- Embedding Batch 기본값은 128개이며 `CRAI_EMBEDDING_BATCH_SIZE`로 최대 512개까지 조정할 수 있다. 실제 최적값은 Embedding Runtime의 처리량과 메모리를 측정해 결정한다.
+- Extraction/Chunking은 기본적으로 사용 가능한 논리 CPU 수만큼 병렬 Worker를 사용한다. `CRAI_KNOWLEDGE_WORKERS`로 Worker 수를 낮출 수 있으며, 지정값은 실제 논리 CPU 수를 넘지 않도록 제한한다.
+- Embedding Batch는 128개에서 시작해 응답 시간이 짧으면 점진적으로 확대하고, 응답이 느려지면 축소한다. 기본 상한은 512개이며 `CRAI_EMBEDDING_BATCH_SIZE`로 상한을 지정할 수 있다(최대 2,048개). 현재 자동 조절은 요청 응답 시간 기반이며, OS 메모리 압력 기반 조절은 별도 구현·검증 과제다.
 - 완료된 문서 Artifact는 이전 Generation에서 Source SHA-256이 일치하면 같은 볼륨의 Hard Link로 재사용하고, 지원되지 않는 파일시스템에서는 Copy로 fallback한다. 기존 Generation은 불변으로 취급한다.
 - Incremental Sync에서 Active Generation의 Source Path와 SHA-256 Inventory가 완전히 일치하면 새 Generation을 만들지 않고 Active Generation을 그대로 반환한다. 따라서 무변경 Sync에서는 Artifact Link/Copy와 Aggregate 재생성을 수행하지 않는다.
 - 신규 Document Artifact와 Aggregate는 임시 파일에 완전히 기록하고 durable flush한 뒤 원자적으로 게시한다.

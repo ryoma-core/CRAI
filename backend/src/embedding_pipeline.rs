@@ -12,16 +12,33 @@ use std::{
 };
 use tokio::io::AsyncBufReadExt;
 
-const DEFAULT_EMBEDDING_BATCH_SIZE: usize = 128;
-const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
+const INITIAL_EMBEDDING_BATCH_SIZE: usize = 128;
+const DEFAULT_MAX_EMBEDDING_BATCH_SIZE: usize = 512;
+const MAX_EMBEDDING_BATCH_SIZE: usize = 2048;
 
-fn configured_embedding_batch_size() -> usize {
+fn configured_embedding_batch_ceiling() -> usize {
     std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_EMBEDDING_BATCH_SIZE)
+        .unwrap_or(DEFAULT_MAX_EMBEDDING_BATCH_SIZE)
         .min(MAX_EMBEDDING_BATCH_SIZE)
+}
+
+fn adapt_embedding_batch_size(current: usize, ceiling: usize, elapsed: Duration) -> usize {
+    if current >= ceiling {
+        return ceiling;
+    }
+
+    // Grow cautiously when the provider is responding quickly. A slow successful
+    // request reduces the next batch to limit memory pressure and queueing latency.
+    if elapsed <= Duration::from_secs(2) {
+        current.saturating_add((current / 4).max(1)).min(ceiling)
+    } else if elapsed >= Duration::from_secs(15) {
+        current.saturating_mul(3).saturating_div(4).max(1)
+    } else {
+        current
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,8 +154,9 @@ pub async fn build_generation_embeddings(
     })?;
     let reader = tokio::io::BufReader::new(file);
     let mut lines = reader.lines();
-    let batch_size = configured_embedding_batch_size();
-    let mut batch = Vec::with_capacity(batch_size);
+    let batch_ceiling = configured_embedding_batch_ceiling();
+    let mut batch_limit = INITIAL_EMBEDDING_BATCH_SIZE.min(batch_ceiling);
+    let mut batch = Vec::with_capacity(batch_ceiling);
     let mut seen_chunk_ids = HashSet::new();
     let mut total_chunks = 0usize;
     let mut reused_embeddings = 0usize;
@@ -178,9 +196,10 @@ pub async fn build_generation_embeddings(
         }
 
         batch.push(chunk);
-        if batch.len() == batch_size {
+        if batch.len() >= batch_limit {
             batch_number += 1;
-            let batch_size = batch.len();
+            let completed_batch_size = batch.len();
+            let batch_started = Instant::now();
             let first_chunk_id = batch
                 .first()
                 .map(|chunk| chunk.chunk_id.as_str())
@@ -194,9 +213,22 @@ pub async fn build_generation_embeddings(
             )
             .await
             .map_err(|error| format!(
-                "Embedding batch {batch_number} failed at source line {line_number} (batch_size={batch_size}, first_chunk_id={first_chunk_id}): {error}"
+                "Embedding batch {batch_number} failed at source line {line_number} (batch_size={completed_batch_size}, first_chunk_id={first_chunk_id}): {error}"
             ))?;
+            let batch_elapsed = batch_started.elapsed();
             generated_embeddings += completed;
+            let next_batch_limit =
+                adapt_embedding_batch_size(batch_limit, batch_ceiling, batch_elapsed);
+            if next_batch_limit != batch_limit {
+                eprintln!(
+                    "Knowledge embedding batch tuned: previous={}, next={}, ceiling={}, elapsed_ms={}",
+                    batch_limit,
+                    next_batch_limit,
+                    batch_ceiling,
+                    batch_elapsed.as_millis()
+                );
+                batch_limit = next_batch_limit;
+            }
             if batch_number == 1 || batch_number % 100 == 0 {
                 eprintln!(
                     "Knowledge embedding progress: batches={}, scanned_chunks={}, generated_vectors={}, reused_vectors={}, elapsed_secs={:.1}",

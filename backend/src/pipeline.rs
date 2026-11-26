@@ -1416,8 +1416,8 @@ fn knowledge_worker_count() -> usize {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or_else(|| available.min(24))
-        .min(32)
+        .unwrap_or(available)
+        .min(available)
 }
 
 fn process_source_document(
