@@ -25,9 +25,17 @@ fn now() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
+fn control_token_matches(expected: &str, supplied: &str) -> bool {
+    if !(32..=256).contains(&expected.len()) || supplied.len() != expected.len() {
+        return false;
+    }
+    supplied.bytes().zip(expected.bytes())
+        .fold(0u8, |difference, (left, right)| difference | (left ^ right)) == 0
+}
+
 fn require_control_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
     let expected = std::env::var("CRAI_CONTROL_TOKEN").unwrap_or_default();
-    if expected.len() < 32 || expected.len() > 256 {
+    if !(32..=256).contains(&expected.len()) {
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
             "Grant administration is disabled: configure CRAI_CONTROL_TOKEN (32-256 characters)",
@@ -37,10 +45,7 @@ fn require_control_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Val
         .get("x-crai-control-token")
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let matches = supplied.len() == expected.len()
-        && supplied.bytes().zip(expected.bytes())
-            .fold(0u8, |difference, (left, right)| difference | (left ^ right)) == 0;
-    if !matches {
+    if !control_token_matches(&expected, supplied) {
         return Err(err(StatusCode::UNAUTHORIZED, "Valid CRAI control token required"));
     }
     Ok(())
@@ -469,6 +474,20 @@ pub async fn require_permission(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod control_auth_tests {
+    use super::control_token_matches;
+
+    #[test]
+    fn control_token_requires_configured_length_and_exact_match() {
+        let token = "crai-control-token-for-local-operator-2026";
+        assert!(control_token_matches(token, token));
+        assert!(!control_token_matches(token, "crai-control-token-for-local-operator-2025"));
+        assert!(!control_token_matches(token, "short"));
+        assert!(!control_token_matches("short", "short"));
+    }
 }
 
 #[cfg(test)]
