@@ -34,6 +34,10 @@ pub struct BenchmarkModelRun {
     pub reviewer_model_id: String,
     pub reviewer_runtime_url: String,
     pub reviewer_reviews: usize,
+    pub generation_input_tokens: Option<u64>,
+    pub generation_output_tokens: Option<u64>,
+    pub reviewer_input_tokens: Option<u64>,
+    pub reviewer_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +46,24 @@ pub struct AnswerBenchmarkOutput {
     pub model_runs: Vec<BenchmarkModelRun>,
     pub responses: Vec<AnswerResponse>,
     pub execution_scope: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct GeneratedAnswer {
+    response: AnswerResponse,
+    usage: InferenceUsage,
+}
+
+#[derive(Debug, Clone)]
+struct InferenceUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+struct InferenceCompletion {
+    content: String,
+    usage: InferenceUsage,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +121,10 @@ pub async fn run(
         let mut reviewer_reviews = 0usize;
         let mut generation_elapsed_ms = 0u128;
         let mut reviewer_elapsed_ms = 0u128;
+        let mut generation_input_tokens = Some(0u64);
+        let mut generation_output_tokens = Some(0u64);
+        let mut reviewer_input_tokens = Some(0u64);
+        let mut reviewer_output_tokens = Some(0u64);
         for case in &dataset.cases {
             if case.evidence.len() > MAX_EVIDENCE_PER_CASE {
                 return Err(format!("Case {} exceeds the evidence limit of {MAX_EVIDENCE_PER_CASE}", case.id));
@@ -120,8 +146,11 @@ pub async fn run(
             }
 
             let generation_started = Instant::now();
-            let mut response = generate_answer(client, config, case).await?;
+            let generated = generate_answer(client, config, case).await?;
             generation_elapsed_ms += generation_started.elapsed().as_millis();
+            accumulate_tokens(&mut generation_input_tokens, generated.usage.prompt_tokens);
+            accumulate_tokens(&mut generation_output_tokens, generated.usage.completion_tokens);
+            let mut response = generated.response;
             if response.claims.len() > MAX_CLAIMS_PER_RESPONSE {
                 return Err(format!("Model {} returned too many claims for case {}", config.model_id, case.id));
             }
@@ -166,8 +195,11 @@ pub async fn run(
             }).collect();
 
             let reviewer_started = Instant::now();
-            let (reviews, completeness_reviews, reasoning_reviews, calibration_reviews) = review_claims(client, &reviewer, case, &response).await?;
+            let reviewed = review_claims(client, &reviewer, case, &response).await?;
             reviewer_elapsed_ms += reviewer_started.elapsed().as_millis();
+            accumulate_tokens(&mut reviewer_input_tokens, reviewed.usage.prompt_tokens);
+            accumulate_tokens(&mut reviewer_output_tokens, reviewed.usage.completion_tokens);
+            let (reviews, completeness_reviews, reasoning_reviews, calibration_reviews) = reviewed.reviews;
             reviewer_reviews += reviews.len() + completeness_reviews.len() + reasoning_reviews.len() + calibration_reviews.len();
             response.claim_reviews = reviews;
             response.completeness_reviews = completeness_reviews;
@@ -190,6 +222,10 @@ pub async fn run(
             reviewer_model_id: reviewer.model_id.clone(),
             reviewer_runtime_url: reviewer.runtime_url.clone(),
             reviewer_reviews,
+            generation_input_tokens,
+            generation_output_tokens,
+            reviewer_input_tokens,
+            reviewer_output_tokens,
         });
     }
 
@@ -287,7 +323,7 @@ async fn generate_answer(
     client: &Client,
     model: &BenchmarkModelConfig,
     case: &answer_evaluation::AnswerEvaluationCase,
-) -> Result<AnswerResponse, String> {
+ ) -> Result<GeneratedAnswer, String> {
     let evidence = case.evidence.iter().map(|item| json!({
         "id": item.id,
         "source_path": item.source_path,
@@ -323,8 +359,8 @@ async fn generate_answer(
         "stream": false,
         "response_format": {"type":"json_object"}
     });
-    let content = completion_content(client, &model.runtime_url, &payload, 180).await?;
-    let mut value = parse_json_object(&content)?;
+    let inference = completion_content(client, &model.runtime_url, &payload, 180).await?;
+    let mut value = parse_json_object(&inference.content)?;
     if value.get("answer").and_then(Value::as_str).is_none()
         || value.get("claims").and_then(Value::as_array).is_none()
     {
@@ -341,7 +377,8 @@ async fn generate_answer(
     })).collect::<Vec<_>>());
     value["case_id"] = json!(case.id);
     value["model_id"] = json!(model.model_id);
-    serde_json::from_value(value).map_err(|error| format!("Model {} response schema could not be decoded: {error}", model.model_id))
+    let response = serde_json::from_value(value).map_err(|error| format!("Model {} response schema could not be decoded: {error}", model.model_id))?;
+    Ok(GeneratedAnswer { response, usage: inference.usage })
 }
 
 async fn review_claims(
@@ -349,7 +386,7 @@ async fn review_claims(
     reviewer: &ReviewerConfig,
     case: &answer_evaluation::AnswerEvaluationCase,
     response: &AnswerResponse,
- ) -> Result<(Vec<ClaimReview>, Vec<CompletenessReview>, Vec<ReasoningReview>, Vec<ReviewerCalibrationReview>), String> {
+ ) -> Result<ReviewedAnswer, String> {
     let evidence_by_id: HashMap<&str, &answer_evaluation::EvaluationEvidence> =
         case.evidence.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut review_claims = Vec::new();
@@ -426,8 +463,8 @@ async fn review_claims(
         "stream":false,
         "response_format":{"type":"json_object"}
     });
-    let content = completion_content(client, &reviewer.runtime_url, &payload, 90).await?;
-    let value = parse_json_object(&content)?;
+    let inference = completion_content(client, &reviewer.runtime_url, &payload, 90).await?;
+    let value = parse_json_object(&inference.content)?;
     let verdicts = value.get("verdicts").and_then(Value::as_array)
         .ok_or_else(|| "Reviewer response has no verdicts array".to_string())?;
     let claims_by_id: HashMap<String, &ObservedClaim> = response.claims.iter().enumerate()
@@ -581,7 +618,18 @@ async fn review_claims(
     if gold_seen.len() != case.reviewer_gold_claims.len() {
         return Err(format!("Reviewer calibrated {} of {} human gold labels for case {}", gold_seen.len(), case.reviewer_gold_claims.len(), case.id));
     }
-    Ok((output, completeness, reasoning, calibration))
+    Ok(ReviewedAnswer {
+        reviews:(output, completeness, reasoning, calibration),
+        usage:inference.usage
+    })
+}
+
+struct ReviewedAnswer {
+    reviews:(Vec<ClaimReview>, Vec<CompletenessReview>, Vec<ReasoningReview>, Vec<ReviewerCalibrationReview>),
+    usage:InferenceUsage,
+}
+fn accumulate_tokens(total: &mut Option<u64>, next: Option<u64>) {
+    *total = total.and_then(|value| next.map(|next| value.saturating_add(next)));
 }
 
 async fn completion_content(
@@ -589,15 +637,20 @@ async fn completion_content(
     runtime_url: &str,
     payload: &Value,
     timeout_seconds: u64,
-) -> Result<String, String> {
+) -> Result<InferenceCompletion, String> {
     let url = format!("{}/v1/chat/completions", runtime_url.trim_end_matches('/'));
     let body = client.post(url).timeout(std::time::Duration::from_secs(timeout_seconds))
         .json(payload).send().await
         .map_err(|error| format!("Inference request failed: {error}"))?
         .error_for_status().map_err(|error| format!("Inference endpoint returned an error: {error}"))?
         .json::<Value>().await.map_err(|error| format!("Inference response is invalid JSON: {error}"))?;
-    body.pointer("/choices/0/message/content").and_then(Value::as_str)
-        .map(str::to_string).ok_or_else(|| "Inference response has no assistant message content".to_string())
+    let content = body.pointer("/choices/0/message/content").and_then(Value::as_str)
+        .map(str::to_string).ok_or_else(|| "Inference response has no assistant message content".to_string())?;
+    let usage = InferenceUsage {
+        prompt_tokens:body.pointer("/usage/prompt_tokens").and_then(Value::as_u64),
+        completion_tokens:body.pointer("/usage/completion_tokens").and_then(Value::as_u64),
+    };
+    Ok(InferenceCompletion { content, usage })
 }
 
 fn parse_json_object(content: &str) -> Result<Value, String> {
