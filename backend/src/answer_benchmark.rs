@@ -620,6 +620,24 @@ mod answer_gate_tests {
     }
 
     #[test]
+    fn answer_gate_rejects_cross_claim_semantic_contradictions() {
+        let response = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"warnings_found",
+                    "independent_from_primary":true,
+                    "claims":[{"verdict":"supported"},{"verdict":"supported"}],
+                    "cross_claim_contradictions":[{
+                        "claim_ids":["knowledge-claim-1","knowledge-claim-2"],
+                        "rationale":"The claims are mutually incompatible."
+                    }]
+                }
+            }
+        });
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("cross_claim_contradictions"));
+    }
+
+    #[test]
     fn answer_gate_rejects_unsupported_knowledge_claims() {
         let response = json!({
             "crai_grounding": {

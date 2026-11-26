@@ -5156,7 +5156,11 @@ async fn verify_knowledge_answer_semantics(
                             }
                         }
                         let mut cross_claim_contradictions = Vec::new();
-                        if let Some(pairs) = parsed.get("cross_claim_contradictions").and_then(Value::as_array) {
+                        let contradiction_pairs = parsed.get("cross_claim_contradictions").and_then(Value::as_array);
+                        if contradiction_pairs.is_none() {
+                            invalid_verdict_ids = true;
+                        }
+                        if let Some(pairs) = contradiction_pairs {
                             for pair in pairs {
                                 let ids = pair.get("claim_ids").and_then(Value::as_array)
                                     .into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
