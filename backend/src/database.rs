@@ -385,6 +385,31 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_repair_attempts_run
             ON agent_run_repair_attempts(project_id,run_id,attempt_number);
 
+        -- One durable lifecycle record groups the bounded repair attempts for an Agent Run.
+        -- "active" is converted to "interrupted" on process startup; recovery is explicit
+        -- and never silently replays a patch or toolchain job.
+        CREATE TABLE IF NOT EXISTS agent_repair_runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active'
+                CHECK(status IN ('active','interrupted','awaiting_approval','awaiting_verification','verified_success','unresolved')),
+            current_attempt_id TEXT,
+            started_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            interrupted_at_unix INTEGER,
+            recovery_count INTEGER NOT NULL DEFAULT 0 CHECK(recovery_count >= 0),
+            last_error TEXT NOT NULL DEFAULT '',
+            verification_evidence_json TEXT NOT NULL DEFAULT '[]',
+            verification_evidence_sha256 TEXT NOT NULL DEFAULT '',
+            UNIQUE(project_id,run_id),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(current_attempt_id) REFERENCES agent_run_repair_attempts(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_repair_runs_status
+            ON agent_repair_runs(status,updated_at_unix);
+
         CREATE TABLE IF NOT EXISTS agent_repair_strategy_attempts (
             attempt_id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -1383,6 +1408,25 @@ pub async fn initialize_split(
 
     initialize_user_schema(&user).await?;
     initialize_agent_schema(&agent).await?;
+
+    // A process restart must not leave a Repair Run looking live. Mark it interrupted
+    // and retain its evidence so an operator can inspect/resume it without replaying
+    // side effects automatically.
+    let recovery_now = sqlx::query_scalar::<_, i64>("SELECT CAST(strftime('%s','now') AS INTEGER)")
+        .fetch_one(&agent)
+        .await?;
+    sqlx::query(
+        "UPDATE agent_repair_runs
+         SET status='interrupted',interrupted_at_unix=?,updated_at_unix=?,
+             recovery_count=recovery_count+1,
+             last_error=CASE WHEN last_error='' THEN 'Backend restarted while repair was active' ELSE last_error END
+         WHERE status='active'",
+    )
+    .bind(recovery_now)
+    .bind(recovery_now)
+    .execute(&agent)
+    .await?;
+
     if let Some(legacy) = legacy_path {
         let legacy_file = PathBuf::from(legacy);
         if legacy_file.is_file() {
@@ -2044,4 +2088,89 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
     }
+
+    #[tokio::test]
+    async fn startup_recovers_active_repair_run_as_interrupted_without_replaying_it() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let first = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('repair-recovery-project','Repair recovery')")
+            .execute(&first.agent)
+            .await
+            .unwrap();
+        let now: i64 = sqlx::query_scalar("SELECT CAST(strftime('%s','now') AS INTEGER)")
+            .fetch_one(&first.agent)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('repair-recovery-run','repair-recovery-project','running','repair recovery',?,?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&first.agent)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_repair_attempts
+             (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
+             VALUES('repair-recovery-attempt','repair-recovery-project','repair-recovery-run',1,?,'simulated failure',?)",
+        )
+        .bind("a".repeat(64))
+        .bind(now)
+        .execute(&first.agent)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_repair_runs
+             (id,project_id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix)
+             VALUES('repair-recovery-record','repair-recovery-project','repair-recovery-run','active','repair-recovery-attempt',?,?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&first.agent)
+        .await
+        .unwrap();
+        first.user.close().await;
+        first.agent.close().await;
+
+        let recovered = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        let row = sqlx::query(
+            "SELECT status,recovery_count,current_attempt_id,last_error
+             FROM agent_repair_runs WHERE id='repair-recovery-record'",
+        )
+        .fetch_one(&recovered.agent)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "interrupted");
+        assert_eq!(row.get::<i64, _>("recovery_count"), 1);
+        assert_eq!(
+            row.get::<String, _>("current_attempt_id"),
+            "repair-recovery-attempt"
+        );
+        assert!(row.get::<String, _>("last_error").contains("restarted"));
+        let attempt_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE run_id='repair-recovery-run'",
+        )
+        .fetch_one(&recovered.agent)
+        .await
+        .unwrap();
+        assert_eq!(attempt_count, 1, "startup must not replay or duplicate repair attempts");
+        recovered.user.close().await;
+        recovered.agent.close().await;
+    }
+
 }

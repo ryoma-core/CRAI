@@ -5506,15 +5506,6 @@ async fn record_repair_strategy_outcomes(
     run_status: &str,
 ) -> Result<(), String> {
     let outcome = repair_outcome(results, run_status);
-    // A completed run without post-failure verification is not a learned
-    // outcome. Keep the strategy attempt pending until controlled evidence
-    // arrives or the run is conclusively unresolved.
-    if matches!(
-        outcome,
-        "pending" | "unverified" | "awaiting_user_verification"
-    ) {
-        return Ok(());
-    }
     let summary = truncate_text(
         &results
             .iter()
@@ -5536,7 +5527,35 @@ async fn record_repair_strategy_outcomes(
     let verification_evidence_json = Value::Array(verification_evidence).to_string();
     let verification_evidence_sha256 =
         crate::patch_engine::sha256_hex(verification_evidence_json.as_bytes());
+    let repair_run_status = match outcome {
+        "verified_success" => "verified_success",
+        "unresolved" => "unresolved",
+        "awaiting_user_verification" | "unverified" => "awaiting_verification",
+        "pending" if run_status == "awaiting_approval" => "awaiting_approval",
+        _ => "active",
+    };
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "UPDATE agent_repair_runs
+         SET status=?,updated_at_unix=?,last_error=?,
+             verification_evidence_json=?,verification_evidence_sha256=?
+         WHERE project_id=? AND run_id=?",
+    )
+    .bind(repair_run_status)
+    .bind(now_unix())
+    .bind(if outcome == "unresolved" { summary.as_str() } else { "" })
+    .bind(&verification_evidence_json)
+    .bind(&verification_evidence_sha256)
+    .bind(project_id)
+    .bind(run_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    // Intermediate states are durable, but they must not update strategy memory.
+    if matches!(outcome, "pending" | "unverified" | "awaiting_user_verification") {
+        return tx.commit().await.map_err(|error| error.to_string());
+    }
     let rows = sqlx::query(
         "SELECT attempt_id,failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
          WHERE project_id=? AND run_id=? AND outcome='pending'"
@@ -5710,6 +5729,24 @@ async fn claim_repair_attempt(
     .bind(project_id)
     .bind(run_id)
     .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    sqlx::query(
+        "INSERT INTO agent_repair_runs
+         (id,project_id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix)
+         VALUES(?,?,?,'active',?,?,?)
+         ON CONFLICT(project_id,run_id) DO UPDATE SET
+             status='active',current_attempt_id=excluded.current_attempt_id,
+             updated_at_unix=excluded.updated_at_unix,interrupted_at_unix=NULL,last_error=''",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(project_id)
+    .bind(run_id)
+    .bind(&attempt_id)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
 
