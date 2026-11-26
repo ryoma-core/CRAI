@@ -351,19 +351,20 @@ impl EmbeddingStore {
             ));
         }
 
-        for (_, record) in other.records {
-            self.insert(record)?;
-        }
-        Ok(())
+        self.upsert(other.records.into_values())
     }
 
+    /// Applies a batch atomically: validation errors leave the existing store unchanged.
     pub fn upsert(
         &mut self,
         records: impl IntoIterator<Item = EmbeddingRecord>,
     ) -> Result<(), String> {
         let batch: Vec<EmbeddingRecord> = records.into_iter().collect();
         let mut seen = HashSet::with_capacity(batch.len());
+        let mut expected_dimensions = self.dimensions;
 
+        // Validate the complete batch, including its compatibility with the
+        // existing store, before mutating any record.
         for record in &batch {
             if !seen.insert(record.chunk_id.as_str()) {
                 return Err(format!(
@@ -372,11 +373,23 @@ impl EmbeddingStore {
                 ));
             }
             self.validate_record(record)?;
+
+            match expected_dimensions {
+                Some(expected) if expected != record.dimensions => {
+                    return Err(format!(
+                        "Embedding dimension mismatch: expected {expected}, got {}",
+                        record.dimensions
+                    ));
+                }
+                None => expected_dimensions = Some(record.dimensions),
+                _ => {}
+            }
         }
 
         for record in batch {
-            self.insert(record)?;
+            self.records.insert(record.chunk_id.clone(), record);
         }
+        self.dimensions = expected_dimensions;
 
         Ok(())
     }
@@ -515,6 +528,44 @@ mod tests {
             vec!["chunk-b".to_string()]
         );
         assert_eq!(store.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+    }
+
+    #[test]
+    fn upsert_dimension_failure_does_not_partially_mutate_store() {
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store
+            .upsert([record("existing", "test-model", &[0.1, 0.2])])
+            .unwrap();
+
+        let error = store
+            .upsert([
+                record("would-be-inserted", "test-model", &[0.3, 0.4]),
+                record("invalid-dimension", "test-model", &[0.5, 0.6, 0.7]),
+            ])
+            .unwrap_err();
+
+        assert!(error.contains("Embedding dimension mismatch"));
+        assert_eq!(store.len(), 1);
+        assert!(store.get("existing").is_some());
+        assert!(store.get("would-be-inserted").is_none());
+        assert!(store.get("invalid-dimension").is_none());
+        assert_eq!(store.dimensions(), Some(2));
+    }
+
+    #[test]
+    fn upsert_rejects_inconsistent_dimensions_within_batch_atomically() {
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+
+        let error = store
+            .upsert([
+                record("first", "test-model", &[0.1, 0.2]),
+                record("second", "test-model", &[0.3, 0.4, 0.5]),
+            ])
+            .unwrap_err();
+
+        assert!(error.contains("Embedding dimension mismatch"));
+        assert!(store.is_empty());
+        assert_eq!(store.dimensions(), None);
     }
 
     #[test]
