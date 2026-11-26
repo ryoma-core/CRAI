@@ -82,7 +82,7 @@ pub struct AnswerEvaluationMetrics {
     pub unsupported_claim_rate: f64,
     pub completeness: f64,
     pub observed_claim_precision: f64,
-    pub reasoning_structure_validity: f64,
+    pub reasoning_structure_validity: Option<f64>,
     pub contradiction_count: usize,
     pub semantic_correctness: &'static str,
 }
