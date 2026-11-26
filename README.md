@@ -1,318 +1,301 @@
 # CRAI
 
-CRAI is a local-first personal engineering assistant. This repository contains the Rust backend, React/Vite frontend, and the Windows Asset Agent. The local model runtime and the unified PowerShell launcher are installed separately under `CRAI_HOME`.
+CRAI는 로컬 우선(local-first) 개인 엔지니어링 어시스턴트입니다. 이 저장소에는 Rust Backend, React/Vite Frontend, Windows Asset Agent가 포함되어 있습니다. 로컬 모델 Runtime과 통합 PowerShell Launcher는 \`CRAI_HOME\` 아래에 별도로 설치됩니다.
 
-This README records the known Windows development workstation and the commands used to build, test, and run the current checkout. Values marked **not verified** must be checked on the target machine rather than guessed.
+이 README는 현재까지 확인된 Windows 개발 워크스테이션 환경과 현재 체크아웃을 빌드, 테스트, 실행하는 데 사용하는 명령어를 기록합니다. **검증되지 않음(not verified)** 으로 표시된 값은 추측하지 말고 대상 컴퓨터에서 직접 확인해야 합니다.
 
-## Windows development workstation
+## Windows 개발 워크스테이션
 
-| Item | Current local environment |
+| 항목 | 현재 로컬 환경 |
 |---|---|
 | OS | Windows 11 |
-| Repository checkout | `D:\SaveProject\AI\CRAI` |
-| CRAI runtime/data home | `D:\RYOMA-AI` (`CRAI_HOME`) |
+| Repository 체크아웃 경로 | \`D:\\SaveProject\\AI\\CRAI\` |
+| CRAI Runtime/Data 경로 | \`D:\\RYOMA-AI\` (\`CRAI_HOME\`) |
 | Shell | Windows PowerShell 5.1 |
-| Rust toolchain | stable; `rustc 1.88.0`, `cargo 1.88.0` (last recorded) |
-| Node.js | `v26.13.0` (last recorded) |
-| npm | `11.20.0` (last recorded) |
-| Blender | `5.0.1` at `C:\Program Files\Blender Foundation\Blender 5.0\blender.exe` |
-| llama.cpp | `0.9.0-dev`, build `12144` (last recorded) |
+| Rust Toolchain | stable; \`rustc 1.88.0\`, \`cargo 1.88.0\` (마지막 기록 기준) |
+| Node.js | \`v26.13.0\` (마지막 기록 기준) |
+| npm | \`11.20.0\` (마지막 기록 기준) |
+| Blender | \`5.0.1\`, 경로: \`C:\\Program Files\\Blender Foundation\\Blender 5.0\\blender.exe\` |
+| llama.cpp | \`0.9.0-dev\`, build \`12144\` (마지막 기록 기준) |
 | CPU | AMD Ryzen 9 7950X3D |
-| Memory | 64 GB (2 × 32 GB; EXPO status not verified) |
-| GPU | NVIDIA GeForce RTX 4070 SUPER, 12 GB VRAM |
+| Memory | 64 GB (32 GB × 2; EXPO 활성화 여부는 미검증) |
+| GPU | NVIDIA GeForce RTX 4070 SUPER, VRAM 12 GB |
 
-The tool versions above are workstation observations, not repository-enforced version pins. Check the installed versions before diagnosing build differences:
+위 Tool 버전은 워크스테이션에서 관찰한 값이며, Repository가 강제하는 버전 고정값은 아닙니다. 빌드 차이를 진단하기 전에 설치된 버전을 확인하세요.
 
-```powershell
+\`\`\`powershell
 $PSVersionTable.PSVersion
 rustc --version
 cargo --version
 node --version
 npm --version
-& "$env:ProgramFiles\Blender Foundation\Blender 5.0\blender.exe" --version
-& "$env:CRAI_HOME\bin\llama.cpp\llama-server.exe" --version
-```
+& "$env:ProgramFiles\\Blender Foundation\\Blender 5.0\\blender.exe" --version
+& "$env:CRAI_HOME\\bin\\llama.cpp\\llama-server.exe" --version
+\`\`\`
 
+## CI 정책
 
-## CI policy
+일반적인 \`master\` Push와 Merge Request는 GitLab CI Pipeline을 생성해야 합니다. 일반 개발 Push에는 \`[skip ci]\`를 사용하지 마세요. 검증 실패의 근본 원인을 수정하고 Pipeline 결과를 기다리세요. Push로 Pipeline이 생성되었다는 사실만으로 성공이 입증되는 것은 아닙니다. 모든 Job이 성공적으로 완료되어야 합니다.
 
-Normal pushes to `master` and merge requests are expected to create GitLab CI pipelines. Do not use `[skip ci]` for routine development pushes. Fix the underlying verification failure and wait for the pipeline result. A push-triggered pipeline is not evidence of success until its jobs have completed successfully.
+## 로컬 Runtime 구성
 
-## Local runtime layout
+현재까지 확인된 로컬 경로입니다.
 
-Known local paths:
+- Repository: \`D:\\SaveProject\\AI\\CRAI\`
+- Runtime Home: \`D:\\RYOMA-AI\`
+- llama.cpp 실행 파일: \`D:\\RYOMA-AI\\bin\\llama.cpp\`
+- Model: \`%CRAI_HOME%\\Models\\Qwen3.6-35B-A3B\\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf\`
+- Embedding Model: \`D:\\RYOMA-AI\\Models\\Qwen3-Embedding-0.6B\\Qwen3-Embedding-0.6B-Q8_0.gguf\`
+- Runtime Log 및 PID 파일: \`D:\\RYOMA-AI\\runtime\`
+- Asset Agent 인증 정보: \`%LOCALAPPDATA%\\CRAI\\asset-agent.json\`
 
-- Repository: `D:\SaveProject\AI\CRAI`
-- Runtime home: `D:\RYOMA-AI`
-- llama.cpp binaries: `D:\RYOMA-AI\bin\llama.cpp`
-- Model: `%CRAI_HOME%\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf`
-- Embedding model: `D:\RYOMA-AI\Models\Qwen3-Embedding-0.6B\Qwen3-Embedding-0.6B-Q8_0.gguf`
-- Runtime logs and PID files: `D:\RYOMA-AI\runtime`
-- Asset Agent credential: `%LOCALAPPDATA%\CRAI\asset-agent.json`
+워크스테이션 Launcher 설정에서 확인된 로컬 서비스 Endpoint입니다.
 
-Expected local service endpoints from the workstation launcher configuration:
-
-| Service | Local endpoint | Purpose |
+| Service | 로컬 Endpoint | 용도 |
 |---|---|---|
-| Generation runtime | `http://127.0.0.1:8081` | Qwen3.6-35B-A3B through llama.cpp (current workstation selection) |
-| Embedding runtime | `http://127.0.0.1:8082` | Qwen3-Embedding-0.6B |
-| Backend | `http://127.0.0.1:8080` | CRAI API |
-| Frontend dev server | `http://127.0.0.1:5173` | Vite development UI |
+| Generation Runtime | \`http://127.0.0.1:8081\` | llama.cpp를 통한 Qwen3.6-35B-A3B (현재 워크스테이션 선택 모델) |
+| Embedding Runtime | \`http://127.0.0.1:8082\` | Qwen3-Embedding-0.6B |
+| Backend | \`http://127.0.0.1:8080\` | CRAI API |
+| Frontend Dev Server | \`http://127.0.0.1:5173\` | Vite 개발 UI |
 
-The following Generation Runtime settings are the **last recorded launcher values**, not a live reading: context size 8192, 99 GPU layers, Vulkan device `Vulkan1`, CPU-resident MoE weights (`--cpu-moe`), and reasoning budget 1024 tokens. The embedding runtime's last recorded values are context size 8192, 99 GPU layers, `--embedding`, and `--pooling last`. Confirm the running server before relying on these values.
+다음 Generation Runtime 설정은 **마지막으로 기록된 Launcher 값**이며, 현재 실행 중인 프로세스를 실시간으로 조회한 값이 아닙니다. Context Size 8192, GPU Layer 99, Vulkan Device \`Vulkan1\`, CPU 상주 MoE Weight(\`--cpu-moe\`), Reasoning Budget 1024 Token입니다. Embedding Runtime의 마지막 기록값은 Context Size 8192, GPU Layer 99, \`--embedding\`, \`--pooling last\`입니다. 이 값에 의존하기 전에 실제 실행 중인 서버 설정을 확인하세요.
 
-Inspect the live generation runtime properties (including the effective context window) with:
+실제 Generation Runtime 속성(유효 Context Window 포함)은 다음 명령어로 확인할 수 있습니다.
 
-```powershell
+\`\`\`powershell
 $props = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8081/props"
 $props.default_generation_settings | Format-List *
 $props | ConvertTo-Json -Depth 10
-```
+\`\`\`
 
-The `/props` response verifies runtime-reported settings such as `n_ctx`; it does not necessarily expose every launcher argument. Verify `--cpu-moe`, the Vulkan device selection, and other process arguments from the running process command line:
+\`/props\` 응답은 \`n_ctx\`와 같은 Runtime 보고 설정을 확인하는 데 사용합니다. 다만 모든 Launcher 인자를 노출하지는 않을 수 있습니다. \`--cpu-moe\`, Vulkan Device 선택 및 기타 프로세스 인자는 실행 중인 프로세스의 Command Line에서 확인하세요.
 
-```powershell
+\`\`\`powershell
 Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" |
     Select-Object ProcessId, CommandLine |
     Format-List
-```
+\`\`\`
 
-Set or verify the environment variables in the Windows user/system environment. Do not commit model paths containing private machine details, credentials, API keys, or secrets:
+Windows 사용자/시스템 환경 변수에서 다음 값을 설정하거나 확인하세요. 개인 컴퓨터 정보, 인증 정보, API Key 또는 Secret이 포함된 Model 경로를 Commit하지 마세요.
 
-```powershell
+\`\`\`powershell
 $env:CRAI_HOME
 $env:CRAI_MODEL
 $env:CRAI_HOST
 $env:CRAI_PORT
-```
+\`\`\`
 
-Known values: `CRAI_HOME=D:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, and `CRAI_PORT=8081`. `CRAI_MODEL` should point to the Qwen3.6-35B-A3B GGUF shown above.
+확인된 값은 \`CRAI_HOME=D:\\RYOMA-AI\`, \`CRAI_HOST=127.0.0.1\`, \`CRAI_PORT=8081\`입니다. \`CRAI_MODEL\`은 위에 표시된 Qwen3.6-35B-A3B GGUF 파일을 가리켜야 합니다.
 
-The frontend Active Model panel reads model name, quantization, file format, and context size from the backend runtime-status API. The backend obtains these values from llama.cpp `GET /props`; unavailable fields are displayed as unknown rather than replaced with hard-coded model details. The full model path is not exposed to the UI.
+Frontend의 Active Model Panel은 Backend Runtime Status API에서 Model Name, Quantization, File Format, Context Size를 읽습니다. Backend는 llama.cpp의 \`GET /props\`에서 해당 값을 가져옵니다. 값을 확인할 수 없는 경우 임의의 Model 정보로 대체하지 않고 unknown으로 표시합니다. 전체 Model 경로는 UI에 노출하지 않습니다.
 
-## Build and verify from the repository root
+## Repository 루트에서 빌드 및 검증
 
-Open Windows PowerShell and enter the checkout:
+Windows PowerShell을 열고 Repository 체크아웃 경로로 이동합니다.
 
-```powershell
-Set-Location D:\SaveProject\AI\CRAI
-```
+\`\`\`powershell
+Set-Location D:\\SaveProject\\AI\\CRAI
+\`\`\`
 
 ### 1. Backend (Rust)
 
-The backend manifest and lockfile are in `backend\`.
+Backend Manifest와 Lockfile은 \`backend\\\`에 있습니다.
 
-```powershell
-Set-Location .\backend
+\`\`\`powershell
+Set-Location .\\backend
 
-# Resolve dependencies from the local Cargo cache and compile-check.
+# 로컬 Cargo Cache에서 의존성을 확인하고 Compile Check를 수행합니다.
 cargo check --offline
 
-# Run tests and build the optimized Windows executable.
+# Test를 실행하고 최적화된 Windows 실행 파일을 빌드합니다.
 cargo test --locked
 cargo build --release --locked
 
 Set-Location ..
-```
+\`\`\`
 
-Expected release executable:
+예상 Release 실행 파일:
 
-```text
-backend\target\release\crai-backend.exe
-```
+\`\`\`text
+backend\\target\\release\\crai-backend.exe
+\`\`\`
 
-The lockfile warning recorded in an earlier checkout is no longer treated as current state. Verify the checked-in lockfile with the `--locked` commands above; do not delete `Cargo.lock` or bypass `--locked` to hide dependency drift.
-
+이전 체크아웃에서 기록된 Lockfile Warning은 더 이상 현재 상태로 간주하지 않습니다. 위의 \`--locked\` 명령어로 체크인된 Lockfile을 검증하세요. 의존성 변경을 숨기기 위해 \`Cargo.lock\`을 삭제하거나 \`--locked\`를 우회하지 마세요.
 
 ### 2. Frontend (React + TypeScript + Vite)
 
-`frontend/package-lock.json` is checked in, so use `npm ci` for a reproducible install:
+\`frontend/package-lock.json\`이 Repository에 포함되어 있으므로 재현 가능한 설치를 위해 \`npm ci\`를 사용하세요.
 
-```powershell
-Set-Location D:\SaveProject\AI\CRAI\frontend
+\`\`\`powershell
+Set-Location D:\\SaveProject\\AI\\CRAI\\frontend
 npm ci
 npm run build
 npm run lint
-```
+\`\`\`
 
-The build script runs TypeScript project compilation followed by Vite production bundling. The dev server is started by `frontend/crai-web.ps1` and listens only on `127.0.0.1:5173`.
+Build Script는 TypeScript Project Compilation을 실행한 다음 Vite Production Bundling을 수행합니다. Dev Server는 \`frontend/crai-web.ps1\`로 시작하며 \`127.0.0.1:5173\`에서만 Listen합니다.
 
 ### 3. Windows Asset Agent
 
-The helper script detects Blender from `BLENDER_EXE`, common Program Files installation paths, or `PATH`, then builds the optimized Rust executable:
+Helper Script는 \`BLENDER_EXE\`, 일반적인 Program Files 설치 경로 또는 \`PATH\`에서 Blender를 탐지한 다음 최적화된 Rust 실행 파일을 빌드합니다.
 
-```powershell
-Set-Location D:\SaveProject\AI\CRAI
-.\asset-agent\build-agent.ps1
-```
+\`\`\`powershell
+Set-Location D:\\SaveProject\\AI\\CRAI
+.\\asset-agent\\build-agent.ps1
+\`\`\`
 
-Expected executable:
+예상 실행 파일:
 
-```text
-asset-agent\target\release\crai-asset-agent.exe
-```
+\`\`\`text
+asset-agent\\target\\release\\crai-asset-agent.exe
+\`\`\`
 
-The Windows workstation successfully built this executable on 2026-11-20 and detected Blender 5.0.1 at the path listed above.
+Windows 워크스테이션에서는 2026-11-20에 이 실행 파일을 정상적으로 빌드했으며, 위에 기재된 경로에서 Blender 5.0.1을 탐지했습니다.
 
-Pair the agent to a CRAI HTTPS backend using the one-time code created in Asset Studio:
+Asset Studio에서 생성한 일회용 Code를 사용해 Agent를 CRAI HTTPS Backend에 Pairing합니다.
 
-```powershell
-.\asset-agent\target\release\crai-asset-agent.exe pair https://YOUR-CRAI-HOST
-.\asset-agent\target\release\crai-asset-agent.exe run
-```
+\`\`\`powershell
+.\\asset-agent\\target\\release\\crai-asset-agent.exe pair https://YOUR-CRAI-HOST
+.\\asset-agent\\target\\release\\crai-asset-agent.exe run
+\`\`\`
 
-After pairing, protect the local credential file using the repository script:
+Pairing 이후 Repository Script를 사용해 로컬 Credential 파일을 보호하세요.
 
-```powershell
-.\asset-agent\secure-agent-config.ps1
-```
+\`\`\`powershell
+.\\asset-agent\\secure-agent-config.ps1
+\`\`\`
 
-The agent is a local Windows process, not an OS sandbox. Register only a dedicated working directory, and keep the backend behind the trusted private access/reverse-proxy boundary described in [asset-agent/README.md](asset-agent/README.md).
+Agent는 로컬 Windows Process이며 OS Sandbox가 아닙니다. 전용 Working Directory만 등록하고, [asset-agent/README.md](asset-agent/README.md)에 설명된 신뢰할 수 있는 Private Access/Reverse Proxy 경계 뒤에 Backend를 유지하세요.
 
-## Run CRAI locally
+## CRAI 로컬 실행
 
-### Unified workstation launcher
+### 통합 워크스테이션 Launcher
 
-The workstation uses an installed PowerShell launcher at:
+워크스테이션에는 다음 경로에 PowerShell Launcher가 설치되어 있습니다.
 
-```text
-D:\RYOMA-AI\bin\crai.ps1
-```
+\`\`\`text
+D:\\RYOMA-AI\\bin\\crai.ps1
+\`\`\`
 
-The `crai` command is exposed through the local PowerShell profile. The launcher supports these actions and service selectors:
+\`crai\` 명령어는 로컬 PowerShell Profile을 통해 사용할 수 있습니다. Launcher가 지원하는 Action과 Service Selector는 다음과 같습니다.
 
-- Actions: `start`, `stop`, `restart`, `status`, `logs`
-- Services: `runtime`, `backend`, `web`, `all`
+- Action: \`start\`, \`stop\`, \`restart\`, \`status\`, \`logs\`
+- Service: \`runtime\`, \`backend\`, \`web\`, \`all\`
 
-Typical commands:
+일반적인 실행 명령어:
 
-```powershell
+\`\`\`powershell
 crai start
 crai status
 crai logs
 crai stop
-```
+\`\`\`
 
-A specific service can be selected, for example:
+다음과 같이 특정 Service를 선택할 수도 있습니다.
 
-```powershell
+\`\`\`powershell
 crai start backend
 crai start web
 crai restart runtime
 crai logs backend
-```
+\`\`\`
 
-**Important launcher/repository boundary:** `D:\RYOMA-AI\bin\crai.ps1` and the PowerShell profile are machine-local files and are not currently tracked in this repository. Earlier captured launcher versions used a hard-coded project directory of `D:\SaveProject\AI`, while the current checkout used for builds is `D:\SaveProject\AI\CRAI`. Verify that the installed launcher's project path points to this checkout before relying on `crai start`; otherwise it can start binaries/scripts from the old directory. The repository's `frontend/crai-web.ps1` is tracked and resolves its own project directory using `$PSScriptRoot`.
+**중요: Launcher와 Repository의 경로 경계**
 
-### Frontend-only start/stop/status
+\`D:\\RYOMA-AI\\bin\\crai.ps1\` 및 PowerShell Profile은 해당 컴퓨터에만 존재하는 로컬 파일이며 현재 이 Repository에서 추적하지 않습니다. 이전에 수집한 Launcher 버전은 Project Directory를 \`D:\\SaveProject\\AI\`로 하드코딩했지만, 현재 Build에 사용하는 체크아웃 경로는 \`D:\\SaveProject\\AI\\CRAI\`입니다. \`crai start\`에 의존하기 전에 설치된 Launcher의 Project 경로가 현재 체크아웃을 가리키는지 확인하세요. 그렇지 않으면 이전 Directory의 Binary/Script를 실행할 수 있습니다. Repository에 포함된 \`frontend/crai-web.ps1\`은 추적 대상이며 \`$PSScriptRoot\`를 사용해 자체 Project Directory를 확인합니다.
 
-The checked-in frontend helper can be used directly from PowerShell:
+### Frontend만 시작/중지/상태 확인
 
-```powershell
-Set-Location D:\SaveProject\AI\CRAI\frontend
-.\crai-web.ps1 start
-.\crai-web.ps1 status
-.\crai-web.ps1 stop
-```
+Repository에 포함된 Frontend Helper를 PowerShell에서 직접 사용할 수 있습니다.
 
-It runs `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`, writes logs/PID files under `$env:CRAI_HOME\runtime` (or `D:\RYOMA-AI\runtime` when `CRAI_HOME` is unset), and performs an HTTP readiness check.
+\`\`\`powershell
+Set-Location D:\\SaveProject\\AI\\CRAI\\frontend
+.\\crai-web.ps1 start
+.\\crai-web.ps1 status
+.\\crai-web.ps1 stop
+\`\`\`
 
-### Direct backend run (diagnostics)
+이 Script는 \`npm run dev -- --host 127.0.0.1 --port 5173 --strictPort\`를 실행하고, Log/PID 파일을 \`$env:CRAI_HOME\\runtime\` 아래에 기록합니다. \`CRAI_HOME\`이 설정되지 않았다면 \`D:\\RYOMA-AI\\runtime\`을 사용하며, HTTP Readiness Check도 수행합니다.
 
-For foreground diagnosis after building:
+### Backend 직접 실행 (진단용)
 
-```powershell
-Set-Location D:\SaveProject\AI\CRAI\backend
-.\target\release\crai-backend.exe
-```
+빌드 이후 Foreground에서 진단하려면 다음 명령어를 사용합니다.
 
-Use the unified launcher for normal multi-service operation once its repository path has been verified.
+\`\`\`powershell
+Set-Location D:\\SaveProject\\AI\\CRAI\\backend
+.\\target\\release\\crai-backend.exe
+\`\`\`
 
-## Repair the Windows Backend Runtime endpoint
+일반적인 Multi-Service 운영에서는 Repository 경로를 검증한 뒤 통합 Launcher를 사용하세요.
 
-The Backend reads `CRAI_RUNTIME_URL` from its process environment. The compiled default is
-`http://127.0.0.1:8081`, but an older NSSM service-level environment entry can override it
-and keep the UI reporting the previous port (for example, 8083). The frontend intentionally
-shows the endpoint returned by the live Backend API rather than pretending the configured
-endpoint is correct.
+## Windows Backend Runtime Endpoint 복구
 
-After pulling this change, open an elevated PowerShell in the repository and run:
+Backend는 Process Environment에서 \`CRAI_RUNTIME_URL\`을 읽습니다. Compile 시 기본값은 \`http://127.0.0.1:8081\`이지만, 이전 NSSM Service-Level Environment 항목이 이 값을 덮어써 UI에 이전 Port(예: 8083)가 표시될 수 있습니다. Frontend는 설정된 Endpoint가 올바르다고 가정하지 않고, 실행 중인 Backend API가 반환하는 Endpoint를 의도적으로 표시합니다.
 
-```powershell
-.\scripts\Set-CraiRuntimeEndpoint.ps1
-```
+이 변경 사항을 Pull한 뒤 Repository에서 관리자 권한 PowerShell을 열고 다음 명령어를 실행하세요.
 
-This updates only the `CRAI_RUNTIME_URL` entry in the `CRAI-Backend` NSSM
-`AppEnvironmentExtra` registry value, preserves other service environment entries, and
-sets the machine-level variable. It does not restart services unless requested. To apply
-immediately:
+\`\`\`powershell
+.\\scripts\\Set-CraiRuntimeEndpoint.ps1
+\`\`\`
 
-```powershell
-.\scripts\Set-CraiRuntimeEndpoint.ps1 -RestartBackend
-```
+이 Script는 \`CRAI-Backend\` NSSM의 \`AppEnvironmentExtra\` Registry Value에서 \`CRAI_RUNTIME_URL\` 항목만 수정하고, 다른 Service Environment 항목은 보존하며, Machine-Level Variable을 설정합니다. 별도 요청이 없다면 Service를 재시작하지 않습니다. 즉시 적용하려면 다음 명령어를 사용하세요.
 
-Then verify:
+\`\`\`powershell
+.\\scripts\\Set-CraiRuntimeEndpoint.ps1 -RestartBackend
+\`\`\`
 
-```powershell
+이후 다음 명령어로 확인합니다.
+
+\`\`\`powershell
 Invoke-RestMethod http://127.0.0.1:8080/api/runtime/status | ConvertTo-Json -Depth 5
-```
+\`\`\`
 
-The response should report `runtime_url: http://127.0.0.1:8081` and model metadata
-from the live llama.cpp `/props` endpoint. If the model fields remain null, check
-`http://127.0.0.1:8081/props` directly. The Environment panel now warns when Backend
-reports a Generation Runtime endpoint other than port 8081.
+응답에는 \`runtime_url: http://127.0.0.1:8081\`과 실행 중인 llama.cpp \`/props\` Endpoint에서 가져온 Model Metadata가 표시되어야 합니다. Model Field가 계속 null이면 \`http://127.0.0.1:8081/props\`를 직접 확인하세요. Environment Panel은 Backend가 Port 8081이 아닌 Generation Runtime Endpoint를 보고할 때 경고합니다.
 
-## Logs and troubleshooting
+## Log 및 문제 해결
 
-The local runtime directory is `D:\RYOMA-AI\runtime`. Known log names include:
+로컬 Runtime Directory는 \`D:\\RYOMA-AI\\runtime\`입니다. 확인된 Log 이름은 다음과 같습니다.
 
-- `crai-server.log` / `crai-server-error.log`
-- `crai-backend.log` / `crai-backend-error.log`
-- `crai-web.log` / `crai-web-error.log`
+- \`crai-server.log\` / \`crai-server-error.log\`
+- \`crai-backend.log\` / \`crai-backend-error.log\`
+- \`crai-web.log\` / \`crai-web-error.log\`
 
-Check `crai status` and the relevant error log before terminating a process manually. The launcher validates managed PIDs and refuses to stop unrelated processes; do not bypass that protection by killing processes solely by port or executable name.
+Process를 수동으로 종료하기 전에 \`crai status\`와 관련 Error Log를 확인하세요. Launcher는 관리 대상 PID를 검증하고 관련 없는 Process의 종료를 거부합니다. Port 또는 실행 파일 이름만으로 Process를 강제 종료해 이 보호 기능을 우회하지 마세요.
 
-## Current workstation verification record
+## 현재 워크스테이션 검증 기록
 
-Last recorded on 2026-11-20:
+마지막 기록일: 2026-11-20
 
-| Check | Result |
+| 검증 항목 | 결과 |
 |---|---|
-| Asset Agent Release build | **Passed**; Blender 5.0.1 auto-detected |
-| Backend `cargo check --offline` | **Passed**; 24 packages resolved; five non-fatal dead-code warnings |
-| Backend `cargo test --locked` | **Not verified on current HEAD**; not executed in this session |
-| Backend `cargo build --release --locked` | **Not verified on current HEAD**; not executed in this session |
-| Backend `cargo fmt -- --check` | **Failed on 2026-11-20**; full formatting has not been rerun on current HEAD |
-| Frontend `npm ci` / `npm run build` / `npm run lint` | **Not verified on current HEAD**; not executed in this session |
+| Asset Agent Release Build | **통과**; Blender 5.0.1 자동 탐지 |
+| Backend \`cargo check --offline\` | **통과**; Package 24개 확인, 치명적이지 않은 dead-code Warning 5개 |
+| Backend \`cargo test --locked\` | **현재 HEAD에서 미검증**; 이번 세션에서 실행하지 않음 |
+| Backend \`cargo build --release --locked\` | **현재 HEAD에서 미검증**; 이번 세션에서 실행하지 않음 |
+| Backend \`cargo fmt -- --check\` | **2026-11-20 실패**; 현재 HEAD에서 전체 Formatting을 다시 실행하지 않음 |
+| Frontend \`npm ci\` / \`npm run build\` / \`npm run lint\` | **현재 HEAD에서 미검증**; 이번 세션에서 실행하지 않음 |
 
-Do not interpret an unrun test as a pass. Update this table when fresh command output is available.
+실행하지 않은 Test를 통과한 것으로 해석하지 마세요. 새로운 명령어 실행 결과가 확보되면 이 표를 갱신하세요.
 
+## Windows에서 Knowledge 데이터 드라이브 구성
 
-## Configure the Knowledge data drive on Windows
+CRAI Home은 \`D:\\RYOMA-AI\`로 통합되어 있습니다. Runtime Binary, GGUF Model, Configuration, Log, Application Data 및 Knowledge Library를 이 Root 아래에 유지하세요. 별도의 Data Drive가 명시적으로 필요한 경우 Knowledge 전용 Environment Variable을 계속 사용할 수 있습니다. Backend가 읽는 Service Environment Variable은 다음과 같습니다.
 
-The CRAI home is unified at `D:\RYOMA-AI`. Keep the runtime binaries, GGUF models,
-configuration, logs, application data, and Knowledge library under this root. The
-Knowledge-specific environment variables remain available when a separate data drive is
-intentionally required. The Backend reads these service environment variables:
+- \`CRAI_KNOWLEDGE_DIR\`: Knowledge 저장소 Root. \`Sources\`, \`Catalog\`, \`Chunks\`, \`Generations\` 등을 포함합니다.
+- \`CRAI_KNOWLEDGE_SOURCE_DIR\`: 문서 Source Directory. 기본값은 \`<CRAI_KNOWLEDGE_DIR>\\Sources\`입니다.
 
-- `CRAI_KNOWLEDGE_DIR`: Knowledge storage root (contains `Sources`, `Catalog`, `Chunks`, `Generations`, etc.).
-- `CRAI_KNOWLEDGE_SOURCE_DIR`: document source directory (defaults to `<CRAI_KNOWLEDGE_DIR>\Sources`).
+현재 워크스테이션에서 확인된 Data Root는 \`D:\\RYOMA-AI\\Knowledge\`입니다. Repository를 Pull한 뒤 관리자 권한 PowerShell에서 다음 명령어를 실행하세요.
 
-For the current workstation, the confirmed data root is `D:\RYOMA-AI\Knowledge`.
-Run the following from an elevated PowerShell after pulling the repository:
+\`\`\`powershell
+Set-Location D:\\SaveProject\\AI\\CRAI
+.\\scripts\\Set-CraiKnowledgePaths.ps1 -KnowledgeRoot 'D:\\RYOMA-AI\\Knowledge' -RestartBackend
+\`\`\`
 
-```powershell
-Set-Location D:\SaveProject\AI\CRAI
-.\scripts\Set-CraiKnowledgePaths.ps1 -KnowledgeRoot 'D:\RYOMA-AI\Knowledge' -RestartBackend
-```
+Script는 Root를 검증하고 Backend NSSM Environment를 변경하기 전에 Sources Tree에 파일이 있는지 확인합니다. Root, Sources, Catalog 경로를 명시적으로 설정하므로 오래된 Catalog Override가 Scanner 출력을 다른 Drive로 돌리는 일을 방지합니다. 다른 NSSM Environment 항목은 보존하며 Knowledge Data를 복사, 이동 또는 삭제하지 않습니다. \`-RestartBackend\`를 지정한 경우에만 CRAI-Backend를 재시작합니다.
 
-The script validates the root and confirms that its Sources tree contains files before
-changing the Backend NSSM environment. It explicitly configures the root, Sources, and Catalog
-paths so a stale catalog override cannot redirect Scanner output to another drive. It preserves all other NSSM environment entries,
-does not copy, move, or delete Knowledge data, and restarts only CRAI-Backend when requested.
-Verify the effective paths through:
+다음 명령어로 실제 적용된 경로를 확인하세요.
 
-```powershell
+\`\`\`powershell
 Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
     ConvertTo-Json -Depth 5
-```
+\`\`\`
