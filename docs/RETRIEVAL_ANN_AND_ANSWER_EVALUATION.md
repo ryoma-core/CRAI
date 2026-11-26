@@ -508,10 +508,11 @@ Answer Evaluation API는 정답 Claim Coverage만 계산하는 도구가 아니�
 
 - `model_id`: 모델별 결과 집계 키. 동일 Dataset/Case를 여러 모델이 각각 응답하면 모델별 Coverage, Claim Precision, Citation ID Validity, Unsupported Claim Rate 및 Reasoning Structure Validity를 비교한다.
 - `expected_claim_id`: 관측 Claim을 Dataset의 정답 Claim에 명시적으로 연결한다. 지정된 ID는 반드시 해당 Case의 정답 Claim이어야 한다.
-- `reasoning_steps`: 각 단계의 고유 ID, 선행 단계(`depends_on`), 뒷받침하는 정답 Claim ID(`supports_claim_ids`)를 기록한다. 누락된 참조와 순환 의존성을 검출한다.
+- `reasoning_steps`: 각 단계의 고유 ID, 선행 단계(`depends_on`), 뒷받침하는 정답 Claim ID(`supports_claim_ids`)를 기록한다. 누락된 참조와 순환 의존성을 검출한다. 이는 외부에서 검증 가능한 근거·전제 그래프이며 모델의 비공개 Chain-of-Thought를 수집하는 용도가 아니다.
 - `mutually_exclusive_claim_groups`: 동시에 참이라고 주장할 수 없는 Claim ID 그룹이다. 응답에서 그룹의 Claim을 둘 이상 명시적으로 주장하면 구조적 모순으로 집계한다.
+- `claim_reviews`: 별도 Reviewer가 Claim별로 `supported`, `contradicted`, `insufficient_evidence`, `unverifiable` 중 하나를 기록한다. Reviewer Model ID는 Answer Model ID와 달라야 하며, `supported`와 `contradicted` 판정에는 실제 Citation ID가 필요하다.
 
-이 검사는 추론 그래프의 구조적 무결성과 사전에 정의한 배타 조건을 검증한다. 자연어 의미 모순, 전제의 진실성, 복잡한 수학·논리 추론의 정답 여부를 증명하지 않는다. 따라서 보고서의 `semantic_correctness`는 계속 미평가로 표시한다.
+이 검사는 추론 그래프의 구조적 무결성과 사전에 정의한 배타 조건을 검증한다. 독립 Reviewer 결과가 제공되면 그 결과를 집계하지만, Reviewer가 실제로 독립적이거나 판정이 옳은지를 시스템이 증명하지는 않는다. 자연어 의미 모순, 전제의 진실성, 복잡한 수학·논리 추론의 정답 여부를 자동 보장하지 않는다.
 
 ### Evidence Gate
 
@@ -524,3 +525,17 @@ Knowledge 응답의 `crai_evidence_gate`는 잘못된 Citation ID 또는 약한 
 3. 동일 Case에 대해 모델별 응답을 각각 제출한다.
 4. 모델 간 비교는 같은 Case 집합에 대한 결과만 비교한다.
 5. 검색 결과/Generation이 다르면 Answer Model 비교와 Retrieval 비교를 분리해 기록한다.
+
+
+독립 Claim Review 예시:
+
+~~~json
+{
+  "claim_id": "claim-001",
+  "reviewer_model_id": "gemma-reviewer-v1",
+  "verdict": "contradicted",
+  "evidence_ids": ["K2"]
+}
+~~~
+
+Reviewer는 Answer Model과 구분된 Runtime/Model이어야 한다. API는 ID의 형식적 구분과 Citation ID 존재 여부를 검사하지만, 실제 프로세스 분리·모델 가중치 독립성·Reviewer의 판정 품질은 별도 운영/Benchmark에서 검증해야 한다. `insufficient_evidence`는 환각 확정이 아니라 근거 부족이며, `contradicted`와 분리해 집계한다.

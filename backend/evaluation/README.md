@@ -355,3 +355,17 @@ and vector count from Windows Performance Monitor for a production conclusion.
 동일 Dataset에 대해 각 모델의 응답을 제출하면 `model_comparison`에 모델별 평균 지표가 기록된다. 동일 Case 집합, Dataset Fingerprint, Retrieval Generation을 고정하지 않으면 모델 간 점수 비교는 유효하지 않다.
 
 **한계:** Reasoning 검사는 그래프 참조/순환 및 사전 선언한 상호 배타 Claim을 검사하는 구조적 검사다. 자연어 논리 모순과 의미적 함의는 판정하지 않는다. `crai_evidence_gate`도 현재는 경고 전용이며, 의미 검증이 완료된 답변으로 승인하지 않는다.
+
+
+독립 Reviewer 결과는 각 응답의 `claim_reviews`에 전달한다. Answer Model과 다른 `reviewer_model_id`를 사용해야 한다. `supported` 및 `contradicted` 판정은 검증 가능한 `evidence_ids`를 반드시 포함한다. `insufficient_evidence`와 `unverifiable`는 별도 비율로 집계되며, 근거 부족을 곧바로 환각으로 취급하지 않는다.
+
+~~~json
+{
+  "claim_id": "claim-001",
+  "reviewer_model_id": "gemma-reviewer-v1",
+  "verdict": "supported",
+  "evidence_ids": ["K1"]
+}
+~~~
+
+Reasoning Steps는 모델의 비공개 Chain-of-Thought가 아니라, 외부 검증이 가능한 전제/근거/결론 연결 정보만 기록한다. Reviewer 결과 역시 자동으로 참이 되는 것은 아니며 Reviewer 품질 자체를 별도 Benchmark로 평가해야 한다.
