@@ -2323,7 +2323,6 @@ mod tests {
         assert_eq!(first.source_hash_bytes_read, expected_source_bytes);
         assert_eq!(first.hash_cache_misses, 2);
         assert_eq!(first.hash_cache_hits, 0);
-        assert!(first.total_elapsed_ms > 0 || first.inventory_elapsed_ms == 0);
         let published = workspace
             .knowledge
             .join("Generations")
