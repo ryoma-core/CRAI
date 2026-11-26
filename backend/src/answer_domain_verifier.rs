@@ -104,7 +104,9 @@ fn verify_configuration(c: &DomainCheck, answer: &str) -> Result<DomainCheckResu
         }
     }
     let missing = c.config_requirements.iter().filter(|pair| {
-        pair.key.trim().is_empty() || observed.get(&pair.key.to_lowercase()) != Some(&pair.value.trim().trim_matches('"').trim_matches('\'').to_lowercase())
+        let key=pair.key.to_lowercase();
+        let expected=pair.value.trim().trim_matches('"').trim_matches('\'').to_lowercase();
+        pair.key.trim().is_empty() || observed.get(&key).map(String::as_str) != Some(expected.as_str())
     }).map(|pair| pair.key.clone()).collect::<Vec<_>>();
     if missing.is_empty() {
         Ok(result(c, "passed", None, None, "All required configuration key/value pairs are present."))
