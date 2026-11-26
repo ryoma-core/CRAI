@@ -75,7 +75,21 @@ impl DiskBm25Index {
     /// Builds an immutable SQLite lexical index beside the source JSONL.
     /// A content fingerprint is part of the artifact name, so a generation
     /// rebuild never overwrites an index belonging to another source revision.
-    pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
+    fn ensure_source_hash_unchanged(
+    source_path: &Path,
+    expected_hash: &str,
+    stage: &str,
+) -> Result<(), String> {
+    let current_hash = sha256_file(source_path)?;
+    if current_hash != expected_hash {
+        return Err(format!(
+            "BM25 Chunk source changed {stage}; refusing to use a stale byte-offset index"
+        ));
+    }
+    Ok(())
+}
+
+pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         let source_hash = sha256_file(chunks_path)?;
         let file_name = format!("bm25-v3-{source_hash}.sqlite");
         let artifact_path = chunks_path
@@ -96,13 +110,11 @@ impl DiskBm25Index {
                     // The SQLite index stores byte ranges into the source JSONL.
                     // Recheck after opening so a concurrent source replacement
                     // cannot pair a valid old index with a new source file.
-                    let current_hash = sha256_file(chunks_path)?;
-                    if current_hash != source_hash {
-                        return Err(
-                            "BM25 Chunk source changed while the cached disk index was opening"
-                                .into(),
-                        );
-                    }
+                    ensure_source_hash_unchanged(
+                        chunks_path,
+                        &source_hash,
+                        "while the cached disk index was opening",
+                    )?;
                     return Ok(index);
                 }
                 Err(error) => {
@@ -130,10 +142,13 @@ impl DiskBm25Index {
         }
         // Detect source mutation between the initial fingerprint and the streamed
         // build. Never publish an index whose recorded provenance is stale.
-        let final_source_hash = sha256_file(chunks_path)?;
-        if final_source_hash != source_hash {
+        if let Err(error) = ensure_source_hash_unchanged(
+            chunks_path,
+            &source_hash,
+            "while the disk index was being built",
+        ) {
             let _ = fs::remove_file(&staging);
-            return Err("BM25 Chunk source changed while the disk index was being built".into());
+            return Err(error);
         }
         // Hard-link publication is no-clobber and atomic on the same volume.
         match fs::hard_link(&staging, &artifact_path) {
@@ -150,12 +165,11 @@ impl DiskBm25Index {
         }
         let index = Self::open_validated(&artifact_path, &source_hash, chunks_path)?;
         // Include the open/validation window in the source consistency check.
-        let current_hash = sha256_file(chunks_path)?;
-        if current_hash != source_hash {
-            return Err(
-                "BM25 Chunk source changed while the newly built disk index was opening".into(),
-            );
-        }
+        ensure_source_hash_unchanged(
+            chunks_path,
+            &source_hash,
+            "while the newly built disk index was opening",
+        )?;
         Ok(index)
     }
 
@@ -1068,6 +1082,21 @@ mod tests {
         );
 
         drop(rebuilt);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_hash_guard_rejects_changed_chunk_file() {
+        let root = std::env::temp_dir().join(format!("crai-bm25-source-guard-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"before\"}\\n").unwrap();
+        let expected = sha256_file(&source).unwrap();
+
+        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"after\"}\\n").unwrap();
+
+        let error = ensure_source_hash_unchanged(&source, &expected, "during test").unwrap_err();
+        assert!(error.contains("refusing to use a stale byte-offset index"));
         fs::remove_dir_all(root).unwrap();
     }
 
