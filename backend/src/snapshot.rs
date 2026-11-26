@@ -562,8 +562,8 @@ pub async fn verify_snapshot(
             failures.push(json!({
                 "error": "Snapshot manifest version or identity does not match the requested Snapshot",
                 "version": manifest.version,
-                "project_id": manifest.project_id,
-                "snapshot_id": manifest.snapshot_id
+                "project_id": manifest.project_id.as_str(),
+                "snapshot_id": manifest.snapshot_id.as_str()
             }));
             return (verified, failures);
         }
