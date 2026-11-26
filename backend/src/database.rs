@@ -957,6 +957,12 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_asset_agent_commands_claim_lease
+         ON asset_agent_commands(agent_id,status,claimed_at_unix)",
+    )
+    .execute(pool)
+    .await?;
 
     for (table, columns) in [
         (
