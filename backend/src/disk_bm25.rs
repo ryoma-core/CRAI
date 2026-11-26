@@ -92,7 +92,19 @@ impl DiskBm25Index {
 
         if artifact_path.exists() {
             match Self::open_validated(&artifact_path, &source_hash, chunks_path) {
-                Ok(index) => return Ok(index),
+                Ok(index) => {
+                    // The SQLite index stores byte ranges into the source JSONL.
+                    // Recheck after opening so a concurrent source replacement
+                    // cannot pair a valid old index with a new source file.
+                    let current_hash = sha256_file(chunks_path)?;
+                    if current_hash != source_hash {
+                        return Err(
+                            "BM25 Chunk source changed while the cached disk index was opening"
+                                .into(),
+                        );
+                    }
+                    return Ok(index);
+                }
                 Err(error) => {
                     // Keep the failed immutable artifact for diagnosis. Move it
                     // aside so a clean staging build can publish the same
@@ -136,7 +148,15 @@ impl DiskBm25Index {
                 return Err(format!("BM25 artifact publication failed: {error}"));
             }
         }
-        Self::open_validated(&artifact_path, &source_hash, chunks_path)
+        let index = Self::open_validated(&artifact_path, &source_hash, chunks_path)?;
+        // Include the open/validation window in the source consistency check.
+        let current_hash = sha256_file(chunks_path)?;
+        if current_hash != source_hash {
+            return Err(
+                "BM25 Chunk source changed while the newly built disk index was opening".into(),
+            );
+        }
+        Ok(index)
     }
 
     fn build_staging(chunks_path: &Path, staging: &Path, source_hash: &str) -> Result<(), String> {
