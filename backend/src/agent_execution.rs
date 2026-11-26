@@ -1003,6 +1003,76 @@ async fn set_execution_stage(
     Ok(())
 }
 
+
+async fn set_execution_stage_fenced(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    stage: &str,
+    request_payload: &Value,
+) -> Result<(), String> {
+    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
+        return set_execution_stage(pool, project_id, run_id, stage).await;
+    };
+    let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
+        .filter(|value| !value.is_empty()).ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
+    let epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
+        .filter(|epoch| *epoch >= 1).ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let guard = sqlx::query(
+        "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
+         WHERE id=? AND project_id=? AND status='running' AND lease_owner=?
+           AND lease_epoch=? AND lease_expires_at_unix>=?",
+    ).bind(dispatch_id).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
+     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    if guard.rows_affected() != 1 {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Err("Dispatch lease expired or was reassigned; stale execution-stage update rejected".into());
+    }
+    let now = now_unix();
+    let budget = execution_stage_budget_seconds(stage);
+    // Older runs predate the execution-state table. Backfill lazily so their
+    // persisted checkpoints remain resumable without rewriting historical rows.
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_execution_state
+         (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+          stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+         SELECT id,project_id,?,'resume_recovery',0,0,?,?,?,?,1
+         FROM agent_runs WHERE id=? AND project_id=?",
+    )
+    .bind(execution_plan_document().to_string())
+    .bind(budget)
+    .bind(now)
+    .bind(now.saturating_add(budget))
+    .bind(now)
+    .bind(run_id)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let updated = sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_stage=?,
+             current_round=CASE WHEN ?='action_round_1' THEN 1 WHEN ?='action_round_2' THEN 2 ELSE current_round END,
+             current_action_index=CASE WHEN ? IN ('action_round_1','action_round_2') THEN 0 ELSE current_action_index END,
+             stage_budget_seconds=CASE WHEN current_stage<>? THEN ? ELSE stage_budget_seconds END,
+             stage_started_at_unix=CASE WHEN current_stage<>? THEN ? ELSE stage_started_at_unix END,
+             deadline_at_unix=CASE WHEN current_stage<>? THEN ? ELSE deadline_at_unix END,
+             updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?"
+    )
+    .bind(stage).bind(stage).bind(stage).bind(stage)
+    .bind(stage).bind(budget).bind(stage).bind(now)
+    .bind(stage).bind(now.saturating_add(budget))
+    .bind(now).bind(run_id).bind(project_id)
+    .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run execution state is missing".into());
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 async fn execution_stage_budget_remaining(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -3544,7 +3614,7 @@ async fn run_tool_followup(
         } else {
             "final_synthesis"
         };
-        if let Err(persist_error) = persist_agent_role_state(
+        if let Err(persist_error) = persist_agent_role_state_fenced(
             &state.agent_db,
             project_id,
             run_id,
@@ -3556,6 +3626,7 @@ async fn run_tool_followup(
                 "error":truncate_text(error,1200),
                 "task_id":request_payload.get("crai_active_task_id")
             }),
+            request_payload,
         )
         .await
         {
@@ -3701,7 +3772,7 @@ async fn run_tool_followup_inner(
         }),
     , request_payload)
     .await?;
-    set_execution_stage(&state.agent_db, project_id, run_id, stage).await?;
+    set_execution_stage_fenced(&state.agent_db, project_id, run_id, stage, request_payload).await?;
     let remaining = execution_stage_budget_remaining(&state.agent_db, project_id, run_id)
         .await?
         .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
