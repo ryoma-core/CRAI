@@ -77,6 +77,16 @@ pub struct PipelineStats {
     pub decode_warnings: Vec<String>,
     #[serde(default)]
     pub reused_active_generation: bool,
+    #[serde(default)] pub source_bytes: u64,
+    #[serde(default)] pub source_hash_bytes_read: u64,
+    #[serde(default)] pub hash_cache_hits: usize,
+    #[serde(default)] pub hash_cache_misses: usize,
+    #[serde(default)] pub inventory_elapsed_ms: u64,
+    #[serde(default)] pub extraction_elapsed_ms: u64,
+    #[serde(default)] pub validation_elapsed_ms: u64,
+    #[serde(default)] pub aggregate_elapsed_ms: u64,
+    #[serde(default)] pub artifact_bytes: u64,
+    #[serde(default)] pub total_elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1343,8 +1353,19 @@ fn stats_for_published_generation(
         lossy_decoded_files: 0,
         decode_warnings: Vec::new(),
         reused_active_generation: false,
+        source_bytes: manifest.documents.values().map(|document| document.size_bytes).sum(),
+        source_hash_bytes_read: 0,
+        hash_cache_hits: 0,
+        hash_cache_misses: 0,
+        inventory_elapsed_ms: 0,
+        extraction_elapsed_ms: 0,
+        validation_elapsed_ms: 0,
+        aggregate_elapsed_ms: 0,
+        artifact_bytes: manifest.documents.values().map(|document| document.artifact_size_bytes).sum(),
+        total_elapsed_ms: 0,
     };
     for (source, source_hash) in files {
+        source_bytes_total = source_bytes_total.saturating_add(metadata.len());
         let relative = source
             .strip_prefix(source_root)
             .map_err(|error| error.to_string())?
@@ -1507,6 +1528,7 @@ pub fn build_generation(
         ));
     }
 
+    let total_started = std::time::Instant::now();
     let inventory_started = std::time::Instant::now();
     let active = load_active_manifest(knowledge_root)?;
     let previous = match mode {
@@ -1583,6 +1605,7 @@ pub fn build_generation(
     let mut sources_to_hash = Vec::new();
     let mut next_cache_entries = BTreeMap::new();
     let mut reused_hashes = 0usize;
+    let mut source_bytes_total = 0u64;
 
     for source in &sources {
         let metadata = fs::metadata(source)
@@ -1613,6 +1636,9 @@ pub fn build_generation(
         }
     }
 
+    let source_hash_bytes_read = sources_to_hash.iter()
+        .fold(0u64, |total, (_, _, size, _)| total.saturating_add(*size));
+    let hash_cache_misses = sources_to_hash.len();
     let hash_workers = knowledge_worker_count().min(sources_to_hash.len().max(1));
     let next_hash = AtomicUsize::new(0);
     let hashed_sources = Mutex::new(Vec::with_capacity(sources_to_hash.len()));
@@ -1675,6 +1701,7 @@ pub fn build_generation(
     if cache_changed {
         write_json_atomically(&cache_path, &source_cache)?;
     }
+    let inventory_elapsed_ms = inventory_started.elapsed().as_millis() as u64;
     eprintln!(
         "Knowledge inventory complete: files={}, hashes_computed={}, hashes_reused={}, elapsed_ms={}",
         files.len(),
@@ -1709,6 +1736,12 @@ pub fn build_generation(
                 )?;
                 stats.resumed_documents = 0;
                 stats.reused_active_generation = true;
+                stats.source_bytes = source_bytes_total;
+                stats.source_hash_bytes_read = source_hash_bytes_read;
+                stats.hash_cache_hits = reused_hashes;
+                stats.hash_cache_misses = hash_cache_misses;
+                stats.inventory_elapsed_ms = inventory_elapsed_ms;
+                stats.total_elapsed_ms = total_started.elapsed().as_millis() as u64;
                 eprintln!(
                     "Knowledge incremental Sync no-op: generation={}, unchanged={}, chunks={}",
                     stats.generation_id, stats.unchanged, stats.total_chunks
@@ -1744,13 +1777,19 @@ pub fn build_generation(
         if manifest.generation_id != generation_id {
             return Err("Published resumable Generation identity mismatch".into());
         }
-        let stats = stats_for_published_generation(
+        let mut stats = stats_for_published_generation(
             &published_generation_dir,
             &manifest,
             &files,
             source_root,
             previous_docs,
         )?;
+        stats.source_bytes = source_bytes_total;
+        stats.source_hash_bytes_read = source_hash_bytes_read;
+        stats.hash_cache_hits = reused_hashes;
+        stats.hash_cache_misses = hash_cache_misses;
+        stats.inventory_elapsed_ms = inventory_elapsed_ms;
+        stats.total_elapsed_ms = total_started.elapsed().as_millis() as u64;
         eprintln!(
             "Knowledge Extraction resumed from published Generation: generation={}, documents={}, chunks={}",
             generation_id, stats.resumed_documents, stats.total_chunks
@@ -1897,6 +1936,16 @@ pub fn build_generation(
         lossy_decoded_files: 0,
         decode_warnings: Vec::new(),
         reused_active_generation: false,
+        source_bytes: source_bytes_total,
+        source_hash_bytes_read,
+        hash_cache_hits: reused_hashes,
+        hash_cache_misses,
+        inventory_elapsed_ms,
+        extraction_elapsed_ms: extraction_started.elapsed().as_millis() as u64,
+        validation_elapsed_ms: 0,
+        aggregate_elapsed_ms: 0,
+        artifact_bytes: 0,
+        total_elapsed_ms: 0,
     };
 
     for result in processed {
@@ -1930,6 +1979,9 @@ pub fn build_generation(
 
     let validation_started = std::time::Instant::now();
     stats.total_chunks = validate_generation(&generation_dir, &mut manifest)?.0;
+    stats.validation_elapsed_ms = validation_started.elapsed().as_millis() as u64;
+    stats.artifact_bytes = manifest.documents.values()
+        .fold(0u64, |total, document| total.saturating_add(document.artifact_size_bytes));
     eprintln!(
         "Knowledge generation validation complete: chunks={}, elapsed_ms={}",
         stats.total_chunks,
@@ -1938,6 +1990,7 @@ pub fn build_generation(
     write_json_atomically(&generation_dir.join("manifest.json"), &manifest)?;
     let aggregate_started = std::time::Instant::now();
     write_aggregate(&generation_dir, &manifest)?;
+    stats.aggregate_elapsed_ms = aggregate_started.elapsed().as_millis() as u64;
     eprintln!(
         "Knowledge aggregate write complete: elapsed_ms={}",
         aggregate_started.elapsed().as_millis()
@@ -1966,9 +2019,14 @@ pub fn build_generation(
     }
     let _ = fs::remove_file(published_generation_dir.join("resume.json"));
 
+    stats.total_elapsed_ms = total_started.elapsed().as_millis() as u64;
     eprintln!(
-        "Knowledge extraction complete: generation={}, scanned={}, resumed={}, chunks={}",
-        stats.generation_id, stats.scanned, stats.resumed_documents, stats.total_chunks
+        "Knowledge extraction complete: generation={}, scanned={}, resumed={}, chunks={}, source_bytes={}, hash_bytes_read={}, cache_hits={}, cache_misses={}, artifact_bytes={}, inventory_ms={}, extraction_ms={}, validation_ms={}, aggregate_ms={}, total_ms={}",
+        stats.generation_id, stats.scanned, stats.resumed_documents, stats.total_chunks,
+        stats.source_bytes, stats.source_hash_bytes_read, stats.hash_cache_hits,
+        stats.hash_cache_misses, stats.artifact_bytes, stats.inventory_elapsed_ms,
+        stats.extraction_elapsed_ms, stats.validation_elapsed_ms,
+        stats.aggregate_elapsed_ms, stats.total_elapsed_ms
     );
     Ok(stats)
 }
