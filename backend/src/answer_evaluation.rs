@@ -1171,6 +1171,8 @@ mod tests {
                 required_sources: vec!["Security/second.md".into()],
             }],
             mutually_exclusive_claim_groups: Vec::new(),
+            domain_checks: Vec::new(),
+            reviewer_gold_claims: Vec::new(),
         });
         assert!(evaluate(dataset, vec![response]).is_err());
     }
@@ -1273,6 +1275,7 @@ mod tests {
             claim_reviews: vec![],
             completeness_reviews: vec![],
             reasoning_reviews: vec![],
+            reviewer_calibration_reviews: vec![],
         };
         response.completeness_reviews = vec![
             CompletenessReview {
