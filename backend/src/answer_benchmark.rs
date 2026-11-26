@@ -1,6 +1,6 @@
 use crate::answer_evaluation::{
     self, AnswerEvaluationDataset, AnswerEvaluationReport, AnswerResponse, ClaimReview,
-    ClaimVerdict, CitationSource, CompletenessReview, ObservedClaim, ReasoningReview,
+    ClaimVerdict, CitationSource, CompletenessReview, ObservedClaim, ReasoningReview, ReviewerCalibrationReview,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -166,12 +166,13 @@ pub async fn run(
             }).collect();
 
             let reviewer_started = Instant::now();
-            let (reviews, completeness_reviews, reasoning_reviews) = review_claims(client, &reviewer, case, &response).await?;
+            let (reviews, completeness_reviews, reasoning_reviews, calibration_reviews) = review_claims(client, &reviewer, case, &response).await?;
             reviewer_elapsed_ms += reviewer_started.elapsed().as_millis();
-            reviewer_reviews += reviews.len() + completeness_reviews.len() + reasoning_reviews.len();
+            reviewer_reviews += reviews.len() + completeness_reviews.len() + reasoning_reviews.len() + calibration_reviews.len();
             response.claim_reviews = reviews;
             response.completeness_reviews = completeness_reviews;
             response.reasoning_reviews = reasoning_reviews;
+            response.reviewer_calibration_reviews = calibration_reviews;
             response_count += 1;
             responses.push(response);
         }
@@ -348,7 +349,7 @@ async fn review_claims(
     reviewer: &ReviewerConfig,
     case: &answer_evaluation::AnswerEvaluationCase,
     response: &AnswerResponse,
-) -> Result<(Vec<ClaimReview>, Vec<CompletenessReview>, Vec<ReasoningReview>), String> {
+ ) -> Result<(Vec<ClaimReview>, Vec<CompletenessReview>, Vec<ReasoningReview>, Vec<ReviewerCalibrationReview>), String> {
     let evidence_by_id: HashMap<&str, &answer_evaluation::EvaluationEvidence> =
         case.evidence.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut review_claims = Vec::new();
@@ -372,9 +373,17 @@ async fn review_claims(
             "unverifiable: the claim cannot be evaluated from the supplied material.",
             "Do not use outside knowledge. Be conservative and explain the decisive evidence.",
             "Return exactly one verdict for every claim_id.",
-            "For each reasoning step, assess whether its assertion follows from its cited evidence and declared dependency assertions. Never accept a conclusion that relies on an unsupported dependency."
+            "For each reasoning step, assess whether its assertion follows from its cited evidence and declared dependency assertions. Never accept a conclusion that relies on an unsupported dependency.",
+            "Independently classify every human_gold_claim by the same four verdicts. The gold labels are hidden from you; never infer a verdict from the gold_claim_id."
         ],
         "claims":review_claims,
+        "human_gold_claims":case.reviewer_gold_claims.iter().map(|gold| json!({
+            "gold_claim_id":gold.id,
+            "claim":gold.text,
+            "evidence":gold.evidence_ids.iter().filter_map(|id| evidence_by_id.get(id.as_str()))
+                .map(|item| json!({"id":item.id,"source_path":item.source_path,"text":item.text}))
+                .collect::<Vec<_>>()
+        })).collect::<Vec<_>>(),
         "reasoning_steps":response.reasoning_steps.iter().map(|step| json!({
             "step_id":step.id,
             "assertion":step.assertion,
@@ -402,7 +411,8 @@ async fn review_claims(
         "required_schema":{
             "verdicts":[{"claim_id":"observed-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief evidence-grounded explanation"}],
             "criterion_coverage":[{"criterion_id":"criterion-1","covered":true,"supporting_claim_ids":["observed-1"],"rationale":"brief requirement coverage explanation"}],
-            "step_verdicts":[{"step_id":"step-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief reasoning verification"}]
+            "step_verdicts":[{"step_id":"step-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief reasoning verification"}],
+            "gold_verdicts":[{"gold_claim_id":"gold-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief blind classification"}]
         }
     });
     let payload = json!({
@@ -540,7 +550,38 @@ async fn review_claims(
     if step_seen.len() != response.reasoning_steps.len() {
         return Err(format!("Reviewer covered {} of {} reasoning steps for {}", step_seen.len(), response.reasoning_steps.len(), case.id));
     }
-    Ok((output, completeness, reasoning))
+    let gold_verdicts = value.get("gold_verdicts").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut gold_seen = HashSet::new();
+    let mut calibration = Vec::with_capacity(case.reviewer_gold_claims.len());
+    for item in gold_verdicts {
+        let id = item.get("gold_claim_id").and_then(Value::as_str)
+            .ok_or_else(|| "Reviewer gold verdict is missing gold_claim_id".to_string())?;
+        let gold = case.reviewer_gold_claims.iter().find(|claim| claim.id == id)
+            .ok_or_else(|| format!("Reviewer returned unknown human gold claim {id}"))?;
+        if !gold_seen.insert(id.to_string()) { return Err(format!("Duplicate reviewer gold verdict for {id}")); }
+        let verdict = match item.get("verdict").and_then(Value::as_str).unwrap_or_default() {
+            "supported" => ClaimVerdict::Supported,
+            "contradicted" => ClaimVerdict::Contradicted,
+            "insufficient_evidence" => ClaimVerdict::InsufficientEvidence,
+            "unverifiable" => ClaimVerdict::Unverifiable,
+            other => return Err(format!("Invalid reviewer gold verdict {other}")),
+        };
+        let evidence_ids = item.get("evidence_ids").and_then(Value::as_array).into_iter().flatten()
+            .map(|id| id.as_str().map(str::to_string).ok_or_else(|| format!("Invalid gold evidence ID for {id}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let unique = evidence_ids.iter().collect::<HashSet<_>>();
+        if unique.len() != evidence_ids.len()
+            || evidence_ids.iter().any(|id| !gold.evidence_ids.contains(id) || !evidence_by_id.contains_key(id.as_str()))
+            || (matches!(verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && evidence_ids.is_empty())
+        { return Err(format!("Reviewer returned invalid evidence for human gold claim {id}")); }
+        calibration.push(ReviewerCalibrationReview {
+            gold_claim_id:id.to_string(), reviewer_model_id:reviewer.model_id.clone(), verdict, evidence_ids
+        });
+    }
+    if gold_seen.len() != case.reviewer_gold_claims.len() {
+        return Err(format!("Reviewer calibrated {} of {} human gold labels for case {}", gold_seen.len(), case.reviewer_gold_claims.len(), case.id));
+    }
+    Ok((output, completeness, reasoning, calibration))
 }
 
 async fn completion_content(
