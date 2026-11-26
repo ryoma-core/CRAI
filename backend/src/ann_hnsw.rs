@@ -940,7 +940,7 @@ pub fn search_batch_after_reload(
         .map_err(|error| format!("ANN Chunk ID mapping open failed: {error}"))?;
     let mut all = Vec::with_capacity(query_vectors.len());
     for query in query_vectors {
-        let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)));
+        let neighbours = hnsw.search(query, k, ef_search);
         let mut hits = Vec::with_capacity(neighbours.len());
         for neighbour in neighbours {
             if neighbour.d_id < vector_count {
@@ -971,10 +971,37 @@ pub fn paired_search_after_reload(
     query_vectors: &[Vec<f32>],
     k: usize,
 ) -> Result<Vec<crate::ann_evaluation::AnnQueryMeasurement>, String> {
+    let ef_search = HNSW_EF_SEARCH.max(k.saturating_add(1));
+    paired_search_after_reload_with_ef(
+        artifact_path,
+        embeddings_path,
+        generation_id,
+        embedding_model_id,
+        query_ids,
+        query_vectors,
+        k,
+        ef_search,
+    )
+}
+
+/// Runs paired Exact/HNSW measurements at an explicit exploration breadth.
+/// Reuse the same query vectors across calls to compare recall/latency as
+/// ef_search changes without rebuilding the ANN artifact.
+pub fn paired_search_after_reload_with_ef(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    embedding_model_id: &str,
+    query_ids: &[String],
+    query_vectors: &[Vec<f32>],
+    k: usize,
+    ef_search: usize,
+) -> Result<Vec<crate::ann_evaluation::AnnQueryMeasurement>, String> {
     use crate::vector_search::{VectorDocument, VectorIndex};
-    if query_ids.len() != query_vectors.len() || query_ids.is_empty() || k == 0 {
+    validate_search_parameters(k, ef_search)?;
+    if query_ids.len() != query_vectors.len() || query_ids.is_empty() {
         return Err(
-            "Paired benchmark requires matching non-empty query IDs/vectors and k > 0".into(),
+            "Paired benchmark requires matching non-empty query IDs/vectors".into(),
         );
     }
     let (mut vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
