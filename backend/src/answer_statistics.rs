@@ -66,7 +66,6 @@ const METRICS: &[Metric] = &[
     Metric { name: "reasoning_semantic_validity", score: |c| c.reasoning_semantic_validity },
     Metric { name: "reviewer_human_gold_macro_f1", score: |c| c.reviewer_calibration.as_ref().map(|m| m.macro_f1) },
     Metric { name: "deterministic_domain_check_pass_rate", score: |c| c.domain_check_pass_rate },
-    Metric { name: "reviewer_human_gold_macro_f1", score: |c| c.reviewer_calibration.as_ref().map(|m| m.macro_f1) },
 ];
 
 /// Paired, case-level bootstrap comparisons. Case IDs are the pairing key,
