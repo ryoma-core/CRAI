@@ -14,7 +14,7 @@ use tokio::io::AsyncBufReadExt;
 
 const INITIAL_EMBEDDING_BATCH_SIZE: usize = 128;
 const DEFAULT_MAX_EMBEDDING_BATCH_SIZE: usize = 512;
-const MAX_EMBEDDING_BATCH_SIZE: usize = 2048;
+const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 
 fn configured_embedding_batch_ceiling() -> usize {
     std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
@@ -35,7 +35,7 @@ fn adapt_embedding_batch_size(current: usize, ceiling: usize, elapsed: Duration)
     if elapsed <= Duration::from_secs(2) {
         current.saturating_add((current / 4).max(1)).min(ceiling)
     } else if elapsed >= Duration::from_secs(15) {
-        current.saturating_mul(3).saturating_div(4).max(1)
+        (current.saturating_mul(3) / 4).max(1)
     } else {
         current
     }
@@ -168,7 +168,7 @@ pub async fn build_generation_embeddings(
         "Knowledge embedding started: generation={}, chunks_file={}, batch_size={}, reused_vectors={}",
         generation_dir.file_name().and_then(|name| name.to_str()).unwrap_or("unknown"),
         chunks_path.display(),
-        batch_size,
+        batch_limit,
         store.len()
     );
 
