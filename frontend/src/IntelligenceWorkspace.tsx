@@ -19,6 +19,10 @@ const emptyProfile: Profile = {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   if (init?.body) headers.set('Content-Type', 'application/json')
+  if (path.includes('/permission-grants') || path.includes('/execution-audit')) {
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    if (token) headers.set('x-crai-control-token', token)
+  }
   const response = await fetch(API + path, { ...init, headers })
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new Error(data?.error || data?.details || 'HTTP ' + response.status)
@@ -50,6 +54,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [auditCheck, setAuditCheck] = useState<{ valid: boolean; checked_events: number; first_invalid_event_id: string | null } | null>(null)
+  const [controlTokenDraft, setControlTokenDraft] = useState(() => window.sessionStorage.getItem('crai-control-token') || '')
 
   const loadProfile = useCallback(async () => {
     const data = await request<{ profile: Profile }>('/cognitive/profile')
@@ -294,6 +299,13 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
 
       {tab === 'security' && <div className="intelligence-grid">
         <article className="intelligence-panel">
+          <div className="project-management-heading">관리자 인증</div>
+          <p className="intelligence-help">Grant 발급·폐기와 감사 로그 조회는 CRAI_CONTROL_TOKEN으로 보호돼. 토큰은 현재 브라우저 탭 세션에만 저장되며 서버나 영구 저장소로 보내지 않아.</p>
+          <label className="intelligence-field"><span>Control Token</span><input type="password" autoComplete="off" value={controlTokenDraft} onChange={(event) => setControlTokenDraft(event.target.value)} placeholder="CRAI_CONTROL_TOKEN" /></label>
+          <div className="intelligence-actions">
+            <button className="secondary-button" onClick={() => { window.sessionStorage.setItem('crai-control-token', controlTokenDraft.trim()); setNotice('관리자 인증 토큰을 현재 세션에 적용했어.'); setError('') }}>세션에 적용</button>
+            <button className="secondary-button" onClick={() => { window.sessionStorage.removeItem('crai-control-token'); setControlTokenDraft(''); setGrants([]); setAudit([]); setNotice('관리자 인증 토큰을 세션에서 제거했어.') }}>토큰 제거</button>
+          </div>
           <div className="project-management-heading">프로젝트 권한</div>
           <label className="intelligence-field"><span>Project</span><select value={selectedProject} disabled={busy} onChange={(event) => { setSelectedProject(event.target.value); setCodeExecutionAcknowledged(false) }}>
             <option value="">프로젝트 선택</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
