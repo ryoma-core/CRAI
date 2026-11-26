@@ -891,7 +891,8 @@ fn evaluate_reviewer_calibration(
         per_class.push(ReviewerCalibrationClassMetrics { verdict:class,true_positive:tp,false_positive:fp,false_negative:fn_,precision,recall,f1 });
     }
     let accuracy = gold.iter().filter(|(id, actual)| predictions.get(id).is_some_and(|review| review.verdict == actual.verdict)).count() as f64 / gold.len() as f64;
-    let count=per_class.len() as f64;
+    let supported_classes=per_class.iter().filter(|item|item.true_positive+item.false_negative>0).collect::<Vec<_>>();
+    let count=supported_classes.len() as f64;
     Ok(Some(ReviewerCalibrationMetrics {
         label_count:gold.len(), adjudicated_label_count, single_annotator_label_count,
         gold_standard_status:if single_annotator_label_count == 0 {"fully_adjudicated_multi_annotator"} else {"contains_single_annotator_reference_labels"},
@@ -899,9 +900,9 @@ fn evaluate_reviewer_calibration(
         brier_score,
         expected_calibration_error,
         reliability_bins,
-        macro_precision:per_class.iter().map(|item|item.precision).sum::<f64>()/count,
-        macro_recall:per_class.iter().map(|item|item.recall).sum::<f64>()/count,
-        macro_f1:per_class.iter().map(|item|item.f1).sum::<f64>()/count,
+        macro_precision:supported_classes.iter().map(|item|item.precision).sum::<f64>()/count,
+        macro_recall:supported_classes.iter().map(|item|item.recall).sum::<f64>()/count,
+        macro_f1:supported_classes.iter().map(|item|item.f1).sum::<f64>()/count,
         per_class,
     }))
 }
