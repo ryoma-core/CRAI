@@ -7215,6 +7215,67 @@ pub async fn attach_verification(
     tx.commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    // A failed independent Compiler Check triggers a narrowly scoped Patch Batch
+    // rollback. The rollback handler re-reads every touched file and refuses to
+    // restore any file whose current hash no longer matches the applied hash.
+    let automatic_rollback = if !succeeded {
+        let batch_id = sqlx::query_scalar::<_, String>(
+            "SELECT b.id
+             FROM agent_run_patch_batches l
+             JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+             WHERE l.project_id=? AND l.run_id=? AND b.status='applied'
+               AND NOT EXISTS(SELECT 1 FROM project_patch_batch_rollbacks r WHERE r.batch_id=b.id)
+             ORDER BY b.rowid DESC LIMIT 1",
+        )
+        .bind(&project_id)
+        .bind(&run_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if let Some(batch_id) = batch_id {
+            match crate::workspace::rollback_patch_batch(
+                State(state.clone()),
+                Path((project_id.clone(), batch_id.clone())),
+            )
+            .await
+            {
+                Ok(Json(value)) => Some(json!({
+                    "type":"self_repair_rollback",
+                    "status":"rolled_back",
+                    "batch_id":batch_id,
+                    "result":value
+                })),
+                Err((status, Json(error))) => Some(json!({
+                    "type":"self_repair_rollback",
+                    "status":"refused_or_failed",
+                    "batch_id":batch_id,
+                    "http_status":status.as_u16(),
+                    "error":error
+                })),
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(rollback_result) = automatic_rollback {
+        if let Some(items) = results.as_array_mut() {
+            items.push(rollback_result);
+        }
+        sqlx::query(
+            "UPDATE agent_runs SET result_json=?,updated_at_unix=? WHERE id=? AND project_id=?",
+        )
+        .bind(results.to_string())
+        .bind(now_unix())
+        .bind(&run_id)
+        .bind(&project_id)
+        .execute(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+
     let repair_memory_result = record_repair_strategy_outcomes(
         &state.agent_db,
         &project_id,
