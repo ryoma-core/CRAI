@@ -10,6 +10,8 @@ pub struct DomainCheck {
     #[serde(default)] pub output_unit: Option<String>,
     #[serde(default)] pub config_requirements: Vec<ConfigRequirement>,
     #[serde(default)] pub language: Option<String>,
+    #[serde(default)] pub expected_output: Option<String>,
+    #[serde(default)] pub expected_exit_code: Option<i32>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ConfigRequirement { pub key: String, pub value: String }
@@ -31,6 +33,7 @@ pub fn evaluate(checks: &[DomainCheck], answer: &str) -> Result<Vec<DomainCheckR
             "unit_conversion" => verify_unit_conversion(check, answer)?,
             "configuration" => verify_configuration(check, answer)?,
             "code_compilation" => verify_code_compilation(check, answer)?,
+            "code_execution" => verify_code_execution(check, answer)?,
             other => return Err(format!("Unsupported deterministic domain check kind: {other}")),
         });
     }
@@ -71,79 +74,124 @@ fn verify_configuration(c: &DomainCheck, answer: &str) -> Result<DomainCheckResu
     Ok(result(c, if passed {"passed"} else {"failed"}, None, None,
         if passed {"All required configuration key/value pairs are present."} else { return Ok(result(c, "failed", None, None, format!("Missing or incorrect configuration keys: {}", missing.join(", ")))) }))
 }
-fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
-    let language = c.language.as_deref().ok_or_else(|| format!("Code compilation check {} requires language", c.id))?;
+fn extract_code_block<'a>(check: &DomainCheck, answer: &'a str) -> Result<Option<(&'a str, &'a str)>, String> {
+    let language = check.language.as_deref().ok_or_else(|| format!("Code check {} requires language", check.id))?;
     let tick = char::from(96);
     let fence = format!("{tick}{tick}{tick}{language}");
-    let Some(start) = answer.to_lowercase().find(&fence.to_lowercase()) else {
-        return Ok(result(c, "failed", None, None, format!("No fenced {language} code block was found.")));
-    };
+    let Some(start) = answer.to_lowercase().find(&fence.to_lowercase()) else { return Ok(None); };
     let code_start = answer[start..].find('\n').map(|offset| start + offset + 1)
-        .ok_or_else(|| format!("Code block {} has no body", c.id))?;
+        .ok_or_else(|| format!("Code block {} has no body", check.id))?;
     let close = format!("{tick}{tick}{tick}");
     let code_end = answer[code_start..].find(&close).map(|offset| code_start + offset)
-        .ok_or_else(|| format!("Code block {} is not closed", c.id))?;
-    if answer[code_start..code_end].len() > 64 * 1024 {
-        return Ok(result(c, "failed", None, None, "Code block exceeds the 64 KiB compilation limit."));
-    }
-    match compile_syntax_only(language, &answer[code_start..code_end]) {
-        Ok(detail) => Ok(result(c, "passed", None, None, detail)),
-        Err(CompileFailure::Rejected(detail)) => Ok(result(c, "failed", None, None, detail)),
-        Err(CompileFailure::Unavailable(detail)) => Ok(result(c, "unavailable", None, None, detail)),
-        Err(CompileFailure::TimedOut) => Ok(result(c, "timeout", None, None, "Syntax-only compiler exceeded the 20 second deadline.")),
+        .ok_or_else(|| format!("Code block {} is not closed", check.id))?;
+    if code_end - code_start > 64 * 1024 { return Err(format!("Code block {} exceeds the 64 KiB sandbox limit", check.id)); }
+    Ok(Some((language, &answer[code_start..code_end])))
+}
+
+fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
+    let Some((language, code)) = extract_code_block(c, answer)? else {
+        return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
+    };
+    match run_in_bubblewrap(language, code, false) {
+        Ok((0, _, detail)) => Ok(result(c, "passed", None, None, detail)),
+        Ok((code, _, detail)) => Ok(result(c, "failed", None, None, format!("Compiler exited with {code}: {detail}"))),
+        Err(SandboxFailure::Rejected(detail)) => Ok(result(c, "failed", None, None, detail)),
+        Err(SandboxFailure::Unavailable(detail)) => Ok(result(c, "unavailable", None, None, detail)),
+        Err(SandboxFailure::TimedOut) => Ok(result(c, "timeout", None, None, "Sandboxed syntax compilation exceeded its wall-clock deadline.")),
     }
 }
 
-enum CompileFailure { Rejected(String), Unavailable(String), TimedOut }
+fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
+    let expected_output = c.expected_output.as_deref().ok_or_else(|| format!("Code execution check {} requires expected_output", c.id))?;
+    let Some((language, code)) = extract_code_block(c, answer)? else {
+        return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
+    };
+    match run_in_bubblewrap(language, code, true) {
+        Ok((exit_code, stdout, detail)) => {
+            let expected_exit = c.expected_exit_code.unwrap_or(0);
+            let output_matches = stdout.trim() == expected_output.trim();
+            let passed = exit_code == expected_exit && output_matches;
+            Ok(result(c, if passed {"passed"} else {"failed"}, None, None,
+                format!("exit_code={exit_code}; expected_exit_code={expected_exit}; stdout_matches_expected={output_matches}; {detail}")))
+        }
+        Err(SandboxFailure::Rejected(detail)) => Ok(result(c, "failed", None, None, detail)),
+        Err(SandboxFailure::Unavailable(detail)) => Ok(result(c, "unavailable", None, None, detail)),
+        Err(SandboxFailure::TimedOut) => Ok(result(c, "timeout", None, None, "Sandboxed code execution exceeded its wall-clock deadline.")),
+    }
+}
 
-fn compile_syntax_only(language: &str, code: &str) -> Result<String, CompileFailure> {
+enum SandboxFailure { Rejected(String), Unavailable(String), TimedOut }
+
+fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, String, String), SandboxFailure> {
     use std::fs::{self, File};
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     use std::thread;
-    let (compiler, extension, args): (String, &str, Vec<String>) = match language.to_ascii_lowercase().as_str() {
-        "rust" | "rs" => (std::env::var("CRAI_ANSWER_RUSTC").unwrap_or_else(|_| "rustc".into()), "rs",
-            vec!["--crate-type".into(),"lib".into(),"--emit".into(),"metadata".into(),"--edition=2021".into()]),
-        "cpp" | "c++" | "cxx" => (std::env::var("CRAI_ANSWER_CXX").unwrap_or_else(|_| "c++".into()), "cpp",
-            vec!["-std=c++20".into(),"-fsyntax-only".into()]),
-        "python" | "py" => (std::env::var("CRAI_ANSWER_PYTHON").unwrap_or_else(|_| "python".into()), "py",
-            vec!["-m".into(),"py_compile".into()]),
-        _ => return Err(CompileFailure::Unavailable(format!("No syntax-only compiler adapter exists for {language}."))),
+    let (extension, script): (&str, &str) = match language.to_ascii_lowercase().as_str() {
+        "rust" | "rs" => ("rs", if execute {
+            "rustc --crate-type bin --edition=2021 /work/snippet.rs -o /work/program && /work/program"
+        } else { "rustc --crate-type lib --emit metadata --edition=2021 /work/snippet.rs -o /work/snippet.rmeta" }),
+        "cpp" | "c++" | "cxx" => ("cpp", if execute {
+            "c++ -std=c++20 /work/snippet.cpp -o /work/program && /work/program"
+        } else { "c++ -std=c++20 -fsyntax-only /work/snippet.cpp" }),
+        "python" | "py" => ("py", if execute { "python3 /work/snippet.py" } else { "python3 -m py_compile /work/snippet.py" }),
+        "javascript" | "js" => ("js", if execute { "node /work/snippet.js" } else { "node --check /work/snippet.js" }),
+        _ => return Err(SandboxFailure::Unavailable(format!("No sandbox command adapter exists for {language}."))),
     };
-    let root = std::env::temp_dir().join(format!("crai-answer-compile-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&root).map_err(|error| CompileFailure::Unavailable(format!("Cannot create isolated compile workspace: {error}")))?;
+    if !cfg!(target_os = "linux") {
+        return Err(SandboxFailure::Unavailable("Bubblewrap code sandbox is available only on Linux; no platform sandbox is configured.".into()));
+    }
+    let bwrap = std::env::var("CRAI_ANSWER_BWRAP").unwrap_or_else(|_| "bwrap".into());
+    let prlimit = std::env::var("CRAI_ANSWER_PRLIMIT").unwrap_or_else(|_| "/usr/bin/prlimit".into());
+    if !Path::new(&prlimit).exists() {
+        return Err(SandboxFailure::Unavailable(format!("Resource limiter {prlimit} is not installed.")));
+    }
+    let toolchain = std::env::var("CRAI_ANSWER_TOOLCHAIN_DIR").ok().filter(|path| Path::new(path).is_dir());
+    let root = std::env::temp_dir().join(format!("crai-answer-sandbox-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).map_err(|error| SandboxFailure::Unavailable(format!("Cannot create sandbox workspace: {error}")))?;
     let source = root.join(format!("snippet.{extension}"));
-    let output = root.join("snippet.rmeta");
     let stdout_path = root.join("stdout.log");
     let stderr_path = root.join("stderr.log");
-    let write_result = fs::write(&source, code);
-    if let Err(error) = write_result { let _=fs::remove_dir_all(&root); return Err(CompileFailure::Unavailable(format!("Cannot write compile input: {error}"))); }
-    let stdout = match File::create(&stdout_path) { Ok(file)=>file,Err(error)=>{let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(error.to_string()));} };
-    let stderr = match File::create(&stderr_path) { Ok(file)=>file,Err(error)=>{let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(error.to_string()));} };
-    let mut command = Command::new(&compiler);
-    command.args(&args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
-    if extension == "rs" { command.arg("-o").arg(&output).arg(&source); }
-    else if extension == "cpp" { command.arg(&source); }
-    else { command.arg(&source); }
-    let spawn = command.current_dir(&root).env("CARGO_NET_OFFLINE","true").spawn();
+    if let Err(error) = fs::write(&source, code) { let _=fs::remove_dir_all(&root); return Err(SandboxFailure::Unavailable(format!("Cannot write sandbox input: {error}"))); }
+    let stdout = match File::create(&stdout_path) { Ok(file)=>file,Err(error)=>{let _=fs::remove_dir_all(&root);return Err(SandboxFailure::Unavailable(error.to_string()));} };
+    let stderr = match File::create(&stderr_path) { Ok(file)=>file,Err(error)=>{let _=fs::remove_dir_all(&root);return Err(SandboxFailure::Unavailable(error.to_string()));} };
+    let mut command = Command::new(&bwrap);
+    command.args(["--unshare-all","--die-with-parent","--new-session","--ro-bind","/usr","/usr"]);
+    for path in ["/bin","/lib","/lib64"] {
+        if Path::new(path).exists() { command.args(["--ro-bind",path,path]); }
+    }
+    command.args(["--dev","/dev","--proc","/proc","--tmpfs","/tmp","--dir","/work"]);
+    if let Some(path) = toolchain.as_deref() {
+        command.args(["--ro-bind",path,"/toolchain"]);
+    }
+    command.args(["--bind"]).arg(&root).args(["/work","--chdir","/work","--clearenv","--setenv","PATH",
+        if toolchain.is_some() {"/toolchain/bin:/usr/local/bin:/usr/bin:/bin"} else {"/usr/local/bin:/usr/bin:/bin"},
+        "--setenv","HOME","/tmp","--setenv","TMPDIR","/tmp","--"]);
+    command.arg(&prlimit).args(["--as=536870912","--cpu=5","--nproc=32","--nofile=64","--fsize=10485760","--"]).arg("/bin/sh").arg("-c").arg(script);
+    let spawn = command.current_dir(&root).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr)).spawn();
     let mut child = match spawn {
         Ok(child)=>child,
-        Err(error)=>{let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(format!("Could not start {compiler}: {error}")));}
+        Err(error)=>{let _=fs::remove_dir_all(&root);return Err(SandboxFailure::Unavailable(format!("Could not start isolated sandbox {bwrap}: {error}")));}
     };
     let started=Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status))=>break Some(status),
-            Ok(None) if started.elapsed() < Duration::from_secs(20)=>thread::sleep(Duration::from_millis(25)),
+            Ok(None) if started.elapsed() < Duration::from_secs(12)=>thread::sleep(Duration::from_millis(25)),
             Ok(None)=>{let _=child.kill();let _=child.wait();break None;},
-            Err(error)=>{let _=child.kill();let _=child.wait();let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(format!("Compiler process wait failed: {error}")));}
+            Err(error)=>{let _=child.kill();let _=child.wait();let _=fs::remove_dir_all(&root);return Err(SandboxFailure::Unavailable(format!("Sandbox process wait failed: {error}")));}
         }
     };
-    let detail = fs::read_to_string(&stderr_path).unwrap_or_default().chars().take(4096).collect::<String>();
+    let stdout_text = fs::read_to_string(&stdout_path).unwrap_or_default().chars().take(16_384).collect::<String>();
+    let stderr_text = fs::read_to_string(&stderr_path).unwrap_or_default().chars().take(4_096).collect::<String>();
     let _ = fs::remove_dir_all(&root);
-    let Some(status)=status else{return Err(CompileFailure::TimedOut);};
-    if status.success() { Ok(format!("{language} syntax-only compilation succeeded; generated code was not executed.")) }
-    else { Err(CompileFailure::Rejected(if detail.trim().is_empty() {format!("{compiler} exited with {status}.")} else {detail})) }
+    let Some(status)=status else{return Err(SandboxFailure::TimedOut);};
+    let exit_code=status.code().unwrap_or(-1);
+    if !status.success() && (stderr_text.contains("No permissions to create a new namespace") || stderr_text.contains("setting up uid map")) {
+        return Err(SandboxFailure::Unavailable(format!("Bubblewrap cannot initialize user namespaces: {stderr_text}")));
+    }
+    Ok((exit_code, stdout_text, stderr_text))
 }
 
 fn find_numeric_answer(answer: &str, expected: f64) -> Option<f64> {
