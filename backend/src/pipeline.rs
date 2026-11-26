@@ -1191,7 +1191,7 @@ pub fn build_generation(
         generation_id: generation_id.clone(),
         source_root: canonical_root,
         mode: mode_name.to_string(),
-        base_generation_id: base_generation_id.map(str::to_string),
+        base_generation_id: base_generation_id.clone(),
     };
     if metadata_path.is_file() {
         let existing: ResumeMetadata = serde_json::from_slice(
