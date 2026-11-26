@@ -690,9 +690,10 @@ fn combine_reviewer_calibration<'a>(
         let f1 = if precision+recall==0.0 {0.0} else {2.0*precision*recall/(precision+recall)};
         per_class.push(ReviewerCalibrationClassMetrics { verdict, true_positive:tp, false_positive:fp, false_negative:fn_, precision, recall, f1 });
     }
-    let macro_precision=per_class.iter().map(|item|item.precision).sum::<f64>()/per_class.len() as f64;
-    let macro_recall=per_class.iter().map(|item|item.recall).sum::<f64>()/per_class.len() as f64;
-    let macro_f1=per_class.iter().map(|item|item.f1).sum::<f64>()/per_class.len() as f64;
+    let supported_classes = per_class.iter().filter(|item| item.true_positive + item.false_negative > 0).collect::<Vec<_>>();
+    let macro_precision=supported_classes.iter().map(|item|item.precision).sum::<f64>()/supported_classes.len() as f64;
+    let macro_recall=supported_classes.iter().map(|item|item.recall).sum::<f64>()/supported_classes.len() as f64;
+    let macro_f1=supported_classes.iter().map(|item|item.f1).sum::<f64>()/supported_classes.len() as f64;
     Some(ReviewerCalibrationMetrics { label_count, accuracy, macro_precision, macro_recall, macro_f1, per_class })
 }
 
@@ -1277,6 +1278,70 @@ mod tests {
             },
         ];
         assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
+    fn scores_reviewer_against_blind_human_gold_labels() {
+        let (mut dataset, mut response) = fixture();
+        dataset.cases[0].evidence = vec![EvaluationEvidence {
+            id:"E1".into(), source_path:"Security/kerberos.md".into(),
+            text:"The source states that Kerberos validates service tickets.".into()
+        }];
+        dataset.cases[0].reviewer_gold_claims = vec![
+            ReviewerGoldClaim { id:"gold-supported".into(), text:"Kerberos validates service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported },
+            ReviewerGoldClaim { id:"gold-contradicted".into(), text:"Kerberos never uses service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Contradicted },
+        ];
+        response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
+        response.reviewer_calibration_reviews = vec![
+            ReviewerCalibrationReview { gold_claim_id:"gold-supported".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["E1".into()] },
+            ReviewerCalibrationReview { gold_claim_id:"gold-contradicted".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Contradicted, evidence_ids:vec!["E1".into()] },
+        ];
+        let report = evaluate(dataset, vec![response]).unwrap();
+        let calibration = report.metrics.reviewer_calibration.unwrap();
+        assert_eq!(calibration.label_count, 2);
+        assert_eq!(calibration.accuracy, 1.0);
+        assert_eq!(calibration.macro_f1, 1.0);
+    }
+
+    #[test]
+    fn rejects_reviewer_calibration_with_wrong_gold_verdict_evidence() {
+        let (mut dataset, mut response) = fixture();
+        dataset.cases[0].evidence = vec![EvaluationEvidence {
+            id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
+        }];
+        dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
+            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported
+        }];
+        response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
+        response.reviewer_calibration_reviews = vec![ReviewerCalibrationReview {
+            gold_claim_id:"gold-1".into(), reviewer_model_id:"independent-reviewer".into(),
+            verdict:ClaimVerdict::Supported, evidence_ids:vec!["unknown".into()]
+        }];
+        assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_reviewer_gold_predictions() {
+        let (mut dataset, response) = fixture();
+        dataset.cases[0].evidence = vec![EvaluationEvidence {
+            id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
+        }];
+        dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
+            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported
+        }];
+        assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
+    fn evaluates_deterministic_arithmetic_domain_checks() {
+        let (mut dataset, mut response) = fixture();
+        dataset.cases[0].domain_checks = vec![crate::answer_domain_verifier::DomainCheck {
+            id:"math-1".into(), kind:"arithmetic".into(), expression:Some("6*7".into()),
+            ..Default::default()
+        }];
+        response.answer = "The answer is 42.".into();
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.cases[0].domain_check_pass_rate, Some(1.0));
     }
 
     #[test]
