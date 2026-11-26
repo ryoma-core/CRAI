@@ -117,6 +117,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             status TEXT NOT NULL DEFAULT 'pending',
             result_json TEXT,
             created_at_unix INTEGER NOT NULL,
+            claimed_at_unix INTEGER,
             completed_at_unix INTEGER,
             FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
             FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE CASCADE
@@ -936,6 +937,26 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    let command_columns = sqlx::query("PRAGMA table_info(asset_agent_commands)")
+        .fetch_all(pool)
+        .await?;
+    if !command_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "claimed_at_unix")
+    {
+        sqlx::query("ALTER TABLE asset_agent_commands ADD COLUMN claimed_at_unix INTEGER")
+            .execute(pool)
+            .await?;
+        // Give commands already running during an upgrade a fresh recovery
+        // window. Their original creation time is not a lease timestamp.
+        sqlx::query(
+            "UPDATE asset_agent_commands SET claimed_at_unix=CAST(strftime('%s','now') AS INTEGER)
+             WHERE status='running' AND claimed_at_unix IS NULL",
+        )
+        .execute(pool)
+        .await?;
+    }
 
     for (table, columns) in [
         (
