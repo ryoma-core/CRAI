@@ -1312,16 +1312,16 @@ pub fn build_generation(
     Ok(stats)
 }
 
-/// Removes only abandoned private Generation staging directories older than
-/// the recovery horizon. Active Generation directories are never considered.
+/// Reports legacy staging directories without deleting them. Resumable and
+/// legacy staging data is retained until an explicit, reviewed cleanup operation.
 pub fn recover_stale_generation_staging(
     generations_root: &Path,
-    max_age: std::time::Duration,
+    _max_age: std::time::Duration,
 ) -> Result<usize, String> {
     if !generations_root.is_dir() {
         return Ok(0);
     }
-    let mut recovered = 0usize;
+    let mut retained = 0usize;
     for entry in fs::read_dir(generations_root)
         .map_err(|error| format!("Generation recovery scan failed: {error}"))?
     {
@@ -1334,24 +1334,20 @@ pub fn recover_stale_generation_staging(
             continue;
         }
         let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !name.starts_with(".staging-generation-") {
-            continue;
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with(".staging-generation-") || name.starts_with(".resume-generation-"))
+        {
+            retained += 1;
         }
-        let modified = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .map_err(|error| format!("Generation staging timestamp unavailable: {error}"))?;
-        if modified.elapsed().unwrap_or_default() < max_age {
-            continue;
-        }
-        fs::remove_dir_all(entry.path())
-            .map_err(|error| format!("Stale Generation staging cleanup failed: {error}"))?;
-        recovered += 1;
     }
-    Ok(recovered)
+    if retained > 0 {
+        eprintln!(
+            "Knowledge staging recovery: retained {} unfinished staging directories; automatic age-based deletion is disabled",
+            retained
+        );
+    }
+    Ok(0)
 }
 
 /// Removes abandoned active-pointer temporary files. The authoritative
@@ -1751,13 +1747,19 @@ mod tests {
     }
 
     #[test]
-    fn recovery_removes_only_abandoned_staging_directories() {
+    fn staging_recovery_never_deletes_interrupted_generation_data() {
         let workspace = TestWorkspace::new();
         let generations = workspace.knowledge.join("Generations");
-        fs::create_dir_all(generations.join(".staging-generation-abandoned")).unwrap();
+        fs::create_dir_all(generations.join(".staging-generation-legacy")).unwrap();
         fs::write(
-            generations.join(".staging-generation-abandoned/partial.jsonl"),
+            generations.join(".staging-generation-legacy/partial.jsonl"),
             "partial",
+        )
+        .unwrap();
+        fs::create_dir_all(generations.join(".resume-generation-current")).unwrap();
+        fs::write(
+            generations.join(".resume-generation-current/resume.json"),
+            "{}",
         )
         .unwrap();
         fs::create_dir_all(generations.join("generation-active")).unwrap();
@@ -1765,8 +1767,13 @@ mod tests {
 
         let recovered =
             recover_stale_generation_staging(&generations, std::time::Duration::ZERO).unwrap();
-        assert_eq!(recovered, 1);
-        assert!(!generations.join(".staging-generation-abandoned").exists());
+        assert_eq!(recovered, 0);
+        assert!(generations
+            .join(".staging-generation-legacy/partial.jsonl")
+            .exists());
+        assert!(generations
+            .join(".resume-generation-current/resume.json")
+            .exists());
         assert!(generations.join("generation-active/chunks.jsonl").exists());
     }
 
