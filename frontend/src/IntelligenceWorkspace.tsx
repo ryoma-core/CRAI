@@ -303,7 +303,17 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <p className="intelligence-help">Grant 발급·폐기와 감사 로그 조회는 CRAI_CONTROL_TOKEN으로 보호돼. 토큰은 현재 브라우저 탭 세션에만 저장되며 서버나 영구 저장소로 보내지 않아.</p>
           <label className="intelligence-field"><span>Control Token</span><input type="password" autoComplete="off" value={controlTokenDraft} onChange={(event) => setControlTokenDraft(event.target.value)} placeholder="CRAI_CONTROL_TOKEN" /></label>
           <div className="intelligence-actions">
-            <button className="secondary-button" onClick={() => { window.sessionStorage.setItem('crai-control-token', controlTokenDraft.trim()); setNotice('관리자 인증 토큰을 현재 세션에 적용했어.'); setError('') }}>세션에 적용</button>
+            <button className="secondary-button" onClick={async () => {
+              window.sessionStorage.setItem('crai-control-token', controlTokenDraft.trim())
+              setNotice('관리자 인증 토큰을 현재 세션에 적용했어.')
+              setError('')
+              if (selectedProject) {
+                try {
+                  const refreshed = await loadProjectSecurity(selectedProject)
+                  setGrants(refreshed.grants); setAudit(refreshed.audit); setAuditLoadError(refreshed.auditLoadError)
+                } catch (err) { setError(err instanceof Error ? err.message : 'Security data load failed') }
+              }
+            }}>세션에 적용</button>
             <button className="secondary-button" onClick={() => { window.sessionStorage.removeItem('crai-control-token'); setControlTokenDraft(''); setGrants([]); setAudit([]); setNotice('관리자 인증 토큰을 세션에서 제거했어.') }}>토큰 제거</button>
           </div>
           <div className="project-management-heading">프로젝트 권한</div>
