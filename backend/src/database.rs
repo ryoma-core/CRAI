@@ -118,6 +118,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             result_json TEXT,
             created_at_unix INTEGER NOT NULL,
             claimed_at_unix INTEGER,
+            claim_epoch INTEGER NOT NULL DEFAULT 0 CHECK(claim_epoch >= 0),
             completed_at_unix INTEGER,
             FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
             FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE CASCADE
@@ -956,6 +957,11 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         )
         .execute(pool)
         .await?;
+    }
+    let has_claim_epoch = command_columns.iter().any(|row| row.get::<String, _>("name") == "claim_epoch");
+    if !has_claim_epoch {
+        sqlx::query("ALTER TABLE asset_agent_commands ADD COLUMN claim_epoch INTEGER NOT NULL DEFAULT 0 CHECK(claim_epoch >= 0)")
+            .execute(pool).await?;
     }
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_asset_agent_commands_claim_lease
