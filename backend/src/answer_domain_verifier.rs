@@ -131,7 +131,7 @@ fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckR
     let Some((language, code)) = extract_code_block(c, answer)? else {
         return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
     };
-    match run_in_bubblewrap(language, code, false) {
+    match run_in_sandbox(language, code, false) {
         Ok((0, _, detail)) => Ok(result(c, "passed", None, None, detail)),
         Ok((127, _, detail)) => Ok(result(c, "unavailable", None, None, format!("Compiler executable is missing in sandbox: {detail}"))),
         Ok((code, _, detail)) => Ok(result(c, "failed", None, None, format!("Compiler exited with {code}: {detail}"))),
@@ -148,7 +148,7 @@ fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckRes
     let Some((language, code)) = extract_code_block(c, answer)? else {
         return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
     };
-    match run_in_bubblewrap(language, code, true) {
+    match run_in_sandbox(language, code, true) {
         Ok((127, _, detail)) => Ok(result(c, "unavailable", None, None, format!("Execution runtime is missing in sandbox: {detail}"))),
         Ok((exit_code, stdout, detail)) => {
             let expected_exit = c.expected_exit_code.unwrap_or(0);
@@ -163,6 +163,145 @@ fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckRes
 }
 
 enum SandboxFailure { Unavailable(String), TimedOut }
+
+
+fn run_in_sandbox(language: &str, code: &str, execute: bool) -> Result<(i32, String, String), SandboxFailure> {
+    if cfg!(target_os = "linux") {
+        match run_in_bubblewrap(language, code, execute) {
+            Ok((127, _, bwrap_detail)) => {
+                run_in_docker(language, code, execute).map_err(|docker_error| match docker_error {
+                    SandboxFailure::Unavailable(detail) => SandboxFailure::Unavailable(format!(
+                        "Bubblewrap toolchain unavailable ({bwrap_detail}); Docker fallback unavailable ({detail})"
+                    )),
+                    other => other,
+                })
+            }
+            Err(SandboxFailure::Unavailable(bwrap_detail)) => {
+                run_in_docker(language, code, execute).map_err(|docker_error| match docker_error {
+                    SandboxFailure::Unavailable(detail) => SandboxFailure::Unavailable(format!(
+                        "Bubblewrap unavailable ({bwrap_detail}); Docker fallback unavailable ({detail})"
+                    )),
+                    other => other,
+                })
+            }
+            result => result,
+        }
+    } else {
+        run_in_docker(language, code, execute)
+    }
+}
+
+fn read_bounded<R: std::io::Read>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut output=Vec::with_capacity(limit);
+    let mut buffer=[0u8;4096];
+    loop {
+        let count=match reader.read(&mut buffer) {Ok(0)=>break,Ok(count)=>count,Err(_)=>break};
+        let remaining=limit.saturating_sub(output.len());
+        if remaining>0 { output.extend_from_slice(&buffer[..count.min(remaining)]); }
+    }
+    output
+}
+
+fn run_bounded_command(command: &mut std::process::Child, timeout: std::time::Duration) -> Result<Option<std::process::ExitStatus>, SandboxFailure> {
+    use std::thread;
+    use std::time::Instant;
+    let started=Instant::now();
+    loop {
+        match command.try_wait() {
+            Ok(Some(status))=>return Ok(Some(status)),
+            Ok(None) if started.elapsed()<timeout=>thread::sleep(std::time::Duration::from_millis(25)),
+            Ok(None)=>{let _=command.kill();let _=command.wait();return Ok(None);},
+            Err(error)=>{let _=command.kill();let _=command.wait();return Err(SandboxFailure::Unavailable(format!("Sandbox process wait failed: {error}")));}
+        }
+    }
+}
+
+fn best_effort_docker_cleanup(docker: &str, container_name: &str) {
+    use std::process::{Command,Stdio};
+    use std::thread;
+    use std::time::{Duration,Instant};
+    if let Ok(mut child)=Command::new(docker).args(["kill",container_name]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        let started=Instant::now();
+        while started.elapsed()<Duration::from_secs(2) {
+            if child.try_wait().ok().flatten().is_some(){break;}
+            thread::sleep(Duration::from_millis(25));
+        }
+        let _=child.kill();
+        let _=child.wait();
+    }
+}
+
+fn run_in_docker(language: &str, code: &str, execute: bool) -> Result<(i32,String,String),SandboxFailure> {
+    use std::process::{Command,Stdio};
+    use std::thread;
+    use std::time::Duration;
+    use std::io::Write;
+    let (extension,default_image,script):(&str,&str,&str)=match language.to_ascii_lowercase().as_str() {
+        "rust"|"rs"=>("rs","rust:1.88-bookworm",if execute {
+            "cat > /work/snippet.rs && rustc --crate-type bin --edition=2021 /work/snippet.rs -o /work/program && /work/program"
+        } else {"cat > /work/snippet.rs && rustc --crate-type lib --emit metadata --edition=2021 /work/snippet.rs -o /work/snippet.rmeta"}),
+        "cpp"|"c++"|"cxx"=>("cpp","gcc:14-bookworm",if execute {
+            "cat > /work/snippet.cpp && c++ -std=c++20 /work/snippet.cpp -o /work/program && /work/program"
+        } else {"cat > /work/snippet.cpp && c++ -std=c++20 -fsyntax-only /work/snippet.cpp"}),
+        "python"|"py"=>("py","python:3.13-slim",if execute {
+            "cat > /work/snippet.py && python3 /work/snippet.py"
+        } else {"cat > /work/snippet.py && python3 -m py_compile /work/snippet.py"}),
+        "javascript"|"js"=>("js","node:26-slim",if execute {
+            "cat > /work/snippet.js && node /work/snippet.js"
+        } else {"cat > /work/snippet.js && node --check /work/snippet.js"}),
+        _=>return Err(SandboxFailure::Unavailable(format!("No Docker sandbox adapter exists for {language}."))),
+    };
+    let image_variable=format!("CRAI_ANSWER_DOCKER_IMAGE_{}",match extension {
+        "rs"=>"RUST","cpp"=>"CPP","py"=>"PYTHON","js"=>"JAVASCRIPT",_=>"UNKNOWN"
+    });
+    let image=std::env::var(&image_variable).unwrap_or_else(|_|default_image.to_string());
+    let docker=std::env::var("CRAI_ANSWER_DOCKER").unwrap_or_else(|_|"docker".into());
+    let container_name=format!("crai-answer-{}",uuid::Uuid::new_v4().simple());
+    let mut command=Command::new(&docker);
+    command.args([
+        "run","--rm","--pull=never","--name",&container_name,
+        "--network","none","--read-only","--memory","512m","--cpus","1",
+        "--pids-limit","32","--user","65534:65534","--cap-drop","ALL",
+        "--security-opt","no-new-privileges",
+        "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+        "--tmpfs","/work:rw,nosuid,nodev,exec,size=16m,mode=1777",
+        "--workdir","/work",
+        "--ulimit","cpu=5:5","--ulimit","fsize=10485760:10485760",
+        "--ulimit","nofile=64:64","--ulimit","nproc=32:32",
+        "--ulimit","stack=16777216:16777216","--ulimit","core=0:0",
+        "--entrypoint","/bin/sh",&image,"-c",script
+    ]);
+    let mut child=command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|error|SandboxFailure::Unavailable(format!("Docker CLI could not start: {error}")))?;
+    let stdout=child.stdout.take().ok_or_else(||SandboxFailure::Unavailable("Docker stdout pipe unavailable".into()))?;
+    let stderr=child.stderr.take().ok_or_else(||SandboxFailure::Unavailable("Docker stderr pipe unavailable".into()))?;
+    let stdout_reader=thread::spawn(move||read_bounded(stdout,16*1024));
+    let stderr_reader=thread::spawn(move||read_bounded(stderr,4*1024));
+    if let Some(mut stdin)=child.stdin.take() {
+        if let Err(error)=stdin.write_all(code.as_bytes()) {
+            let _=child.kill();let _=child.wait();
+            let _=stdout_reader.join();let _=stderr_reader.join();
+            best_effort_docker_cleanup(&docker,&container_name);
+            return Err(SandboxFailure::Unavailable(format!("Docker sandbox input transfer failed: {error}")));
+        }
+    }
+    let status=run_bounded_command(&mut child,Duration::from_secs(20))?;
+    if status.is_none() { best_effort_docker_cleanup(&docker,&container_name); }
+    let stdout=stdout_reader.join().unwrap_or_default();
+    let stderr=stderr_reader.join().unwrap_or_default();
+    let stdout=String::from_utf8_lossy(&stdout).into_owned();
+    let stderr=String::from_utf8_lossy(&stderr).into_owned();
+    let Some(status)=status else{return Err(SandboxFailure::TimedOut);};
+    let exit_code=status.code().unwrap_or(-1);
+    if exit_code==125 && (
+        stderr.contains("No such image") || stderr.contains("pull access denied")
+        || stderr.contains("Cannot connect to the Docker daemon")
+        || stderr.contains("error during connect") || stderr.contains("Docker daemon")
+    ) {
+        return Err(SandboxFailure::Unavailable(format!("Docker sandbox image/runtime unavailable: {}",stderr.trim())));
+    }
+    Ok((exit_code,stdout,stderr))
+}
 
 fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, String, String), SandboxFailure> {
     use std::fs::{self, File};
