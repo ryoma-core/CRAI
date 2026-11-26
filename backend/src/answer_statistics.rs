@@ -34,7 +34,7 @@ pub struct PairedMetricComparison {
     pub metric: String,
     pub higher_is_better: bool,
     pub paired_case_count: usize,
-    /// Positive values mean model_b is better than model_a for every metric.
+    /// Raw model_b minus model_a metric delta; interpret with higher_is_better.
     pub mean_delta_b_minus_a: f64,
     pub confidence_level: f64,
     pub bootstrap_ci_lower: f64,
