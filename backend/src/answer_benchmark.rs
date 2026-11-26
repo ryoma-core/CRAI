@@ -184,6 +184,7 @@ pub async fn run(
     if dataset.cases.is_empty() || dataset.cases.len() > MAX_CASES {
         return Err(format!("Benchmark dataset must contain 1 to {MAX_CASES} cases"));
     }
+    answer_evaluation::validate_dataset(&dataset)?;
     if requested_model_ids.is_empty() || requested_model_ids.len() > 8 {
         return Err("Select between 1 and 8 benchmark model IDs".to_string());
     }

@@ -46,7 +46,11 @@ fn result(c: &DomainCheck, status: &str, expected: Option<f64>, observed: Option
 fn assertion_scope<'a>(check: &DomainCheck, answer: &'a str) -> Option<&'a str> {
     let Some(assertion) = check.assertion.as_deref().filter(|value| !value.trim().is_empty()) else { return Some(answer); };
     let normalized = answer.to_lowercase();
-    let position = normalized.find(&assertion.to_lowercase())?;
+    let position = answer.char_indices().find_map(|(index, _)| {
+        let tail = &answer[index..];
+        let prefix = tail.chars().take(assertion.chars().count()).collect::<String>();
+        prefix.eq_ignore_ascii_case(assertion).then_some(index)
+    })?;
     let scoped = &answer[position..];
     let end = scoped.find('\n').unwrap_or(scoped.len());
     Some(&scoped[..end])

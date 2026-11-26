@@ -951,7 +951,7 @@ fn validate_reasoning_graph(
     (invalid, cycle)
 }
 
-fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
+pub fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
     if dataset.version.trim().is_empty() || dataset.cases.is_empty() || dataset.cases.len() > 1000 {
         return Err("Answer dataset requires a version and 1..=1000 cases".to_string());
     }
@@ -969,6 +969,24 @@ fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
         if case.expected_claims.is_empty() {
             return Err(format!("Case {} has no expected claims", case.id));
         }
+        if case.reviewer_gold_claims.len() > 64 {
+            return Err(format!("Case {} exceeds 64 reviewer gold labels", case.id));
+        }
+        let evidence_ids = case.evidence.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
+        let mut gold_ids = HashSet::new();
+        for label in &case.reviewer_gold_claims {
+            let annotators = label.annotator_ids.iter().collect::<HashSet<_>>();
+            if label.id.trim().is_empty() || label.text.trim().is_empty() || label.text.len() > 4096
+                || !gold_ids.insert(label.id.as_str()) || label.evidence_ids.is_empty()
+                || label.evidence_ids.len() > 16
+                || label.evidence_ids.iter().any(|id| !evidence_ids.contains(id.as_str()))
+                || label.annotator_ids.is_empty() || label.annotator_ids.iter().any(|id| id.trim().is_empty())
+                || annotators.len() != label.annotator_ids.len()
+                || (label.adjudicated && label.annotator_ids.len() < 2)
+                || (!label.adjudicated && label.annotator_ids.len() != 1)
+            { return Err(format!("Case {} has an invalid human gold label {}", case.id, label.id)); }
+        }
+        crate::answer_domain_verifier::evaluate(&case.domain_checks, "")?;
         let mut claim_ids = HashSet::new();
         for claim in &case.expected_claims {
             if claim.id.trim().is_empty()
