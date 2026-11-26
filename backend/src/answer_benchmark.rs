@@ -349,9 +349,6 @@ async fn review_claims(
     case: &answer_evaluation::AnswerEvaluationCase,
     response: &AnswerResponse,
 ) -> Result<(Vec<ClaimReview>, Vec<CompletenessReview>, Vec<ReasoningReview>), String> {
-    if response.claims.is_empty() {
-        return Ok(Vec::new());
-    }
     let evidence_by_id: HashMap<&str, &answer_evaluation::EvaluationEvidence> =
         case.evidence.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut review_claims = Vec::new();
