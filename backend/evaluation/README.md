@@ -467,8 +467,9 @@ included in generation prompts, preventing answer-label leakage.
 ~~~
 
 The runner fixes temperature to zero, uses the same evidence and prompt contract
-for every model, probes model identity, obtains structured claims, and requests
-one independent semantic verdict per claim. Reviewer verdicts are restricted to
+for every model, probes model identity, records both deployment SHA-256
+attestations, and reports generation and Reviewer latency separately. It obtains
+structured claims and requests one independent semantic verdict per claim. Reviewer verdicts are restricted to
 the evidence IDs actually cited by each claim. Missing or malformed verdicts,
 unknown evidence IDs, runtime identity failures, and non-independent Reviewer
 configuration fail the run rather than being counted as successful reviews.
