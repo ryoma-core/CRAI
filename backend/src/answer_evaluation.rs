@@ -1077,13 +1077,18 @@ pub fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String>
                 case.id
             ));
         }
-        if case.expected_claims.is_empty() {
-            return Err(format!("Case {} has no expected claims", case.id));
+        if case.expected_claims.is_empty() || case.expected_claims.len() > 64 || case.question.len() > 16_384 {
+            return Err(format!("Case {} has no expected claims or exceeds question/claim limits", case.id));
         }
+        let evidence_ids = case.evidence.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
+        if case.evidence.len() > 64 || evidence_ids.len() != case.evidence.len()
+            || case.evidence.iter().any(|item| item.id.trim().is_empty() || item.id.len() > 128
+                || item.source_path.trim().is_empty() || item.source_path.len() > 1024
+                || item.text.trim().is_empty() || item.text.len() > 32_768)
+        { return Err(format!("Case {} has invalid or oversized evidence", case.id)); }
         if case.reviewer_gold_claims.len() > 64 {
             return Err(format!("Case {} exceeds 64 reviewer gold labels", case.id));
         }
-        let evidence_ids = case.evidence.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
         let mut gold_ids = HashSet::new();
         for label in &case.reviewer_gold_claims {
             let annotators = label.annotator_ids.iter().collect::<HashSet<_>>();
@@ -1101,10 +1106,10 @@ pub fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String>
         crate::answer_domain_verifier::evaluate(&case.domain_checks, "")?;
         let mut claim_ids = HashSet::new();
         for claim in &case.expected_claims {
-            if claim.id.trim().is_empty()
+            if claim.id.trim().is_empty() || claim.id.len() > 128
                 || !claim_ids.insert(claim.id.as_str())
-                || claim.text.trim().is_empty()
-                || claim.required_sources.is_empty()
+                || claim.text.trim().is_empty() || claim.text.len() > 4096
+                || claim.required_sources.is_empty() || claim.required_sources.len() > 16
             {
                 return Err(format!("Case {} has an invalid expected claim", case.id));
             }
