@@ -1100,9 +1100,9 @@ pub fn build_generation(
     }
     sources.sort();
 
-    // Hash the inventory in parallel. The content hashes form the resume identity,
-    // so additions, deletions, and modifications cannot accidentally attach to an
-    // unrelated interrupted Generation.
+    // Hash the inventory in parallel. Its fingerprint identifies the immutable
+    // Generation, while the stable staging key below allows per-document resume
+    // when sources are added, removed, or modified between attempts.
     let hash_workers = knowledge_worker_count().min(sources.len().max(1));
     let next_hash = AtomicUsize::new(0);
     let hashed_sources = Mutex::new(Vec::with_capacity(sources.len()));
