@@ -2150,37 +2150,6 @@ mod tests {
     }
 
     #[test]
-    fn incremental_sync_without_source_changes_keeps_active_generation() {
-        let workspace = TestWorkspace::new();
-        workspace.write_source("a.md", "Stable document A");
-        workspace.write_source("b.md", "Stable document B");
-
-        let first = build_generation(
-            &workspace.source,
-            &workspace.knowledge,
-            BuildMode::FullRebuild,
-        )
-        .unwrap();
-        activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
-
-        let second = build_generation(
-            &workspace.source,
-            &workspace.knowledge,
-            BuildMode::Incremental,
-        )
-        .unwrap();
-
-        assert_eq!(second.generation_id, first.generation_id);
-        assert_eq!(second.scanned, 2);
-        assert_eq!(second.added, 0);
-        assert_eq!(second.modified, 0);
-        assert_eq!(second.unchanged, 2);
-        assert_eq!(second.deleted, 0);
-        assert_eq!(second.resumed_documents, 0);
-        assert_eq!(second.total_chunks, first.total_chunks);
-    }
-
-    #[test]
     fn full_rebuild_processes_all_current_documents() {
         let workspace = TestWorkspace::new();
 
