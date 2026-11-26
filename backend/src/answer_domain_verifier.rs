@@ -106,9 +106,11 @@ fn verify_configuration(c: &DomainCheck, answer: &str) -> Result<DomainCheckResu
     let missing = c.config_requirements.iter().filter(|pair| {
         pair.key.trim().is_empty() || observed.get(&pair.key.to_lowercase()) != Some(&pair.value.trim().trim_matches('"').trim_matches('\'').to_lowercase())
     }).map(|pair| pair.key.clone()).collect::<Vec<_>>();
-    let passed = missing.is_empty();
-    Ok(result(c, if passed {"passed"} else {"failed"}, None, None,
-        if passed {"All required configuration key/value pairs are present."} else { return Ok(result(c, "failed", None, None, format!("Missing or incorrect configuration keys: {}", missing.join(", ")))) }))
+    if missing.is_empty() {
+        Ok(result(c, "passed", None, None, "All required configuration key/value pairs are present."))
+    } else {
+        Ok(result(c, "failed", None, None, format!("Missing or incorrect configuration keys: {}", missing.join(", "))))
+    }
 }
 fn extract_code_block<'a>(check: &DomainCheck, answer: &'a str) -> Result<Option<(&'a str, &'a str)>, String> {
     let language = check.language.as_deref().ok_or_else(|| format!("Code check {} requires language", check.id))?;
