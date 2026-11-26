@@ -593,6 +593,9 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
         if status != "all_cited_claims_reviewed" {
             return Some(format!("project_semantic_review_not_complete:{status}"));
         }
+        if audit.and_then(|value| value.pointer("/completeness/status")).and_then(Value::as_str) != Some("complete") {
+            return Some("project_answer_completeness_not_verified".to_string());
+        }
         for (index, claim) in claims.iter().enumerate() {
             let verdict = claim.get("semantic_status").and_then(Value::as_str).unwrap_or("not_reviewed");
             if verdict != "supported" {
@@ -678,11 +681,27 @@ mod answer_gate_tests {
                 "claims": [{"semantic_status":"supported"}],
                 "semantic_verification": {
                     "status":"all_cited_claims_reviewed",
-                    "independent_from_primary":true
+                    "independent_from_primary":true,
+                    "completeness":{"status":"complete","required_requirement_count":2,"covered_requirement_count":2}
                 }
             }
         });
         assert_eq!(answer_gate_rejection_reason(&response), None);
+    }
+
+    #[test]
+    fn answer_gate_rejects_project_answer_without_semantic_completeness() {
+        let response = json!({
+            "crai_project_grounding": {
+                "claims": [{"semantic_status":"supported"}],
+                "semantic_verification": {
+                    "status":"all_cited_claims_reviewed",
+                    "independent_from_primary":true,
+                    "completeness":{"status":"incomplete","required_requirement_count":2,"covered_requirement_count":1}
+                }
+            }
+        });
+        assert!(answer_gate_rejection_reason(&response).unwrap().contains("completeness"));
     }
 
     #[test]
