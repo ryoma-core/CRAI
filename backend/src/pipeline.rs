@@ -1592,6 +1592,18 @@ pub fn build_generation(
         ));
     }
 
+    let archive_stats = crate::archive_ingest::ingest_root_archives(knowledge_root, source_root)?;
+    if archive_stats.archives_seen > 0 {
+        eprintln!(
+            "Knowledge ZIP ingestion: seen={} extracted={} skipped={} files_written={} files_replaced={}",
+            archive_stats.archives_seen,
+            archive_stats.archives_extracted,
+            archive_stats.archives_skipped,
+            archive_stats.files_written,
+            archive_stats.files_replaced
+        );
+    }
+
     let total_started = std::time::Instant::now();
     let inventory_started = std::time::Instant::now();
     let active = load_active_manifest(knowledge_root)?;

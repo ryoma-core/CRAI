@@ -1,3 +1,4 @@
+mod archive_ingest;
 mod agent_control;
 mod agent_execution;
 mod ann_api;
