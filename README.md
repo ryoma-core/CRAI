@@ -299,3 +299,219 @@ Script는 Root를 검증하고 Backend NSSM Environment를 변경하기 전에 S
 Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
     ConvertTo-Json -Depth 5
 ```
+
+
+---
+
+## 로컬 작업 체크리스트: Knowledge 수집 및 LLM별 동기화
+
+> 기준일: 2026-11-26  
+> 작업 위치: Windows 로컬 PC  
+> Knowledge Root: D:\RYOMA-AI\Knowledge  
+> Source Root: D:\RYOMA-AI\Knowledge\Sources
+
+이 절은 GitLab 문서 수정으로 끝나는 작업이 아니라, 로컬 PC에서 실제 파일과 Runtime을 확인하고 수행해야 하는 작업 목록이다. 완료 표시는 명령 실행 결과, 파일/Manifest, API 응답 또는 로그로 확인한 뒤에만 변경한다.
+
+### 작업 원칙
+
+- General Knowledge와 Asset Knowledge를 논리적으로 분리하고, 각 영역의 문서 분류·검토에 사용할 LLM을 구분한다.
+- **General / Engineering Knowledge 담당은 Qwen Runtime**이다.
+- **Asset / Graphics Knowledge 담당은 Gemma 3 4B IT Runtime**이다. Asset 자료의 주제 분류와 정리 작업은 Gemma 3가 연결된 뒤 Assistant가 수행한다.
+- Embedding은 생성 LLM과 별도 역할이다. 현재 구성 기준 Embedding Runtime은 Qwen3-Embedding-0.6B이며 127.0.0.1:8082를 사용한다. Qwen 또는 Gemma를 분류에 사용한다고 해서 Embedding Model까지 자동으로 바뀌는 것은 아니다.
+- Knowledge 수집 후에는 우선 Incremental Sync만 수행한다. 기존 Knowledge Generation을 보존해야 하므로 이 작업에서 Full Rebuild를 실행하지 않는다.
+- 다운로드된 파일이 있다는 사실과 CRAI Knowledge Index에 반영되었다는 사실을 구분한다. Scanner, Extractor, Chunker, Embedding 및 Generation 활성화 결과까지 확인해야 Sync 완료다.
+
+### 1. 로컬 수집 자료 현황부터 확인
+
+2026-11-25 로컬 실행 결과로 확인된 Engineering 저장소는 다음 6개다.
+
+| 자료 | 로컬 경로 | 상태 |
+|---|---|---|
+| Rust Performance Book | Sources\Engineering\Rust-Performance-Book | 다운로드 완료 |
+| Rust Reference | Sources\Engineering\Rust-Reference | 다운로드 완료 |
+| Rustonomicon | Sources\Engineering\Rustonomicon | 다운로드 완료 |
+| Criterion | Sources\Engineering\Criterion | 다운로드 완료 |
+| Blender Manual | Sources\Engineering\Blender-Manual | 다운로드 완료 |
+| glTF Specification | Sources\Engineering\glTF-Specification | 다운로드 완료 |
+
+전체 경로는 D:\RYOMA-AI\Knowledge\Sources\Engineering\ 이다. 각 저장소의 upstream commit SHA도 다운로드 실행 과정에서 확인했다. 다만 현재 파일 수, 실제 체크아웃 상태, 생성된 Source Manifest 및 CRAI Index 반영 여부는 다시 점검해야 한다.
+
+**Bevy 자료는 별도 상태다.** 2026-11-25 Bevy v0.20.1 수집은 GitHub API 404로 실패했고, 해당 실행에서는 Knowledge Sync 단계까지 도달하지 못했다. Collector 수정은 저장소에 반영되어 있으므로 다음 경로로 재실행하고 Manifest를 확인한다.
+
+~~~powershell
+Set-Location D:\SaveProject\AI\CRAI
+.\scripts\Download-BevyKnowledge.ps1 -Version v0.20.1
+~~~
+
+예상 목적지:
+
+~~~text
+D:\RYOMA-AI\Knowledge\Sources\Bevy\0.20.1
+~~~
+
+Asset 전용 수집 스크립트의 대상은 아래와 같다. 다만 2026-11-25 실행 완료 근거는 아직 확인되지 않았으므로, 기존 파일과 Manifest를 먼저 검사하고 없는 자료만 수집한다.
+
+| 분류 | 수집 스크립트가 준비한 자료 | 목적지 |
+|---|---|---|
+| Blender | Blender Manual RST/Sphinx Source | Sources\Blender\blender-manual |
+| Character Creation | MPFB2 Source 및 기술 문서 | Sources\Character-Creation\mpfb2-source |
+| Bevy | 3D, Animation, Asset, glTF 예제 및 관련 Crate | Sources\Bevy\bevy |
+| Blender API | Blender Python API 5.0 ZIP 및 압축 해제 HTML | Assets\Blender |
+| MPFB Asset Packs | System Assets, Hair 01, Poses 01, Faceunits 01, Visemes 01/02 | Assets\Character-Creation\MPFB-AssetPacks |
+| Blender Production Samples | 수동 선택한 Blender Studio 자료의 출처 기록 | Assets\Blender\Production-Samples |
+
+확인 명령:
+
+~~~powershell
+$root = 'D:\RYOMA-AI\Knowledge'
+Get-ChildItem "$root\Sources" -Directory -Recurse | Select-Object FullName
+Get-ChildItem $root -File -Recurse -Include '*MANIFEST*','*SOURCE_INDEX*' | Select-Object FullName, Length, LastWriteTime
+~~~
+
+바이너리 ZIP, HTML API Bundle, 모델, 텍스처 및 Blender 프로젝트는 현재 텍스트 수집 파이프라인에서 자동으로 검색 가능한 문서라고 간주하지 않는다. Sources와 Assets를 구분하고, 실제 Extractor 지원 여부를 확인한다.
+
+### 2. Runtime 및 모델 파일 상태 확인
+
+- [ ] General Runtime이 Qwen 모델을 사용하고 있는지 확인한다.
+- [ ] Asset/Vision Runtime에 Gemma 3 4B IT Q4_K_M과 mmproj-model-f16.gguf를 연결한다.
+- [ ] Gemma 파일은 Hugging Face Cache에 다운로드된 상태와 Router가 참조하는 Model Directory에 배치된 상태를 구분한다.
+- [ ] Router의 모델 ID와 Image Modality를 확인한다.
+- [ ] General 요청은 Qwen으로, Asset 분류/검토 요청은 Gemma로 전달되는지 각각 확인한다.
+- [ ] Embedding Runtime의 Provider Model ID가 Qwen3-Embedding-0.6B로 정상 보고되는지 확인한다.
+
+Gemma 3는 2026-11-25 다운로드 및 단독 실행 로그가 확인되었다. 다만 Hugging Face Cache에 파일이 있다는 사실만으로 CRAI Router 등록, Backend 연결 또는 실제 이미지 요청 성공을 의미하지 않는다. 상세 명령과 검증 항목은 [로컬 Runtime 운영 가이드](engineering/LOCAL_RUNTIME_GUIDE_KO.md)를 따른다.
+
+### 3. General Knowledge: Qwen 담당
+
+General / Engineering 영역은 Qwen을 담당 LLM으로 사용해 수집 자료를 검토하고 동기화한다.
+
+주요 대상:
+- Rust Performance Book
+- Rust Reference
+- Rustonomicon
+- Criterion
+- 시스템 프로그래밍 및 일반 Engineering Reference
+
+진행 순서:
+
+- [ ] Source Root와 6개 저장소의 파일/Commit 상태를 확인한다.
+- [ ] Engineering Source Manifest와 Source Index가 최신 수집 결과를 반영하는지 확인한다.
+- [ ] Bevy를 별도 버전 경로에 수집하고, 프로젝트의 실제 Bevy 버전과 호환성을 확인한다.
+- [ ] Qwen General Runtime이 정상 응답하는지 확인한다.
+- [ ] Incremental Knowledge Sync를 실행한다.
+- [ ] Sync 결과에서 scanned, added, modified, unchanged, deleted 파일 수를 기록한다.
+- [ ] 추출 문서, Chunk 수, Embedding 생성/재사용 수, 활성 Generation ID를 기록한다.
+- [ ] Rust Reference 등 고유 문구를 사용해 Knowledge Search 결과를 확인한다.
+
+Engineering 자료 다운로드:
+
+~~~powershell
+Set-Location D:\SaveProject\AI\CRAI
+.\scripts\Download-EngineeringKnowledge.ps1
+~~~
+
+Bevy를 포함할 때는 프로젝트 버전을 확인한 뒤 명시적으로 지정한다.
+
+~~~powershell
+.\scripts\Download-EngineeringKnowledge.ps1 -IncludeBevy -BevyVersion v0.20.1
+~~~
+
+다운로드와 Sync를 한 번에 실행하기보다, 우선 다운로드 결과와 Manifest를 검토하고 Sync를 별도로 실행해 각 단계의 결과를 구분해 기록한다.
+
+### 4. Asset Knowledge: Gemma 3 담당
+
+Asset / Graphics 영역은 Gemma 3 4B IT를 담당 LLM으로 사용한다. Asset 자료의 주제 분류, 자료 간 관계 정리 및 Asset Knowledge 구성은 Assistant가 Gemma Runtime을 통해 수행할 작업이다.
+
+분류 대상 후보:
+- Blender Manual 및 Blender Python API Reference
+- glTF 2.0 Specification
+- MPFB2 Source와 Character Creation 문서
+- Rigging, Armature, Weight Painting, Facial Animation 자료
+- Bevy Asset, glTF, Animation, Scene 관련 Source와 Examples
+- 라이선스 확인이 끝난 Blender Studio Production Reference
+
+진행 순서:
+
+- [ ] Asset 수집 스크립트 실행 여부와 실제 파일을 확인한다.
+- [ ] 이미 받은 자료는 중복 다운로드하지 않는다.
+- [ ] Source URL, 버전/Commit, 수집일, 라이선스 및 SHA-256 정보를 확인한다.
+- [ ] 텍스트/소스 문서와 바이너리 Asset을 분리한다.
+- [ ] Gemma 3 Runtime 연결 및 일반 텍스트 분류 요청을 검증한다.
+- [ ] Assistant가 Asset 문서를 주제별로 분류하고, 중복/버전 차이/프로젝트 적용 범위를 검토한다.
+- [ ] 분류 결과와 원본 Source 사이의 추적 관계를 보존한다.
+- [ ] Asset Knowledge에 대한 Incremental Sync를 실행한다.
+- [ ] 검색 결과가 Blender, glTF, Character, Rigging, Bevy Asset 등 의도한 영역으로 구분되는지 확인한다.
+
+수집 스크립트:
+
+~~~powershell
+Set-Location D:\SaveProject\AI\CRAI
+.\scripts\Download-AssetKnowledge.ps1
+~~~
+
+이 스크립트는 기본적으로 D:\RYOMA-AI\Knowledge를 대상으로 한다. -Force는 기존 ZIP을 다시 다운로드하므로, 기존 파일을 확인하지 않은 상태에서 사용하지 않는다.
+
+**분류와 Embedding은 서로 다른 작업이다.** Gemma 3를 Asset 자료 분류 담당으로 사용하더라도, 실제 벡터 생성은 현재 설정된 Embedding Provider가 수행한다. Asset 자료가 Gemma로 분류되었다는 사실만으로 Embedding 또는 Vector Search까지 완료된 것은 아니다.
+
+### 5. KB Sync 결과 및 지속성 검증
+
+General과 Asset의 각 Sync 결과를 따로 기록한다. 기존 Generation을 보호하기 위해 Incremental Sync만 사용하고, Full Rebuild는 별도 검토와 승인 없이 실행하지 않는다.
+
+- [ ] 두 Knowledge 영역의 Source 경계와 담당 LLM을 확인한다.
+- [ ] Sync 전후 Source 파일 수와 SHA-256 변경을 비교한다.
+- [ ] 추가/수정/변경 없음/삭제 파일 수를 확인한다.
+- [ ] Chunk 및 Embedding 생성/재사용 수를 확인한다.
+- [ ] 활성 Generation ID와 Source Manifest를 기록한다.
+- [ ] 고유 문구 검색으로 새 자료가 활성 Generation에서 검색되는지 확인한다.
+- [ ] 같은 Incremental Sync를 반복해 불필요한 재처리가 발생하지 않는지 확인한다.
+- [ ] Backend 재시작 후 Generation과 검색 결과가 유지되는지 확인한다.
+
+Sync API:
+
+~~~powershell
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8080/api/knowledge/sync' -TimeoutSec 3600
+~~~
+
+상태 확인:
+
+~~~powershell
+Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/knowledge/pipeline/status' | ConvertTo-Json -Depth 8
+~~~
+
+Sync 응답의 success만 보지 말고 Generation ID, 처리 통계 및 오류를 함께 확인한다. 기존에 구축된 658,502개 Chunk 인덱스는 무조건 재생성하지 말고, Incremental 처리와 재사용 통계를 통해 보존 여부를 확인한다.
+
+### 6. 마지막 작업: Vector Retrieval 연구 및 실측 검증
+
+Vector Retrieval은 가장 마지막에 진행한다.
+
+최근 Knowledge/Asset 자료와 Runtime 작업을 먼저 마무리한 뒤 Vector Retrieval을 검토한다. 구현 파일이 존재하거나 Unit Test가 통과했다는 사실만으로 Production Vector Search가 연결되었다고 판단하지 않는다.
+
+마지막 검증 대상:
+- Embedding Endpoint, Provider Model ID, Retriever Model ID, ANN Model ID 일치 여부
+- Chunk ID 및 Content/Model Identity 기반 Embedding 재사용
+- 활성 Generation과 ANN Artifact의 연결 및 Checksum
+- Exact Search와 HNSW 결과 비교
+- Recall@K, Precision@K, MRR/nDCG 등 검색 품질
+- Hybrid Search의 Lexical/Vector 결과 결합
+- Backend 재시작 후 ANN Artifact 복구 및 지속성
+- p50/p95/p99 Latency, Throughput, Index Build Time, Artifact Size, Peak Memory
+
+로컬 연결 Smoke Test:
+
+~~~powershell
+Set-Location D:\SaveProject\AI\CRAI
+.\backend\evaluation\verify-vector-retrieval.ps1 -BaseUrl http://127.0.0.1:8080 -Query "Rust memory layout and cache locality"
+~~~
+
+이 검사는 Production Retrieval 연결 여부를 확인하는 Smoke Test다. Recall 품질 측정과 파라미터 조정은 별도 Evaluation Dataset을 사용한다. 상세 기준은 [Vector Retrieval Research](engineering/VECTOR_RETRIEVAL_RESEARCH.md)를 따른다.
+
+**작업 순서 요약**
+
+1. 기존 다운로드 자료와 Manifest 확인
+2. Gemma 3 및 Qwen Runtime 연결 상태 확인
+3. Qwen 담당 General Knowledge Sync
+4. Gemma 3 담당 Asset Knowledge 분류 및 Sync
+5. 두 Knowledge 영역의 검색/재시작/Incremental 재실행 검증
+6. 마지막으로 Vector Retrieval 연결, 품질 및 성능 연구
+
+각 항목은 실제 로컬 실행 결과를 확인한 뒤 체크한다. 다운로드 예정 자료, 실패한 수집, Sync 미실행, Vector 검증 미완료 상태를 완료로 표시하지 않는다.
