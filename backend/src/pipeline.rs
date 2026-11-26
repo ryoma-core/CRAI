@@ -1321,8 +1321,9 @@ pub fn build_generation(
             entries: BTreeMap::new(),
         }
     };
-    let force_hash = std::env::var("CRAI_KNOWLEDGE_FORCE_HASH")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+    let force_hash = matches!(mode, BuildMode::FullRebuild)
+        || std::env::var("CRAI_KNOWLEDGE_FORCE_HASH")
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
     let now = now_unix();
     let mut files = Vec::with_capacity(sources.len());
     let mut sources_to_hash = Vec::new();
@@ -2107,6 +2108,8 @@ mod tests {
         )
         .unwrap();
 
+        activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
+
         let cache_path = workspace.knowledge.join("State/source-inventory.json");
         let mut cache: SourceInventoryCache =
             serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
@@ -2119,7 +2122,7 @@ mod tests {
         let second = build_generation(
             &workspace.source,
             &workspace.knowledge,
-            BuildMode::FullRebuild,
+            BuildMode::Incremental,
         )
         .unwrap();
         assert_eq!(first.generation_id, second.generation_id);
@@ -2135,7 +2138,7 @@ mod tests {
         let third = build_generation(
             &workspace.source,
             &workspace.knowledge,
-            BuildMode::FullRebuild,
+            BuildMode::Incremental,
         )
         .unwrap();
         assert_ne!(first.generation_id, third.generation_id);
