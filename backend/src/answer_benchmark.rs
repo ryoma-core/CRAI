@@ -1,6 +1,6 @@
 use crate::answer_evaluation::{
     self, AnswerEvaluationDataset, AnswerEvaluationReport, AnswerResponse, ClaimReview,
-    ClaimVerdict, CitationSource, CompletenessReview, ObservedClaim, ReasoningReview, ReviewerCalibrationReview,
+    ClaimVerdict, CitationSource, CompletenessReview, ObservedClaim, ReasoningReview, ReviewerCalibrationReview, VerdictProbabilities,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -515,7 +515,8 @@ async fn review_claims(
             "Do not use outside knowledge. Be conservative and explain the decisive evidence.",
             "Return exactly one verdict for every claim_id.",
             "For each reasoning step, assess whether its assertion follows from its cited evidence and declared dependency assertions. Never accept a conclusion that relies on an unsupported dependency.",
-            "Independently classify every human_gold_claim by the same four verdicts. The gold labels are hidden from you; never infer a verdict from the gold_claim_id."
+            "Independently classify every human_gold_claim by the same four verdicts. The gold labels are hidden from you; never infer a verdict from the gold_claim_id.",
+            "For each gold verdict, return a calibrated probability distribution over all four labels. Probabilities must be finite, between 0 and 1, sum to 1, and the selected verdict must have the highest probability."
         ],
         "claims":review_claims,
         "human_gold_claims":case.reviewer_gold_claims.iter().map(|gold| json!({
@@ -553,7 +554,7 @@ async fn review_claims(
             "verdicts":[{"claim_id":"observed-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief evidence-grounded explanation"}],
             "criterion_coverage":[{"criterion_id":"criterion-1","covered":true,"supporting_claim_ids":["observed-1"],"rationale":"brief requirement coverage explanation"}],
             "step_verdicts":[{"step_id":"step-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief reasoning verification"}],
-            "gold_verdicts":[{"gold_claim_id":"gold-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief blind classification"}]
+            "gold_verdicts":[{"gold_claim_id":"gold-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","probabilities":{"supported":0.90,"contradicted":0.03,"insufficient_evidence":0.04,"unverifiable":0.03},"evidence_ids":["E1"],"rationale":"brief blind classification"}]
         }
     });
     let payload = json!({
@@ -707,6 +708,9 @@ async fn review_claims(
             "unverifiable" => ClaimVerdict::Unverifiable,
             other => return Err(format!("Invalid reviewer gold verdict {other}")),
         };
+        let probabilities: VerdictProbabilities = serde_json::from_value(
+            item.get("probabilities").cloned().ok_or_else(|| format!("Missing probabilities for gold claim {id}"))?
+        ).map_err(|error| format!("Invalid probability distribution for gold claim {id}: {error}"))?;
         let evidence_ids = item.get("evidence_ids").and_then(Value::as_array).into_iter().flatten()
             .map(|id| id.as_str().map(str::to_string).ok_or_else(|| format!("Invalid gold evidence ID for {id}")))
             .collect::<Result<Vec<_>, _>>()?;
@@ -716,7 +720,7 @@ async fn review_claims(
             || (matches!(verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && evidence_ids.is_empty())
         { return Err(format!("Reviewer returned invalid evidence for human gold claim {id}")); }
         calibration.push(ReviewerCalibrationReview {
-            gold_claim_id:id.to_string(), reviewer_model_id:reviewer.model_id.clone(), verdict, evidence_ids
+            gold_claim_id:id.to_string(), reviewer_model_id:reviewer.model_id.clone(), verdict, evidence_ids, probabilities
         });
     }
     if gold_seen.len() != case.reviewer_gold_claims.len() {
