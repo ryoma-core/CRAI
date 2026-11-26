@@ -571,8 +571,8 @@ correctness guarantee.
 
 Each Answer Evaluation case may include a `domain_checks` array. These checks are authored as ground-truth test obligations and are never sent to the answer model:
 
-- `arithmetic`: evaluates a restricted arithmetic expression with parentheses and operator precedence, then checks the result in the answer. An optional `assertion` scopes the numeric check to the relevant sentence.
-- `unit_conversion`: independently converts supported length, mass, time, and temperature units and requires both the expected numeric result and target unit in the answer.
+- `arithmetic`: evaluates a restricted arithmetic expression with parentheses and operator precedence, then checks the result in the answer. An optional `assertion` scopes the numeric check to the relevant answer line.
+- `unit_conversion`: independently converts supported length, mass, time, and temperature units and requires both the expected numeric result and target unit in the answer. The optional `tolerance` is an absolute numeric tolerance; otherwise unit conversions allow 0.1% relative rounding error.
 - `configuration`: parses key/value assertions from answer lines using `=` or `:` and compares normalized keys and values.
 - `code_compilation`: syntax-only compilation of fenced Rust, C++, Python, or JavaScript snippets.
 - `code_execution`: compiles/runs a fenced Rust or C++ snippet, or runs Python/JavaScript, inside a Linux Bubblewrap namespace sandbox. The dataset must supply `expected_output`; `expected_exit_code` defaults to zero.
@@ -603,7 +603,7 @@ Each gold label must declare provenance:
 - A single-annotator reference uses exactly one `annotator_ids` entry and `adjudicated: false`.
 - An adjudicated gold label uses at least two distinct `annotator_ids` and `adjudicated: true`.
 
-The report includes accuracy, per-class TP/FP/FN, precision, recall, F1, macro averages, multiclass Brier score, Expected Calibration Error (ECE), and ten-bin reliability data. It also distinguishes adjudicated labels from single-annotator reference labels. Macro averages include classes present in the gold set. Missing predictions, malformed/non-normalized probabilities, unknown evidence, duplicate labels, and non-independent Reviewer identities invalidate the calibration run. The Reviewer must return a four-class probability distribution that sums to one, with the selected verdict as its maximum-probability class.
+The report includes accuracy, per-class TP/FP/FN, precision, recall, F1, macro averages, a multiclass Brier score normalized to [0,1], Expected Calibration Error (ECE), and ten-bin reliability data. Lower Brier/ECE values indicate better probability calibration; higher F1 indicates better classification. It also distinguishes adjudicated labels from single-annotator reference labels. Macro averages include classes present in the gold set. Missing predictions, malformed/non-normalized probabilities, unknown evidence, duplicate labels, and non-independent Reviewer identities invalidate the calibration run. The Reviewer must return a four-class probability distribution that sums to one, with the selected verdict as its maximum-probability class.
 
 ### Repeated model benchmark
 
@@ -611,6 +611,6 @@ Use `POST /api/evaluation/answers/benchmark/repeated` with the same dataset and 
 
 The response contains per-run evaluation reports and generation/Reviewer latency and token usage. Token counts are nullable when the OpenAI-compatible runtime does not return the corresponding `usage` fields. `run_to_run_variance` reports mean, sample variance, standard deviation, minimum, and maximum for quality, latency, and token metrics.
 
-`hierarchical_comparisons` resamples runs first and cases within each sampled run second, preserving the repeated-measures structure. Its confidence interval estimates both run-to-run and case-sampling uncertainty. The run-level sign test and Holm-adjusted p-values are reported separately. Two to ten repetitions are still a limited experiment; use the largest practical repeat count and interpret results with dataset size, per-run scorecards, model temperature, and Reviewer calibration. These statistics do not prove causal model superiority.
+`hierarchical_comparisons` resamples runs first and cases within each sampled run second, preserving the repeated-measures structure. Its confidence interval estimates both run-to-run and case-sampling uncertainty. The run-level sign test and Holm-adjusted p-values are reported separately. Brier score and ECE are lower-is-better metrics, unlike coverage/F1. Two to ten repetitions are still a limited experiment; use the largest practical repeat count and interpret results with dataset size, per-run scorecards, model temperature, and Reviewer calibration. These statistics do not prove causal model superiority.
 
 The original `POST /api/evaluation/answers/benchmark` remains a single-run endpoint and retains its paired case-level bootstrap report.
