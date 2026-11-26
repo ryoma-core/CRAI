@@ -4970,7 +4970,9 @@ async fn verify_project_claim_semantics(
             if id.trim().is_empty() || description.trim().is_empty()
                 || !requirement_ids.insert(id.to_string()) || covered.is_none() || supporting.is_none()
             { completeness_valid = false; continue; }
-            let indices = supporting.unwrap().iter().filter_map(Value::as_u64)
+            let raw_indices = supporting.unwrap();
+            if raw_indices.iter().any(|value| value.as_u64().is_none()) { completeness_valid = false; }
+            let indices = raw_indices.iter().filter_map(Value::as_u64)
                 .map(|value| value as usize).collect::<Vec<_>>();
             let unique_indices = indices.iter().collect::<std::collections::HashSet<_>>();
             if unique_indices.len() != indices.len()
