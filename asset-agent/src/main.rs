@@ -38,6 +38,7 @@ struct CommandEnvelope {
 #[derive(Deserialize)]
 struct AgentCommand {
     id: String,
+    claim_epoch: i64,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -378,7 +379,7 @@ async fn handle_command(
                 client,
                 config,
                 &format!("/api/asset-agent/commands/{}/complete", command.id),
-                json!({"success":true,"directory_id":directory_id,"display_label":label}),
+                json!({"claim_epoch":command.claim_epoch,"success":true,"directory_id":directory_id,"display_label":label}),
             )
             .await?;
             println!("Registered local Asset Project directory: {label}");
@@ -402,7 +403,7 @@ async fn handle_command(
             );
             save_config(config)?;
             post_json(client,config,&format!("/api/asset-agent/commands/{}/complete",command.id),
-                json!({"success":true,"directory_id":directory_id,"display_label":label,"game_project_id":game_project_id})).await?;
+                json!({"claim_epoch":command.claim_epoch,"success":true,"directory_id":directory_id,"display_label":label,"game_project_id":game_project_id})).await?;
             println!("Registered linked Game Project directory: {label}");
         }
         "promote_asset" => match promote_asset_command(client, config, &command).await {
@@ -411,7 +412,7 @@ async fn handle_command(
                     client,
                     config,
                     &format!("/api/asset-agent/commands/{}/complete", command.id),
-                    json!({"success":true,"promotion_id":command.payload["promotion_id"]}),
+                    json!({"claim_epoch":command.claim_epoch,"success":true,"promotion_id":command.payload["promotion_id"]}),
                 )
                 .await
                 {
@@ -2916,13 +2917,14 @@ async fn run() -> Result<(), String> {
                 if let Ok(envelope) = r.json::<CommandEnvelope>().await {
                     if let Some(command) = envelope.command {
                         let command_id = command.id.clone();
+                        let command_claim_epoch = command.claim_epoch;
                         if let Err(e) = handle_command(&client, &mut config, command).await {
                             eprintln!("Directory command failed: {e}");
                             let _ = post_json(
                                 &client,
                                 &config,
                                 &format!("/api/asset-agent/commands/{command_id}/complete"),
-                                json!({"success":false,"error":e}),
+                                json!({"claim_epoch":command_claim_epoch,"success":false,"error":e}),
                             )
                             .await;
                         }
