@@ -6,6 +6,26 @@ const BOOTSTRAP_RESAMPLES: usize = 4_000;
 const TIE_EPSILON: f64 = 1e-12;
 
 #[derive(Debug, Clone, Serialize)]
+pub struct HierarchicalMetricComparison {
+    pub model_a: String,
+    pub model_b: String,
+    pub metric: String,
+    pub paired_run_count: usize,
+    pub unique_paired_case_count: usize,
+    pub paired_observation_count: usize,
+    pub mean_delta_b_minus_a: f64,
+    pub confidence_level: f64,
+    pub bootstrap_ci_lower: f64,
+    pub bootstrap_ci_upper: f64,
+    pub model_a_run_wins: usize,
+    pub model_b_run_wins: usize,
+    pub tied_runs: usize,
+    pub run_level_sign_test_p_value: Option<f64>,
+    pub holm_adjusted_p_value: Option<f64>,
+    pub inference_scope: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct PairedMetricComparison {
     pub model_a: String,
     pub model_b: String,
@@ -48,6 +68,97 @@ const METRICS: &[Metric] = &[
 
 /// Paired, case-level bootstrap comparisons. Case IDs are the pairing key,
 /// preventing comparisons over different question subsets.
+pub fn compare_hierarchical(
+    repeated_runs: &[Vec<AnswerCaseResult>],
+    dataset_fingerprint: &str,
+) -> Vec<HierarchicalMetricComparison> {
+    if repeated_runs.len() < 2 { return Vec::new(); }
+    let mut run_models: Vec<HashMap<&str, HashMap<&str, &AnswerCaseResult>>> = Vec::new();
+    for run in repeated_runs {
+        let mut models: HashMap<&str, HashMap<&str, &AnswerCaseResult>> = HashMap::new();
+        for case in run {
+            models.entry(case.model_id.as_str()).or_default().insert(case.case_id.as_str(), case);
+        }
+        run_models.push(models);
+    }
+    let mut model_ids = run_models.iter().flat_map(|run| run.keys().copied())
+        .collect::<std::collections::HashSet<_>>().into_iter().collect::<Vec<_>>();
+    model_ids.sort_unstable();
+    let mut output = Vec::new();
+    for left_index in 0..model_ids.len() {
+        for right_index in (left_index+1)..model_ids.len() {
+            let model_a=model_ids[left_index]; let model_b=model_ids[right_index];
+            for metric in METRICS {
+                let mut run_deltas: Vec<Vec<f64>>=Vec::new();
+                let mut unique_cases=std::collections::HashSet::new();
+                for models in &run_models {
+                    let (Some(left),Some(right))=(models.get(model_a),models.get(model_b)) else {continue;};
+                    let mut deltas=Vec::new();
+                    for (case_id,left_case) in left {
+                        let Some(right_case)=right.get(case_id) else {continue;};
+                        let (Some(a),Some(b))=((metric.score)(left_case),(metric.score)(right_case)) else {continue;};
+                        if a.is_finite() && b.is_finite() {
+                            deltas.push(b-a);
+                            unique_cases.insert(*case_id);
+                        }
+                    }
+                    if !deltas.is_empty() { run_deltas.push(deltas); }
+                }
+                if run_deltas.len()<2 {continue;}
+                let observations=run_deltas.iter().map(Vec::len).sum::<usize>();
+                let mean=run_deltas.iter().flatten().sum::<f64>()/observations as f64;
+                let mut wins_a=0usize;let mut wins_b=0usize;let mut ties=0usize;
+                for values in &run_deltas {
+                    let run_mean=values.iter().sum::<f64>()/values.len() as f64;
+                    if run_mean>TIE_EPSILON {wins_b+=1;} else if run_mean< -TIE_EPSILON {wins_a+=1;} else {ties+=1;}
+                }
+                let seed=stable_seed(dataset_fingerprint,model_a,model_b,metric.name);
+                let (lower,upper)=hierarchical_bootstrap_interval(&run_deltas,seed);
+                output.push(HierarchicalMetricComparison {
+                    model_a:model_a.to_string(),model_b:model_b.to_string(),metric:metric.name.to_string(),
+                    paired_run_count:run_deltas.len(),unique_paired_case_count:unique_cases.len(),
+                    paired_observation_count:observations,mean_delta_b_minus_a:mean,
+                    confidence_level:0.95,bootstrap_ci_lower:lower,bootstrap_ci_upper:upper,
+                    model_a_run_wins:wins_a,model_b_run_wins:wins_b,tied_runs:ties,
+                    run_level_sign_test_p_value:sign_test_p_value(wins_a,wins_b),
+                    holm_adjusted_p_value:None,
+                    inference_scope:"hierarchical_bootstrap_resampling_runs_then_cases_within_each_sampled_run",
+                });
+            }
+        }
+    }
+    let mut ranked=output.iter().enumerate()
+        .filter_map(|(index,item)|item.run_level_sign_test_p_value.map(|p|(index,p)))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|a,b|a.1.total_cmp(&b.1));
+    let count=ranked.len();let mut adjusted_so_far:f64=0.0;
+    for (rank,(index,p)) in ranked.into_iter().enumerate() {
+        adjusted_so_far=adjusted_so_far.max((p*(count-rank) as f64).min(1.0));
+        output[index].holm_adjusted_p_value=Some(adjusted_so_far);
+    }
+    output
+}
+
+fn hierarchical_bootstrap_interval(runs: &[Vec<f64>], seed: u64) -> (f64,f64) {
+    let mut state=seed;let mut means=Vec::with_capacity(BOOTSTRAP_RESAMPLES);
+    for _ in 0..BOOTSTRAP_RESAMPLES {
+        let mut total=0.0;let mut count=0usize;
+        for _ in 0..runs.len() {
+            let selected_run=(next_random(&mut state) as usize)%runs.len();
+            let values=&runs[selected_run];
+            for _ in 0..values.len() {
+                let selected_case=(next_random(&mut state) as usize)%values.len();
+                total+=values[selected_case];count+=1;
+            }
+        }
+        means.push(total/count as f64);
+    }
+    means.sort_by(f64::total_cmp);
+    let lower=((BOOTSTRAP_RESAMPLES as f64)*0.025).floor() as usize;
+    let upper=((BOOTSTRAP_RESAMPLES as f64)*0.975).floor() as usize;
+    (means[lower.min(means.len()-1)],means[upper.min(means.len()-1)])
+}
+
 pub fn compare(cases: &[AnswerCaseResult], dataset_fingerprint: &str) -> Vec<PairedMetricComparison> {
     let mut by_model: HashMap<&str, HashMap<&str, &AnswerCaseResult>> = HashMap::new();
     for case in cases {
