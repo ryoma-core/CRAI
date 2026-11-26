@@ -167,7 +167,7 @@ Write-Host "Collected $($bevyFiles.Count) Bevy source files and $($websiteFiles.
 if ($Sync) {
     $syncUri = "$($BaseUrl.TrimEnd('/'))/api/knowledge/sync"
     Write-Host "Requesting incremental CRAI Knowledge sync: $syncUri"
-    $syncResult = Invoke-RestMethod -Method Post -Uri $syncUri -TimeoutSec 3600
+    $syncResult = Invoke-RestMethod -Method Post -Uri $syncUri -TimeoutSec 0
     if (-not $syncResult.success) {
         throw "Bevy files were collected, but CRAI Knowledge sync did not report success."
     }

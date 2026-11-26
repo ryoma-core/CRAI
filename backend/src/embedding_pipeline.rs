@@ -12,7 +12,18 @@ use std::{
 };
 use tokio::io::AsyncBufReadExt;
 
-const EMBEDDING_BATCH_SIZE: usize = 32;
+const DEFAULT_EMBEDDING_BATCH_SIZE: usize = 128;
+const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
+const EMBEDDING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+fn configured_embedding_batch_size() -> usize {
+    std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_EMBEDDING_BATCH_SIZE)
+        .min(MAX_EMBEDDING_BATCH_SIZE)
+}
 
 #[derive(Debug, Deserialize)]
 struct ChunkInput {
@@ -47,17 +58,13 @@ pub async fn build_generation_embeddings(
     };
 
     let api_key = std::env::var("CRAI_EMBEDDING_API_KEY").ok();
-    let timeout_seconds = std::env::var("CRAI_EMBEDDING_TIMEOUT_SECS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(120);
-
+    // Long-running local ingestion must not lose hours of work to a short HTTP deadline.
+    // The 30-day ceiling is a final safety bound; transient failures are retried below.
     let provider = OpenAiCompatibleEmbeddingProvider::new(
         base_url,
         model_id.clone(),
         api_key,
-        Duration::from_secs(timeout_seconds),
+        EMBEDDING_REQUEST_TIMEOUT,
     )?;
 
     let chunks_path = generation_dir.join("chunks.jsonl");
@@ -126,7 +133,8 @@ pub async fn build_generation_embeddings(
     })?;
     let reader = tokio::io::BufReader::new(file);
     let mut lines = reader.lines();
-    let mut batch = Vec::with_capacity(EMBEDDING_BATCH_SIZE);
+    let batch_size = configured_embedding_batch_size();
+    let mut batch = Vec::with_capacity(batch_size);
     let mut seen_chunk_ids = HashSet::new();
     let mut total_chunks = 0usize;
     let mut reused_embeddings = 0usize;
@@ -138,7 +146,7 @@ pub async fn build_generation_embeddings(
         "Knowledge embedding started: generation={}, chunks_file={}, batch_size={}, reused_vectors={}",
         generation_dir.file_name().and_then(|name| name.to_str()).unwrap_or("unknown"),
         chunks_path.display(),
-        EMBEDDING_BATCH_SIZE,
+        batch_size,
         store.len()
     );
 
@@ -166,7 +174,7 @@ pub async fn build_generation_embeddings(
         }
 
         batch.push(chunk);
-        if batch.len() == EMBEDDING_BATCH_SIZE {
+        if batch.len() == batch_size {
             batch_number += 1;
             let batch_size = batch.len();
             let first_chunk_id = batch
@@ -258,6 +266,39 @@ pub async fn build_generation_embeddings(
     })
 }
 
+async fn embed_with_retry(
+    provider: &dyn EmbeddingProvider,
+    texts: &[String],
+) -> Result<Vec<Vec<f32>>, String> {
+    let mut attempt = 0u32;
+    loop {
+        match provider.embed(texts).await {
+            Ok(vectors) => return Ok(vectors),
+            Err(error) if !is_retryable_embedding_error(&error) => return Err(error),
+            Err(error) => {
+                attempt = attempt.saturating_add(1);
+                let exponent = attempt.saturating_sub(1).min(6);
+                let delay_seconds = (1u64 << exponent).min(60);
+                eprintln!(
+                    "Knowledge embedding request failed; retaining batch and retrying: attempt={}, retry_in_secs={}, error={}",
+                    attempt, delay_seconds, error
+                );
+                tokio::time::sleep(Duration::from_secs(delay_seconds)).await;
+            }
+        }
+    }
+}
+
+fn is_retryable_embedding_error(error: &str) -> bool {
+    let Some((_, status_text)) = error.split_once("HTTP ") else {
+        return true;
+    };
+    let Some(status) = status_text.get(..3).and_then(|value| value.parse::<u16>().ok()) else {
+        return true;
+    };
+    status == 408 || status == 429 || status >= 500
+}
+
 async fn embed_batch(
     provider: &dyn EmbeddingProvider,
     model_id: &str,
@@ -266,7 +307,7 @@ async fn embed_batch(
     checkpoint_dir: &Path,
 ) -> Result<usize, String> {
     let texts: Vec<String> = batch.iter().map(|chunk| chunk.content.clone()).collect();
-    let vectors = provider.embed(&texts).await?;
+    let vectors = embed_with_retry(provider, &texts).await?;
 
     if vectors.len() != batch.len() {
         return Err(format!(
@@ -598,6 +639,16 @@ mod tests {
             .unwrap();
         assert_eq!(chunk.chunk_id, "a");
         assert_eq!(chunk.content, "alpha");
+    }
+
+    #[test]
+    fn embedding_retry_policy_retries_transient_failures_only() {
+        assert!(is_retryable_embedding_error("Embedding request failed: connection reset"));
+        assert!(is_retryable_embedding_error("Embedding server returned HTTP 408: timeout"));
+        assert!(is_retryable_embedding_error("Embedding server returned HTTP 429: busy"));
+        assert!(is_retryable_embedding_error("Embedding server returned HTTP 503: unavailable"));
+        assert!(!is_retryable_embedding_error("Embedding server returned HTTP 400: invalid input"));
+        assert!(!is_retryable_embedding_error("Embedding server returned HTTP 401: unauthorized"));
     }
 
     #[test]

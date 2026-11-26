@@ -216,7 +216,7 @@ Write-Host 'Engineering checkouts were fast-forwarded only when clean; no git re
 if ($Sync) {
     $SyncUri = "$($BaseUrl.TrimEnd('/'))/api/knowledge/sync"
     Write-Host "Requesting incremental Knowledge Sync: $SyncUri"
-    $Result = Invoke-RestMethod -Method Post -Uri $SyncUri -TimeoutSec 3600
+    $Result = Invoke-RestMethod -Method Post -Uri $SyncUri -TimeoutSec 0
     if ($Result.success -ne $true) {
         throw 'Sources were collected, but CRAI incremental sync did not report success. Inspect the backend response and logs.'
     }

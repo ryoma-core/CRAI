@@ -110,17 +110,14 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
     let base_url = env::var("CRAI_EMBEDDING_URL").ok()?;
     let model_id = env::var("CRAI_EMBEDDING_MODEL").ok()?;
     let api_key = env::var("CRAI_EMBEDDING_API_KEY").ok();
-    let timeout_seconds = env::var("CRAI_EMBEDDING_TIMEOUT_SECS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(120);
+    // Knowledge Sync is a long-running local batch job; use a 30-day safety ceiling.
+    let embedding_request_timeout = Duration::from_secs(30 * 24 * 60 * 60);
 
     match OpenAiCompatibleEmbeddingProvider::new(
         base_url,
         model_id,
         api_key,
-        Duration::from_secs(timeout_seconds),
+        embedding_request_timeout,
     ) {
         Ok(provider) => Some(Arc::new(provider)),
         Err(error) => {

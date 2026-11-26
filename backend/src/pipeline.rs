@@ -6,7 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{atomic::{AtomicUsize, Ordering}, Mutex, OnceLock},
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -717,6 +717,62 @@ fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum DocumentProcessStatus {
+    Added,
+    Modified,
+    Unchanged,
+}
+
+fn knowledge_worker_count() -> usize {
+    let available = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(4);
+    std::env::var("CRAI_KNOWLEDGE_WORKERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or_else(|| available.min(24))
+        .min(32)
+}
+
+fn process_source_document(
+    source: &Path,
+    source_root: &Path,
+    previous_docs: Option<&BTreeMap<String, DocumentManifest>>,
+    previous_dir: Option<&Path>,
+    generation_dir: &Path,
+) -> Result<(String, DocumentManifest, DocumentProcessStatus, bool), String> {
+    let relative = source
+        .strip_prefix(source_root)
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let id = document_id(&relative);
+    let hash = sha256_file(source)?;
+    let old = previous_docs.and_then(|documents| documents.get(&id));
+
+    if let Some(old) = old.filter(|document| document.sha256 == hash) {
+        let old_dir = previous_dir.ok_or("Previous generation directory unavailable")?;
+        let old_artifact = old_dir.join(&old.artifact);
+        let new_artifact = generation_dir.join(&old.artifact);
+        if !old_artifact.is_file() {
+            return Err(format!("Previous artifact missing: {}", old.source_path));
+        }
+        fs::copy(&old_artifact, &new_artifact)
+            .map_err(|error| format!("Artifact reuse failed for {}: {error}", old.source_path))?;
+        return Ok((id, old.clone(), DocumentProcessStatus::Unchanged, false));
+    }
+
+    let status = if old.is_some() {
+        DocumentProcessStatus::Modified
+    } else {
+        DocumentProcessStatus::Added
+    };
+    let (document, lossy) = build_document(source, &relative, &hash, generation_dir)?;
+    Ok((id, document, status, lossy))
+}
+
 pub fn build_generation(
     source_root: &Path,
     knowledge_root: &Path,
@@ -796,70 +852,72 @@ pub fn build_generation(
 
         files.sort();
 
-        for source in files {
+        let worker_count = knowledge_worker_count().min(files.len().max(1));
+        let next_file = AtomicUsize::new(0);
+        let processed = Mutex::new(Vec::with_capacity(files.len()));
+        let previous_dir = previous.as_ref().map(|(directory, _)| directory.as_path());
+
+        eprintln!(
+            "Knowledge extraction started: files={}, workers={}, mode={}",
+            files.len(),
+            worker_count,
+            match mode {
+                BuildMode::Incremental => "incremental",
+                BuildMode::FullRebuild => "full-rebuild",
+            }
+        );
+
+        std::thread::scope(|scope| -> Result<(), String> {
+            let mut workers = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                workers.push(scope.spawn(|| -> Result<(), String> {
+                    loop {
+                        let index = next_file.fetch_add(1, Ordering::Relaxed);
+                        let Some(source) = files.get(index) else {
+                            break;
+                        };
+                        let result = process_source_document(
+                            source,
+                            source_root,
+                            previous_docs,
+                            previous_dir,
+                            &generation_dir,
+                        );
+                        processed
+                            .lock()
+                            .map_err(|_| "Knowledge worker result lock poisoned".to_string())?
+                            .push(result);
+                    }
+                    Ok(())
+                }));
+            }
+            for worker in workers {
+                worker
+                    .join()
+                    .map_err(|_| "Knowledge extraction worker panicked".to_string())??;
+            }
+            Ok(())
+        })?;
+
+        let processed = processed
+            .into_inner()
+            .map_err(|_| "Knowledge worker result lock poisoned".to_string())?;
+        for result in processed {
+            let (id, document, status, lossy) = result?;
             stats.scanned += 1;
-
-            let relative = source
-                .strip_prefix(source_root)
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .replace('\\', "/");
-
-            let id = document_id(&relative);
-            let hash = sha256_file(&source)?;
-
-            let old = previous_docs.and_then(|docs| docs.get(&id));
-
-            let document = if let Some(old) = old {
-                if old.sha256 == hash {
-                    let (old_dir, _) =
-                        previous.as_ref().ok_or("Previous generation unavailable")?;
-
-                    let old_artifact = old_dir.join(&old.artifact);
-                    let new_artifact = generation_dir.join(&old.artifact);
-
-                    if !old_artifact.exists() {
-                        return Err(format!("Previous artifact missing: {}", old.source_path));
-                    }
-
-                    fs::copy(&old_artifact, &new_artifact)
-                        .map_err(|e| format!("Artifact reuse failed: {e}"))?;
-
-                    stats.unchanged += 1;
-                    old.clone()
-                } else {
-                    stats.modified += 1;
-
-                    {
-                        let (document, lossy) =
-                            build_document(&source, &relative, &hash, &generation_dir)?;
-                        if lossy {
-                            stats.lossy_decoded_files += 1;
-                            stats.decode_warnings.push(format!(
-                                "Decoded with an encoding warning: {relative}; {}",
-                                encoding_failure_diagnostic(&source)
-                            ));
-                        }
-                        document
-                    }
-                }
-            } else {
-                stats.added += 1;
-
-                {
-                    let (document, lossy) =
-                        build_document(&source, &relative, &hash, &generation_dir)?;
-                    if lossy {
-                        stats.lossy_decoded_files += 1;
-                        stats.decode_warnings.push(format!(
-                            "Decoded with an encoding warning: {relative}; {}",
-                            encoding_failure_diagnostic(&source)
-                        ));
-                    }
-                    document
-                }
-            };
-
+            match status {
+                DocumentProcessStatus::Added => stats.added += 1,
+                DocumentProcessStatus::Modified => stats.modified += 1,
+                DocumentProcessStatus::Unchanged => stats.unchanged += 1,
+            }
+            if lossy {
+                stats.lossy_decoded_files += 1;
+                stats.decode_warnings.push(format!(
+                    "Decoded with an encoding warning: {}; {}",
+                    document.source_path,
+                    encoding_failure_diagnostic(source_root.join(&document.source_path).as_path())
+                ));
+            }
             manifest.documents.insert(id, document);
         }
 
