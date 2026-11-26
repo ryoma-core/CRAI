@@ -354,7 +354,7 @@ pub fn evaluate(
         created_at_unix,
         dataset_version: dataset.version,
         dataset_fingerprint,
-        evaluation_scope: "deterministic_claim_citation_reasoning_graph_and_external_review_aggregation",
+        evaluation_scope: "claim_citation_semantic_completeness_reasoning_review_and_paired_statistical_comparison",
         metrics: AnswerEvaluationMetrics {
             expected_claim_coverage,
             citation_source_precision,

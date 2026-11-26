@@ -511,3 +511,55 @@ Reviewer is itself a model and its judgments require calibration against
 human-reviewed cases. The benchmark runner does not expose private chain of
 thought; it accepts only concise, externally verifiable reasoning-step records.
 
+
+
+## Answer quality evaluator extensions (2026-11-26)
+
+The live answer benchmark now asks the independent Reviewer to evaluate three separate
+contracts for every case:
+
+1. Claim entailment against the exact cited evidence.
+2. Semantic coverage of every Dataset `expected_claims` criterion, including the
+   observed claim IDs that satisfy each criterion.
+3. Each externally verifiable reasoning-step assertion against its cited evidence
+   and declared dependency assertions. Private chain-of-thought is neither requested
+   nor stored.
+
+A benchmark run fails closed when the Reviewer omits a claim verdict, criterion
+coverage result, or reasoning-step verdict; returns duplicate or unknown IDs; cites
+evidence that was not attached to the claim/step; or uses an identity that is not
+independent of the Answer Model. The report distinguishes lexical/deterministic
+`expected_claim_coverage` from independent `semantic_completeness_coverage`.
+Reasoning graph validity remains a separate structural metric from
+`reasoning_semantic_validity`.
+
+The normal Knowledge chat path also requires the independent Reviewer to decompose
+the user question into material requirements and map each covered requirement to
+observed claim IDs. Missing, invalid, or uncovered requirements prevent the
+`all_claims_supported` status and enter the bounded Answer Gate retry/abstention
+path. This check only runs when retrieved Knowledge evidence and substantive
+claim candidates are available; evidence-free answers remain outside this
+source-backed gate.
+
+### Paired statistical comparison
+
+`statistical_comparisons` contains pairwise model comparisons over identical
+`case_id` values for claim coverage, claim precision, citation validity,
+grounded-claim rate, reasoning structure, and semantic supported-claim rate.
+Each comparison reports the mean paired delta (model B minus model A), a
+reproducible 4,000-resample percentile bootstrap 95% confidence interval,
+win/loss/tie counts, a two-sided exact binomial sign-test p-value, and
+Holm-Bonferroni adjusted p-values across the reported hypotheses.
+
+**Interpretation boundary:** the bootstrap resamples benchmark cases. It does
+not measure run-to-run generation variance, reviewer variance, or prove causal
+model superiority. A single live generation per model/case is still not a
+repeated-run experiment. Small datasets also yield low-power and unstable
+estimates. Statistical results must be interpreted alongside per-case reports,
+dataset slices, reviewer calibration, and repeated-run measurements.
+
+The Reviewer remains an LLM judge, not a formal proof engine. Reasoning-step
+verdicts are externally checkable proof obligations, but semantic validity still
+requires calibration against human-labelled examples and domain-specific
+deterministic validators. No quality score should be described as a universal
+correctness guarantee.
