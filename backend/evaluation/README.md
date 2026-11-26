@@ -414,8 +414,10 @@ For normal /api/chat responses that include retrieved Knowledge citations, CRAI
 extracts substantive sentence-level claim candidates and asks the independent
 Citation Reviewer to judge entailment against the exact cited chunk text. The
 reviewer also distinguishes supported, partially supported, unsupported,
-contradicted, insufficient-evidence, and unverifiable claims. Project Evidence
-continues to use the existing project claim reviewer.
+contradicted, insufficient-evidence, and unverifiable claims. It also checks
+whether two individually plausible claims are semantically incompatible. Missing
+verdicts or a missing contradiction-check result are treated as incomplete review.
+Project Evidence continues to use the existing project claim reviewer.
 
 Configure the selected primary model fingerprint with CRAI_PRIMARY_MODEL_SHA256
 (or CRAI_AGENT_ARCHITECT_MODEL_SHA256 / CRAI_MODEL_SHA256). For a distinct Asset
