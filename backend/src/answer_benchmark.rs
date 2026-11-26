@@ -505,6 +505,9 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
                 return Some(format!("knowledge_semantic_review_has_no_claims:{status}"));
             }
         } else {
+            if audit.get("cross_claim_contradictions").and_then(Value::as_array).is_some_and(|pairs| !pairs.is_empty()) {
+                return Some("knowledge_cross_claim_contradictions_detected".to_string());
+            }
             if audit.get("independent_from_primary").and_then(Value::as_bool) != Some(true) {
                 return Some("knowledge_independent_reviewer_identity_or_runtime_not_verified".to_string());
             }
