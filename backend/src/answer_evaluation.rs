@@ -81,6 +81,28 @@ pub enum ClaimVerdict {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VerdictProbabilities {
+    pub supported: f64,
+    pub contradicted: f64,
+    pub insufficient_evidence: f64,
+    pub unverifiable: f64,
+}
+
+impl VerdictProbabilities {
+    fn values(&self) -> [f64; 4] {
+        [self.supported, self.contradicted, self.insufficient_evidence, self.unverifiable]
+    }
+    fn for_verdict(&self, verdict: ClaimVerdict) -> f64 {
+        match verdict {
+            ClaimVerdict::Supported => self.supported,
+            ClaimVerdict::Contradicted => self.contradicted,
+            ClaimVerdict::InsufficientEvidence => self.insufficient_evidence,
+            ClaimVerdict::Unverifiable => self.unverifiable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ClaimReview {
     pub claim_id: String,
     pub reviewer_model_id: String,
@@ -109,6 +131,7 @@ pub struct ReviewerCalibrationReview {
     pub verdict: ClaimVerdict,
     #[serde(default)]
     pub evidence_ids: Vec<String>,
+    pub probabilities: VerdictProbabilities,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +146,16 @@ pub struct ReviewerCalibrationClassMetrics {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ReviewerCalibrationBinMetrics {
+    pub bin_index: usize,
+    pub lower_bound: f64,
+    pub upper_bound: f64,
+    pub count: usize,
+    pub mean_confidence: f64,
+    pub accuracy: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ReviewerCalibrationMetrics {
     pub label_count: usize,
     pub adjudicated_label_count: usize,
@@ -132,6 +165,9 @@ pub struct ReviewerCalibrationMetrics {
     pub macro_precision: f64,
     pub macro_recall: f64,
     pub macro_f1: f64,
+    pub brier_score: f64,
+    pub expected_calibration_error: f64,
+    pub reliability_bins: Vec<ReviewerCalibrationBinMetrics>,
     pub per_class: Vec<ReviewerCalibrationClassMetrics>,
 }
 
@@ -689,6 +725,35 @@ fn evaluate_case(
     })
 }
 
+fn calibration_bins(
+    values: impl Iterator<Item = (f64, bool)>,
+) -> (Vec<ReviewerCalibrationBinMetrics>, f64) {
+    let mut counts=[0usize;10];
+    let mut confidence_sums=[0.0f64;10];
+    let mut correct_counts=[0usize;10];
+    let mut total=0usize;
+    for (confidence, correct) in values {
+        let index=((confidence.clamp(0.0,1.0)*10.0).floor() as usize).min(9);
+        counts[index]+=1;
+        confidence_sums[index]+=confidence;
+        if correct {correct_counts[index]+=1;}
+        total+=1;
+    }
+    let mut bins=Vec::new();
+    let mut ece=0.0;
+    for index in 0..10 {
+        if counts[index]==0 {continue;}
+        let mean_confidence=confidence_sums[index]/counts[index] as f64;
+        let accuracy=correct_counts[index] as f64/counts[index] as f64;
+        ece+=(counts[index] as f64/total as f64)*(accuracy-mean_confidence).abs();
+        bins.push(ReviewerCalibrationBinMetrics {
+            bin_index:index,lower_bound:index as f64/10.0,upper_bound:(index+1) as f64/10.0,
+            count:counts[index],mean_confidence,accuracy
+        });
+    }
+    (bins,ece)
+}
+
 fn combine_reviewer_calibration<'a>(
     values: impl Iterator<Item = &'a ReviewerCalibrationMetrics>,
 ) -> Option<ReviewerCalibrationMetrics> {
@@ -700,6 +765,19 @@ fn combine_reviewer_calibration<'a>(
     let single_annotator_label_count = values.iter().map(|item| item.single_annotator_label_count).sum::<usize>();
     if label_count == 0 { return None; }
     let accuracy = values.iter().map(|item| item.accuracy * item.label_count as f64).sum::<f64>() / label_count as f64;
+    let brier_score = values.iter().map(|item| item.brier_score * item.label_count as f64).sum::<f64>() / label_count as f64;
+    let mut bin_counts=[0usize;10];let mut bin_confidence=[0.0f64;10];let mut bin_correct=[0usize;10];
+    for value in &values {
+        for bin in &value.reliability_bins {
+            bin_counts[bin.bin_index]+=bin.count;
+            bin_confidence[bin.bin_index]+=bin.mean_confidence*bin.count as f64;
+            bin_correct[bin.bin_index]+=(bin.accuracy*bin.count as f64).round() as usize;
+        }
+    }
+    let (reliability_bins, expected_calibration_error) = calibration_bins(
+        (0..10).flat_map(|index| std::iter::repeat_n((if bin_counts[index]==0 {0.0} else {bin_confidence[index]/bin_counts[index] as f64},
+            if bin_counts[index]==0 {false} else {bin_correct[index]*2>=bin_counts[index]}), bin_counts[index]))
+    );
     let mut per_class = Vec::new();
     for verdict in classes {
         let mut tp=0usize; let mut fp=0usize; let mut fn_=0usize;
@@ -720,7 +798,8 @@ fn combine_reviewer_calibration<'a>(
     Some(ReviewerCalibrationMetrics {
         label_count, adjudicated_label_count, single_annotator_label_count,
         gold_standard_status:if single_annotator_label_count == 0 {"fully_adjudicated_multi_annotator"} else {"contains_single_annotator_reference_labels"},
-        accuracy, macro_precision, macro_recall, macro_f1, per_class
+        accuracy, macro_precision, macro_recall, macro_f1, brier_score,
+        expected_calibration_error, reliability_bins, per_class
     })
 }
 
@@ -759,6 +838,12 @@ fn evaluate_reviewer_calibration(
             || predictions.insert(review.gold_claim_id.as_str(), review).is_some()
         { return Err(format!("Case {} has invalid or non-independent reviewer calibration output", expected.id)); }
         let label = gold[review.gold_claim_id.as_str()];
+        let probabilities=review.probabilities.values();
+        let probability_sum=probabilities.iter().sum::<f64>();
+        if probabilities.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+            || (probability_sum-1.0).abs()>0.001
+            || review.probabilities.for_verdict(review.verdict)+1e-9 < probabilities.iter().copied().fold(0.0,f64::max)
+        { return Err(format!("Case {} reviewer returned invalid or non-normalized probabilities for {}", expected.id, label.id)); }
         let unique = review.evidence_ids.iter().collect::<HashSet<_>>();
         if unique.len() != review.evidence_ids.len()
             || review.evidence_ids.iter().any(|id| !label.evidence_ids.contains(id) || !citation_map.contains_key(id.as_str()))
@@ -769,6 +854,20 @@ fn evaluate_reviewer_calibration(
         return Err(format!("Case {} reviewer calibrated {} of {} human-labelled claims", expected.id, predictions.len(), gold.len()));
     }
     let classes = [ClaimVerdict::Supported, ClaimVerdict::Contradicted, ClaimVerdict::InsufficientEvidence, ClaimVerdict::Unverifiable];
+    let mut brier_total=0.0f64;
+    let mut confidence_observations=Vec::new();
+    for (id, actual) in &gold {
+        let review=predictions.get(id).ok_or_else(||format!("Missing reviewer prediction for {id}"))?;
+        let probabilities=review.probabilities.values();
+        let actual_index=match actual.verdict {ClaimVerdict::Supported=>0,ClaimVerdict::Contradicted=>1,ClaimVerdict::InsufficientEvidence=>2,ClaimVerdict::Unverifiable=>3};
+        brier_total+=probabilities.iter().enumerate().map(|(index,value)|{
+            let target=if index==actual_index {1.0} else {0.0};(value-target).powi(2)
+        }).sum::<f64>()/2.0;
+        let confidence=probabilities.iter().copied().fold(0.0,f64::max);
+        confidence_observations.push((confidence,review.verdict==actual.verdict));
+    }
+    let brier_score=brier_total/gold.len() as f64;
+    let (reliability_bins,expected_calibration_error)=calibration_bins(confidence_observations.into_iter());
     let mut per_class = Vec::new();
     for class in classes {
         let mut tp=0usize; let mut fp=0usize; let mut fn_=0usize;
@@ -789,6 +888,9 @@ fn evaluate_reviewer_calibration(
         label_count:gold.len(), adjudicated_label_count, single_annotator_label_count,
         gold_standard_status:if single_annotator_label_count == 0 {"fully_adjudicated_multi_annotator"} else {"contains_single_annotator_reference_labels"},
         accuracy,
+        brier_score,
+        expected_calibration_error,
+        reliability_bins,
         macro_precision:per_class.iter().map(|item|item.precision).sum::<f64>()/count,
         macro_recall:per_class.iter().map(|item|item.recall).sum::<f64>()/count,
         macro_f1:per_class.iter().map(|item|item.f1).sum::<f64>()/count,
