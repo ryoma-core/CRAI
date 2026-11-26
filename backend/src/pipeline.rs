@@ -1387,6 +1387,40 @@ pub fn build_generation(
         inventory_started.elapsed().as_millis()
     );
 
+    if matches!(mode, BuildMode::Incremental) {
+        if let Some((active_dir, active_manifest)) = previous.as_ref() {
+            let inventory_unchanged = active_manifest.documents.len() == files.len()
+                && files.iter().all(|(source, source_hash)| {
+                    source
+                        .strip_prefix(source_root)
+                        .ok()
+                        .map(|relative| {
+                            let relative = relative.to_string_lossy().replace('\\', "/");
+                            let id = document_id(&relative);
+                            active_manifest.documents.get(&id).is_some_and(|document| {
+                                document.source_path == relative && document.sha256 == *source_hash
+                            })
+                        })
+                        .unwrap_or(false)
+                });
+            if inventory_unchanged {
+                let mut stats = stats_for_published_generation(
+                    active_dir,
+                    active_manifest,
+                    &files,
+                    source_root,
+                    Some(&active_manifest.documents),
+                )?;
+                stats.resumed_documents = 0;
+                eprintln!(
+                    "Knowledge incremental Sync no-op: generation={}, unchanged={}, chunks={}",
+                    stats.generation_id, stats.unchanged, stats.total_chunks
+                );
+                return Ok(stats);
+            }
+        }
+    }
+
     let mode_name = match mode {
         BuildMode::Incremental => "incremental",
         BuildMode::FullRebuild => "full-rebuild",
@@ -2069,6 +2103,37 @@ mod tests {
             serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
         assert_ne!(after_change.entries["cache.md"].sha256, original_hash);
         assert!(after_change.entries["cache.md"].verified_at_unix >= cached_timestamp);
+    }
+
+    #[test]
+    fn incremental_sync_without_source_changes_keeps_active_generation() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("a.md", "Stable document A");
+        workspace.write_source("b.md", "Stable document B");
+
+        let first = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+        activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
+
+        let second = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::Incremental,
+        )
+        .unwrap();
+
+        assert_eq!(second.generation_id, first.generation_id);
+        assert_eq!(second.scanned, 2);
+        assert_eq!(second.added, 0);
+        assert_eq!(second.modified, 0);
+        assert_eq!(second.unchanged, 2);
+        assert_eq!(second.deleted, 0);
+        assert_eq!(second.resumed_documents, 0);
+        assert_eq!(second.total_chunks, first.total_chunks);
     }
 
     #[test]
