@@ -618,6 +618,10 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
             if status != "all_claims_supported" {
                 return Some(format!("knowledge_semantic_review_not_complete:{status}"));
             }
+            let completeness = audit.get("completeness");
+            if completeness.and_then(|value| value.get("status")).and_then(Value::as_str) != Some("complete") {
+                return Some("knowledge_answer_completeness_not_verified".to_string());
+            }
             for (index, claim) in claims.iter().enumerate() {
                 let verdict = claim.get("verdict").and_then(Value::as_str).unwrap_or("not_reviewed");
                 if verdict != "supported" {
