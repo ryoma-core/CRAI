@@ -102,15 +102,18 @@ struct ReviewerConfig {
     sha256: String,
 }
 
+fn validate_repeat_count(repeats: usize) -> Result<(), String> {
+    if (2..=10).contains(&repeats) { Ok(()) }
+    else { Err("Repeated benchmark requires 2 to 10 complete repetitions".into()) }
+}
+
 pub async fn run_repeated(
     client: &Client,
     dataset: AnswerEvaluationDataset,
     requested_model_ids: Vec<String>,
     repeats: usize,
 ) -> Result<RepeatedBenchmarkOutput, String> {
-    if !(2..=10).contains(&repeats) {
-        return Err("Repeated benchmark requires 2 to 10 complete repetitions".into());
-    }
+    validate_repeat_count(repeats)?;
     let mut runs = Vec::with_capacity(repeats);
     for repeat_index in 0..repeats {
         let output = run(client, dataset.clone(), requested_model_ids.clone()).await
@@ -847,6 +850,14 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
 mod answer_gate_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn repeated_benchmark_requires_two_to_ten_runs() {
+        assert!(validate_repeat_count(1).is_err());
+        assert!(validate_repeat_count(2).is_ok());
+        assert!(validate_repeat_count(10).is_ok());
+        assert!(validate_repeat_count(11).is_err());
+    }
 
     #[test]
     fn reviewer_independence_requires_distinct_runtime_model_and_weights() {
