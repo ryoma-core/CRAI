@@ -85,7 +85,9 @@ fn verify_unit_conversion(c: &DomainCheck, answer: &str) -> Result<DomainCheckRe
     let expected = convert_unit(value, from, to).filter(|value| value.is_finite())
         .ok_or_else(|| format!("Unit conversion {} uses unsupported or incompatible units", c.id))?;
     let scope = assertion_scope(c, answer).unwrap_or("");
-    let unit_present = scope.to_lowercase().split(|ch: char| !(ch.is_alphanumeric() || ch == '°')).any(|token| token == to.to_lowercase());
+    let target_unit=canonical_unit(to);
+    let unit_present = scope.to_lowercase().split(|ch: char| !(ch.is_alphanumeric() || ch == '°'))
+        .any(|token| canonical_unit(token)==target_unit);
     let observed = find_numeric_answer(scope, expected, c.tolerance.unwrap_or_else(|| (expected.abs()*0.001).max(1e-9)));
     let passed = unit_present && observed.is_some();
     Ok(result(c, if passed {"passed"} else {"failed"}, Some(expected), observed,
@@ -427,6 +429,28 @@ fn find_numeric_answer(answer: &str, expected: f64, tolerance: f64) -> Option<f6
     }
     values.into_iter().find(|v| (v - expected).abs() <= tolerance)
 }
+fn canonical_unit(name: &str) -> &'static str {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "m"|"meter"|"meters" => "meter",
+        "km"|"kilometer"|"kilometers" => "kilometer",
+        "cm"|"centimeter"|"centimeters" => "centimeter",
+        "mm"|"millimeter"|"millimeters" => "millimeter",
+        "in"|"inch"|"inches" => "inch",
+        "ft"|"foot"|"feet" => "foot",
+        "g"|"gram"|"grams" => "gram",
+        "kg"|"kilogram"|"kilograms" => "kilogram",
+        "lb"|"lbs"|"pound"|"pounds" => "pound",
+        "ms"|"millisecond"|"milliseconds" => "millisecond",
+        "s"|"sec"|"second"|"seconds" => "second",
+        "min"|"minute"|"minutes" => "minute",
+        "h"|"hr"|"hour"|"hours" => "hour",
+        "c"|"°c"|"celsius" => "celsius",
+        "f"|"°f"|"fahrenheit" => "fahrenheit",
+        "k"|"kelvin" => "kelvin",
+        _ => "",
+    }
+}
+
 fn convert_unit(value: f64, from: &str, to: &str) -> Option<f64> {
     let unit = |name: &str| -> Option<(&'static str, f64, f64)> { Some(match name.trim().to_ascii_lowercase().as_str() {
         "m"|"meter"|"meters" => ("length",1.0,0.0), "km"|"kilometer"|"kilometers" => ("length",1000.0,0.0),
