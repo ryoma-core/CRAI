@@ -282,22 +282,19 @@ fn evaluate_case(
             })
             .collect::<Vec<_>>();
 
-        let identified = claim.expected_claim_id.as_deref()
-            .and_then(|id| expected_by_id.get(id).map(|reference| (id, *reference)));
-        let best = identified.or_else(|| expected.expected_claims.iter()
-            .map(|reference| (reference.id.as_str(), reference))
-            .max_by(|left, right| lexical_similarity(&claim.text, &left.1.text)
-                .total_cmp(&lexical_similarity(&claim.text, &right.1.text)))
-            .filter(|(_, reference)| lexical_similarity(&claim.text, &reference.text) >= CLAIM_MATCH_THRESHOLD));
+        let best = if let Some(claim_id) = claim.expected_claim_id.as_deref() {
+            expected_by_id.get(claim_id).map(|reference| (claim_id, *reference))
+        } else {
+            expected.expected_claims.iter()
+                .map(|reference| (reference.id.as_str(), reference))
+                .max_by(|left, right| lexical_similarity(&claim.text, &left.1.text)
+                    .total_cmp(&lexical_similarity(&claim.text, &right.1.text)))
+                .filter(|(_, reference)| lexical_similarity(&claim.text, &reference.text) >= CLAIM_MATCH_THRESHOLD)
+        };
 
         let matched = best;
         if let Some((claim_id, reference)) = matched {
             if !matched_observed.insert(claim_id.to_string()) {
-                unsupported_claim_count += 1;
-                unmatched_claims.push(claim.text.clone());
-                continue;
-            }
-            if claim.expected_claim_id.as_deref().is_some_and(|id| !expected_by_id.contains_key(id)) {
                 unsupported_claim_count += 1;
                 unmatched_claims.push(claim.text.clone());
                 continue;

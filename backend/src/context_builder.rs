@@ -806,7 +806,9 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
     } else {
         status
     };
-    let review_required = !invalid_ids.is_empty() || !weak_evidence_claims.is_empty();
+    let invalid_citation_count = invalid_ids.len();
+    let weak_evidence_claim_count = weak_evidence_claims.len();
+    let review_required = invalid_citation_count > 0 || weak_evidence_claim_count > 0;
     let evidence_gate_status = if review_required {
         "review_required"
     } else if citations.is_empty() {
@@ -827,8 +829,8 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
     response["crai_evidence_gate"] = json!({
         "status": evidence_gate_status,
         "review_required": review_required,
-        "invalid_citation_count": invalid_ids.len(),
-        "weak_evidence_claim_count": weak_evidence_claims.len(),
+        "invalid_citation_count": invalid_citation_count,
+        "weak_evidence_claim_count": weak_evidence_claim_count,
         "semantic_entailment_verified": false,
         "enforcement": "warning_only_generation_is_not_blocked",
         "reason": "현재 검사는 Citation ID와 보수적 어휘 신호만 확인하며 자연어 함의·사실성 판정은 수행하지 않음"
