@@ -7236,6 +7236,7 @@ pub async fn attach_verification(
              FROM agent_run_patch_batches l
              JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
              WHERE l.project_id=? AND l.run_id=? AND b.status='applied'
+               AND EXISTS(SELECT 1 FROM agent_run_repair_attempts a WHERE a.project_id=l.project_id AND a.run_id=l.run_id)
                AND NOT EXISTS(SELECT 1 FROM project_patch_batch_rollbacks r WHERE r.batch_id=b.id)
              ORDER BY b.rowid DESC LIMIT 1",
         )
