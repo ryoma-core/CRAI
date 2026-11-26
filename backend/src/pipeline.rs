@@ -74,6 +74,8 @@ pub struct PipelineStats {
     pub total_chunks: usize,
     pub lossy_decoded_files: usize,
     pub decode_warnings: Vec<String>,
+    #[serde(default)]
+    pub reused_active_generation: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1096,6 +1098,7 @@ fn stats_for_published_generation(
         total_chunks,
         lossy_decoded_files: 0,
         decode_warnings: Vec::new(),
+        reused_active_generation: false,
     };
     for (source, source_hash) in files {
         let relative = source
@@ -1453,6 +1456,7 @@ pub fn build_generation(
                     Some(&active_manifest.documents),
                 )?;
                 stats.resumed_documents = 0;
+                stats.reused_active_generation = true;
                 eprintln!(
                     "Knowledge incremental Sync no-op: generation={}, unchanged={}, chunks={}",
                     stats.generation_id, stats.unchanged, stats.total_chunks
@@ -1623,6 +1627,7 @@ pub fn build_generation(
         total_chunks: 0,
         lossy_decoded_files: 0,
         decode_warnings: Vec::new(),
+        reused_active_generation: false,
     };
 
     for result in processed {

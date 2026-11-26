@@ -5842,6 +5842,45 @@ async fn run_knowledge_pipeline(
         stats.total_chunks,
         pipeline_started.elapsed().as_secs_f64()
     );
+    if stats.reused_active_generation {
+        let expected_chunks = generation_dir.join("chunks.jsonl");
+        let active_retriever = state.retriever.read().await;
+        let retriever_matches = active_retriever
+            .source_path()
+            .is_some_and(|path| path == expected_chunks.as_path());
+        if retriever_matches {
+            eprintln!(
+                "Knowledge pipeline no-op complete: generation={}, chunks={}, elapsed_ms={}",
+                stats.generation_id,
+                stats.total_chunks,
+                pipeline_started.elapsed().as_millis()
+            );
+            return Ok(Json(json!({
+                "success": true,
+                "message": "Knowledge is already synchronized; active generation reused",
+                "stats": stats,
+                "loaded_chunks": stats.total_chunks,
+                "embeddings": {
+                    "enabled": state.embedding_provider.is_some(),
+                    "generated_embeddings": 0,
+                    "reused_embeddings": stats.total_chunks,
+                    "total_chunks": stats.total_chunks,
+                    "skipped": true
+                },
+                "ann_artifact_build": { "skipped": true, "reason": "generation unchanged" },
+                "incremental_reuse": {
+                    "unchanged_files_reused_without_re_extraction": stats.unchanged,
+                    "modified_files_re_extracted": 0,
+                    "new_files_extracted": 0,
+                    "deleted_files": 0,
+                    "chunk_embeddings_reused_without_regeneration": stats.total_chunks,
+                    "chunk_embeddings_generated": 0,
+                    "total_chunk_embeddings": stats.total_chunks
+                }
+            })));
+        }
+    }
+
     eprintln!(
         "Knowledge embedding preparation entered: generation_id={}",
         stats.generation_id
