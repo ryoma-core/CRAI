@@ -3141,7 +3141,7 @@ mod job_result_tests {
 
 #[cfg(test)]
 mod command_claim_tests {
-    use sqlx::{Connection, Row};
+    use sqlx::Row;
 
     #[tokio::test]
     async fn atomic_command_claim_returns_each_pending_command_to_only_one_poller() {
