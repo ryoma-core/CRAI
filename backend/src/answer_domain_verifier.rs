@@ -374,8 +374,10 @@ fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, 
     };
     let stdout_truncated = fs::metadata(&stdout_path).map(|metadata| metadata.len()>16*1024).unwrap_or(false);
     let stderr_truncated = fs::metadata(&stderr_path).map(|metadata| metadata.len()>4*1024).unwrap_or(false);
-    let mut stdout_text = fs::read_to_string(&stdout_path).unwrap_or_default().chars().take(16_384).collect::<String>();
-    let mut stderr_text = fs::read_to_string(&stderr_path).unwrap_or_default().chars().take(4_096).collect::<String>();
+    let stdout_bytes=fs::read(&stdout_path).unwrap_or_default();
+    let stderr_bytes=fs::read(&stderr_path).unwrap_or_default();
+    let mut stdout_text=String::from_utf8_lossy(&stdout_bytes[..stdout_bytes.len().min(16*1024)]).into_owned();
+    let mut stderr_text=String::from_utf8_lossy(&stderr_bytes[..stderr_bytes.len().min(4*1024)]).into_owned();
     if stdout_truncated {stdout_text.push('\0');}
     if stderr_truncated {stderr_text.push_str(" [stderr truncated]");}
     let _ = fs::remove_dir_all(&root);
