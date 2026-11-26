@@ -1490,6 +1490,9 @@ mod tests {
         assert_eq!(calibration.label_count, 2);
         assert_eq!(calibration.accuracy, 1.0);
         assert_eq!(calibration.macro_f1, 1.0);
+        assert!(calibration.brier_score < 0.01);
+        assert!((calibration.expected_calibration_error - 0.1).abs() < 1e-9);
+        assert_eq!(calibration.reliability_bins[0].bin_index, 9);
     }
 
     #[test]
