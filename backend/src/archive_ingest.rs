@@ -24,7 +24,7 @@ fn safe_archive_entry(name: &str) -> Result<PathBuf, String> {
     if name.trim().is_empty()
         || name.starts_with('/')
         || name.starts_with('\\')
-        || name.as_bytes().get(1) == Some(&b':')
+        || name.contains(':')
     {
         return Err(format!("Unsafe ZIP entry path: {name:?}"));
     }
@@ -132,7 +132,7 @@ pub fn ingest_root_archives(
         .map(|entry| entry.path())
         .filter(|path| {
             path.is_file()
-                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+                && path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
         })
         .collect::<Vec<_>>();
     archives.sort();
@@ -209,10 +209,10 @@ pub fn ingest_root_archives(
                     format!("Archive destination directory creation failed for {}: {error}", parent.display())
                 })?;
             }
-            if destination.exists() {
-                if !destination.is_file() {
+            if let Ok(metadata) = fs::symlink_metadata(&destination) {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
                     let _ = fs::remove_dir_all(&staging);
-                    return Err(format!("Archive file conflicts with non-file destination: {}", destination.display()));
+                    return Err(format!("Archive file conflicts with a non-regular destination: {}", destination.display()));
                 }
                 archive_replaced += 1;
             }
