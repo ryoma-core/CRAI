@@ -15,6 +15,8 @@ pub struct AnswerEvaluationCase {
     pub id: String,
     pub question: String,
     pub expected_claims: Vec<ExpectedClaim>,
+    #[serde(default)]
+    pub mutually_exclusive_claim_groups: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -27,9 +29,13 @@ pub struct ExpectedClaim {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AnswerResponse {
     pub case_id: String,
+    #[serde(default)]
+    pub model_id: String,
     pub answer: String,
     pub claims: Vec<ObservedClaim>,
     pub citation_sources: Vec<CitationSource>,
+    #[serde(default)]
+    pub reasoning_steps: Vec<ReasoningStep>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -37,6 +43,17 @@ pub struct ObservedClaim {
     pub text: String,
     #[serde(default)]
     pub citation_ids: Vec<String>,
+    #[serde(default)]
+    pub expected_claim_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReasoningStep {
+    pub id: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub supports_claim_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -54,6 +71,7 @@ pub struct AnswerEvaluationReport {
     pub evaluation_scope: &'static str,
     pub metrics: AnswerEvaluationMetrics,
     pub cases: Vec<AnswerCaseResult>,
+    pub model_comparison: std::collections::BTreeMap<String, ModelQualityMetrics>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,7 +81,20 @@ pub struct AnswerEvaluationMetrics {
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
     pub completeness: f64,
+    pub observed_claim_precision: f64,
+    pub reasoning_structure_validity: f64,
+    pub contradiction_count: usize,
     pub semantic_correctness: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelQualityMetrics {
+    pub response_count: usize,
+    pub expected_claim_coverage: f64,
+    pub observed_claim_precision: f64,
+    pub citation_id_validity: f64,
+    pub unsupported_claim_rate: f64,
+    pub reasoning_structure_validity: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +107,11 @@ pub struct AnswerCaseResult {
     pub citation_source_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
+    pub observed_claim_precision: f64,
+    pub reasoning_step_count: usize,
+    pub invalid_reasoning_dependencies: Vec<String>,
+    pub reasoning_cycle: bool,
+    pub contradiction_count: usize,
     pub invalid_citation_ids: Vec<String>,
     pub unmatched_claims: Vec<String>,
 }
@@ -132,6 +168,44 @@ pub fn evaluate(
     let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
     let unsupported_claim_rate =
         mean_non_empty(cases.iter().map(|case| case.unsupported_claim_rate));
+    let observed_claim_precision =
+        mean_non_empty(cases.iter().map(|case| case.observed_claim_precision));
+    let reasoning_structure_validity =
+        mean_non_empty(cases.iter().map(|case| {
+            if case.reasoning_step_count == 0 { 0.0 }
+            else if case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle { 1.0 }
+            else { 0.0 }
+        }));
+    let contradiction_count = cases.iter().map(|case| case.contradiction_count).sum();
+
+    let mut model_cases: HashMap<String, Vec<&AnswerCaseResult>> = HashMap::new();
+    for response in response_by_id.values() {
+        let model_id = if response.model_id.trim().is_empty() {
+            "unspecified".to_string()
+        } else {
+            response.model_id.trim().to_string()
+        };
+        let case_result = cases.iter().find(|case| case.case_id == response.case_id)
+            .ok_or_else(|| format!("Missing evaluated case {}", response.case_id))?;
+        model_cases.entry(model_id).or_default().push(case_result);
+    }
+    let model_comparison = model_cases.into_iter().map(|(model_id, model_results)| {
+        let n = model_results.len() as f64;
+        let avg = |f: fn(&AnswerCaseResult) -> f64| model_results.iter().map(|case| f(case)).sum::<f64>() / n;
+        let reasoning = model_results.iter().map(|case| {
+            if case.reasoning_step_count == 0 { 0.0 }
+            else if case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle { 1.0 }
+            else { 0.0 }
+        }).sum::<f64>() / n;
+        (model_id, ModelQualityMetrics {
+            response_count: model_results.len(),
+            expected_claim_coverage: avg(|case| case.expected_claim_coverage),
+            observed_claim_precision: avg(|case| case.observed_claim_precision),
+            citation_id_validity: avg(|case| case.citation_id_validity),
+            unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
+            reasoning_structure_validity: reasoning,
+        })
+    }).collect();
 
     let created_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -150,9 +224,13 @@ pub fn evaluate(
             citation_id_validity,
             unsupported_claim_rate,
             completeness: expected_claim_coverage,
+            observed_claim_precision,
+            reasoning_structure_validity,
+            contradiction_count,
             semantic_correctness: "not_evaluated_requires_human_review_or_independent_judge",
         },
         cases,
+        model_comparison,
     })
 }
 
@@ -179,6 +257,11 @@ fn evaluate_case(
     let mut matched_expected = HashSet::new();
     let mut unmatched_claims = Vec::new();
     let mut unsupported_claim_count = 0usize;
+    let expected_by_id = expected.expected_claims.iter()
+        .map(|claim| (claim.id.as_str(), claim))
+        .collect::<HashMap<_, _>>();
+    let mut matched_observed = HashSet::new();
+    let mut asserted_expected_ids = HashSet::new();
 
     for claim in &response.claims {
         let cited_sources = claim
@@ -199,17 +282,31 @@ fn evaluate_case(
             })
             .collect::<Vec<_>>();
 
-        let best = expected
-            .expected_claims
-            .iter()
-            .enumerate()
-            .map(|(index, reference)| (index, lexical_similarity(&claim.text, &reference.text)))
-            .max_by(|left, right| left.1.total_cmp(&right.1));
+        let identified = claim.expected_claim_id.as_deref()
+            .and_then(|id| expected_by_id.get(id).map(|reference| (id, *reference)));
+        let best = identified.or_else(|| expected.expected_claims.iter()
+            .map(|reference| (reference.id.as_str(), reference))
+            .max_by(|left, right| lexical_similarity(&claim.text, &left.1.text)
+                .total_cmp(&lexical_similarity(&claim.text, &right.1.text)))
+            .filter(|(_, reference)| lexical_similarity(&claim.text, &reference.text) >= CLAIM_MATCH_THRESHOLD));
 
-        let matched = best.filter(|(_, score)| *score >= CLAIM_MATCH_THRESHOLD);
-        if let Some((index, _)) = matched {
+        let matched = best;
+        if let Some((claim_id, reference)) = matched {
+            if !matched_observed.insert(claim_id.to_string()) {
+                unsupported_claim_count += 1;
+                unmatched_claims.push(claim.text.clone());
+                continue;
+            }
+            if claim.expected_claim_id.as_deref().is_some_and(|id| !expected_by_id.contains_key(id)) {
+                unsupported_claim_count += 1;
+                unmatched_claims.push(claim.text.clone());
+                continue;
+            }
+            if claim.expected_claim_id.is_some() {
+                asserted_expected_ids.insert(claim_id.to_string());
+            }
+            let index = expected.expected_claims.iter().position(|item| item.id == claim_id).unwrap();
             matched_expected.insert(index);
-            let reference = &expected.expected_claims[index];
             let required = reference
                 .required_sources
                 .iter()
@@ -248,6 +345,16 @@ fn evaluate_case(
     } else {
         unsupported_claim_count as f64 / observed_count as f64
     };
+    let observed_claim_precision = if observed_count == 0 {
+        0.0
+    } else {
+        matched_observed.len() as f64 / observed_count as f64
+    };
+    let (invalid_reasoning_dependencies, reasoning_cycle) =
+        validate_reasoning_graph(&response.reasoning_steps, &expected_by_id);
+    let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
+        .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
+        .count();
 
     Ok(AnswerCaseResult {
         case_id: expected.id.clone(),
@@ -258,9 +365,65 @@ fn evaluate_case(
         citation_source_precision,
         citation_id_validity,
         unsupported_claim_rate,
+        observed_claim_precision,
+        reasoning_step_count: response.reasoning_steps.len(),
+        invalid_reasoning_dependencies,
+        reasoning_cycle,
+        contradiction_count,
         invalid_citation_ids,
         unmatched_claims,
     })
+}
+
+fn validate_reasoning_graph(
+    steps: &[ReasoningStep],
+    expected_claims: &HashMap<&str, &ExpectedClaim>,
+) -> (Vec<String>, bool) {
+    let mut ids = HashSet::new();
+    let mut invalid = Vec::new();
+    for step in steps {
+        if step.id.trim().is_empty() || !ids.insert(step.id.as_str()) {
+            invalid.push(format!("duplicate_or_empty_step_id:{}", step.id));
+        }
+        for claim_id in &step.supports_claim_ids {
+            if !expected_claims.contains_key(claim_id.as_str()) {
+                invalid.push(format!("unknown_claim:{}:{}", step.id, claim_id));
+            }
+        }
+    }
+    let step_ids = steps.iter().map(|step| step.id.as_str()).collect::<HashSet<_>>();
+    let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
+    for step in steps {
+        for dependency in &step.depends_on {
+            if !step_ids.contains(dependency.as_str()) {
+                invalid.push(format!("unknown_dependency:{}:{}", step.id, dependency));
+            } else {
+                edges.entry(step.id.as_str()).or_default().push(dependency.as_str());
+            }
+        }
+    }
+
+    fn visit<'a>(
+        node: &'a str,
+        edges: &HashMap<&'a str, Vec<&'a str>>,
+        visiting: &mut HashSet<&'a str>,
+        visited: &mut HashSet<&'a str>,
+    ) -> bool {
+        if visiting.contains(node) { return true; }
+        if visited.contains(node) { return false; }
+        visiting.insert(node);
+        if edges.get(node).is_some_and(|next| next.iter().any(|child| visit(child, edges, visiting, visited))) {
+            return true;
+        }
+        visiting.remove(node);
+        visited.insert(node);
+        false
+    }
+
+    let mut visiting = HashSet::new();
+    let mut visited = HashSet::new();
+    let cycle = steps.iter().any(|step| visit(step.id.as_str(), &edges, &mut visiting, &mut visited));
+    (invalid, cycle)
 }
 
 fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
@@ -339,6 +502,7 @@ mod tests {
                 cases: vec![AnswerEvaluationCase {
                     id: "case-1".into(),
                     question: "How does Kerberos validate tickets?".into(),
+                    mutually_exclusive_claim_groups: Vec::new(),
                     expected_claims: vec![
                         ExpectedClaim {
                             id: "claim-1".into(),
@@ -355,15 +519,19 @@ mod tests {
             },
             AnswerResponse {
                 case_id: "case-1".into(),
+                model_id: "fixture-model".into(),
                 answer: "Kerberos validates tickets and the KDC issues TGTs.".into(),
+                reasoning_steps: Vec::new(),
                 claims: vec![
                     ObservedClaim {
                         text: "Kerberos validates tickets using the service ticket and session key".into(),
                         citation_ids: vec!["K1".into()],
+                        expected_claim_id: Some("claim-1".into()),
                     },
                     ObservedClaim {
                         text: "The KDC issues ticket granting tickets".into(),
                         citation_ids: vec!["K9".into()],
+                        expected_claim_id: Some("claim-2".into()),
                     },
                 ],
                 citation_sources: vec![CitationSource {
@@ -393,6 +561,33 @@ mod tests {
         let (dataset, response) = fixture();
         assert!(evaluate(dataset.clone(), Vec::new()).is_err());
         assert!(evaluate(dataset, vec![response.clone(), response]).is_err());
+    }
+
+    #[test]
+    fn validates_reasoning_dependency_graph_and_detects_cycles() {
+        let expected = HashMap::new();
+        let valid = vec![
+            ReasoningStep { id: "premise".into(), depends_on: vec![], supports_claim_ids: vec![] },
+            ReasoningStep { id: "conclusion".into(), depends_on: vec!["premise".into()], supports_claim_ids: vec![] },
+        ];
+        let (invalid, cycle) = validate_reasoning_graph(&valid, &expected);
+        assert!(invalid.is_empty());
+        assert!(!cycle);
+
+        let cyclic = vec![
+            ReasoningStep { id: "a".into(), depends_on: vec!["b".into()], supports_claim_ids: vec![] },
+            ReasoningStep { id: "b".into(), depends_on: vec!["a".into()], supports_claim_ids: vec![] },
+        ];
+        let (_, cycle) = validate_reasoning_graph(&cyclic, &expected);
+        assert!(cycle);
+    }
+
+    #[test]
+    fn identifies_model_comparison_and_claim_precision() {
+        let (dataset, response) = fixture();
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.model_comparison["fixture-model"].response_count, 1);
+        assert_eq!(report.metrics.observed_claim_precision, 1.0);
     }
 
     #[test]
