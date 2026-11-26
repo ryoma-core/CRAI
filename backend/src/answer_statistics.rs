@@ -65,6 +65,8 @@ const METRICS: &[Metric] = &[
     Metric { name: "semantic_supported_claim_rate", score: |c| c.supported_claim_rate },
     Metric { name: "reasoning_semantic_validity", score: |c| c.reasoning_semantic_validity },
     Metric { name: "reviewer_human_gold_macro_f1", score: |c| c.reviewer_calibration.as_ref().map(|m| m.macro_f1) },
+    Metric { name: "reviewer_human_gold_brier_score", score: |c| c.reviewer_calibration.as_ref().map(|m| m.brier_score) },
+    Metric { name: "reviewer_human_gold_ece", score: |c| c.reviewer_calibration.as_ref().map(|m| m.expected_calibration_error) },
     Metric { name: "deterministic_domain_check_pass_rate", score: |c| c.domain_check_pass_rate },
 ];
 
