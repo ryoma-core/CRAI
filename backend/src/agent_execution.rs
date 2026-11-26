@@ -710,6 +710,98 @@ async fn persist_agent_role_state(
     Ok(())
 }
 
+
+async fn persist_agent_role_state_fenced(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    role: AgentRole,
+    stage: &str,
+    cycle: usize,
+    status: &str,
+    output: &Value,
+    request_payload: &Value,
+) -> Result<(), String> {
+    let Some(dispatch_id) = request_payload.get("crai_task_dispatch_id").and_then(Value::as_str) else {
+        return persist_agent_role_state(pool, project_id, run_id, role, stage, cycle, status, output).await;
+    };
+    let lease_owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str)
+        .filter(|value| !value.is_empty()).ok_or_else(|| "Role checkpoint has no lease owner".to_string())?;
+    let lease_epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64)
+        .filter(|epoch| *epoch >= 1).ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let lease = sqlx::query(
+        "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
+         WHERE id=? AND project_id=? AND status='running' AND lease_owner=?
+           AND lease_epoch=? AND lease_expires_at_unix>=?",
+    ).bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch).bind(now_unix())
+     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    if lease.rows_affected() != 1 {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Err("Dispatch lease expired or was reassigned; stale role checkpoint rejected".into());
+    }
+    let role_name = role.as_str();
+    let task_id = output
+        .get("task_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let persisted_stage = task_id
+        .map(|id| format!("task:{id}:{stage}"))
+        .unwrap_or_else(|| stage.to_string());
+    if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
+        return Err(format!("Unsupported persistent Agent role: {role_name}"));
+    }
+    if !matches!(status, "running" | "completed" | "warning" | "failed") {
+        return Err(format!("Unsupported persistent Agent state: {status}"));
+    }
+    let encoded = serde_json::to_string(output).map_err(|error| error.to_string())?;
+    if encoded.len() > 64 * 1024 {
+        return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
+    }
+    let now = now_unix();
+    let result = sqlx::query(
+        "INSERT INTO agent_run_role_states
+         (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,?,1,?,?)
+         ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
+            status=excluded.status,
+            output_json=excluded.output_json,
+            revision=agent_run_role_states.revision+1,
+            updated_at_unix=excluded.updated_at_unix
+         WHERE agent_run_role_states.project_id=excluded.project_id"
+    )
+    .bind(run_id).bind(project_id).bind(role_name).bind(&persisted_stage)
+    .bind(cycle as i64).bind(status).bind(&encoded).bind(now).bind(now)
+    .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
+    if result.rows_affected() != 1 {
+        return Err(format!(
+            "Refused to overwrite {role_name} state because the run/project identity did not match"
+        ));
+    }
+    if let Some(task_id) = task_id {
+        let task_result = sqlx::query(
+            "INSERT INTO agent_task_role_states
+             (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+             VALUES(?,?,?,?,?,?,?, ?,1,?,?)
+             ON CONFLICT(run_id,task_id,role,stage,cycle) DO UPDATE SET
+                status=excluded.status,output_json=excluded.output_json,
+                revision=agent_task_role_states.revision+1,
+                updated_at_unix=excluded.updated_at_unix
+             WHERE agent_task_role_states.project_id=excluded.project_id"
+        )
+        .bind(run_id).bind(project_id).bind(task_id).bind(role_name).bind(stage)
+        .bind(cycle as i64).bind(status).bind(&encoded).bind(now).bind(now)
+        .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} task state: {error}"))?;
+        if task_result.rows_affected() != 1 {
+            return Err(format!(
+                "Refused to overwrite {role_name} state for a different task/project identity"
+            ));
+        }
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn record_agent_role_step(
     results: &mut Vec<Value>,
     role: AgentRole,
@@ -3594,7 +3686,7 @@ async fn run_tool_followup_inner(
     };
     // The action cursor is a stable invocation key for this bounded run. Persist
     // dispatch before network I/O so a restart can identify in-flight role work.
-    persist_agent_role_state(
+    persist_agent_role_state_fenced(
         &state.agent_db,
         project_id,
         run_id,
@@ -3607,7 +3699,7 @@ async fn run_tool_followup_inner(
             "action_count":current_action_count,
             "task_id":request_payload.get("crai_active_task_id")
         }),
-    )
+    , request_payload)
     .await?;
     set_execution_stage(&state.agent_db, project_id, run_id, stage).await?;
     let remaining = execution_stage_budget_remaining(&state.agent_db, project_id, run_id)
@@ -3874,7 +3966,7 @@ async fn run_tool_followup_inner(
     let mut runtime_identity =
         probe_runtime_model_identity(&state.client, &runtime_url, requested_model).await;
     budget["runtime_identity"] = runtime_identity.clone();
-    persist_agent_role_state(
+    persist_agent_role_state_fenced(
         &state.agent_db,
         project_id,
         run_id,
@@ -3888,7 +3980,7 @@ async fn run_tool_followup_inner(
             "runtime_identity":runtime_identity.clone(),
             "prompt_policy":prompt_policy_metadata.clone()
         }),
-    )
+    , request_payload)
     .await?;
     if matches!(role, AgentRole::Reviewer | AgentRole::Tester)
         && runtime_identity
@@ -3897,7 +3989,7 @@ async fn run_tool_followup_inner(
             != Some(true)
     {
         let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
-        persist_agent_role_state(
+        persist_agent_role_state_fenced(
             &state.agent_db,
             project_id,
             run_id,
@@ -3906,7 +3998,7 @@ async fn run_tool_followup_inner(
             current_action_count,
             "warning",
             &json!({"error":error.clone(),"runtime_identity":runtime_identity.clone()}),
-        )
+        , request_payload)
         .await?;
         return Err(error);
     }
@@ -4027,7 +4119,7 @@ async fn run_tool_followup_inner(
         }
         _ => Value::Null,
     };
-    persist_agent_role_state(
+    persist_agent_role_state_fenced(
         &state.agent_db,
         project_id,
         run_id,
@@ -4045,7 +4137,7 @@ async fn run_tool_followup_inner(
             "arbitration":arbitration,
             "specialist_findings":specialist_findings
         }),
-    )
+    , request_payload)
     .await?;
     Ok((content, next_actions, deferred, budget))
 }
