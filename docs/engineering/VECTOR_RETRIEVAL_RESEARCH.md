@@ -70,3 +70,18 @@ After the Knowledge Generation has been activated and the backend has loaded it,
 The script verifies the configured embedding provider, sends a live embedding request, requires the loaded retriever to report an ANN-backed vector index as ready, and then exercises the production \`POST /api/knowledge/search\` route. It fails rather than silently treating BM25-only fallback as a successful vector test.
 
 This is a connection smoke test, not a recall-quality benchmark. Use the ANN evaluation dataset and exact-vs-ANN comparison endpoints for Recall@K, latency, build-time and index-size measurements. The production search handler can fall back to BM25 on per-query embedding failure, so the script checks provider connectivity immediately before the search and records the active index state; detailed request-level tracing remains a separate observability improvement.
+
+
+## Append-only HNSW Incremental Build (검증 대상)
+
+현재 구현에는 단순한 Full Rebuild 외에도 Append-only Incremental Build 경로가 있다.
+
+- 이전 HNSW Artifact의 Embedding Model ID와 Checksum을 검증한다.
+- 현재 Embedding JSONL의 앞부분이 이전 Artifact의 전체 Embedding Fingerprint와 정확히 일치해야 한다.
+- 새 Embedding만 Delta 파일로 추출해 기존 그래프에 Insert한다.
+- 기존 Artifact는 수정하지 않고 새 Generation Artifact로 게시한다.
+- 문서 수정·삭제·순서 변경 등으로 Prefix가 달라지면 Incremental 경로를 거부하고 Full Rebuild로 안전하게 전환한다.
+
+다만 Incremental Build도 기존 HNSW Graph 전체를 메모리에 다시 Load하고, 갱신된 Graph 전체를 새 Artifact로 Dump한다. 따라서 기존 Vector의 재삽입 비용은 줄이지만 Graph 전체 메모리 점유와 직렬화 I/O는 남는다. 대규모 KB에서는 이 두 비용을 별도로 측정해야 한다.
+
+현재 고정 파라미터는 M=16, efConstruction=200, efSearch=64다. 파라미터 변경은 Recall@K와 p95 Latency, Build Time, Peak Memory를 동일 Corpus에서 비교한 뒤 결정한다.

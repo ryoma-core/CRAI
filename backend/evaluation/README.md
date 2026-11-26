@@ -296,13 +296,19 @@ successful Windows build are still required validation gates.
 ## HNSW rebuild and embedding reuse
 
 Embedding generation can reuse previous-generation vectors by stable Chunk ID and
-embedding-model identity. This reduces repeated model inference when most Chunks
-are unchanged. It does **not** incrementally mutate the HNSW graph: the current
-ANN artifact is immutable and bound to one Generation plus the complete
-Embeddings JSONL fingerprint. When a new Generation has a different embedding
-source, CRAI builds a new complete HNSW artifact. Treat HNSW graph construction
-as a full rebuild until a separately versioned segmented/delta-index design is
-implemented and validated.
+embedding-model identity. The ANN builder also has an append-only incremental path:
+it validates that the current embedding source preserves the base artifact's exact
+prefix, inserts only the new suffix vectors, and publishes a new immutable artifact.
+The base artifact is never modified. If chunks were modified, deleted, or reordered,
+the prefix validation rejects the incremental path and the API safely falls back to
+a full rebuild.
+
+The incremental path still reloads the base HNSW graph into memory and serializes
+the updated graph into a new artifact. It therefore avoids re-inserting old vectors,
+but it does not avoid full-graph memory residency, graph serialization, or copying
+the Chunk ID mapping. Measure those costs separately before claiming near-constant
+incremental build time. The raw vector-byte preflight remains only a lower bound,
+not a hard process-memory limit.
 
 The current HNSW builder streams Embeddings JSONL records but keeps the HNSW
 construction graph resident in process memory. The raw vector-byte preflight is
