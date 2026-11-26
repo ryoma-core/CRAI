@@ -787,6 +787,7 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
 fn load_document_checkpoint(
     checkpoint_dir: &Path,
     document_id: &str,
+    source_path: &str,
     source_hash: &str,
     generation_dir: &Path,
 ) -> Result<Option<DocumentCheckpoint>, String> {
@@ -815,6 +816,7 @@ fn load_document_checkpoint(
     if checkpoint.source_sha256 != source_hash
         || checkpoint.document.sha256 != source_hash
         || checkpoint.document.document_id != document_id
+        || checkpoint.document.source_path != source_path
         || checkpoint.document.artifact != expected_artifact
     {
         return Ok(None);
@@ -834,7 +836,17 @@ fn load_document_checkpoint(
             Ok(chunk) => chunk,
             Err(_) => return Ok(None),
         };
-        if chunk.document_id != document_id || chunk.chunk_index != count {
+        let expected_chunk_id = format!(
+            "{}:{}:{}",
+            document_id,
+            chunk.chunk_index,
+            sha256_string(&chunk.content)
+        );
+        if chunk.document_id != document_id
+            || chunk.source_path != source_path
+            || chunk.chunk_index != count
+            || chunk.chunk_id != expected_chunk_id
+        {
             return Ok(None);
         }
         count += 1;
@@ -985,7 +997,7 @@ fn process_source_document(
     let old = previous_docs.and_then(|documents| documents.get(&id));
 
     if let Some(checkpoint) =
-        load_document_checkpoint(checkpoint_dir, &id, source_hash, generation_dir)?
+        load_document_checkpoint(checkpoint_dir, &id, &relative, source_hash, generation_dir)?
     {
         let status = if old.is_some_and(|document| document.sha256 == source_hash) {
             DocumentProcessStatus::Unchanged
