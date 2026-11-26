@@ -529,6 +529,8 @@ pub async fn verify_snapshot(
     let rows = sqlx::query("SELECT path, size_bytes, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path")
         .bind(&snapshot_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let expected_project_id = project_id.clone();
+    let expected_snapshot_id = snapshot_id.clone();
     let storage = storage_root();
     let checks = tokio::task::spawn_blocking(move || {
         let mut verified = 0usize;
@@ -553,8 +555,30 @@ pub async fn verify_snapshot(
                 return (verified, failures);
             }
         };
+        if manifest.version != 1
+            || manifest.project_id != expected_project_id
+            || manifest.snapshot_id != expected_snapshot_id
+        {
+            failures.push(json!({
+                "error": "Snapshot manifest version or identity does not match the requested Snapshot",
+                "version": manifest.version,
+                "project_id": manifest.project_id,
+                "snapshot_id": manifest.snapshot_id
+            }));
+            return (verified, failures);
+        }
         let mut manifest_files = manifest.files.clone();
         manifest_files.sort_by(|left, right| left.path.cmp(&right.path));
+        if manifest_files.windows(2).any(|pair| pair[0].path == pair[1].path) {
+            failures.push(json!({ "error": "Snapshot manifest contains duplicate paths" }));
+            return (verified, failures);
+        }
+        for file in &manifest_files {
+            if let Err(error) = safe_relative_path(&file.path) {
+                failures.push(json!({ "path": file.path, "error": error }));
+                return (verified, failures);
+            }
+        }
         if manifest_files.len() != rows.len() {
             failures.push(json!({
                 "error": "Snapshot manifest file count does not match database metadata",
