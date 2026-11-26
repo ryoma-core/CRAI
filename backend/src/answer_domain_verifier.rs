@@ -45,8 +45,11 @@ fn result(c: &DomainCheck, status: &str, expected: Option<f64>, observed: Option
 }
 fn assertion_scope<'a>(check: &DomainCheck, answer: &'a str) -> Option<&'a str> {
     let Some(assertion) = check.assertion.as_deref().filter(|value| !value.trim().is_empty()) else { return Some(answer); };
-    answer.split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？'))
-        .find(|sentence| sentence.to_lowercase().contains(&assertion.to_lowercase()))
+    let normalized = answer.to_lowercase();
+    let position = normalized.find(&assertion.to_lowercase())?;
+    let scoped = &answer[position..];
+    let end = scoped.find('\n').unwrap_or(scoped.len());
+    Some(&scoped[..end])
 }
 
 fn verify_arithmetic(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
@@ -187,7 +190,7 @@ fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, 
     command.args(["--bind"]).arg(&root).args(["/work","--chdir","/work","--clearenv","--setenv","PATH",
         if toolchain.is_some() {"/toolchain/bin:/usr/local/bin:/usr/bin:/bin"} else {"/usr/local/bin:/usr/bin:/bin"},
         "--setenv","HOME","/tmp","--setenv","TMPDIR","/tmp","--"]);
-    command.arg(&prlimit).args(["--as=536870912","--cpu=5","--nproc=32","--nofile=64","--fsize=10485760","--"]).arg("/bin/sh").arg("-c").arg(script);
+    command.arg(&prlimit).args(["--as=536870912","--cpu=5","--nproc=32","--nofile=64","--fsize=10485760","--stack=16777216","--core=0","--"]).arg("/bin/sh").arg("-c").arg(script);
     let spawn = command.current_dir(&root).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr)).spawn();
     let mut child = match spawn {
         Ok(child)=>child,
@@ -235,7 +238,7 @@ fn find_numeric_answer(answer: &str, expected: f64) -> Option<f64> {
     for ch in sanitized.chars().chain(std::iter::once(' ')) {
         if ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '+') { token.push(ch); }
         else if !token.is_empty() {
-            if let Some(v) = token.replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite()) { values.push(v); }
+            if let Some(v) = token.replace(',', "").trim_end_matches('.').parse::<f64>().ok().filter(|v| v.is_finite()) { values.push(v); }
             token.clear();
         }
     }
