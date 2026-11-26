@@ -5578,8 +5578,26 @@ async fn finalize_agent_run(
     results: &mut Vec<Value>,
     error_text: &mut Option<String>,
     final_answer: &mut String,
+    dispatch_lease: Option<(&str, &str, i64)>,
 ) -> Result<(String, bool), String> {
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    // Acquire the SQLite write transaction while validating the dispatch
+    // fencing token, before changing agent_runs. A stale Worker must not
+    // finalize its Agent Run and only then discover its lease was reassigned.
+    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease {
+        let checked = sqlx::query(
+            "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+        )
+        .bind(dispatch_id).bind(project_id).bind(run_id).bind(lease_owner)
+        .bind(lease_epoch).bind(now_unix())
+        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        if checked.rows_affected() != 1 {
+            tx.rollback().await.map_err(|error| error.to_string())?;
+            return Err("Task dispatch lease expired or was reassigned; stale Agent Run finalization rejected".into());
+        }
+    }
     let cancel_requested: Option<Option<i64>> = sqlx::query_scalar::<_,Option<i64>>(
         "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=? AND status='running'"
     ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await
@@ -5644,6 +5662,43 @@ async fn finalize_agent_run(
     .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting finalization".into());
+    }
+    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease {
+        let dispatch_status = match status.as_str() {
+            "awaiting_approval" => "running",
+            "completed" | "awaiting_user_verification" => "completed",
+            "failed" => "failed",
+            _ => "running",
+        };
+        let dispatch_update = sqlx::query(
+            "UPDATE agent_task_dispatches SET status=?,
+             lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
+             updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
+               AND lease_owner=? AND lease_epoch=?",
+        )
+        .bind(dispatch_status).bind(dispatch_status).bind(now)
+        .bind(dispatch_id).bind(project_id).bind(run_id).bind(lease_owner).bind(lease_epoch)
+        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        if dispatch_update.rows_affected() != 1 {
+            return Err("Task dispatch fencing token changed during finalization".into());
+        }
+        let task_status = if status == "failed" {
+            Some("failed")
+        } else if status == "awaiting_user_verification" {
+            Some("implemented")
+        } else {
+            None
+        };
+        if let Some(task_status) = task_status {
+            sqlx::query(
+                "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                   AND project_id=? AND status='in_progress'",
+            )
+            .bind(task_status).bind(dispatch_id).bind(project_id).bind(project_id)
+            .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        }
     }
     let terminal_stage = if cancelled {
         "cancelled"
@@ -6623,6 +6678,21 @@ pub async fn process_chat_response(
             .unwrap_or(&clean_content)
             .to_string()
     };
+    let dispatch_lease = if let Some(dispatch_id) = request_payload
+        .get("crai_task_dispatch_id").and_then(Value::as_str)
+    {
+        let lease_owner = request_payload.get("crai_task_lease_owner")
+            .and_then(Value::as_str).filter(|value| !value.is_empty())
+            .ok_or_else(|| api_error(StatusCode::CONFLICT, "Task dispatch lost its lease owner token"))?;
+        let lease_epoch = request_payload.get("crai_task_lease_epoch")
+            .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
+            .ok_or_else(|| api_error(StatusCode::CONFLICT, "Task dispatch lost its positive lease epoch"))?;
+        Some((dispatch_id.to_string(), lease_owner.to_string(), lease_epoch))
+    } else {
+        None
+    };
+    let dispatch_lease_ref = dispatch_lease.as_ref()
+        .map(|(id, owner, epoch)| (id.as_str(), owner.as_str(), *epoch));
     let (status, cancelled) = finalize_agent_run(
         &state.agent_db,
         project_id,
@@ -6632,6 +6702,7 @@ pub async fn process_chat_response(
         &mut results,
         &mut error_text,
         &mut final_answer,
+        dispatch_lease_ref,
     )
     .await
     .map_err(|error| {
@@ -6642,76 +6713,6 @@ pub async fn process_chat_response(
     })?;
     if cancelled {
         followup_status = "cancelled";
-    }
-    if let Some(dispatch_id) = request_payload
-        .get("crai_task_dispatch_id")
-        .and_then(Value::as_str)
-    {
-        let dispatch_status = match status.as_str() {
-            "awaiting_approval" => "running",
-            "completed" | "awaiting_user_verification" => "completed",
-            "failed" => "failed",
-            _ => "running",
-        };
-        let mut dispatch_tx = state
-            .agent_db
-            .begin()
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let lease_owner = request_payload
-            .get("crai_task_lease_owner")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                api_error(
-                    StatusCode::CONFLICT,
-                    "Task dispatch lost its lease fencing token",
-                )
-            })?;
-        let finalized_at = now_unix();
-        let finalized = sqlx::query(
-            "UPDATE agent_task_dispatches SET status=?,
-             lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
-             updated_at_unix=?
-             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
-               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?"
-        ).bind(dispatch_status).bind(dispatch_status).bind(finalized_at).bind(dispatch_id).bind(project_id).bind(&run_id).bind(lease_owner)
-         .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0))
-         .bind(finalized_at)
-         .execute(&mut *dispatch_tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if finalized.rows_affected() != 1 {
-            let _ = dispatch_tx.rollback().await;
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "Task dispatch lease was reassigned; stale Agent Run cannot finalize it",
-            ));
-        }
-        let task_status = if status == "failed" {
-            Some("failed")
-        } else if status == "awaiting_user_verification" {
-            Some("implemented")
-        } else {
-            None
-        };
-        if let Some(task_status) = task_status {
-            sqlx::query(
-                "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
-                 WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
-                   AND project_id=? AND status='in_progress'",
-            )
-            .bind(task_status)
-            .bind(dispatch_id)
-            .bind(project_id)
-            .bind(project_id)
-            .execute(&mut *dispatch_tx)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        }
-        dispatch_tx
-            .commit()
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
     let repair_strategy_memory_warning =
         record_repair_strategy_outcomes(&state.agent_db, &project_id, &run_id, &results, &status)
