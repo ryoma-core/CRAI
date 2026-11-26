@@ -108,8 +108,8 @@ pub async fn run_repeated(
     requested_model_ids: Vec<String>,
     repeats: usize,
 ) -> Result<RepeatedBenchmarkOutput, String> {
-    if !(2..=5).contains(&repeats) {
-        return Err("Repeated benchmark requires 2 to 5 complete repetitions".into());
+    if !(2..=10).contains(&repeats) {
+        return Err("Repeated benchmark requires 2 to 10 complete repetitions".into());
     }
     let mut runs = Vec::with_capacity(repeats);
     for repeat_index in 0..repeats {

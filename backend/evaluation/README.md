@@ -563,3 +563,54 @@ verdicts are externally checkable proof obligations, but semantic validity still
 requires calibration against human-labelled examples and domain-specific
 deterministic validators. No quality score should be described as a universal
 correctness guarantee.
+
+
+## Deterministic domain verification, reviewer calibration, and repeated runs
+
+### Deterministic domain checks
+
+Each Answer Evaluation case may include a `domain_checks` array. These checks are authored as ground-truth test obligations and are never sent to the answer model:
+
+- `arithmetic`: evaluates a restricted arithmetic expression with parentheses and operator precedence, then checks the result in the answer. An optional `assertion` scopes the numeric check to the relevant sentence.
+- `unit_conversion`: independently converts supported length, mass, time, and temperature units and requires both the expected numeric result and target unit in the answer.
+- `configuration`: parses key/value assertions from answer lines using `=` or `:` and compares normalized keys and values.
+- `code_compilation`: syntax-only compilation of fenced Rust, C++, Python, or JavaScript snippets.
+- `code_execution`: compiles/runs a fenced Rust or C++ snippet, or runs Python/JavaScript, inside a Linux Bubblewrap namespace sandbox. The dataset must supply `expected_output`; `expected_exit_code` defaults to zero.
+
+Example:
+
+~~~json
+{
+  "domain_checks": [
+    {"id":"math-1","kind":"arithmetic","assertion":"The total is","expression":"12 * (8 + 2)"},
+    {"id":"units-1","kind":"unit_conversion","assertion":"One kilometre is","input_value":1,"input_unit":"km","output_unit":"m"},
+    {"id":"config-1","kind":"configuration","config_requirements":[{"key":"MaxConnections","value":"200"}]},
+    {"id":"code-1","kind":"code_execution","language":"rust","expected_output":"42","expected_exit_code":0}
+  ]
+}
+~~~
+
+The Linux code sandbox requires Bubblewrap (`bwrap`), `prlimit`, and the language runtime/compiler to be installed in its read-only toolchain paths. Optional environment overrides are `CRAI_ANSWER_BWRAP`, `CRAI_ANSWER_PRLIMIT`, and `CRAI_ANSWER_TOOLCHAIN_DIR`. It creates a temporary workspace and exposes only the toolchain directories plus that workspace; network, host home directories, and the rest of the host filesystem are not mounted. The process receives memory, CPU-time, process-count, file-size, and wall-clock limits. Code is never executed in the CRAI API process. On Windows, or when the Linux sandbox prerequisites are missing, execution is reported as `unavailable`, never as a pass. Syntax-only compilation does not prove runtime correctness.
+
+A domain check is either `passed`, `failed`, `timeout`, or `unavailable`. Unavailable checks are excluded from the pass-rate denominator and counted separately. Timeouts count as failures.
+
+### Human gold labels for Reviewer calibration
+
+Each case may supply `reviewer_gold_claims`. A gold claim contains an ID, claim text, evidence IDs, and one human verdict from `supported`, `contradicted`, `insufficient_evidence`, or `unverifiable`. The Reviewer sees the claim and evidence but never sees the human verdict or annotator metadata. The benchmark requires one blind Reviewer prediction for every gold label.
+
+Each gold label must declare provenance:
+
+- A single-annotator reference uses exactly one `annotator_ids` entry and `adjudicated: false`.
+- An adjudicated gold label uses at least two distinct `annotator_ids` and `adjudicated: true`.
+
+The report includes accuracy, per-class TP/FP/FN, precision, recall, F1, macro averages, and counts distinguishing adjudicated labels from single-annotator reference labels. Macro averages include classes present in the gold set. Missing predictions, unknown evidence, duplicate labels, and non-independent Reviewer identities invalidate the calibration run.
+
+### Repeated model benchmark
+
+Use `POST /api/evaluation/answers/benchmark/repeated` with the same dataset and model IDs plus `repeats` from 2 to 10. Each repetition performs fresh inference for every selected model and every case with the same dataset fingerprint, evidence, generation parameters, and Reviewer configuration. The endpoint persists the complete report under `Data/Evaluations/AnswerReports`.
+
+The response contains per-run evaluation reports and generation/Reviewer latency and token usage. Token counts are nullable when the OpenAI-compatible runtime does not return the corresponding `usage` fields. `run_to_run_variance` reports mean, sample variance, standard deviation, minimum, and maximum for quality, latency, and token metrics.
+
+`hierarchical_comparisons` resamples runs first and cases within each sampled run second, preserving the repeated-measures structure. Its confidence interval estimates both run-to-run and case-sampling uncertainty. The run-level sign test and Holm-adjusted p-values are reported separately. Two to ten repetitions are still a limited experiment; use the largest practical repeat count and interpret results with dataset size, per-run scorecards, model temperature, and Reviewer calibration. These statistics do not prove causal model superiority.
+
+The original `POST /api/evaluation/answers/benchmark` remains a single-run endpoint and retains its paired case-level bootstrap report.
