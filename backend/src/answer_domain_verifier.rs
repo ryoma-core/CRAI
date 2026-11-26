@@ -267,7 +267,7 @@ fn run_in_docker(language: &str, code: &str, execute: bool) -> Result<(i32,Strin
         "--security-opt","no-new-privileges",
         "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
         "--tmpfs","/work:rw,nosuid,nodev,exec,size=16m,mode=1777",
-        "--workdir","/work",
+        "--workdir","/work","--env","HOME=/tmp","--env","TMPDIR=/tmp",
         "--ulimit","cpu=5:5","--ulimit","fsize=10485760:10485760",
         "--ulimit","nofile=64:64","--ulimit","nproc=32:32",
         "--ulimit","stack=16777216:16777216","--ulimit","core=0:0",
