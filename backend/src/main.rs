@@ -5270,7 +5270,14 @@ async fn enforce_answer_gate(
                 &mut retry_payload,
                 effective_tokens,
             ).await;
-            if retry_context_budget.get("within_budget").and_then(Value::as_bool) == Some(true) {
+            let evidence_context_trimmed = retry_context_budget.get("trimmed_blocks")
+                .and_then(Value::as_array)
+                .is_some_and(|blocks| blocks.iter().any(|block| {
+                    matches!(block.get("block").and_then(Value::as_str), Some("KNOWLEDGE" | "PROJECT_EVIDENCE"))
+                }));
+            if retry_context_budget.get("within_budget").and_then(Value::as_bool) == Some(true)
+                && !evidence_context_trimmed
+            {
                 if let Some(object) = retry_payload.as_object_mut() {
                     for key in [
                         "crai_agent_runtime_urls",

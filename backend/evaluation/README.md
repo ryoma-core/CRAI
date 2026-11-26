@@ -408,6 +408,37 @@ backend probes /v1/models before inference and rejects an identity mismatch.
 The configured SHA-256 values are deployment attestations; they are not remote
 cryptographic proof of the weights currently loaded by a runtime.
 
+## Chat Answer Gate
+
+For normal /api/chat responses that include retrieved Knowledge citations, CRAI
+extracts substantive sentence-level claim candidates and asks the independent
+Citation Reviewer to judge entailment against the exact cited chunk text. The
+reviewer also distinguishes supported, partially supported, unsupported,
+contradicted, insufficient-evidence, and unverifiable claims. Project Evidence
+continues to use the existing project claim reviewer.
+
+Configure the primary model fingerprint with CRAI_AGENT_ARCHITECT_MODEL_SHA256
+(or CRAI_MODEL_SHA256), and configure the Reviewer with
+CRAI_AGENT_CITATION_REVIEWER_URL, CRAI_AGENT_CITATION_REVIEWER_MODEL, and
+CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256. The Reviewer must have a distinct
+runtime URL, model ID, and model-file fingerprint, and its identity must be
+reported by /models or /v1/models. Missing identity or fingerprint information
+is not treated as a successful review.
+
+When retrieved evidence is present, any unreviewed, unsupported, partially
+supported, contradicted, or insufficient-evidence claim triggers one bounded
+regeneration attempt. CRAI re-runs citation validation and independent semantic
+review on the revised answer. If the revised answer still fails, the response
+is blocked with an abstention message. The retry is skipped if the context
+budget would remove the Knowledge or Project Evidence block. Without retrieved
+evidence, semantic evidence gating is marked not applicable rather than
+pretending that a source-backed review occurred.
+
+Sentence-level claim extraction is intentionally conservative and heuristic.
+It is not a universal factuality guarantee; production use requires calibration
+against representative Korean and English answers and human-reviewed labels.
+
+
 A case may include an evidence array. The same evidence and question are sent
 to every model; expected_claims and mutually_exclusive_claim_groups are never
 included in generation prompts, preventing answer-label leakage.

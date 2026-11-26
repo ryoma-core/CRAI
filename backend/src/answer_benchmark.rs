@@ -25,6 +25,8 @@ pub struct BenchmarkModelRun {
     pub runtime_url: String,
     pub response_count: usize,
     pub elapsed_ms: u128,
+    pub generation_elapsed_ms: u128,
+    pub reviewer_elapsed_ms: u128,
     pub reviewer_model_id: String,
     pub reviewer_runtime_url: String,
     pub reviewer_reviews: usize,
@@ -91,6 +93,8 @@ pub async fn run(
         let started = Instant::now();
         let mut response_count = 0usize;
         let mut reviewer_reviews = 0usize;
+        let mut generation_elapsed_ms = 0u128;
+        let mut reviewer_elapsed_ms = 0u128;
         for case in &dataset.cases {
             if case.evidence.len() > MAX_EVIDENCE_PER_CASE {
                 return Err(format!("Case {} exceeds the evidence limit of {MAX_EVIDENCE_PER_CASE}", case.id));
@@ -111,7 +115,9 @@ pub async fn run(
                 return Err(format!("Case {} has empty or duplicate evidence IDs/fields", case.id));
             }
 
+            let generation_started = Instant::now();
             let mut response = generate_answer(client, config, case).await?;
+            generation_elapsed_ms += generation_started.elapsed().as_millis();
             if response.claims.len() > MAX_CLAIMS_PER_RESPONSE {
                 return Err(format!("Model {} returned too many claims for case {}", config.model_id, case.id));
             }
@@ -128,7 +134,9 @@ pub async fn run(
                 source_path: item.source_path.clone(),
             }).collect();
 
+            let reviewer_started = Instant::now();
             let reviews = review_claims(client, &reviewer, case, &response).await?;
+            reviewer_elapsed_ms += reviewer_started.elapsed().as_millis();
             reviewer_reviews += reviews.len();
             response.claim_reviews = reviews;
             response_count += 1;
@@ -139,6 +147,8 @@ pub async fn run(
             runtime_url: config.runtime_url.clone(),
             response_count,
             elapsed_ms: started.elapsed().as_millis(),
+            generation_elapsed_ms,
+            reviewer_elapsed_ms,
             reviewer_model_id: reviewer.model_id.clone(),
             reviewer_runtime_url: reviewer.runtime_url.clone(),
             reviewer_reviews,
@@ -164,8 +174,15 @@ fn reviewer_config() -> Result<ReviewerConfig, String> {
     let sha256 = env::var("CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256")
         .or_else(|_| env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256"))
         .map_err(|_| "Reviewer model SHA-256 attestation is required".to_string())?;
-    let config = ReviewerConfig { model_id, runtime_url, sha256 };
+    let config = ReviewerConfig {
+        model_id: model_id.trim().to_string(),
+        runtime_url: runtime_url.trim().trim_end_matches('/').to_string(),
+        sha256: sha256.trim().to_string(),
+    };
     validate_url(&config.runtime_url)?;
+    if config.model_id.is_empty() || config.model_id.len() > 256 || config.model_id.chars().any(char::is_whitespace) {
+        return Err("Reviewer model ID is invalid".to_string());
+    }
     if !is_sha256(&config.sha256) {
         return Err("Reviewer model SHA-256 must be a 64-character hexadecimal fingerprint".to_string());
     }
@@ -190,8 +207,9 @@ fn validate_url(value: &str) -> Result<(), String> {
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none()
         || !parsed.username().is_empty() || parsed.password().is_some()
         || parsed.query().is_some() || parsed.fragment().is_some()
+        || parsed.path() != "/"
     {
-        return Err("Runtime URL must be an http(s) origin without credentials, query, or fragment".to_string());
+        return Err("Runtime URL must be an http(s) base origin without path, credentials, query, or fragment".to_string());
     }
     Ok(())
 }
