@@ -1386,8 +1386,12 @@ pub fn build_generation(
         files.push((source, sha256));
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
+    let cache_changed = !sources_to_hash.is_empty()
+        || source_cache.entries.len() != next_cache_entries.len();
     source_cache.entries = next_cache_entries;
-    write_json_atomically(&cache_path, &source_cache)?;
+    if cache_changed {
+        write_json_atomically(&cache_path, &source_cache)?;
+    }
     eprintln!(
         "Knowledge inventory complete: files={}, hashes_computed={}, hashes_reused={}, elapsed_ms={}",
         files.len(),
