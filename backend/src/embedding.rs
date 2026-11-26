@@ -421,6 +421,10 @@ impl EmbeddingStore {
                 writer
                     .flush()
                     .map_err(|error| format!("Embedding store flush failed: {error}"))?;
+                writer
+                    .get_ref()
+                    .sync_all()
+                    .map_err(|error| format!("Embedding store durability sync failed: {error}"))?;
             }
 
             replace_file(&temporary, path)
