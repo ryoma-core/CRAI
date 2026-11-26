@@ -47,6 +47,8 @@ pub struct AnswerResponse {
     pub reasoning_steps: Vec<ReasoningStep>,
     #[serde(default)]
     pub claim_reviews: Vec<ClaimReview>,
+    #[serde(default)]
+    pub completeness_reviews: Vec<CompletenessReview>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -65,6 +67,17 @@ pub struct ClaimReview {
     pub verdict: ClaimVerdict,
     #[serde(default)]
     pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub rationale: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CompletenessReview {
+    pub criterion_id: String,
+    pub reviewer_model_id: String,
+    pub covered: bool,
+    #[serde(default)]
+    pub supporting_claim_ids: Vec<String>,
     #[serde(default)]
     pub rationale: Option<String>,
 }
@@ -111,10 +124,12 @@ pub struct AnswerEvaluationReport {
 #[derive(Debug, Clone, Serialize)]
 pub struct AnswerEvaluationMetrics {
     pub expected_claim_coverage: f64,
+    pub semantic_completeness_coverage: Option<f64>,
     pub citation_source_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
     pub completeness: f64,
+    pub semantic_completeness_coverage: Option<f64>,
     pub observed_claim_precision: f64,
     pub reasoning_structure_validity: Option<f64>,
     pub contradiction_count: usize,
@@ -131,6 +146,7 @@ pub struct AnswerEvaluationMetrics {
 pub struct ModelQualityMetrics {
     pub response_count: usize,
     pub expected_claim_coverage: f64,
+    pub semantic_completeness_coverage: Option<f64>,
     pub observed_claim_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
@@ -244,6 +260,7 @@ pub fn evaluate(
         (model_id, ModelQualityMetrics {
             response_count: model_results.len(),
             expected_claim_coverage: avg(|case| case.expected_claim_coverage),
+            semantic_completeness_coverage: mean_optional(model_results.iter().map(|case| case.semantic_completeness_coverage)),
             observed_claim_precision: avg(|case| case.observed_claim_precision),
             citation_id_validity: avg(|case| case.citation_id_validity),
             unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
@@ -264,6 +281,7 @@ pub fn evaluate(
         .map(|case| case.expected_claim_coverage)
         .sum::<f64>()
         / count;
+    let semantic_completeness_coverage = mean_optional(cases.iter().map(|case| case.semantic_completeness_coverage));
     let citation_source_precision =
         mean_non_empty(cases.iter().map(|case| case.citation_source_precision));
     let citation_id_validity = mean_non_empty(cases.iter().map(|case| case.citation_id_validity));
@@ -310,7 +328,8 @@ pub fn evaluate(
             citation_source_precision,
             citation_id_validity,
             unsupported_claim_rate,
-            completeness: expected_claim_coverage,
+            completeness: semantic_completeness_coverage.unwrap_or(expected_claim_coverage),
+            semantic_completeness_coverage,
             observed_claim_precision,
             reasoning_structure_validity,
             contradiction_count,
@@ -505,6 +524,7 @@ fn evaluate_case(
         observed_claim_count: observed_count,
         matched_expected_claims: matched_expected.len(),
         expected_claim_coverage,
+        semantic_completeness_coverage: evaluate_completeness_reviews(expected, response, &observed_claim_ids, model_id)?,
         citation_source_precision,
         citation_id_validity,
         unsupported_claim_rate,
@@ -531,6 +551,46 @@ fn evaluate_case(
         invalid_citation_ids,
         unmatched_claims,
     })
+}
+
+fn evaluate_completeness_reviews(
+    expected: &AnswerEvaluationCase,
+    response: &AnswerResponse,
+    observed_claim_ids: &HashSet<String>,
+    answer_model_id: &str,
+) -> Result<Option<f64>, String> {
+    if response.completeness_reviews.is_empty() {
+        return Ok(None);
+    }
+    let mut seen = HashSet::new();
+    let mut covered = 0usize;
+    for review in &response.completeness_reviews {
+        if review.reviewer_model_id.trim().is_empty()
+            || review.reviewer_model_id.trim() == answer_model_id
+            || !expected.expected_claims.iter().any(|item| item.id == review.criterion_id)
+            || !seen.insert(review.criterion_id.as_str())
+        {
+            return Err(format!("Case {} has an invalid or non-independent completeness review", expected.id));
+        }
+        let unique = review.supporting_claim_ids.iter().collect::<HashSet<_>>();
+        if unique.len() != review.supporting_claim_ids.len()
+            || review.supporting_claim_ids.iter().any(|id| !observed_claim_ids.contains(id))
+            || (review.covered && review.supporting_claim_ids.is_empty())
+            || (!review.covered && !review.supporting_claim_ids.is_empty())
+        {
+            return Err(format!("Case {} has invalid completeness evidence for criterion {}", expected.id, review.criterion_id));
+        }
+        if review.covered { covered += 1; }
+    }
+    if seen.len() != expected.expected_claims.len() {
+        return Err(format!("Case {} completeness reviewer covered {} of {} required criteria", expected.id, seen.len(), expected.expected_claims.len()));
+    }
+    Ok(Some(covered as f64 / expected.expected_claims.len() as f64))
+}
+
+fn mean_optional(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    let values = values.flatten().collect::<Vec<_>>();
+    if values.is_empty() { None } else { Some(values.iter().sum::<f64>() / values.len() as f64) }
 }
 
 fn validate_reasoning_graph(
@@ -702,6 +762,7 @@ mod tests {
                 answer: "Kerberos validates tickets and the KDC issues TGTs.".into(),
                 reasoning_steps: Vec::new(),
                 claim_reviews: Vec::new(),
+                completeness_reviews: Vec::new(),
                 claims: vec![
                     ObservedClaim {
                         id: String::new(),

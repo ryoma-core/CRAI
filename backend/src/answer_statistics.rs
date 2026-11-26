@@ -171,7 +171,7 @@ mod tests {
         AnswerCaseResult {
             case_id: id.into(), model_id: model.into(),
             expected_claim_count: 1, observed_claim_count: 1, matched_expected_claims: 1,
-            expected_claim_coverage: coverage, citation_source_precision: 1.0,
+            expected_claim_coverage: coverage, semantic_completeness_coverage: None, citation_source_precision: 1.0,
             citation_id_validity: 1.0, unsupported_claim_rate: 0.0,
             observed_claim_precision: coverage, reasoning_step_count: 0,
             invalid_reasoning_dependencies: Vec::new(), reasoning_cycle: false,

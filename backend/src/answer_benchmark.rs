@@ -1,6 +1,6 @@
 use crate::answer_evaluation::{
     self, AnswerEvaluationDataset, AnswerEvaluationReport, AnswerResponse, ClaimReview,
-    ClaimVerdict, CitationSource, ObservedClaim,
+    ClaimVerdict, CitationSource, CompletenessReview, ObservedClaim,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -163,10 +163,11 @@ pub async fn run(
             }).collect();
 
             let reviewer_started = Instant::now();
-            let reviews = review_claims(client, &reviewer, case, &response).await?;
+            let (reviews, completeness_reviews) = review_claims(client, &reviewer, case, &response).await?;
             reviewer_elapsed_ms += reviewer_started.elapsed().as_millis();
-            reviewer_reviews += reviews.len();
+            reviewer_reviews += reviews.len() + completeness_reviews.len();
             response.claim_reviews = reviews;
+            response.completeness_reviews = completeness_reviews;
             response_count += 1;
             responses.push(response);
         }
@@ -342,7 +343,7 @@ async fn review_claims(
     reviewer: &ReviewerConfig,
     case: &answer_evaluation::AnswerEvaluationCase,
     response: &AnswerResponse,
-) -> Result<Vec<ClaimReview>, String> {
+) -> Result<(Vec<ClaimReview>, Vec<CompletenessReview>), String> {
     if response.claims.is_empty() {
         return Ok(Vec::new());
     }
@@ -371,7 +372,22 @@ async fn review_claims(
             "Return exactly one verdict for every claim_id."
         ],
         "claims":review_claims,
-        "required_schema":{"verdicts":[{"claim_id":"observed-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief evidence-grounded explanation"}]}
+        "required_criteria":case.expected_claims.iter().map(|criterion| json!({
+            "criterion_id":criterion.id,
+            "required_content":criterion.text,
+            "required_sources":criterion.required_sources
+        })).collect::<Vec<_>>(),
+        "criterion_rules":[
+            "Evaluate every required criterion independently against the complete answer claims.",
+            "A criterion is covered only when one or more observed claims substantively answer it.",
+            "Do not mark a criterion covered by keyword overlap alone.",
+            "List the exact observed claim IDs that satisfy each covered criterion.",
+            "Return exactly one coverage result for every criterion_id."
+        ],
+        "required_schema":{
+            "verdicts":[{"claim_id":"observed-1","verdict":"supported|contradicted|insufficient_evidence|unverifiable","evidence_ids":["E1"],"rationale":"brief evidence-grounded explanation"}],
+            "criterion_coverage":[{"criterion_id":"criterion-1","covered":true,"supporting_claim_ids":["observed-1"],"rationale":"brief requirement coverage explanation"}]
+        }
     });
     let payload = json!({
         "model": reviewer.model_id,
@@ -436,7 +452,48 @@ async fn review_claims(
     if seen.len() != response.claims.len() {
         return Err(format!("Reviewer covered {} of {} claims for case {}", seen.len(), response.claims.len(), case.id));
     }
-    Ok(output)
+    let criteria = value.get("criterion_coverage").and_then(Value::as_array)
+        .ok_or_else(|| "Reviewer response has no criterion_coverage array".to_string())?;
+    let mut criterion_seen = HashSet::new();
+    let mut completeness = Vec::with_capacity(case.expected_claims.len());
+    for item in criteria {
+        let criterion_id = item.get("criterion_id").and_then(Value::as_str)
+            .ok_or_else(|| "Completeness verdict is missing criterion_id".to_string())?;
+        if !criterion_seen.insert(criterion_id.to_string())
+            || !case.expected_claims.iter().any(|criterion| criterion.id == criterion_id)
+        {
+            return Err(format!("Reviewer returned duplicate or unknown criterion {criterion_id}"));
+        }
+        let covered = item.get("covered").and_then(Value::as_bool)
+            .ok_or_else(|| format!("Reviewer omitted covered boolean for {criterion_id}"))?;
+        let supporting_claim_ids = item.get("supporting_claim_ids").and_then(Value::as_array)
+            .ok_or_else(|| format!("Reviewer omitted supporting_claim_ids for {criterion_id}"))?
+            .iter().map(|id| id.as_str().map(str::to_string)
+                .ok_or_else(|| format!("Reviewer returned invalid supporting claim ID for {criterion_id}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let unique_support = supporting_claim_ids.iter().collect::<HashSet<_>>();
+        if unique_support.len() != supporting_claim_ids.len()
+            || supporting_claim_ids.iter().any(|id| !claims_by_id.contains_key(id))
+            || (covered && supporting_claim_ids.is_empty())
+            || (!covered && !supporting_claim_ids.is_empty())
+        {
+            return Err(format!("Reviewer returned invalid supporting claims for criterion {criterion_id}"));
+        }
+        let rationale = item.get("rationale").and_then(Value::as_str)
+            .map(str::trim).filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(2048).collect::<String>());
+        completeness.push(CompletenessReview {
+            criterion_id: criterion_id.to_string(),
+            reviewer_model_id: reviewer.model_id.clone(),
+            covered,
+            supporting_claim_ids,
+            rationale,
+        });
+    }
+    if criterion_seen.len() != case.expected_claims.len() {
+        return Err(format!("Reviewer covered {} of {} required answer criteria for case {}", criterion_seen.len(), case.expected_claims.len(), case.id));
+    }
+    Ok((output, completeness))
 }
 
 async fn completion_content(
