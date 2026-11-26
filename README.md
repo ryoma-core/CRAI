@@ -498,7 +498,7 @@ Sync 응답의 success만 보지 말고 Generation ID, 처리 통계 및 오류�
 - Document Manifest에 Artifact 크기, SHA-256, Validation Version을 저장한다. 신규 Artifact는 생성 시 Digest를 계산하고, 이전 버전 Artifact는 최초 1회 전체 구조 검증 후 캐시한다. 이후 매 Sync에서는 파일 크기를 확인하고, 7일마다 Artifact SHA-256 전체 Audit을 수행한다. 크기 불일치나 오래된 Manifest는 전체 구조 검증으로 fallback한다.
 - Aggregate는 소비자가 요구하는 단일 `chunks.jsonl` 형식을 유지하되, JSON line 단위 재파싱 없이 Artifact 바이트를 스트리밍 복사한다. Retriever/Embedding이 개별 Artifact를 직접 읽도록 전환하기 전까지 Aggregate 전체 쓰기 I/O는 남는다.
 - Incremental Sync의 Source Inventory Cache는 상대 경로별 파일 크기와 수정 시각이 동일하면 SHA-256을 재사용하고, 최대 7일마다 전체 Hash Audit을 수행한다. FullRebuild는 항상 전체 Hash를 다시 계산한다. `CRAI_KNOWLEDGE_FORCE_HASH=1`은 Incremental Sync에서도 캐시를 우회한다. 이 메타데이터 기반 캐시는 크기와 수정 시각을 의도적으로 보존한 파일 변경을 Audit 전까지 놓칠 수 있으므로, 강한 무결성이 필요한 작업에서는 Force Hash를 사용한다. Inventory 로그에 계산한 Hash와 재사용한 Hash 수를 각각 출력한다.
-- 문서별 Artifact `sync_all()`은 현재 유지한다. 이를 단순히 제거하면 전원 장애 뒤 Checkpoint가 남고 Artifact 데이터가 유실되는 순서 역전이 생길 수 있다. Group Commit은 Artifact 내구성까지 보장하는 Journal/Pack 구조와 Crash Injection 테스트를 갖춘 별도 단계에서 적용한다.
+- Document Artifact는 Checkpoint를 게시하기 전에 개별 `sync_all()`로 내구성을 확보한다. Checkpoint JSON은 임시 파일에 기록하고 원자적으로 게시한 뒤 Append-only Journal에 완료 레코드를 남긴다. Journal은 32개 레코드마다 또는 Worker 종료 시 Group Commit(`sync_all()))한다. 재개 시 새 형식 Checkpoint는 Journal 레코드의 Source SHA-256, Artifact SHA-256, 크기가 모두 일치할 때만 신뢰한다. Journal 커밋이 유실되거나 Checkpoint가 불완전하면 해당 문서를 다시 처리한다.
 - Sync 로그는 Inventory, Extraction, Validation, Aggregate 단계별 소요 시간을 출력한다.
 - 완료된 Embedding은 Chunk ID와 Model ID 기준으로 재사용한다. Batch별 Embedding Checkpoint는 요청 완료 후 저장한다.
 - 기존 Generation은 새 Generation 검증과 Retriever 준비가 끝날 때까지 활성 상태를 유지한다.
