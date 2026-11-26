@@ -768,6 +768,7 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         .map(|source| (source.id.as_str(), source.evidence_content.as_str()))
         .collect::<std::collections::HashMap<_, _>>();
     let mut weak_evidence_claims = Vec::new();
+    let mut uncited_claim_candidates = Vec::new();
     if let Some(choices) = response.get("choices").and_then(Value::as_array) {
         for choice in choices {
             let Some(answer) = choice.pointer("/message/content").and_then(Value::as_str) else {
@@ -778,6 +779,17 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
             {
                 let cited = extract_citation_ids(sentence);
                 if cited.is_empty() {
+                    let candidate = sentence.trim().trim_start_matches(['#', '-', '*', '>']).trim();
+                    let is_substantive = candidate.chars().count() >= 36
+                        && !candidate.ends_with('?')
+                        && !candidate.ends_with('？');
+                    if !citations.is_empty() && is_substantive {
+                        uncited_claim_candidates.push(json!({
+                            "claim_candidate": candidate,
+                            "status": "substantive_sentence_without_citation",
+                            "validation_scope": "heuristic_candidate_not_proven_factual_claim"
+                        }));
+                    }
                     continue;
                 }
                 let claim = sentence.replace("[", " ").replace("]", " ");
@@ -808,7 +820,10 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
     };
     let invalid_citation_count = invalid_ids.len();
     let weak_evidence_claim_count = weak_evidence_claims.len();
-    let review_required = invalid_citation_count > 0 || weak_evidence_claim_count > 0;
+    let uncited_claim_candidate_count = uncited_claim_candidates.len();
+    let review_required = invalid_citation_count > 0
+        || weak_evidence_claim_count > 0
+        || uncited_claim_candidate_count > 0;
     let evidence_gate_status = if review_required {
         "review_required"
     } else if citations.is_empty() {
@@ -824,13 +839,15 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         "citations": citation_metadata,
         "invalid_citations": invalid_ids,
         "weak_evidence_claims": weak_evidence_claims,
-        "user_notice": if weak_evidence_claims.is_empty() { Value::Null } else { json!("일부 인용 문장과 출처 청크 사이의 어휘적 일치 신호가 약합니다. 번역·바꿔쓰기에서는 낮게 측정될 수 있으므로 해당 주장은 근거 부족 여부를 원문으로 확인하세요.") }
+        "uncited_claim_candidates": uncited_claim_candidates,
+        "user_notice": if weak_evidence_claim_count == 0 && uncited_claim_candidate_count == 0 { Value::Null } else { json!("일부 문장에 인용이 없거나 인용 근거의 어휘적 신호가 약합니다. 이는 후보 탐지이며 의미적 환각 판정은 아니므로 원문과 주장을 확인하세요.") }
     });
     response["crai_evidence_gate"] = json!({
         "status": evidence_gate_status,
         "review_required": review_required,
         "invalid_citation_count": invalid_citation_count,
         "weak_evidence_claim_count": weak_evidence_claim_count,
+        "uncited_claim_candidate_count": uncited_claim_candidate_count,
         "semantic_entailment_verified": false,
         "enforcement": "warning_only_generation_is_not_blocked",
         "reason": "현재 검사는 Citation ID와 보수적 어휘 신호만 확인하며 자연어 함의·사실성 판정은 수행하지 않음"
