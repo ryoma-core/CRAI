@@ -1999,6 +1999,13 @@ pub fn build_generation(
     worker_result?;
     journal_flush_result?;
 
+    // The journal owns an open file handle inside the staging directory.
+    // Flush alone is insufficient on Windows: the directory cannot be renamed
+    // while that handle remains open without FILE_SHARE_DELETE. All workers
+    // have joined above, so releasing the final Arc now is safe and preserves
+    // the durable checkpoint contents before Generation publication.
+    drop(checkpoint_journal);
+
     eprintln!(
         "Knowledge extraction workers complete: files={}, elapsed_ms={}",
         files.len(),
