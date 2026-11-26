@@ -952,6 +952,7 @@ pub fn search_batch_after_reload(
     }
     let mut ids_file = File::open(&ids_path)
         .map_err(|error| format!("ANN Chunk ID mapping open failed: {error}"))?;
+    let ef_search = HNSW_EF_SEARCH.max(k);
     let mut all = Vec::with_capacity(query_vectors.len());
     for query in query_vectors {
         let neighbours = hnsw.search(query, k, ef_search);
@@ -1165,7 +1166,7 @@ pub fn paired_search_after_reload_ef_sweep(
     let mut exact_results = Vec::with_capacity(query_vectors.len());
     for query in query_vectors {
         let started = Instant::now();
-        let ids = exact.search(query, k).into_iter().map(|hit| hit.document_id).collect();
+        let ids: Vec<String> = exact.search(query, k).into_iter().map(|hit| hit.document_id).collect();
         let latency = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         exact_results.push((ids, latency));
     }

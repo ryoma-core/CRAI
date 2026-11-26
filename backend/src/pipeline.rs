@@ -2832,6 +2832,13 @@ mod tests {
 
         // Simulate a hard stop after the first document's Artifact and Checkpoint
         // have reached disk, but before the complete Generation was published.
+        let journal = Arc::new(Mutex::new(
+            CheckpointJournal::open(
+                &generation_dir.join(".resume").join("checkpoint-journal.jsonl"),
+                1,
+            ).unwrap(),
+        ));
+        let journal_entries = journal.lock().unwrap().entries.clone();
         process_source_document(
             &files[0].0,
             &workspace.source,
@@ -2840,6 +2847,8 @@ mod tests {
             None,
             &generation_dir,
             &checkpoint_dir,
+            &journal,
+            &journal_entries,
         )
         .unwrap();
 
@@ -2876,6 +2885,13 @@ mod tests {
         let source = workspace.source.join("checkpoint.md");
 
         let first_hash = sha256_file(&source).unwrap();
+        let journal = Arc::new(Mutex::new(
+            CheckpointJournal::open(
+                &generation_dir.join(".resume").join("checkpoint-journal.jsonl"),
+                1,
+            ).unwrap(),
+        ));
+        let mut journal_entries = journal.lock().unwrap().entries.clone();
         let first = process_source_document(
             &source,
             &workspace.source,
@@ -2884,9 +2900,12 @@ mod tests {
             None,
             &generation_dir,
             &checkpoint_dir,
+            &journal,
+            &journal_entries,
         )
         .unwrap();
         assert!(!first.4, "first execution must perform Extraction");
+        journal_entries = journal.lock().unwrap().entries.clone();
 
         let resumed = process_source_document(
             &source,

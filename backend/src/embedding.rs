@@ -341,6 +341,10 @@ impl EmbeddingStore {
         self.records.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
     pub fn get(&self, chunk_id: &str) -> Option<&EmbeddingRecord> {
         self.records.get(chunk_id)
     }

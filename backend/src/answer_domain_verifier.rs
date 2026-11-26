@@ -116,7 +116,7 @@ fn verify_configuration(c: &DomainCheck, answer: &str) -> Result<DomainCheckResu
         Ok(result(c, "failed", None, None, format!("Missing or incorrect configuration keys: {}", missing.join(", "))))
     }
 }
-fn extract_code_block<'a>(check: &DomainCheck, answer: &'a str) -> Result<Option<(&'a str, &'a str)>, String> {
+fn extract_code_block<'a>(check: &'a DomainCheck, answer: &'a str) -> Result<Option<(&'a str, &'a str)>, String> {
     let language = check.language.as_deref().ok_or_else(|| format!("Code check {} requires language", check.id))?;
     let tick = char::from(96);
     let fence = format!("{tick}{tick}{tick}{language}");

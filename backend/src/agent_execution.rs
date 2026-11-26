@@ -3776,7 +3776,7 @@ async fn run_tool_followup_inner(
             "action_count":current_action_count,
             "task_id":request_payload.get("crai_active_task_id")
         }),
-    , request_payload)
+        request_payload)
     .await?;
     set_execution_stage_fenced(&state.agent_db, project_id, run_id, stage, request_payload).await?;
     let remaining = execution_stage_budget_remaining(&state.agent_db, project_id, run_id)
@@ -4075,7 +4075,7 @@ async fn run_tool_followup_inner(
             current_action_count,
             "warning",
             &json!({"error":error.clone(),"runtime_identity":runtime_identity.clone()}),
-        , request_payload)
+            request_payload)
         .await?;
         return Err(error);
     }

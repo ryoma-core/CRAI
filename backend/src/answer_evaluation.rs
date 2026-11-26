@@ -909,7 +909,7 @@ fn evaluate_reviewer_calibration(
         let f1 = if precision+recall==0.0 {0.0} else {2.0*precision*recall/(precision+recall)};
         per_class.push(ReviewerCalibrationClassMetrics { verdict:class,true_positive:tp,false_positive:fp,false_negative:fn_,precision,recall,f1 });
     }
-    let accuracy = gold.iter().filter(|(id, actual)| predictions.get(id).is_some_and(|review| review.verdict == actual.verdict)).count() as f64 / gold.len() as f64;
+    let accuracy = gold.iter().filter(|(id, actual)| predictions.get(&id).is_some_and(|review| review.verdict == actual.verdict)).count() as f64 / gold.len() as f64;
     let supported_classes=per_class.iter().filter(|item|item.true_positive+item.false_negative>0).collect::<Vec<_>>();
     let count=supported_classes.len() as f64;
     Ok(Some(ReviewerCalibrationMetrics {
@@ -1180,6 +1180,13 @@ fn semantic_rate(count: usize, reviewed: usize) -> Option<f64> {
 
 fn semantic_coverage(observed: usize, reviewed: usize) -> Option<f64> {
     if observed == 0 { None } else { Some(reviewed as f64 / observed as f64) }
+}
+
+fn semantic_review_coverage<'a>(cases: impl Iterator<Item = &'a AnswerCaseResult>) -> Option<f64> {
+    let (observed, reviewed) = cases.fold((0usize, 0usize), |(observed, reviewed), case| {
+        (observed + case.observed_claim_count, reviewed + case.semantic_reviewed_claim_count)
+    });
+    semantic_coverage(observed, reviewed)
 }
 
 fn mean_non_empty(values: impl Iterator<Item = f64>) -> f64 {
@@ -1600,6 +1607,8 @@ mod tests {
                 required_sources: vec!["Security/second.md".into()],
             }],
             mutually_exclusive_claim_groups: Vec::new(),
+            domain_checks: Vec::new(),
+            reviewer_gold_claims: Vec::new(),
         });
         let second = AnswerResponse {
             case_id: "case-2".into(),
