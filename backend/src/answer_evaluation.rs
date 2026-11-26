@@ -816,6 +816,34 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unbalanced_model_comparison_case_sets() {
+        let (mut dataset, response) = fixture();
+        dataset.cases.push(AnswerEvaluationCase {
+            id: "case-2".into(),
+            question: "Second question".into(),
+            expected_claims: vec![ExpectedClaim {
+                id: "claim-3".into(),
+                text: "Second expected claim".into(),
+                required_sources: vec!["Security/second.md".into()],
+            }],
+            mutually_exclusive_claim_groups: Vec::new(),
+        });
+        assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
+    fn rejects_supported_review_without_evidence() {
+        let (dataset, mut response) = fixture();
+        response.claim_reviews.push(ClaimReview {
+            claim_id: "claim-1".into(),
+            reviewer_model_id: "independent-reviewer".into(),
+            verdict: ClaimVerdict::Supported,
+            evidence_ids: Vec::new(),
+        });
+        assert!(evaluate(dataset, vec![response]).is_err());
+    }
+
+    #[test]
     fn identifies_model_comparison_and_claim_precision() {
         let (dataset, response) = fixture();
         let report = evaluate(dataset, vec![response]).unwrap();
