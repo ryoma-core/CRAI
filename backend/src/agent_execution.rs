@@ -11237,7 +11237,32 @@ mod tests {
 
         databases.user.close().await;
         drop(databases);
-        std::fs::remove_dir_all(&directory).unwrap();
+
+        // Windows may briefly retain SQLite/WAL file handles after the pools
+        // have drained. Retry only sharing/permission violations; all other
+        // cleanup failures remain immediate test failures.
+        let mut cleanup_error = None;
+        for attempt in 0..20 {
+            match std::fs::remove_dir_all(&directory) {
+                Ok(()) => {
+                    cleanup_error = None;
+                    break;
+                }
+                Err(error)
+                    if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)) =>
+                {
+                    cleanup_error = Some(error);
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        25 * (attempt + 1),
+                    ))
+                    .await;
+                }
+                Err(error) => panic!("Repair race test cleanup failed: {error}"),
+            }
+        }
+        if let Some(error) = cleanup_error {
+            panic!("Repair race test cleanup remained locked after retries: {error}");
+        }
     }
 
     #[tokio::test]
