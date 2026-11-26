@@ -21,6 +21,17 @@ pub struct AnswerEvaluationCase {
     pub mutually_exclusive_claim_groups: Vec<Vec<String>>,
     #[serde(default)]
     pub domain_checks: Vec<crate::answer_domain_verifier::DomainCheck>,
+    #[serde(default)]
+    pub reviewer_gold_claims: Vec<ReviewerGoldClaim>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReviewerGoldClaim {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    pub verdict: ClaimVerdict,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -53,6 +64,8 @@ pub struct AnswerResponse {
     pub completeness_reviews: Vec<CompletenessReview>,
     #[serde(default)]
     pub reasoning_reviews: Vec<ReasoningReview>,
+    #[serde(default)]
+    pub reviewer_calibration_reviews: Vec<ReviewerCalibrationReview>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -84,6 +97,36 @@ pub struct CompletenessReview {
     pub supporting_claim_ids: Vec<String>,
     #[serde(default)]
     pub rationale: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReviewerCalibrationReview {
+    pub gold_claim_id: String,
+    pub reviewer_model_id: String,
+    pub verdict: ClaimVerdict,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewerCalibrationClassMetrics {
+    pub verdict: ClaimVerdict,
+    pub true_positive: usize,
+    pub false_positive: usize,
+    pub false_negative: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub f1: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewerCalibrationMetrics {
+    pub label_count: usize,
+    pub accuracy: f64,
+    pub macro_precision: f64,
+    pub macro_recall: f64,
+    pub macro_f1: f64,
+    pub per_class: Vec<ReviewerCalibrationClassMetrics>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -203,6 +246,7 @@ pub struct AnswerCaseResult {
     pub domain_check_pass_rate: Option<f64>,
     pub domain_check_unavailable_count: usize,
     pub domain_check_results: Vec<crate::answer_domain_verifier::DomainCheckResult>,
+    pub reviewer_calibration: Option<ReviewerCalibrationMetrics>,
     pub citation_source_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
@@ -528,6 +572,7 @@ fn evaluate_case(
     let domain_check_pass_rate = if domain_check_evaluated.is_empty() { None } else {
         Some(domain_check_evaluated.iter().filter(|item| item.status == "passed").count() as f64 / domain_check_evaluated.len() as f64)
     };
+    let reviewer_calibration = evaluate_reviewer_calibration(expected, response, model_id, &citation_map)?;
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
         .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
         .count();
@@ -589,6 +634,7 @@ fn evaluate_case(
         domain_check_pass_rate,
         domain_check_unavailable_count,
         domain_check_results,
+        reviewer_calibration,
         citation_source_precision,
         citation_id_validity,
         unsupported_claim_rate,
@@ -615,6 +661,68 @@ fn evaluate_case(
         invalid_citation_ids,
         unmatched_claims,
     })
+}
+
+fn evaluate_reviewer_calibration(
+    expected: &AnswerEvaluationCase,
+    response: &AnswerResponse,
+    answer_model_id: &str,
+    citation_map: &HashMap<&str, &str>,
+) -> Result<Option<ReviewerCalibrationMetrics>, String> {
+    if expected.reviewer_gold_claims.is_empty() {
+        if !response.reviewer_calibration_reviews.is_empty() {
+            return Err(format!("Case {} has reviewer calibration output without human gold labels", expected.id));
+        }
+        return Ok(None);
+    }
+    let mut gold = HashMap::new();
+    for label in &expected.reviewer_gold_claims {
+        if label.id.trim().is_empty() || label.text.trim().is_empty()
+            || gold.insert(label.id.as_str(), label).is_some()
+            || label.evidence_ids.is_empty()
+            || label.evidence_ids.iter().any(|id| !citation_map.contains_key(id.as_str()))
+        { return Err(format!("Case {} has invalid human reviewer gold label {}", expected.id, label.id)); }
+    }
+    let mut predictions = HashMap::new();
+    for review in &response.reviewer_calibration_reviews {
+        if review.reviewer_model_id.trim().is_empty() || review.reviewer_model_id.trim() == answer_model_id
+            || !gold.contains_key(review.gold_claim_id.as_str())
+            || predictions.insert(review.gold_claim_id.as_str(), review).is_some()
+        { return Err(format!("Case {} has invalid or non-independent reviewer calibration output", expected.id)); }
+        let label = gold[review.gold_claim_id.as_str()];
+        let unique = review.evidence_ids.iter().collect::<HashSet<_>>();
+        if unique.len() != review.evidence_ids.len()
+            || review.evidence_ids.iter().any(|id| !label.evidence_ids.contains(id) || !citation_map.contains_key(id.as_str()))
+            || (matches!(review.verdict, ClaimVerdict::Supported | ClaimVerdict::Contradicted) && review.evidence_ids.is_empty())
+        { return Err(format!("Case {} reviewer calibration cited evidence outside gold claim {}", expected.id, label.id)); }
+    }
+    if predictions.len() != gold.len() {
+        return Err(format!("Case {} reviewer calibrated {} of {} human-labelled claims", expected.id, predictions.len(), gold.len()));
+    }
+    let classes = [ClaimVerdict::Supported, ClaimVerdict::Contradicted, ClaimVerdict::InsufficientEvidence, ClaimVerdict::Unverifiable];
+    let mut per_class = Vec::new();
+    for class in classes {
+        let mut tp=0usize; let mut fp=0usize; let mut fn_=0usize;
+        for (id, actual) in &gold {
+            let predicted = predictions.get(id).ok_or_else(|| format!("Missing reviewer prediction for {id}"))?.verdict;
+            if actual.verdict == class && predicted == class { tp+=1; }
+            else if actual.verdict != class && predicted == class { fp+=1; }
+            else if actual.verdict == class && predicted != class { fn_+=1; }
+        }
+        let precision = if tp+fp==0 {0.0} else {tp as f64/(tp+fp) as f64};
+        let recall = if tp+fn_==0 {0.0} else {tp as f64/(tp+fn_) as f64};
+        let f1 = if precision+recall==0.0 {0.0} else {2.0*precision*recall/(precision+recall)};
+        per_class.push(ReviewerCalibrationClassMetrics { verdict:class,true_positive:tp,false_positive:fp,false_negative:fn_,precision,recall,f1 });
+    }
+    let accuracy = gold.iter().filter(|(id, actual)| predictions.get(id).is_some_and(|review| review.verdict == actual.verdict)).count() as f64 / gold.len() as f64;
+    let count=per_class.len() as f64;
+    Ok(Some(ReviewerCalibrationMetrics {
+        label_count:gold.len(), accuracy,
+        macro_precision:per_class.iter().map(|item|item.precision).sum::<f64>()/count,
+        macro_recall:per_class.iter().map(|item|item.recall).sum::<f64>()/count,
+        macro_f1:per_class.iter().map(|item|item.f1).sum::<f64>()/count,
+        per_class,
+    }))
 }
 
 fn evaluate_completeness_reviews(
@@ -778,6 +886,14 @@ fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
                 return Err(format!("Case {} has an invalid expected claim", case.id));
             }
         }
+        let evidence_ids = case.evidence.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
+        let mut gold_ids = HashSet::new();
+        for label in &case.reviewer_gold_claims {
+            if label.id.trim().is_empty() || label.text.trim().is_empty()
+                || !gold_ids.insert(label.id.as_str()) || label.evidence_ids.is_empty()
+                || label.evidence_ids.iter().any(|id| !evidence_ids.contains(id.as_str()))
+            { return Err(format!("Case {} has an invalid human reviewer gold label", case.id)); }
+        }
         for group in &case.mutually_exclusive_claim_groups {
             let unique = group.iter().map(String::as_str).collect::<HashSet<_>>();
             if group.len() < 2
@@ -845,6 +961,8 @@ mod tests {
                     question: "How does Kerberos validate tickets?".into(),
                     evidence: Vec::new(),
                     mutually_exclusive_claim_groups: Vec::new(),
+                    domain_checks: Vec::new(),
+                    reviewer_gold_claims: Vec::new(),
                     expected_claims: vec![
                         ExpectedClaim {
                             id: "claim-1".into(),
@@ -867,6 +985,7 @@ mod tests {
                 claim_reviews: Vec::new(),
                 completeness_reviews: Vec::new(),
                 reasoning_reviews: Vec::new(),
+                reviewer_calibration_reviews: Vec::new(),
                 claims: vec![
                     ObservedClaim {
                         id: String::new(),
