@@ -260,19 +260,20 @@ fn run_in_docker(language: &str, code: &str, execute: bool) -> Result<(i32,Strin
     let docker=std::env::var("CRAI_ANSWER_DOCKER").unwrap_or_else(|_|"docker".into());
     let container_name=format!("crai-answer-{}",uuid::Uuid::new_v4().simple());
     let mut command=Command::new(&docker);
-    command.args([
-        "run","--rm","--pull=never","--name",&container_name,
-        "--network","none","--read-only","--memory","512m","--cpus","1",
-        "--pids-limit","32","--user","65534:65534","--cap-drop","ALL",
-        "--security-opt","no-new-privileges",
-        "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
-        "--tmpfs","/work:rw,nosuid,nodev,exec,size=16m,mode=1777",
-        "--workdir","/work","--env","HOME=/tmp","--env","TMPDIR=/tmp",
-        "--ulimit","cpu=5:5","--ulimit","fsize=10485760:10485760",
-        "--ulimit","nofile=64:64","--ulimit","nproc=32:32",
-        "--ulimit","stack=16777216:16777216","--ulimit","core=0:0",
-        "--entrypoint","/bin/sh",&image,"-c",script
-    ]);
+    command.args(["run","--rm","--pull=never","--name"]).arg(&container_name)
+        .args([
+            "--network","none","--read-only","--memory","512m","--cpus","1",
+            "--pids-limit","32","--user","65534:65534","--cap-drop","ALL",
+            "--security-opt","no-new-privileges",
+            "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+            "--tmpfs","/work:rw,nosuid,nodev,exec,size=16m,mode=1777",
+            "--workdir","/work","--env","HOME=/tmp","--env","TMPDIR=/tmp",
+            "--ulimit","cpu=5:5","--ulimit","fsize=10485760:10485760",
+            "--ulimit","nofile=64:64","--ulimit","nproc=32:32",
+            "--ulimit","stack=16777216:16777216","--ulimit","core=0:0",
+            "--entrypoint","/bin/sh"
+        ])
+        .arg(&image).args(["-c",script]);
     let mut child=command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|error|SandboxFailure::Unavailable(format!("Docker CLI could not start: {error}")))?;
     let stdout=child.stdout.take().ok_or_else(||SandboxFailure::Unavailable("Docker stdout pipe unavailable".into()))?;
