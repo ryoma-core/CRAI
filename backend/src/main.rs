@@ -5325,7 +5325,9 @@ async fn enforce_answer_gate(
                 {
                     if http.status().is_success() {
                         if let Ok(mut revised) = http.json::<Value>().await {
-                            if revised.pointer("/choices/0/message/content").and_then(Value::as_str).is_some() {
+                            if revised.pointer("/choices/0/message/content").and_then(Value::as_str)
+                                .is_some_and(|content| !content.trim().is_empty())
+                            {
                                 revised["crai_context_budget"] = retry_context_budget;
                                 context_builder::validate_response(&mut revised, citations);
                                 validate_acquisition_citations(&mut revised, acquisition_citations);
