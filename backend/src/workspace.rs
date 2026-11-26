@@ -3718,6 +3718,43 @@ pub async fn rollback_patch_batch(
         restored.push(index);
     }
 
+    // Do not commit rollback metadata until a separate read confirms every
+    // restored file has the exact original digest recorded in the manifest.
+    let mut postflight_errors = Vec::new();
+    for item in &files {
+        match tokio::fs::read(&item.file).await {
+            Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {}
+            Ok(_) => postflight_errors.push(format!("{}: restored hash mismatch", item.path)),
+            Err(error) => postflight_errors.push(format!("{}: restored file read failed: {}", item.path, error)),
+        }
+    }
+    if !postflight_errors.is_empty() {
+        let mut compensation_errors = Vec::new();
+        for item in files.iter().rev() {
+            match tokio::fs::read(&item.file).await {
+                Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
+                    if let Err(error) = atomic_replace(&item.file, item.proposed.as_bytes()).await {
+                        compensation_errors.push(format!("{}: compensation failed: {}", item.path, error));
+                    }
+                }
+                Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
+                _ => compensation_errors.push(format!("{}: content changed; compensation refused", item.path)),
+            }
+        }
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
+        let detail = if compensation_errors.is_empty() {
+            String::new()
+        } else {
+            format!("; compensation issues: {}", compensation_errors.join(", "))
+        };
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Batch rollback post-write verification failed: {}{}", postflight_errors.join(", "), detail),
+        ));
+    }
+
     let mut tx = match state.agent_db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
@@ -4064,6 +4101,42 @@ pub async fn apply_patch_batch(
             ));
         }
         applied.push(index);
+    }
+
+    // Independently read back every committed file before persisting the batch as
+    // applied. Atomic rename success alone is not proof that the final bytes match.
+    let mut postflight_errors = Vec::new();
+    for patch in &prepared {
+        match tokio::fs::read(&patch.file).await {
+            Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {}
+            Ok(_) => postflight_errors.push(format!("{}: post-write hash mismatch", patch.path)),
+            Err(error) => postflight_errors.push(format!("{}: post-write read failed: {}", patch.path, error)),
+        }
+    }
+    if !postflight_errors.is_empty() {
+        let mut rollback_errors = Vec::new();
+        for patch in prepared.iter().rev() {
+            match tokio::fs::read(&patch.file).await {
+                Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
+                    if let Err(error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                        rollback_errors.push(format!("{}: compensation failed: {}", patch.path, error));
+                    }
+                }
+                _ => rollback_errors.push(format!("{}: content changed; compensation refused", patch.path)),
+            }
+        }
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
+        let detail = if rollback_errors.is_empty() {
+            String::new()
+        } else {
+            format!("; compensation issues: {}", rollback_errors.join(", "))
+        };
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Batch post-write verification failed: {}{}", postflight_errors.join(", "), detail),
+        ));
     }
 
     let mut tx = match state.agent_db.begin().await {
