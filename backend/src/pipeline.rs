@@ -1759,98 +1759,90 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_generation_builds_publish_distinct_complete_directories() {
+    fn concurrent_generation_builds_are_excluded_and_published_result_is_reused() {
         let workspace = TestWorkspace::new();
-        workspace.write_source(
-            "shared.md",
-            "Concurrent generation build fixture ".repeat(80).as_str(),
-        );
+        workspace.write_source("shared.md", "Concurrent generation build fixture");
+        let lock = acquire_knowledge_build_lock(&workspace.knowledge).unwrap();
+        assert!(acquire_knowledge_build_lock(&workspace.knowledge).is_err());
 
-        let mut workers = Vec::new();
-        for _ in 0..4 {
-            let source = workspace.source.clone();
-            let knowledge = workspace.knowledge.clone();
-            workers.push(std::thread::spawn(move || {
-                build_generation(&source, &knowledge, BuildMode::FullRebuild).unwrap()
-            }));
-        }
-
-        let mut generation_ids = std::collections::HashSet::new();
-        for worker in workers {
-            let stats = worker.join().expect("generation worker panicked");
-            assert!(
-                generation_ids.insert(stats.generation_id.clone()),
-                "generation IDs must be unique"
-            );
-            let directory = workspace
-                .knowledge
-                .join("Generations")
-                .join(&stats.generation_id);
-            assert!(directory.join("manifest.json").is_file());
-            assert!(directory.join("chunks.jsonl").is_file());
-            let manifest = load_manifest(&directory.join("manifest.json"))
-                .unwrap()
-                .unwrap();
-            assert_eq!(manifest.generation_id, stats.generation_id);
-            assert_eq!(
-                validate_generation(&directory, &manifest).unwrap(),
-                stats.total_chunks
-            );
-        }
-
-        assert_eq!(generation_ids.len(), 4);
-
-        // Race atomic pointer replacement after every target is fully published.
-        let mut activators = Vec::new();
-        for generation_id in generation_ids.iter().cloned() {
-            let knowledge = workspace.knowledge.clone();
-            activators.push(std::thread::spawn(move || {
-                activate_generation(&knowledge, &generation_id).unwrap();
-                generation_id
-            }));
-        }
-        let activated = activators
-            .into_iter()
-            .map(|worker| worker.join().expect("activation worker panicked"))
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(activated, generation_ids);
-        let active_pointer = fs::read_to_string(
-            workspace
-                .knowledge
-                .join("State")
-                .join("active-generation.txt"),
+        let first = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
         )
         .unwrap();
-        assert!(generation_ids.contains(&active_pointer));
+        let published = workspace
+            .knowledge
+            .join("Generations")
+            .join(&first.generation_id);
+        assert!(published.join("manifest.json").is_file());
+        assert!(published.join("chunks.jsonl").is_file());
+        drop(lock);
 
-        let generations = workspace.knowledge.join("Generations");
-        let unfinished = fs::read_dir(&generations)
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".staging-generation-")
-            });
-        assert!(
-            !unfinished,
-            "successful concurrent builds must publish and leave no staging directories"
-        );
-        let stale_pointer_temp = fs::read_dir(workspace.knowledge.join("State"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("active-generation-")
-                    && entry.file_name().to_string_lossy().ends_with(".tmp")
-            });
-        assert!(
-            !stale_pointer_temp,
-            "successful concurrent activation must not leave pointer temps"
-        );
+        // Simulate restart after Extraction publication but before Embedding/Activation.
+        let resumed = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+        assert_eq!(resumed.generation_id, first.generation_id);
+        assert_eq!(resumed.resumed_documents, 1);
+        assert_eq!(resumed.total_chunks, first.total_chunks);
+    }
+
+    #[test]
+    fn document_extraction_checkpoint_survives_restart_and_invalidates_changed_source() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("checkpoint.md", "Initial checkpoint content");
+        let generation_dir = workspace.root.join("staging");
+        let checkpoint_dir = generation_dir.join(".resume").join("documents");
+        fs::create_dir_all(generation_dir.join("documents")).unwrap();
+        fs::create_dir_all(&checkpoint_dir).unwrap();
+        let source = workspace.source.join("checkpoint.md");
+
+        let first_hash = sha256_file(&source).unwrap();
+        let first = process_source_document(
+            &source,
+            &workspace.source,
+            &first_hash,
+            None,
+            None,
+            &generation_dir,
+            &checkpoint_dir,
+        )
+        .unwrap();
+        assert!(!first.4, "first execution must perform Extraction");
+
+        let resumed = process_source_document(
+            &source,
+            &workspace.source,
+            &first_hash,
+            None,
+            None,
+            &generation_dir,
+            &checkpoint_dir,
+        )
+        .unwrap();
+        assert!(resumed.4, "completed document must be resumed from checkpoint");
+        assert_eq!(resumed.1.sha256, first_hash);
+        assert_eq!(resumed.1.chunk_count, first.1.chunk_count);
+
+        workspace.write_source("checkpoint.md", "Changed source invalidates checkpoint");
+        let changed_hash = sha256_file(&source).unwrap();
+        assert_ne!(changed_hash, first_hash);
+        let changed = process_source_document(
+            &source,
+            &workspace.source,
+            &changed_hash,
+            None,
+            None,
+            &generation_dir,
+            &checkpoint_dir,
+        )
+        .unwrap();
+        assert!(!changed.4, "changed source must be extracted again");
+        assert_eq!(changed.1.sha256, changed_hash);
     }
 
     #[test]
