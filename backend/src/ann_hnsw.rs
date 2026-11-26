@@ -767,6 +767,19 @@ pub fn validate_artifact_against_source(
 
 /// Searches an already validated immutable artifact. The source Embeddings JSONL
 /// is not reopened or deserialized at query time.
+fn validate_search_parameters(k: usize, ef_search: usize) -> Result<(), String> {
+    if k == 0 {
+        return Err("HNSW top-k must be greater than zero".into());
+    }
+    if ef_search < k {
+        return Err(format!(
+            "HNSW ef_search ({ef_search}) must be greater than or equal to top-k ({k})"
+        ));
+    }
+    Ok(())
+}
+
+/// Searches using the default HNSW search breadth (at least k + 1).
 pub fn search_batch_from_validated_artifact(
     artifact_path: &Path,
     generation_id: &str,
@@ -774,9 +787,29 @@ pub fn search_batch_from_validated_artifact(
     query_vectors: &[Vec<f32>],
     k: usize,
 ) -> Result<Vec<Vec<AnnSearchHit>>, String> {
-    if k == 0 {
-        return Err("HNSW top-k must be greater than zero".into());
-    }
+    let ef_search = HNSW_EF_SEARCH.max(k.saturating_add(1));
+    search_batch_from_validated_artifact_with_ef(
+        artifact_path,
+        generation_id,
+        model_id,
+        query_vectors,
+        k,
+        ef_search,
+    )
+}
+
+/// Searches an already validated immutable artifact with an explicit HNSW
+/// exploration breadth. This enables recall/latency sweeps without rebuilding
+/// the graph or changing its persisted artifact.
+pub fn search_batch_from_validated_artifact_with_ef(
+    artifact_path: &Path,
+    generation_id: &str,
+    model_id: &str,
+    query_vectors: &[Vec<f32>],
+    k: usize,
+    ef_search: usize,
+) -> Result<Vec<Vec<AnnSearchHit>>, String> {
+    validate_search_parameters(k, ef_search)?;
     let manifest: AnnArtifactManifest = serde_json::from_slice(
         &fs::read(artifact_path.join("manifest.json"))
             .map_err(|e| format!("ANN manifest read failed: {e}"))?,
@@ -809,7 +842,7 @@ pub fn search_batch_from_validated_artifact(
     }
     let mut all = Vec::with_capacity(query_vectors.len());
     for query in query_vectors {
-        let neighbours = hnsw.search(query, k, HNSW_EF_SEARCH.max(k.saturating_add(1)));
+        let neighbours = hnsw.search(query, k, ef_search);
         let mut hits = Vec::with_capacity(neighbours.len());
         for neighbour in neighbours {
             if neighbour.d_id < manifest.vector_count {
@@ -1363,6 +1396,14 @@ fn safe_component(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hnsw_search_parameters_require_ef_at_least_top_k() {
+        assert!(super::validate_search_parameters(0, 64).is_err());
+        assert!(super::validate_search_parameters(10, 9).is_err());
+        assert!(super::validate_search_parameters(10, 10).is_ok());
+        assert!(super::validate_search_parameters(10, 64).is_ok());
+    }
+
     use super::*;
 
     #[test]
