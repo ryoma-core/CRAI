@@ -3131,62 +3131,60 @@ mod command_claim_tests {
     use sqlx::Row;
 
     #[tokio::test]
-    async fn atomic_command_claim_returns_each_pending_command_to_only_one_poller() {
+    async fn atomic_claim_epochs_reject_superseded_worker_completions() {
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::query(
             "CREATE TABLE asset_agent_commands(
                 id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,status TEXT NOT NULL,
                 command_type TEXT NOT NULL,payload_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
-                claimed_at_unix INTEGER
+                claimed_at_unix INTEGER,claim_epoch INTEGER NOT NULL DEFAULT 0,
+                result_json TEXT,completed_at_unix INTEGER
             )",
         )
-        .execute(&db)
-        .await
-        .unwrap();
+        .execute(&db).await.unwrap();
         sqlx::query(
             "INSERT INTO asset_agent_commands(id,agent_id,status,command_type,payload_json,created_at_unix)
              VALUES('cmd-1','agent-1','pending','promote','{}',1)",
-        )
-        .execute(&db)
-        .await
-        .unwrap();
+        ).execute(&db).await.unwrap();
 
-        let claim = "UPDATE asset_agent_commands SET status='running',claimed_at_unix=1000
-            WHERE id=(SELECT id FROM asset_agent_commands
-                WHERE agent_id=? AND status='pending' ORDER BY created_at_unix,id LIMIT 1)
+        let claim = "UPDATE asset_agent_commands
+            SET status='running',claimed_at_unix=?,claim_epoch=claim_epoch+1
+            WHERE id=(SELECT id FROM asset_agent_commands WHERE agent_id=? AND status='pending'
+                ORDER BY created_at_unix,id LIMIT 1)
               AND agent_id=? AND status='pending'
-            RETURNING id,command_type,payload_json";
-        let first = sqlx::query(claim)
-            .bind("agent-1")
-            .bind("agent-1")
-            .fetch_optional(&db)
-            .await
-            .unwrap();
-        // The command is older than 15 minutes by creation time, but was
-        // just claimed. Recovery must use claimed_at_unix, not created_at_unix.
+            RETURNING id,claim_epoch";
+        let first = sqlx::query(claim).bind(1000).bind("agent-1").bind("agent-1")
+            .fetch_one(&db).await.unwrap();
+        let first_epoch: i64 = first.get("claim_epoch");
+        assert_eq!(first_epoch, 1);
+
+        // Old queued commands must not be recovered merely because their
+        // creation timestamp is old; only the claim lease controls recovery.
         sqlx::query(
             "UPDATE asset_agent_commands SET status='pending',claimed_at_unix=NULL
              WHERE agent_id='agent-1' AND status='running' AND claimed_at_unix < 100",
-        )
-        .execute(&db)
-        .await
-        .unwrap();
-        let second = sqlx::query(claim)
-            .bind("agent-1")
-            .bind("agent-1")
-            .fetch_optional(&db)
-            .await
-            .unwrap();
+        ).execute(&db).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM asset_agent_commands WHERE status='running'")
+                .fetch_one(&db).await.unwrap(), 1
+        );
 
-        assert_eq!(first.as_ref().map(|row| row.get::<String, _>("id")).as_deref(), Some("cmd-1"));
-        assert!(second.is_none());
-        let status: String = sqlx::query_scalar(
-            "SELECT status FROM asset_agent_commands WHERE id='cmd-1'",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        assert_eq!(status, "running");
+        // Simulate lease expiry and requeue, then a new worker claim.
+        sqlx::query(
+            "UPDATE asset_agent_commands SET status='pending',claimed_at_unix=NULL
+             WHERE agent_id='agent-1' AND status='running' AND claimed_at_unix < 2000",
+        ).execute(&db).await.unwrap();
+        let second = sqlx::query(claim).bind(3000).bind("agent-1").bind("agent-1")
+            .fetch_one(&db).await.unwrap();
+        let second_epoch: i64 = second.get("claim_epoch");
+        assert_eq!(second_epoch, 2);
+
+        let complete = "UPDATE asset_agent_commands SET status='completed'
+            WHERE id='cmd-1' AND agent_id='agent-1' AND status='running' AND claim_epoch=?";
+        let stale = sqlx::query(complete).bind(first_epoch).execute(&db).await.unwrap();
+        assert_eq!(stale.rows_affected(), 0, "superseded worker must be fenced");
+        let current = sqlx::query(complete).bind(second_epoch).execute(&db).await.unwrap();
+        assert_eq!(current.rows_affected(), 1, "current worker may complete");
     }
 }
 
