@@ -463,7 +463,7 @@ pub fn evaluate(
         created_at_unix,
         dataset_version: dataset.version,
         dataset_fingerprint,
-        evaluation_scope: "claim_citation_semantic_completeness_reasoning_review_and_paired_statistical_comparison",
+        evaluation_scope: "claim_citation_semantic_completeness_reasoning_dependency_consistency_deterministic_domain_checks_human_gold_reviewer_calibration_and_paired_statistical_comparison",
         metrics: AnswerEvaluationMetrics {
             expected_claim_coverage,
             citation_source_precision,
