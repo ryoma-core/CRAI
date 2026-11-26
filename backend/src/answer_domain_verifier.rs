@@ -45,7 +45,6 @@ fn result(c: &DomainCheck, status: &str, expected: Option<f64>, observed: Option
 }
 fn assertion_scope<'a>(check: &DomainCheck, answer: &'a str) -> Option<&'a str> {
     let Some(assertion) = check.assertion.as_deref().filter(|value| !value.trim().is_empty()) else { return Some(answer); };
-    let normalized = answer.to_lowercase();
     let position = answer.char_indices().find_map(|(index, _)| {
         let tail = &answer[index..];
         let prefix = tail.chars().take(assertion.chars().count()).collect::<String>();
@@ -102,7 +101,10 @@ fn extract_code_block<'a>(check: &DomainCheck, answer: &'a str) -> Result<Option
     let language = check.language.as_deref().ok_or_else(|| format!("Code check {} requires language", check.id))?;
     let tick = char::from(96);
     let fence = format!("{tick}{tick}{tick}{language}");
-    let Some(start) = answer.to_lowercase().find(&fence.to_lowercase()) else { return Ok(None); };
+    let Some(start) = answer.char_indices().find_map(|(index, _)| {
+        let prefix = answer[index..].chars().take(fence.chars().count()).collect::<String>();
+        prefix.eq_ignore_ascii_case(&fence).then_some(index)
+    }) else { return Ok(None); };
     let code_start = answer[start..].find('\n').map(|offset| start + offset + 1)
         .ok_or_else(|| format!("Code block {} has no body", check.id))?;
     let close = format!("{tick}{tick}{tick}");
@@ -120,7 +122,6 @@ fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckR
         Ok((0, _, detail)) => Ok(result(c, "passed", None, None, detail)),
         Ok((127, _, detail)) => Ok(result(c, "unavailable", None, None, format!("Compiler executable is missing in sandbox: {detail}"))),
         Ok((code, _, detail)) => Ok(result(c, "failed", None, None, format!("Compiler exited with {code}: {detail}"))),
-        Err(SandboxFailure::Rejected(detail)) => Ok(result(c, "failed", None, None, detail)),
         Err(SandboxFailure::Unavailable(detail)) => Ok(result(c, "unavailable", None, None, detail)),
         Err(SandboxFailure::TimedOut) => Ok(result(c, "timeout", None, None, "Sandboxed syntax compilation exceeded its wall-clock deadline.")),
     }
@@ -128,6 +129,9 @@ fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckR
 
 fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
     let expected_output = c.expected_output.as_deref().ok_or_else(|| format!("Code execution check {} requires expected_output", c.id))?;
+    if expected_output.len() > 16 * 1024 || c.expected_exit_code.is_some_and(|code| code < 0) {
+        return Err(format!("Code execution check {} has invalid expected output or exit code", c.id));
+    }
     let Some((language, code)) = extract_code_block(c, answer)? else {
         return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
     };
@@ -146,7 +150,7 @@ fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckRes
     }
 }
 
-enum SandboxFailure { Rejected(String), Unavailable(String), TimedOut }
+enum SandboxFailure { Unavailable(String), TimedOut }
 
 fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, String, String), SandboxFailure> {
     use std::fs::{self, File};
