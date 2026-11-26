@@ -2023,6 +2023,55 @@ mod tests {
     }
 
     #[test]
+    fn source_inventory_cache_reuses_stable_metadata_and_rehashes_modified_source() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("cache.md", "Stable source content");
+        let first = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+
+        let cache_path = workspace.knowledge.join("State/source-inventory.json");
+        let mut cache: SourceInventoryCache =
+            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+        let entry = cache.entries.get_mut("cache.md").unwrap();
+        let original_hash = entry.sha256.clone();
+        entry.verified_at_unix = now_unix().saturating_sub(10);
+        let cached_timestamp = entry.verified_at_unix;
+        write_json_atomically(&cache_path, &cache).unwrap();
+
+        let second = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+        assert_eq!(first.generation_id, second.generation_id);
+        let after_reuse: SourceInventoryCache =
+            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+        assert_eq!(
+            after_reuse.entries["cache.md"].verified_at_unix,
+            cached_timestamp,
+            "unchanged size/mtime should reuse the cached digest"
+        );
+
+        workspace.write_source("cache.md", "Modified source with a different size");
+        let third = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+        assert_ne!(first.generation_id, third.generation_id);
+        let after_change: SourceInventoryCache =
+            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+        assert_ne!(after_change.entries["cache.md"].sha256, original_hash);
+        assert!(after_change.entries["cache.md"].verified_at_unix >= cached_timestamp);
+    }
+
+    #[test]
     fn full_rebuild_processes_all_current_documents() {
         let workspace = TestWorkspace::new();
 
