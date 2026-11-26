@@ -1103,6 +1103,98 @@ pub fn paired_search_after_reload_with_ef(
 /// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
 /// benchmark metrics; unreviewed synthetic questions contribute agreement only.
 
+
+/// Loads and validates the exact baseline and HNSW artifact once, then executes
+/// every ef_search setting against identical query vectors. This avoids
+/// rebuilding the in-memory exact index and reloading the graph per setting.
+pub fn paired_search_after_reload_ef_sweep(
+    artifact_path: &Path,
+    embeddings_path: &Path,
+    generation_id: &str,
+    embedding_model_id: &str,
+    query_ids: &[String],
+    query_vectors: &[Vec<f32>],
+    k: usize,
+    ef_search_values: &[usize],
+) -> Result<Vec<(usize, Vec<crate::ann_evaluation::AnnQueryMeasurement>)>, String> {
+    use crate::vector_search::{VectorDocument, VectorIndex};
+    validate_ef_sweep_values(k, ef_search_values)?;
+    if query_ids.len() != query_vectors.len() || query_ids.is_empty() {
+        return Err("Paired ef sweep requires matching non-empty query IDs/vectors".into());
+    }
+    let (mut vectors, source_hash) = read_source_vectors(embeddings_path, embedding_model_id)?;
+    vectors.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
+    if vectors.is_empty() {
+        return Err("Embedding source is empty".into());
+    }
+    let dimensions = vectors[0].embedding.len();
+    if vectors.iter().any(|v| v.embedding.len() != dimensions || v.embedding.iter().any(|x| !x.is_finite())) {
+        return Err("Embedding source contains inconsistent dimensions or non-finite values".into());
+    }
+    if query_vectors.iter().any(|q| q.len() != dimensions || !q.iter().all(|v| v.is_finite())) {
+        return Err("Paired ef sweep query vector dimension/value validation failed".into());
+    }
+    let manifest: AnnArtifactManifest = serde_json::from_slice(
+        &fs::read(artifact_path.join("manifest.json"))
+            .map_err(|error| format!("ANN manifest read failed: {error}"))?,
+    ).map_err(|error| format!("ANN manifest parse failed: {error}"))?;
+    let expected = AnnArtifactExpectation {
+        backend: ANN_BACKEND_HNSW,
+        generation_id,
+        embedding_model_id,
+        dimensions,
+        vector_count: vectors.len(),
+        source_embedding_sha256: &source_hash,
+    };
+    manifest.validate(&expected)?;
+    manifest.verify_payloads(
+        &artifact_path.join("index.hnsw.graph"),
+        &artifact_path.join("index.hnsw.data"),
+    )?;
+    let mut exact = VectorIndex::new();
+    exact.add_documents(vectors.iter().map(|v| VectorDocument {
+        id: v.chunk_id.clone(),
+        embedding: v.embedding.clone(),
+    }).collect())?;
+    let mut io_owner = HnswIo::new(artifact_path, "index");
+    let hnsw = io_owner.load_hnsw::<f32, DistCosine>()
+        .map_err(|error| format!("HNSW reload failed: {error}"))?;
+    if hnsw.get_nb_point() != vectors.len() {
+        return Err("Reloaded HNSW point count does not match source embeddings".into());
+    }
+    let mut exact_results = Vec::with_capacity(query_vectors.len());
+    for query in query_vectors {
+        let started = Instant::now();
+        let ids = exact.search(query, k).into_iter().map(|hit| hit.document_id).collect();
+        let latency = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        exact_results.push((ids, latency));
+    }
+    let mut sweep = Vec::with_capacity(ef_search_values.len());
+    for &ef_search in ef_search_values {
+        let mut measurements = Vec::with_capacity(query_vectors.len());
+        for (index, query) in query_vectors.iter().enumerate() {
+            let started = Instant::now();
+            let ann_ids = hnsw.search(query, k, ef_search).into_iter()
+                .filter_map(|hit| vectors.get(hit.d_id).map(|vector| vector.chunk_id.clone()))
+                .collect();
+            let ann_latency_us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+            let (exact_ids, exact_latency_us) = &exact_results[index];
+            measurements.push(crate::ann_evaluation::AnnQueryMeasurement {
+                query_id: query_ids[index].clone(),
+                exact_ids: exact_ids.clone(),
+                ann_ids,
+                relevant_ids: Vec::new(),
+                exact_latency_us: *exact_latency_us,
+                ann_latency_us,
+            });
+        }
+        sweep.push((ef_search, measurements));
+    }
+    drop(hnsw);
+    drop(io_owner);
+    Ok(sweep)
+}
+
 pub async fn run_query_set_benchmark(
     artifact_path: &Path,
     embeddings_path: &Path,
@@ -1207,12 +1299,12 @@ pub async fn run_hnsw_ef_sweep(
     if query_vectors.len() != query_texts.len() || query_vectors.iter().any(|v| v.len() != query_set.dimensions) {
         return Err("HNSW ef sweep query embedding count/dimensions mismatch".into());
     }
-    let mut entries = Vec::with_capacity(ef_search_values.len());
-    for &ef_search in ef_search_values {
-        let mut measurements = paired_search_after_reload_with_ef(
-            artifact_path, embeddings_path, generation_id, provider.model_id(),
-            &query_ids, &query_vectors, query_set.k, ef_search,
-        )?;
+    let paired_sweep = paired_search_after_reload_ef_sweep(
+        artifact_path, embeddings_path, generation_id, provider.model_id(),
+        &query_ids, &query_vectors, query_set.k, ef_search_values,
+    )?;
+    let mut entries = Vec::with_capacity(paired_sweep.len());
+    for (ef_search, mut measurements) in paired_sweep {
         for (measurement, case) in measurements.iter_mut().zip(query_set.cases.iter()) {
             if case.label_status == crate::ann_dataset::RelevanceLabelStatus::Reviewed {
                 measurement.relevant_ids = case.relevant_chunk_ids.clone();
