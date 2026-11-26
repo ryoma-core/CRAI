@@ -153,6 +153,8 @@ pub fn evaluate(
     if model_ids.is_empty() {
         return Err("At least one model response is required".to_string());
     }
+    let mut model_ids = model_ids.into_iter().collect::<Vec<_>>();
+    model_ids.sort();
 
     let mut cases = Vec::with_capacity(dataset.cases.len() * model_ids.len());
     for model_id in &model_ids {
@@ -206,35 +208,6 @@ pub fn evaluate(
             else { 0.0 }
         }));
     let contradiction_count = cases.iter().map(|case| case.contradiction_count).sum();
-
-    let mut model_cases: HashMap<String, Vec<&AnswerCaseResult>> = HashMap::new();
-    for response in response_by_id.values() {
-        let model_id = if response.model_id.trim().is_empty() {
-            "unspecified".to_string()
-        } else {
-            response.model_id.trim().to_string()
-        };
-        let case_result = cases.iter().find(|case| case.case_id == response.case_id)
-            .ok_or_else(|| format!("Missing evaluated case {}", response.case_id))?;
-        model_cases.entry(model_id).or_default().push(case_result);
-    }
-    let model_comparison = model_cases.into_iter().map(|(model_id, model_results)| {
-        let n = model_results.len() as f64;
-        let avg = |f: fn(&AnswerCaseResult) -> f64| model_results.iter().map(|case| f(case)).sum::<f64>() / n;
-        let reasoning = model_results.iter().map(|case| {
-            if case.reasoning_step_count == 0 { 0.0 }
-            else if case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle { 1.0 }
-            else { 0.0 }
-        }).sum::<f64>() / n;
-        (model_id, ModelQualityMetrics {
-            response_count: model_results.len(),
-            expected_claim_coverage: avg(|case| case.expected_claim_coverage),
-            observed_claim_precision: avg(|case| case.observed_claim_precision),
-            citation_id_validity: avg(|case| case.citation_id_validity),
-            unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
-            reasoning_structure_validity: reasoning,
-        })
-    }).collect();
 
     let created_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
