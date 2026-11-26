@@ -105,6 +105,7 @@ pub struct AnswerEvaluationReport {
     pub metrics: AnswerEvaluationMetrics,
     pub cases: Vec<AnswerCaseResult>,
     pub model_comparison: std::collections::BTreeMap<String, ModelQualityMetrics>,
+    pub statistical_comparisons: Vec<crate::answer_statistics::PairedMetricComparison>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -296,6 +297,8 @@ pub fn evaluate(
         .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
         .as_secs();
 
+    let statistical_comparisons = crate::answer_statistics::compare(&cases, &dataset_fingerprint);
+
     Ok(AnswerEvaluationReport {
         run_id: Uuid::new_v4().to_string(),
         created_at_unix,
@@ -325,6 +328,7 @@ pub fn evaluate(
         },
         cases,
         model_comparison,
+        statistical_comparisons,
     })
 }
 

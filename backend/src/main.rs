@@ -6,6 +6,7 @@ mod ann_dataset;
 mod ann_evaluation;
 mod ann_hnsw;
 mod answer_evaluation;
+mod answer_statistics;
 mod answer_benchmark;
 mod asset;
 mod bm25;
