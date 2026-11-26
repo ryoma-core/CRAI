@@ -1450,6 +1450,25 @@ mod tests {
     }
 
     #[test]
+    fn detects_unsupported_premise_propagation_into_supported_conclusion() {
+        let (dataset, mut response) = fixture();
+        response.citation_sources = vec![CitationSource {
+            id:"K1".into(), source_path:"Security/kerberos.md".into()
+        }];
+        response.reasoning_steps = vec![
+            ReasoningStep { id:"premise".into(), assertion:"Premise is not established.".into(), evidence_ids:vec!["K1".into()], depends_on:vec![], supports_claim_ids:vec![] },
+            ReasoningStep { id:"conclusion".into(), assertion:"Conclusion depends on the premise.".into(), evidence_ids:vec!["K1".into()], depends_on:vec!["premise".into()], supports_claim_ids:vec![] },
+        ];
+        response.reasoning_reviews = vec![
+            ReasoningReview { step_id:"premise".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::InsufficientEvidence, evidence_ids:vec![], rationale:None },
+            ReasoningReview { step_id:"conclusion".into(), reviewer_model_id:"independent-reviewer".into(), verdict:ClaimVerdict::Supported, evidence_ids:vec!["K1".into()], rationale:None },
+        ];
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.cases[0].reasoning_consistency_validity, Some(0.0));
+        assert_eq!(report.cases[0].reasoning_dependency_violations.len(), 1);
+    }
+
+    #[test]
     fn rejects_reasoning_reviews_for_unknown_steps() {
         let (dataset, mut response) = fixture();
         response.reasoning_steps = vec![ReasoningStep {
