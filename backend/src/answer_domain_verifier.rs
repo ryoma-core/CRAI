@@ -415,8 +415,9 @@ fn find_numeric_answer(answer: &str, expected: f64, tolerance: f64) -> Option<f6
     for ch in sanitized.chars().chain(std::iter::once(' ')) {
         if ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '+' | '%') { token.push(ch); }
         else if !token.is_empty() {
-            let percent=token.ends_with('%');
-            let numeric=token.trim_end_matches('%').replace(',', "").trim_end_matches('.').to_string();
+            let normalized=token.trim_end_matches('.');
+            let percent=normalized.ends_with('%');
+            let numeric=normalized.trim_end_matches('%').replace(',', "").to_string();
             if let Some(mut value)=numeric.parse::<f64>().ok().filter(|value|value.is_finite()) {
                 if percent {value/=100.0;}
                 values.push(value);
