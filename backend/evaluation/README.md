@@ -321,3 +321,37 @@ workloads. Capture at least 10 minutes and compare Working Set, Private Bytes,
 and Virtual Bytes. The profiler samples the backend process only; correlate it
 with system commit, memory-mapped file counters, HNSW artifact size, dimensions,
 and vector count from Windows Performance Monitor for a production conclusion.
+
+
+## Answer Quality 평가
+
+기존 `POST /api/evaluation/answers/run`은 Claim Coverage와 Citation 구조를 계산한다. 다음 필드를 사용하면 모델별 품질과 추론 그래프 구조도 비교할 수 있다.
+
+- 응답의 `model_id`는 예: `qwen3-8b-q4km`, `gemma-3-12b`처럼 실제 실행 모델을 구분한다.
+- 각 관측 Claim에 `expected_claim_id`를 넣어 정답 Claim과 명시적으로 연결한다. 이 연결이 없으면 기존 lexical matching 경로를 사용한다.
+- `reasoning_steps`는 `id`, `depends_on`, `supports_claim_ids`를 포함한다. 알 수 없는 의존성/Claim 참조 및 순환 그래프를 검출한다.
+- Dataset Case의 `mutually_exclusive_claim_groups`는 상호 배타 Claim 그룹을 정의한다. 해당 Claim을 둘 이상 함께 주장하면 모순으로 집계한다.
+
+예시 요청의 응답 객체:
+
+~~~json
+{
+  "case_id": "case-001",
+  "model_id": "qwen3-8b-q4km",
+  "answer": "...",
+  "claims": [
+    { "text": "...", "expected_claim_id": "claim-001", "citation_ids": ["K1"] }
+  ],
+  "citation_sources": [
+    { "id": "K1", "source_path": "Windows/ActiveDirectory/example.md" }
+  ],
+  "reasoning_steps": [
+    { "id": "step-1", "depends_on": [], "supports_claim_ids": ["claim-001"] },
+    { "id": "step-2", "depends_on": ["step-1"], "supports_claim_ids": ["claim-002"] }
+  ]
+}
+~~~
+
+동일 Dataset에 대해 각 모델의 응답을 제출하면 `model_comparison`에 모델별 평균 지표가 기록된다. 동일 Case 집합, Dataset Fingerprint, Retrieval Generation을 고정하지 않으면 모델 간 점수 비교는 유효하지 않다.
+
+**한계:** Reasoning 검사는 그래프 참조/순환 및 사전 선언한 상호 배타 Claim을 검사하는 구조적 검사다. 자연어 논리 모순과 의미적 함의는 판정하지 않는다. `crai_evidence_gate`도 현재는 경고 전용이며, 의미 검증이 완료된 답변으로 승인하지 않는다.

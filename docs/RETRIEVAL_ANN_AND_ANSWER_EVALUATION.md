@@ -500,3 +500,27 @@ The incremental endpoint selects the largest existing artifact for the configure
 Incremental publication is allowed only when the current embedding source is exactly the selected base source followed by the delta records. Reordered, edited, or deleted records are not treated as append-only updates. If no candidate passes those checks, the endpoint returns a conflict and instructs the caller to use the full build endpoint. The base artifact remains immutable; the new artifact is published as a separate directory.
 
 This is an explicit opt-in build operation. It does not automatically switch the default retrieval backend or run as part of every Knowledge sync. Recall and peak-memory measurements remain separate evaluation tasks.
+
+
+## 6. Answer Quality Evaluation 확장
+
+Answer Evaluation API는 정답 Claim Coverage만 계산하는 도구가 아니다. 응답 데이터에는 모델 식별자와 구조화된 Claim/Reasoning 정보를 함께 전달한다.
+
+- `model_id`: 모델별 결과 집계 키. 동일 Dataset/Case를 여러 모델이 각각 응답하면 모델별 Coverage, Claim Precision, Citation ID Validity, Unsupported Claim Rate 및 Reasoning Structure Validity를 비교한다.
+- `expected_claim_id`: 관측 Claim을 Dataset의 정답 Claim에 명시적으로 연결한다. 지정된 ID는 반드시 해당 Case의 정답 Claim이어야 한다.
+- `reasoning_steps`: 각 단계의 고유 ID, 선행 단계(`depends_on`), 뒷받침하는 정답 Claim ID(`supports_claim_ids`)를 기록한다. 누락된 참조와 순환 의존성을 검출한다.
+- `mutually_exclusive_claim_groups`: 동시에 참이라고 주장할 수 없는 Claim ID 그룹이다. 응답에서 그룹의 Claim을 둘 이상 명시적으로 주장하면 구조적 모순으로 집계한다.
+
+이 검사는 추론 그래프의 구조적 무결성과 사전에 정의한 배타 조건을 검증한다. 자연어 의미 모순, 전제의 진실성, 복잡한 수학·논리 추론의 정답 여부를 증명하지 않는다. 따라서 보고서의 `semantic_correctness`는 계속 미평가로 표시한다.
+
+### Evidence Gate
+
+Knowledge 응답의 `crai_evidence_gate`는 잘못된 Citation ID 또는 약한 어휘적 근거 신호가 있으면 `review_required`를 반환한다. 이 Gate는 현재 경고 전용이며 답변 생성을 차단하지 않는다. 출처와 문장의 어휘적 일치가 의미적 함의를 증명하지 않으므로, `evidence_linked_semantics_unverified`도 정답 승인으로 해석하면 안 된다.
+
+### 모델 비교 규칙
+
+1. 같은 Dataset Version/Fingerprint와 Case ID를 사용한다.
+2. 각 응답에 정확한 `model_id`를 기록한다.
+3. 동일 Case에 대해 모델별 응답을 각각 제출한다.
+4. 모델 간 비교는 같은 Case 집합에 대한 결과만 비교한다.
+5. 검색 결과/Generation이 다르면 Answer Model 비교와 Retrieval 비교를 분리해 기록한다.

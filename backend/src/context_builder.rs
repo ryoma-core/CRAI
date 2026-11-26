@@ -806,6 +806,14 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
     } else {
         status
     };
+    let review_required = !invalid_ids.is_empty() || !weak_evidence_claims.is_empty();
+    let evidence_gate_status = if review_required {
+        "review_required"
+    } else if citations.is_empty() {
+        "not_assessed_no_retrieved_evidence"
+    } else {
+        "evidence_linked_semantics_unverified"
+    };
     response["crai_grounding"] = json!({
         "status": grounding_status,
         "validation_scope": "citation_id_membership_plus_lexical_evidence_signal",
@@ -815,6 +823,15 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         "invalid_citations": invalid_ids,
         "weak_evidence_claims": weak_evidence_claims,
         "user_notice": if weak_evidence_claims.is_empty() { Value::Null } else { json!("일부 인용 문장과 출처 청크 사이의 어휘적 일치 신호가 약합니다. 번역·바꿔쓰기에서는 낮게 측정될 수 있으므로 해당 주장은 근거 부족 여부를 원문으로 확인하세요.") }
+    });
+    response["crai_evidence_gate"] = json!({
+        "status": evidence_gate_status,
+        "review_required": review_required,
+        "invalid_citation_count": invalid_ids.len(),
+        "weak_evidence_claim_count": weak_evidence_claims.len(),
+        "semantic_entailment_verified": false,
+        "enforcement": "warning_only_generation_is_not_blocked",
+        "reason": "현재 검사는 Citation ID와 보수적 어휘 신호만 확인하며 자연어 함의·사실성 판정은 수행하지 않음"
     });
 }
 

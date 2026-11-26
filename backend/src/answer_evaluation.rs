@@ -454,6 +454,11 @@ fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
                 return Err(format!("Case {} has an invalid expected claim", case.id));
             }
         }
+        for group in &case.mutually_exclusive_claim_groups {
+            if group.len() < 2 || group.iter().any(|id| !claim_ids.contains(id.as_str())) {
+                return Err(format!("Case {} has an invalid mutually exclusive claim group", case.id));
+            }
+        }
     }
     Ok(())
 }
@@ -561,6 +566,35 @@ mod tests {
         let (dataset, response) = fixture();
         assert!(evaluate(dataset.clone(), Vec::new()).is_err());
         assert!(evaluate(dataset, vec![response.clone(), response]).is_err());
+    }
+
+    #[test]
+    fn detects_mutually_exclusive_claims_asserted_together() {
+        let (mut dataset, response) = fixture();
+        dataset.cases[0].mutually_exclusive_claim_groups =
+            vec![vec!["claim-1".into(), "claim-2".into()]];
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.metrics.contradiction_count, 1);
+        assert_eq!(report.cases[0].contradiction_count, 1);
+    }
+
+    #[test]
+    fn rejects_unknown_reasoning_dependencies_and_unknown_claim_links() {
+        let mut expected = HashMap::new();
+        let claim = ExpectedClaim {
+            id: "known".into(),
+            text: "Known claim".into(),
+            required_sources: vec!["source.md".into()],
+        };
+        expected.insert("known", &claim);
+        let steps = vec![ReasoningStep {
+            id: "step-1".into(),
+            depends_on: vec!["missing-step".into()],
+            supports_claim_ids: vec!["missing-claim".into()],
+        }];
+        let (invalid, cycle) = validate_reasoning_graph(&steps, &expected);
+        assert!(!cycle);
+        assert_eq!(invalid.len(), 2);
     }
 
     #[test]
