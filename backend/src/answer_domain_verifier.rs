@@ -86,13 +86,85 @@ fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckR
     if answer[code_start..code_end].len() > 64 * 1024 {
         return Ok(result(c, "failed", None, None, "Code block exceeds the 64 KiB compilation limit."));
     }
-    // Never execute generated code in the API process. Compilation requires a separately
-    // sandboxed compiler adapter; absence is reported as unavailable, never as success.
-    Ok(result(c, "unavailable", None, None, format!("No isolated syntax-compiler adapter is configured for {language}.")))
+    match compile_syntax_only(language, &answer[code_start..code_end]) {
+        Ok(detail) => Ok(result(c, "passed", None, None, detail)),
+        Err(CompileFailure::Rejected(detail)) => Ok(result(c, "failed", None, None, detail)),
+        Err(CompileFailure::Unavailable(detail)) => Ok(result(c, "unavailable", None, None, detail)),
+        Err(CompileFailure::TimedOut) => Ok(result(c, "timeout", None, None, "Syntax-only compiler exceeded the 20 second deadline.")),
+    }
 }
+
+enum CompileFailure { Rejected(String), Unavailable(String), TimedOut }
+
+fn compile_syntax_only(language: &str, code: &str) -> Result<String, CompileFailure> {
+    use std::fs::{self, File};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use std::thread;
+    let (compiler, extension, args): (String, &str, Vec<String>) = match language.to_ascii_lowercase().as_str() {
+        "rust" | "rs" => (std::env::var("CRAI_ANSWER_RUSTC").unwrap_or_else(|_| "rustc".into()), "rs",
+            vec!["--crate-type".into(),"lib".into(),"--emit".into(),"metadata".into(),"--edition=2021".into()]),
+        "cpp" | "c++" | "cxx" => (std::env::var("CRAI_ANSWER_CXX").unwrap_or_else(|_| "c++".into()), "cpp",
+            vec!["-std=c++20".into(),"-fsyntax-only".into()]),
+        "python" | "py" => (std::env::var("CRAI_ANSWER_PYTHON").unwrap_or_else(|_| "python".into()), "py",
+            vec!["-m".into(),"py_compile".into()]),
+        _ => return Err(CompileFailure::Unavailable(format!("No syntax-only compiler adapter exists for {language}."))),
+    };
+    let root = std::env::temp_dir().join(format!("crai-answer-compile-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).map_err(|error| CompileFailure::Unavailable(format!("Cannot create isolated compile workspace: {error}")))?;
+    let source = root.join(format!("snippet.{extension}"));
+    let output = root.join("snippet.rmeta");
+    let stdout_path = root.join("stdout.log");
+    let stderr_path = root.join("stderr.log");
+    let write_result = fs::write(&source, code);
+    if let Err(error) = write_result { let _=fs::remove_dir_all(&root); return Err(CompileFailure::Unavailable(format!("Cannot write compile input: {error}"))); }
+    let stdout = match File::create(&stdout_path) { Ok(file)=>file,Err(error)=>{let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(error.to_string()));} };
+    let stderr = match File::create(&stderr_path) { Ok(file)=>file,Err(error)=>{let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(error.to_string()));} };
+    let mut command = Command::new(&compiler);
+    command.args(&args).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+    if extension == "rs" { command.arg("-o").arg(&output).arg(&source); }
+    else if extension == "cpp" { command.arg(&source); }
+    else { command.arg(&source); }
+    let spawn = command.current_dir(&root).env("CARGO_NET_OFFLINE","true").spawn();
+    let mut child = match spawn {
+        Ok(child)=>child,
+        Err(error)=>{let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(format!("Could not start {compiler}: {error}")));}
+    };
+    let started=Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status))=>break Some(status),
+            Ok(None) if started.elapsed() < Duration::from_secs(20)=>thread::sleep(Duration::from_millis(25)),
+            Ok(None)=>{let _=child.kill();let _=child.wait();break None;},
+            Err(error)=>{let _=child.kill();let _=child.wait();let _=fs::remove_dir_all(&root);return Err(CompileFailure::Unavailable(format!("Compiler process wait failed: {error}")));}
+        }
+    };
+    let detail = fs::read_to_string(&stderr_path).unwrap_or_default().chars().take(4096).collect::<String>();
+    let _ = fs::remove_dir_all(&root);
+    let Some(status)=status else{return Err(CompileFailure::TimedOut);};
+    if status.success() { Ok(format!("{language} syntax-only compilation succeeded; generated code was not executed.")) }
+    else { Err(CompileFailure::Rejected(if detail.trim().is_empty() {format!("{compiler} exited with {status}.")} else {detail})) }
+}
+
 fn find_numeric_answer(answer: &str, expected: f64) -> Option<f64> {
     let mut token = String::new(); let mut values = Vec::new();
-    for ch in answer.chars().chain(std::iter::once(' ')) {
+    let mut sanitized = String::with_capacity(answer.len());
+    let mut rest = answer;
+    while let Some(position) = rest.find("[K") {
+        sanitized.push_str(&rest[..position]);
+        let after = &rest[position + 2..];
+        if let Some(close) = after.find(']') {
+            let digits = &after[..close];
+            if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        sanitized.push_str("[K");
+        rest = after;
+    }
+    sanitized.push_str(rest);
+    for ch in sanitized.chars().chain(std::iter::once(' ')) {
         if ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '+') { token.push(ch); }
         else if !token.is_empty() {
             if let Some(v) = token.replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite()) { values.push(v); }
