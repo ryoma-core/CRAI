@@ -815,6 +815,8 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         "no_retrieved_sources"
     } else if !weak_evidence_claims.is_empty() {
         "weak_evidence_detected"
+    } else if !uncited_claim_candidates.is_empty() {
+        "uncited_claim_candidates_detected"
     } else {
         status
     };
@@ -1073,6 +1075,41 @@ mod citation_tests {
         assert_eq!(
             response["crai_grounding"]["weak_evidence_claims"][0]["status"],
             "insufficient_lexical_evidence"
+        );
+    }
+
+    #[test]
+    fn evidence_gate_flags_substantive_uncited_claim_candidates() {
+        let mut response = json!({
+            "choices": [{
+                "message": {
+                    "content": "The domain controller always requires a live Global Catalog connection for every authentication request."
+                }
+            }]
+        });
+        let citations = vec![CitationSource {
+            id: "K1".to_string(),
+            chunk_id: "chunk-1".to_string(),
+            document_id: "doc-1".to_string(),
+            source_path: "Security/Identity/kerberos.md".to_string(),
+            chunk_index: 0,
+            score: 0.9,
+            evidence_content: "Global Catalog availability affects universal group membership lookup.".into(),
+        }];
+
+        validate_response(&mut response, &citations);
+
+        assert_eq!(
+            response["crai_grounding"]["status"],
+            "uncited_claim_candidates_detected"
+        );
+        assert_eq!(
+            response["crai_evidence_gate"]["status"],
+            "review_required"
+        );
+        assert_eq!(
+            response["crai_evidence_gate"]["uncited_claim_candidate_count"],
+            1
         );
     }
 
