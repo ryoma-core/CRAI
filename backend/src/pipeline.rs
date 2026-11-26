@@ -15,6 +15,7 @@ const CHUNK_SIZE: usize = 800;
 const CHUNK_OVERLAP: usize = 100;
 const MIN_CHUNK_SIZE: usize = 100;
 const MANIFEST_VERSION: u32 = 1;
+const ARTIFACT_AUDIT_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
 
 // Serializes active-pointer replacement within this process. Generation builds
 // remain concurrent; only the short publication critical section is guarded.
@@ -47,6 +48,10 @@ pub struct DocumentManifest {
     /// 1 means structurally validated or produced by the trusted serializer.
     #[serde(default)]
     pub validation_version: u32,
+    #[serde(default)]
+    pub artifact_sha256: String,
+    #[serde(default)]
+    pub artifact_verified_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,7 +409,24 @@ fn load_active_manifest(root: &Path) -> Result<Option<(PathBuf, Manifest)>, Stri
     Ok(Some((generation_dir, manifest)))
 }
 
-fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, String> {
+struct DigestWriter<W> {
+    inner: W,
+    hasher: Sha256,
+}
+
+impl<W: Write> Write for DigestWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(bytes)?;
+        self.hasher.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, String), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("Artifact path has no parent: {}", path.display()))?;
@@ -418,7 +440,10 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, Str
         .create_new(true)
         .open(&temporary)
         .map_err(|e| format!("Artifact temporary create failed: {e}"))?;
-    let mut writer = BufWriter::new(file);
+    let mut writer = DigestWriter {
+        inner: BufWriter::new(file),
+        hasher: Sha256::new(),
+    };
 
     for chunk in chunks {
         if let Err(error) = serde_json::to_writer(&mut writer, chunk) {
@@ -433,18 +458,21 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, Str
 
     writer.flush().map_err(|e| format!("Artifact flush failed: {e}"))?;
     writer
+        .inner
         .get_ref()
         .sync_all()
         .map_err(|error| format!("Document artifact durable flush failed: {error}"))?;
     let size_bytes = writer
+        .inner
         .get_ref()
         .metadata()
         .map_err(|error| format!("Artifact metadata read failed: {error}"))?
         .len();
+    let artifact_sha256 = hex::encode(writer.hasher.finalize());
     drop(writer);
     replace_file(&temporary, path)
         .map_err(|error| format!("Artifact atomic publication failed: {error}"))?;
-    Ok(size_bytes)
+    Ok((size_bytes, artifact_sha256))
 }
 
 fn build_document(
@@ -492,7 +520,8 @@ fn build_document(
     let artifact = format!("documents/{id}.jsonl");
     let artifact_path = generation_dir.join(&artifact);
 
-    let artifact_size_bytes = write_document_chunks(&artifact_path, &chunks)?;
+    let (artifact_size_bytes, artifact_sha256) =
+        write_document_chunks(&artifact_path, &chunks)?;
 
     Ok((
         DocumentManifest {
@@ -505,6 +534,8 @@ fn build_document(
             lossy_decoded,
             artifact_size_bytes,
             validation_version: 1,
+            artifact_sha256,
+            artifact_verified_at: now_unix(),
         },
         lossy_decoded,
     ))
@@ -526,10 +557,26 @@ fn validate_generation(generation_dir: &Path, manifest: &mut Manifest) -> Result
             .map_err(|e| format!("Missing artifact {}: {e}", document.source_path))?;
         let actual_size = metadata.len();
 
-        // A versioned artifact is immutable: newly serialized files are trusted
-        // by construction, and reused files were validated before publication.
-        // A size mismatch invalidates the cache and forces a full structural audit.
-        if document.validation_version >= 1 && document.artifact_size_bytes == actual_size {
+        // Immutable artifacts need no JSON parse on every Sync. A weekly SHA-256
+        // audit detects same-size external modification without rereading every
+        // artifact on every run.
+        if document.validation_version >= 1
+            && document.artifact_size_bytes == actual_size
+            && !document.artifact_sha256.is_empty()
+        {
+            let audit_due = document.artifact_verified_at == 0
+                || now_unix().saturating_sub(document.artifact_verified_at)
+                    >= ARTIFACT_AUDIT_INTERVAL_SECS;
+            if audit_due {
+                let actual_hash = sha256_file(&artifact)?;
+                if actual_hash != document.artifact_sha256 {
+                    return Err(format!(
+                        "Artifact SHA-256 integrity mismatch: {}",
+                        document.source_path
+                    ));
+                }
+                document.artifact_verified_at = now_unix();
+            }
             total = total
                 .checked_add(document.chunk_count)
                 .ok_or("Generation chunk count overflow")?;
@@ -576,6 +623,8 @@ fn validate_generation(generation_dir: &Path, manifest: &mut Manifest) -> Result
             return Err(format!("Chunk count mismatch in {}", document.source_path));
         }
         document.artifact_size_bytes = actual_size;
+        document.artifact_sha256 = sha256_file(&artifact)?;
+        document.artifact_verified_at = now_unix();
         document.validation_version = 1;
         total = total
             .checked_add(count)
@@ -864,7 +913,21 @@ fn load_document_checkpoint(
         .len();
     if checkpoint.document.validation_version >= 1
         && checkpoint.document.artifact_size_bytes == actual_size
+        && !checkpoint.document.artifact_sha256.is_empty()
     {
+        let audit_due = checkpoint.document.artifact_verified_at == 0
+            || now_unix().saturating_sub(checkpoint.document.artifact_verified_at)
+                >= ARTIFACT_AUDIT_INTERVAL_SECS;
+        if !audit_due {
+            return Ok(Some(checkpoint));
+        }
+        let actual_hash = sha256_file(&artifact_path)?;
+        if actual_hash != checkpoint.document.artifact_sha256 {
+            return Ok(None);
+        }
+        let mut checkpoint = checkpoint;
+        checkpoint.document.artifact_verified_at = now_unix();
+        write_json_atomically(&checkpoint_path, &checkpoint)?;
         return Ok(Some(checkpoint));
     }
 
@@ -899,6 +962,8 @@ fn load_document_checkpoint(
     }
     let mut checkpoint = checkpoint;
     checkpoint.document.artifact_size_bytes = actual_size;
+    checkpoint.document.artifact_sha256 = sha256_file(&artifact_path)?;
+    checkpoint.document.artifact_verified_at = now_unix();
     checkpoint.document.validation_version = 1;
     write_json_atomically(&checkpoint_path, &checkpoint)?;
     Ok(Some(checkpoint))
@@ -1084,7 +1149,7 @@ fn process_source_document(
                 .and_then(|file| file.sync_all())
                 .map_err(|error| format!("Copied artifact durable flush failed: {error}"))?;
         }
-        let mut reused = old.clone();
+            let mut reused = old.clone();
         reused.artifact_size_bytes = fs::metadata(&new_artifact)
             .map_err(|error| format!("Reused artifact metadata failed: {error}"))?
             .len();
