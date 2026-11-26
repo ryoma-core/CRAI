@@ -747,12 +747,14 @@ mod tests {
                 reviewer_model_id: "independent-reviewer".into(),
                 verdict: ClaimVerdict::Supported,
                 evidence_ids: vec!["K1".into()],
+                rationale: Some("Evidence directly supports the claim".into()),
             },
             ClaimReview {
                 claim_id: "claim-2".into(),
                 reviewer_model_id: "independent-reviewer".into(),
                 verdict: ClaimVerdict::Contradicted,
                 evidence_ids: vec!["K1".into()],
+                rationale: Some("Evidence conflicts with the claim".into()),
             },
         ];
         let report = evaluate(dataset, vec![response]).unwrap();
@@ -762,6 +764,22 @@ mod tests {
             report.metrics.semantic_correctness,
             "externally_supplied_independent_review_recorded_not_intrinsically_verified"
         );
+    }
+
+    #[test]
+    fn accepts_reviews_keyed_by_stable_observed_claim_ids() {
+        let (dataset, mut response) = fixture();
+        response.claims[0].id = "observed-1".into();
+        response.claim_reviews.push(ClaimReview {
+            claim_id: "observed-1".into(),
+            reviewer_model_id: "independent-reviewer".into(),
+            verdict: ClaimVerdict::Supported,
+            evidence_ids: vec!["K1".into()],
+            rationale: Some("Direct evidence".into()),
+        });
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.metrics.semantic_reviewed_claim_count, 1);
+        assert_eq!(report.metrics.supported_claim_rate, Some(1.0));
     }
 
     #[test]
