@@ -774,10 +774,18 @@ fn combine_reviewer_calibration<'a>(
             bin_correct[bin.bin_index]+=(bin.accuracy*bin.count as f64).round() as usize;
         }
     }
-    let (reliability_bins, expected_calibration_error) = calibration_bins(
-        (0..10).flat_map(|index| std::iter::repeat_n((if bin_counts[index]==0 {0.0} else {bin_confidence[index]/bin_counts[index] as f64},
-            if bin_counts[index]==0 {false} else {bin_correct[index]*2>=bin_counts[index]}), bin_counts[index]))
-    );
+    let mut reliability_bins=Vec::new();
+    let mut expected_calibration_error=0.0;
+    for index in 0..10 {
+        if bin_counts[index]==0 {continue;}
+        let mean_confidence=bin_confidence[index]/bin_counts[index] as f64;
+        let accuracy=bin_correct[index] as f64/bin_counts[index] as f64;
+        expected_calibration_error+=(bin_counts[index] as f64/label_count as f64)*(accuracy-mean_confidence).abs();
+        reliability_bins.push(ReviewerCalibrationBinMetrics {
+            bin_index:index,lower_bound:index as f64/10.0,upper_bound:(index+1) as f64/10.0,
+            count:bin_counts[index],mean_confidence,accuracy
+        });
+    }
     let mut per_class = Vec::new();
     for verdict in classes {
         let mut tp=0usize; let mut fp=0usize; let mut fn_=0usize;
