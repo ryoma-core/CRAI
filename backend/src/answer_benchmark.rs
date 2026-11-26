@@ -141,6 +141,8 @@ pub async fn run_repeated(
             add("reasoning_dependency_consistency", metrics.reasoning_consistency_validity);
             add("deterministic_domain_check_pass_rate", metrics.domain_check_pass_rate);
             add("reviewer_human_gold_macro_f1", metrics.reviewer_calibration.as_ref().map(|value| value.macro_f1));
+            add("reviewer_human_gold_brier_score", metrics.reviewer_calibration.as_ref().map(|value| value.brier_score));
+            add("reviewer_human_gold_ece", metrics.reviewer_calibration.as_ref().map(|value| value.expected_calibration_error));
         }
         for model_run in &run.model_runs {
             let id = model_run.model_id.clone();

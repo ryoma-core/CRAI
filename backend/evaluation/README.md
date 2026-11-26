@@ -603,7 +603,7 @@ Each gold label must declare provenance:
 - A single-annotator reference uses exactly one `annotator_ids` entry and `adjudicated: false`.
 - An adjudicated gold label uses at least two distinct `annotator_ids` and `adjudicated: true`.
 
-The report includes accuracy, per-class TP/FP/FN, precision, recall, F1, macro averages, and counts distinguishing adjudicated labels from single-annotator reference labels. Macro averages include classes present in the gold set. Missing predictions, unknown evidence, duplicate labels, and non-independent Reviewer identities invalidate the calibration run.
+The report includes accuracy, per-class TP/FP/FN, precision, recall, F1, macro averages, multiclass Brier score, Expected Calibration Error (ECE), and ten-bin reliability data. It also distinguishes adjudicated labels from single-annotator reference labels. Macro averages include classes present in the gold set. Missing predictions, malformed/non-normalized probabilities, unknown evidence, duplicate labels, and non-independent Reviewer identities invalidate the calibration run. The Reviewer must return a four-class probability distribution that sums to one, with the selected verdict as its maximum-probability class.
 
 ### Repeated model benchmark
 
