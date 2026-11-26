@@ -191,15 +191,17 @@ fn run_in_sandbox(language: &str, code: &str, execute: bool) -> Result<(i32, Str
     }
 }
 
-fn read_bounded<R: std::io::Read>(mut reader: R, limit: usize) -> Vec<u8> {
+fn read_bounded<R: std::io::Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
     let mut output=Vec::with_capacity(limit);
+    let mut truncated=false;
     let mut buffer=[0u8;4096];
     loop {
         let count=match reader.read(&mut buffer) {Ok(0)=>break,Ok(count)=>count,Err(_)=>break};
         let remaining=limit.saturating_sub(output.len());
         if remaining>0 { output.extend_from_slice(&buffer[..count.min(remaining)]); }
+        if count>remaining { truncated=true; }
     }
-    output
+    (output,truncated)
 }
 
 fn run_bounded_command(command: &mut std::process::Child, timeout: std::time::Duration) -> Result<Option<std::process::ExitStatus>, SandboxFailure> {
@@ -285,12 +287,17 @@ fn run_in_docker(language: &str, code: &str, execute: bool) -> Result<(i32,Strin
             return Err(SandboxFailure::Unavailable(format!("Docker sandbox input transfer failed: {error}")));
         }
     }
-    let status=run_bounded_command(&mut child,Duration::from_secs(20))?;
+    let status=match run_bounded_command(&mut child,Duration::from_secs(20)) {
+        Ok(status)=>status,
+        Err(error)=>{best_effort_docker_cleanup(&docker,&container_name);return Err(error);}
+    };
     if status.is_none() { best_effort_docker_cleanup(&docker,&container_name); }
-    let stdout=stdout_reader.join().unwrap_or_default();
-    let stderr=stderr_reader.join().unwrap_or_default();
-    let stdout=String::from_utf8_lossy(&stdout).into_owned();
-    let stderr=String::from_utf8_lossy(&stderr).into_owned();
+    let (stdout,stdout_truncated)=stdout_reader.join().unwrap_or_default();
+    let (stderr,stderr_truncated)=stderr_reader.join().unwrap_or_default();
+    let mut stdout=String::from_utf8_lossy(&stdout).into_owned();
+    let mut stderr=String::from_utf8_lossy(&stderr).into_owned();
+    if stdout_truncated {stdout.push('\0');}
+    if stderr_truncated {stderr.push_str(" [stderr truncated]");}
     let Some(status)=status else{return Err(SandboxFailure::TimedOut);};
     let exit_code=status.code().unwrap_or(-1);
     if exit_code==125 && (
@@ -364,8 +371,12 @@ fn run_in_bubblewrap(language: &str, code: &str, execute: bool) -> Result<(i32, 
             Err(error)=>{let _=child.kill();let _=child.wait();let _=fs::remove_dir_all(&root);return Err(SandboxFailure::Unavailable(format!("Sandbox process wait failed: {error}")));}
         }
     };
-    let stdout_text = fs::read_to_string(&stdout_path).unwrap_or_default().chars().take(16_384).collect::<String>();
-    let stderr_text = fs::read_to_string(&stderr_path).unwrap_or_default().chars().take(4_096).collect::<String>();
+    let stdout_truncated = fs::metadata(&stdout_path).map(|metadata| metadata.len()>16*1024).unwrap_or(false);
+    let stderr_truncated = fs::metadata(&stderr_path).map(|metadata| metadata.len()>4*1024).unwrap_or(false);
+    let mut stdout_text = fs::read_to_string(&stdout_path).unwrap_or_default().chars().take(16_384).collect::<String>();
+    let mut stderr_text = fs::read_to_string(&stderr_path).unwrap_or_default().chars().take(4_096).collect::<String>();
+    if stdout_truncated {stdout_text.push('\0');}
+    if stderr_truncated {stderr_text.push_str(" [stderr truncated]");}
     let _ = fs::remove_dir_all(&root);
     let Some(status)=status else{return Err(SandboxFailure::TimedOut);};
     let exit_code=status.code().unwrap_or(-1);
