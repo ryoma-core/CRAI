@@ -372,3 +372,81 @@ Reasoning Steps는 모델의 비공개 Chain-of-Thought가 아니라, 외부 검
 
 
 중요: 이 API는 모델을 직접 실행하는 벤치마크 러너가 아니라, 외부에서 수집한 Answer/Reviewer 결과를 평가하는 채점 API다. 비교 대상 모델마다 Dataset의 모든 Case에 대한 응답을 제공해야 하며, 빠진 Case가 있는 모델 비교는 거부된다. 실제 모델 실행 및 독립 Reviewer Runtime 자동 호출은 아직 별도 통합 작업이다.
+
+
+## Live Answer Model Benchmark and Independent Reviewer
+
+POST /api/evaluation/answers/benchmark runs real inference for each selected model,
+then sends every generated atomic claim to a separately configured Reviewer runtime.
+Unlike POST /api/evaluation/answers/run, this endpoint does not accept pre-generated
+responses as its benchmark input.
+
+Configure CRAI_ANSWER_BENCHMARK_MODELS as a JSON array owned by the backend
+deployment:
+
+~~~json
+[
+  {
+    "model_id": "qwen3-8b",
+    "runtime_url": "http://127.0.0.1:8081",
+    "sha256": "<64-character model file SHA-256>"
+  },
+  {
+    "model_id": "gemma-3-12b",
+    "runtime_url": "http://127.0.0.1:8083",
+    "sha256": "<64-character model file SHA-256>"
+  }
+]
+~~~
+
+Configure the independent Reviewer with CRAI_AGENT_CITATION_REVIEWER_URL,
+CRAI_AGENT_CITATION_REVIEWER_MODEL, and
+CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256 (or the corresponding
+CRAI_AGENT_REVIEWER_* fallback variables). A benchmark model and Reviewer
+must have different runtime URLs, model IDs, and SHA-256 fingerprints. The
+backend probes /v1/models before inference and rejects an identity mismatch.
+The configured SHA-256 values are deployment attestations; they are not remote
+cryptographic proof of the weights currently loaded by a runtime.
+
+A case may include an evidence array. The same evidence and question are sent
+to every model; expected_claims and mutually_exclusive_claim_groups are never
+included in generation prompts, preventing answer-label leakage.
+
+~~~json
+{
+  "dataset": {
+    "version": "answer-v1",
+    "cases": [{
+      "id": "case-001",
+      "question": "What does the source establish?",
+      "expected_claims": [{
+        "id": "claim-1",
+        "text": "The exact expected factual statement.",
+        "required_sources": ["Windows/example.md"]
+      }],
+      "evidence": [{
+        "id": "E1",
+        "source_path": "Windows/example.md",
+        "text": "The exact source passage used by the benchmark."
+      }]
+    }]
+  },
+  "model_ids": ["qwen3-8b", "gemma-3-12b"]
+}
+~~~
+
+The runner fixes temperature to zero, uses the same evidence and prompt contract
+for every model, probes model identity, obtains structured claims, and requests
+one independent semantic verdict per claim. Reviewer verdicts are restricted to
+the evidence IDs actually cited by each claim. Missing or malformed verdicts,
+unknown evidence IDs, runtime identity failures, and non-independent Reviewer
+configuration fail the run rather than being counted as successful reviews.
+Reports and full model responses are persisted under AnswerReports.
+
+The benchmark measures the configured models on the supplied dataset and
+evidence snapshot. It does not establish general model quality, and a small or
+unreviewed dataset must not be treated as a production quality ranking. The
+Reviewer is itself a model and its judgments require calibration against
+human-reviewed cases. The benchmark runner does not expose private chain of
+thought; it accepts only concise, externally verifiable reasoning-step records.
+

@@ -6,6 +6,7 @@ mod ann_dataset;
 mod ann_evaluation;
 mod ann_hnsw;
 mod answer_evaluation;
+mod answer_benchmark;
 mod asset;
 mod bm25;
 mod cognitive_core;
@@ -368,6 +369,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
+        .route("/api/evaluation/answers/benchmark", post(run_answer_benchmark))
         .route(
             "/api/evaluation/intent-top-k/run",
             post(run_intent_top_k_evaluation),
@@ -3602,6 +3604,57 @@ async fn run_intent_top_k_evaluation(
             )
         })?;
     Ok(Json(json!({ "success": true, "report": report })))
+}
+
+
+#[derive(Deserialize)]
+struct AnswerBenchmarkRunRequest {
+    dataset: answer_evaluation::AnswerEvaluationDataset,
+    model_ids: Vec<String>,
+}
+
+async fn run_answer_benchmark(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<AnswerBenchmarkRunRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let output = answer_benchmark::run(&state.client, request.dataset, request.model_ids)
+        .await
+        .map_err(|error| (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "Answer benchmark execution failed", "details": error })),
+        ))?;
+    let response = serde_json::to_value(&output).map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Answer benchmark report serialization failed", "details": error.to_string() })),
+    ))?;
+    let persisted = response.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let reports_dir = evaluation_root_dir().join("AnswerReports");
+        std::fs::create_dir_all(&reports_dir)
+            .map_err(|error| format!("Failed to create answer report directory: {error}"))?;
+        let filename = format!("benchmark_{}_{}.json", output.report.created_at_unix, output.report.run_id);
+        let path = reports_dir.join(&filename);
+        let temporary = path.with_extension("json.tmp");
+        let serialized = serde_json::to_vec_pretty(&persisted)
+            .map_err(|error| format!("Failed to serialize benchmark report: {error}"))?;
+        std::fs::write(&temporary, serialized)
+            .map_err(|error| format!("Failed to write benchmark report: {error}"))?;
+        std::fs::rename(&temporary, &path)
+            .map_err(|error| format!("Failed to finalize benchmark report: {error}"))?;
+        Ok::<_, String>((filename, path))
+    }).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Answer benchmark persistence task failed", "details": error.to_string() })),
+    ))?.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Answer benchmark persistence failed", "details": error })),
+    ))?;
+    Ok(Json(json!({
+        "success": true,
+        "benchmark": response,
+        "report_file": result.0,
+        "report_path": result.1
+    })))
 }
 
 async fn run_answer_evaluation(

@@ -16,7 +16,16 @@ pub struct AnswerEvaluationCase {
     pub question: String,
     pub expected_claims: Vec<ExpectedClaim>,
     #[serde(default)]
+    pub evidence: Vec<EvaluationEvidence>,
+    #[serde(default)]
     pub mutually_exclusive_claim_groups: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EvaluationEvidence {
+    pub id: String,
+    pub source_path: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -60,6 +69,8 @@ pub struct ClaimReview {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ObservedClaim {
+    #[serde(default)]
+    pub id: String,
     pub text: String,
     #[serde(default)]
     pub citation_ids: Vec<String>,
@@ -434,6 +445,9 @@ fn evaluate_case(
     let contradiction_count = expected.mutually_exclusive_claim_groups.iter()
         .filter(|group| group.iter().filter(|id| asserted_expected_ids.contains(*id)).count() > 1)
         .count();
+    let observed_claim_ids = response.claims.iter().enumerate().map(|(index, claim)| {
+        if claim.id.trim().is_empty() { format!("observed-{}", index + 1) } else { claim.id.trim().to_string() }
+    }).collect::<HashSet<_>>();
     let mut reviewed_claim_ids = HashSet::new();
     let mut reviewer_ids = HashSet::new();
     let mut supported_reviews = 0usize;
@@ -443,8 +457,9 @@ fn evaluate_case(
     for review in &response.claim_reviews {
         if review.reviewer_model_id.trim().is_empty()
             || review.reviewer_model_id.trim() == model_id
-            || !expected_by_id.contains_key(review.claim_id.as_str())
-            || !asserted_expected_ids.contains(&review.claim_id)
+            || !(observed_claim_ids.contains(review.claim_id.as_str())
+                || (expected_by_id.contains_key(review.claim_id.as_str())
+                    && asserted_expected_ids.contains(&review.claim_id)))
             || !reviewed_claim_ids.insert(review.claim_id.as_str())
         {
             return Err(format!("Case {} has an invalid or non-independent semantic review", expected.id));
