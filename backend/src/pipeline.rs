@@ -1365,7 +1365,6 @@ fn stats_for_published_generation(
         total_elapsed_ms: 0,
     };
     for (source, source_hash) in files {
-        source_bytes_total = source_bytes_total.saturating_add(metadata.len());
         let relative = source
             .strip_prefix(source_root)
             .map_err(|error| error.to_string())?
@@ -1610,6 +1609,7 @@ pub fn build_generation(
     for source in &sources {
         let metadata = fs::metadata(source)
             .map_err(|error| format!("Source metadata read failed for {}: {error}", source.display()))?;
+        source_bytes_total = source_bytes_total.saturating_add(metadata.len());
         let relative = source
             .strip_prefix(source_root)
             .map_err(|error| error.to_string())?
