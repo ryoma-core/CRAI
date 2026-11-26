@@ -5816,17 +5816,16 @@ async fn chat(
                                             .pointer("/choices/0/message/content")
                                             .and_then(Value::as_str)
                                             .is_some();
-                                        if !has_assistant_content {
-                                            continue;
+                                        if has_assistant_content {
+                                            revised_body["crai_context_budget"] = retry_context_budget;
+                                            context_builder::validate_response(&mut revised_body, &citation_sources);
+                                            validate_acquisition_citations(&mut revised_body, &acquisition_citations);
+                                            project_evidence::validate_response_citations(&mut revised_body, evidence);
+                                            completeness_validator::validate_response(&mut revised_body, &question);
+                                            verify_project_claim_semantics(&state, &mut revised_body, evidence, &verification_payload).await;
+                                            body = revised_body;
+                                            retry_attempted = true;
                                         }
-                                        revised_body["crai_context_budget"] = retry_context_budget;
-                                        context_builder::validate_response(&mut revised_body, &citation_sources);
-                                        validate_acquisition_citations(&mut revised_body, &acquisition_citations);
-                                        project_evidence::validate_response_citations(&mut revised_body, evidence);
-                                        completeness_validator::validate_response(&mut revised_body, &question);
-                                        verify_project_claim_semantics(&state, &mut revised_body, evidence, &verification_payload).await;
-                                        body = revised_body;
-                                        retry_attempted = true;
                                     }
                                 }
                             }
