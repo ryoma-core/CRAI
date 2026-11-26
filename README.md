@@ -306,8 +306,8 @@ Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
 ## Knowledge 문서 수집 및 Sync 진행 현황
 
 > 기준일: 2026-11-26  
-> Knowledge Root: `D:\\RYOMA-AI\\Knowledge`  
-> Source Root: `D:\\RYOMA-AI\\Knowledge\\Sources`
+> Knowledge Root: `D:\RYOMA-AI\Knowledge`  
+> Source Root: `D:\RYOMA-AI\Knowledge\Sources`
 
 ### 문서 수집: 완료
 
@@ -361,8 +361,8 @@ Sync는 기존 데이터 보존과 Checkpoint 재개를 확인한 뒤 수행한�
 Smoke Test:
 
 ```powershell
-Set-Location D:\\SaveProject\\AI\\CRAI
-.\\backend\\evaluation\\verify-vector-retrieval.ps1 -BaseUrl http://127.0.0.1:8080 -Query "Rust memory layout and cache locality"
+Set-Location D:\SaveProject\AI\CRAI
+.\backend\evaluation\verify-vector-retrieval.ps1 -BaseUrl http://127.0.0.1:8080 -Query "Rust memory layout and cache locality"
 ```
 
 이 검사는 Production Retrieval 연결 여부를 확인하는 Smoke Test다. 검색 품질 측정은 별도 Evaluation Dataset으로 수행한다. 상세 기준은 [Vector Retrieval Research](engineering/VECTOR_RETRIEVAL_RESEARCH.md)를 따른다.
@@ -370,3 +370,5 @@ Set-Location D:\\SaveProject\\AI\\CRAI
 ### 계속 진행하는 개발 로드맵
 
 Knowledge 수집은 일회성 기반 작업으로 마감하지만 CRAI 기능 개발은 계속 진행한다. DAG Execution Scheduler, Multi-Agent 협업, Self-Repair Policy Engine, Asset Agent E2E, Game Development E2E, Project Engineering 및 Persistent Experience Memory는 별도 기능 로드맵에서 계속 추적한다.
+
+<!-- knowledge-published-generation-recovery-policy -->
