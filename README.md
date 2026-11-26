@@ -493,6 +493,7 @@ Sync 응답의 success만 보지 말고 Generation ID, 처리 통계 및 오류�
 - Extraction/Chunking은 병렬 Worker로 처리한다. 기본 Worker 수는 논리 CPU 수 기준 최대 24개이며 `CRAI_KNOWLEDGE_WORKERS`로 최대 32개까지 조정할 수 있다.
 - Embedding Batch 기본값은 128개이며 `CRAI_EMBEDDING_BATCH_SIZE`로 최대 512개까지 조정할 수 있다. 실제 최적값은 Embedding Runtime의 처리량과 메모리를 측정해 결정한다.
 - 완료된 문서 Artifact는 이전 Generation에서 Source SHA-256이 일치하면 같은 볼륨의 Hard Link로 재사용하고, 지원되지 않는 파일시스템에서는 Copy로 fallback한다. 기존 Generation은 불변으로 취급한다.
+- Incremental Sync에서 Active Generation의 Source Path와 SHA-256 Inventory가 완전히 일치하면 새 Generation을 만들지 않고 Active Generation을 그대로 반환한다. 따라서 무변경 Sync에서는 Artifact Link/Copy와 Aggregate 재생성을 수행하지 않는다.
 - 신규 Document Artifact와 Aggregate는 임시 파일에 완전히 기록하고 durable flush한 뒤 원자적으로 게시한다.
 - Document Manifest에 Artifact 크기, SHA-256, Validation Version을 저장한다. 신규 Artifact는 생성 시 Digest를 계산하고, 이전 버전 Artifact는 최초 1회 전체 구조 검증 후 캐시한다. 이후 매 Sync에서는 파일 크기를 확인하고, 7일마다 Artifact SHA-256 전체 Audit을 수행한다. 크기 불일치나 오래된 Manifest는 전체 구조 검증으로 fallback한다.
 - Aggregate는 소비자가 요구하는 단일 `chunks.jsonl` 형식을 유지하되, JSON line 단위 재파싱 없이 Artifact 바이트를 스트리밍 복사한다. Retriever/Embedding이 개별 Artifact를 직접 읽도록 전환하기 전까지 Aggregate 전체 쓰기 I/O는 남는다.
