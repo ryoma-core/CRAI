@@ -35,6 +35,7 @@ const METRICS: &[Metric] = &[
     Metric { name: "observed_claim_precision", score: |c| Some(c.observed_claim_precision) },
     Metric { name: "citation_id_validity", score: |c| Some(c.citation_id_validity) },
     Metric { name: "grounded_claim_rate", score: |c| Some(1.0 - c.unsupported_claim_rate) },
+    Metric { name: "reasoning_dependency_consistency", score: |c| c.reasoning_consistency_validity },
     Metric {
         name: "reasoning_structure_validity",
         score: |c| if c.reasoning_step_count == 0 { None }
@@ -176,7 +177,7 @@ mod tests {
             expected_claim_coverage: coverage, semantic_completeness_coverage: None, citation_source_precision: 1.0,
             citation_id_validity: 1.0, unsupported_claim_rate: 0.0,
             observed_claim_precision: coverage, reasoning_step_count: 0,
-            reasoning_review_coverage: None, reasoning_semantic_validity: None, reasoning_reviewed_step_count: 0,
+            reasoning_review_coverage: None, reasoning_semantic_validity: None, reasoning_consistency_validity: None, reasoning_dependency_violations: Vec::new(), reasoning_reviewed_step_count: 0,
             domain_check_pass_rate: None, domain_check_unavailable_count: 0, domain_check_results: Vec::new(), reviewer_calibration: None,
             invalid_reasoning_dependencies: Vec::new(), reasoning_cycle: false,
             contradiction_count: 0, semantic_review_coverage: None,

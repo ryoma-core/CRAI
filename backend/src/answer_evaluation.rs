@@ -193,6 +193,7 @@ pub struct AnswerEvaluationMetrics {
     pub semantic_completeness_coverage: Option<f64>,
     pub reasoning_review_coverage: Option<f64>,
     pub reasoning_semantic_validity: Option<f64>,
+    pub reasoning_consistency_validity: Option<f64>,
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
     pub domain_check_unavailable_count: usize,
@@ -216,6 +217,7 @@ pub struct ModelQualityMetrics {
     pub semantic_completeness_coverage: Option<f64>,
     pub reasoning_review_coverage: Option<f64>,
     pub reasoning_semantic_validity: Option<f64>,
+    pub reasoning_consistency_validity: Option<f64>,
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
     pub domain_check_unavailable_count: usize,
@@ -244,6 +246,8 @@ pub struct AnswerCaseResult {
     pub semantic_completeness_coverage: Option<f64>,
     pub reasoning_review_coverage: Option<f64>,
     pub reasoning_semantic_validity: Option<f64>,
+    pub reasoning_consistency_validity: Option<f64>,
+    pub reasoning_dependency_violations: Vec<String>,
     pub reasoning_reviewed_step_count: usize,
     pub domain_check_pass_rate: Option<f64>,
     pub domain_check_unavailable_count: usize,
@@ -344,6 +348,7 @@ pub fn evaluate(
             semantic_completeness_coverage: mean_optional(model_results.iter().map(|case| case.semantic_completeness_coverage)),
             reasoning_review_coverage: mean_optional(model_results.iter().map(|case| case.reasoning_review_coverage)),
             reasoning_semantic_validity: mean_optional(model_results.iter().map(|case| case.reasoning_semantic_validity)),
+            reasoning_consistency_validity: mean_optional(model_results.iter().map(|case| case.reasoning_consistency_validity)),
             reasoning_reviewed_step_count: model_results.iter().map(|case| case.reasoning_reviewed_step_count).sum(),
             domain_check_pass_rate: mean_optional(model_results.iter().map(|case| case.domain_check_pass_rate)),
             domain_check_unavailable_count: model_results.iter().map(|case| case.domain_check_unavailable_count).sum(),
@@ -371,6 +376,7 @@ pub fn evaluate(
     let semantic_completeness_coverage = mean_optional(cases.iter().map(|case| case.semantic_completeness_coverage));
     let reasoning_review_coverage = mean_optional(cases.iter().map(|case| case.reasoning_review_coverage));
     let reasoning_semantic_validity = mean_optional(cases.iter().map(|case| case.reasoning_semantic_validity));
+    let reasoning_consistency_validity = mean_optional(cases.iter().map(|case| case.reasoning_consistency_validity));
     let reasoning_reviewed_step_count = cases.iter().map(|case| case.reasoning_reviewed_step_count).sum();
     let domain_check_pass_rate = mean_optional(cases.iter().map(|case| case.domain_check_pass_rate));
     let domain_check_unavailable_count = cases.iter().map(|case| case.domain_check_unavailable_count).sum();
@@ -425,6 +431,7 @@ pub fn evaluate(
             semantic_completeness_coverage,
             reasoning_review_coverage,
             reasoning_semantic_validity,
+            reasoning_consistency_validity,
             reasoning_reviewed_step_count,
             domain_check_pass_rate,
             domain_check_unavailable_count,
@@ -571,6 +578,12 @@ fn evaluate_case(
         validate_reasoning_graph(&response.reasoning_steps, &expected_by_id, &observed_claim_ids);
     let (reasoning_review_coverage, reasoning_semantic_validity, reasoning_reviewed_step_count) =
         evaluate_reasoning_reviews(expected, response, model_id)?;
+    let reasoning_dependency_violations = validate_reasoning_verdict_propagation(&response.reasoning_steps, &response.reasoning_reviews);
+    let reasoning_consistency_validity = if response.reasoning_steps.is_empty() || response.reasoning_reviews.is_empty() {
+        None
+    } else {
+        Some(if reasoning_dependency_violations.is_empty() { 1.0 } else { 0.0 })
+    };
     let domain_check_results = crate::answer_domain_verifier::evaluate(&expected.domain_checks, &response.answer)?;
     let domain_check_unavailable_count = domain_check_results.iter().filter(|item| item.status == "unavailable").count();
     let domain_check_evaluated = domain_check_results.iter().filter(|item| item.status == "passed" || item.status == "failed").collect::<Vec<_>>();
@@ -635,6 +648,8 @@ fn evaluate_case(
         semantic_completeness_coverage: evaluate_completeness_reviews(expected, response, &observed_claim_ids, model_id)?,
         reasoning_review_coverage,
         reasoning_semantic_validity,
+        reasoning_consistency_validity,
+        reasoning_dependency_violations,
         reasoning_reviewed_step_count,
         domain_check_pass_rate,
         domain_check_unavailable_count,
@@ -792,6 +807,28 @@ fn evaluate_completeness_reviews(
         return Err(format!("Case {} completeness reviewer covered {} of {} required criteria", expected.id, seen.len(), expected.expected_claims.len()));
     }
     Ok(Some(covered as f64 / expected.expected_claims.len() as f64))
+}
+
+fn validate_reasoning_verdict_propagation(
+    steps: &[ReasoningStep],
+    reviews: &[ReasoningReview],
+) -> Vec<String> {
+    let verdicts = reviews.iter().map(|review| (review.step_id.as_str(), review.verdict))
+        .collect::<HashMap<_, _>>();
+    let mut violations = Vec::new();
+    for step in steps {
+        if verdicts.get(step.id.as_str()) != Some(&ClaimVerdict::Supported) { continue; }
+        for dependency in &step.depends_on {
+            match verdicts.get(dependency.as_str()) {
+                Some(ClaimVerdict::Supported) => {}
+                Some(verdict) => violations.push(format!(
+                    "supported_step_depends_on_non_supported_premise:{}:{}:{verdict:?}", step.id, dependency
+                )),
+                None => violations.push(format!("supported_step_depends_on_unreviewed_premise:{}:{}", step.id, dependency)),
+            }
+        }
+    }
+    violations
 }
 
 fn evaluate_reasoning_reviews(
