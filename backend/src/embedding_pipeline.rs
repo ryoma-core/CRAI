@@ -84,21 +84,41 @@ pub async fn build_generation_embeddings(
     // tens of thousands of small files. Keep it off Tokio's async worker so the
     // backend can continue serving health/status requests while restoration runs.
     let restore_root = knowledge_root.to_path_buf();
+    let restore_generation = generation_dir.to_path_buf();
     let restore_model = model_id.clone();
     let (mut store, checkpoint_count, previous_count) =
         tokio::task::spawn_blocking(move || {
             let previous_started = Instant::now();
-            let mut previous = load_previous_store(&restore_root, &restore_model)?;
+            let generation_embeddings = restore_generation.join("embeddings.jsonl");
+
+            // A published Generation may already contain a complete embedding
+            // artifact when a prior run crashed between embedding publication and
+            // activation. Prefer that exact Generation-local artifact over the
+            // active Generation so retries do not regenerate changed documents.
+            let (mut previous, cache_source) = if generation_embeddings.is_file() {
+                match EmbeddingStore::load(&generation_embeddings, &restore_model) {
+                    Ok(store) => (store, "generation"),
+                    Err(error) => {
+                        eprintln!(
+                            "Generation-local embedding artifact is not reusable; falling back to active Generation: {error}"
+                        );
+                        (load_previous_store(&restore_root, &restore_model)?, "active")
+                    }
+                }
+            } else {
+                (load_previous_store(&restore_root, &restore_model)?, "active")
+            };
             let previous_count = previous.len();
             eprintln!(
-                "Knowledge embedding previous-generation cache loaded: vectors={}, elapsed_secs={:.1}",
+                "Knowledge embedding cache loaded: source={}, vectors={}, elapsed_secs={:.1}",
+                cache_source,
                 previous_count,
                 previous_started.elapsed().as_secs_f64()
             );
 
-            // Merge each checkpoint shard directly into the previous-generation
-            // store. Holding two complete BTreeMap-backed stores at once can
-            // nearly double peak memory for multi-million-vector corpora.
+            // Merge each checkpoint shard directly into the selected cache.
+            // Holding two complete BTreeMap-backed stores at once can nearly
+            // double peak memory for multi-million-vector corpora.
             let checkpoint_started = Instant::now();
             let count =
                 load_checkpoint_store(&restore_root, &restore_model, &mut previous)?;
