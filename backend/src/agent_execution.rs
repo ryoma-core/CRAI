@@ -6706,10 +6706,12 @@ pub async fn process_chat_response(
     )
     .await
     .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not finalize Agent Run: {error}"),
-        )
+        let status = if error.contains("lease expired or was reassigned") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status, format!("Could not finalize Agent Run: {error}"))
     })?;
     if cancelled {
         followup_status = "cancelled";
@@ -8259,7 +8261,14 @@ pub(crate) async fn resume_run_impl(
         dispatch_lease_ref,
     )
     .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .map_err(|error| {
+        let status = if error.contains("lease expired or was reassigned") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status, error)
+    })?;
     let repair_strategy_memory_warning =
         record_repair_strategy_outcomes(&state.agent_db, &project_id, &run_id, &results, &status)
             .await
