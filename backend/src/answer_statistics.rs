@@ -20,6 +20,7 @@ pub struct PairedMetricComparison {
     pub model_b_wins: usize,
     pub ties: usize,
     pub two_sided_sign_test_p_value: Option<f64>,
+    pub holm_adjusted_p_value: Option<f64>,
     pub inference_scope: &'static str,
 }
 
@@ -93,10 +94,24 @@ pub fn compare(cases: &[AnswerCaseResult], dataset_fingerprint: &str) -> Vec<Pai
                     model_b_wins: wins_b,
                     ties,
                     two_sided_sign_test_p_value: sign_test_p_value(wins_a, wins_b),
+                    holm_adjusted_p_value: None,
                     inference_scope: "paired_case_sampling_uncertainty_not_run_to_run_variance_or_causal_model_superiority",
                 });
             }
         }
+    }
+    // Correct the family-wise error rate across every reported model/metric
+    // hypothesis using Holm-Bonferroni. Missing p-values (all ties) are omitted.
+    let mut ranked = output.iter().enumerate()
+        .filter_map(|(index, item)| item.two_sided_sign_test_p_value.map(|p| (index, p)))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| left.1.total_cmp(&right.1));
+    let hypothesis_count = ranked.len();
+    let mut adjusted_so_far: f64 = 0.0;
+    for (rank, (index, raw_p)) in ranked.into_iter().enumerate() {
+        let adjusted = (raw_p * (hypothesis_count - rank) as f64).min(1.0);
+        adjusted_so_far = adjusted_so_far.max(adjusted);
+        output[index].holm_adjusted_p_value = Some(adjusted_so_far);
     }
     output
 }
