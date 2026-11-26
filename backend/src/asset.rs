@@ -3179,6 +3179,15 @@ mod command_claim_tests {
             .fetch_optional(&db)
             .await
             .unwrap();
+        // The command is older than 15 minutes by creation time, but was
+        // just claimed. Recovery must use claimed_at_unix, not created_at_unix.
+        sqlx::query(
+            "UPDATE asset_agent_commands SET status='pending',claimed_at_unix=NULL
+             WHERE agent_id='agent-1' AND status='running' AND claimed_at_unix < 100",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         let second = sqlx::query(claim)
             .bind("agent-1")
             .bind("agent-1")
