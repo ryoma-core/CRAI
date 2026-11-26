@@ -1224,6 +1224,17 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
                 "project_independent_reviewer_identity_or_runtime_not_verified".to_string(),
             );
         }
+        // Prefer a specific contradicted-claim diagnostic when the reviewer
+        // has already supplied a verdict. The aggregate gate still rejects it.
+        for (index, claim) in claims.iter().enumerate() {
+            let verdict = claim
+                .get("semantic_status")
+                .and_then(Value::as_str)
+                .unwrap_or("not_reviewed");
+            if verdict != "supported" {
+                return Some(format!("project_claim_{}:{verdict}", index + 1));
+            }
+        }
         let status = audit
             .and_then(|value| value.get("status"))
             .and_then(Value::as_str)
@@ -1237,15 +1248,6 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
             != Some("complete")
         {
             return Some("project_answer_completeness_not_verified".to_string());
-        }
-        for (index, claim) in claims.iter().enumerate() {
-            let verdict = claim
-                .get("semantic_status")
-                .and_then(Value::as_str)
-                .unwrap_or("not_reviewed");
-            if verdict != "supported" {
-                return Some(format!("project_claim_{}:{verdict}", index + 1));
-            }
         }
     }
 
@@ -1280,6 +1282,17 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
                     "knowledge_independent_reviewer_identity_or_runtime_not_verified".to_string(),
                 );
             }
+            // Preserve claim-specific diagnostics for unsupported claims even
+            // when the reviewer correctly reports an aggregate warning status.
+            for (index, claim) in claims.iter().enumerate() {
+                let verdict = claim
+                    .get("verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("not_reviewed");
+                if verdict != "supported" {
+                    return Some(format!("knowledge_claim_{}:{verdict}", index + 1));
+                }
+            }
             if status != "all_claims_supported" {
                 return Some(format!("knowledge_semantic_review_not_complete:{status}"));
             }
@@ -1290,15 +1303,6 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
                 != Some("complete")
             {
                 return Some("knowledge_answer_completeness_not_verified".to_string());
-            }
-            for (index, claim) in claims.iter().enumerate() {
-                let verdict = claim
-                    .get("verdict")
-                    .and_then(Value::as_str)
-                    .unwrap_or("not_reviewed");
-                if verdict != "supported" {
-                    return Some(format!("knowledge_claim_{}:{verdict}", index + 1));
-                }
             }
         }
     }

@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -1056,7 +1056,7 @@ impl CheckpointJournal {
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
-            .append(true)
+            .write(true)
             .open(path)
             .map_err(|error| format!("Checkpoint journal open failed: {error}"))?;
         if let Some(valid_len) = repair_to {
@@ -1064,7 +1064,10 @@ impl CheckpointJournal {
                 .and_then(|_| file.sync_all())
                 .map_err(|error| format!("Checkpoint journal torn-tail repair failed: {error}"))?;
             eprintln!("Repaired torn checkpoint journal tail: valid_bytes={valid_len}");
-        } else if append_newline {
+        }
+        file.seek(SeekFrom::End(0))
+            .map_err(|error| format!("Checkpoint journal seek-to-end failed: {error}"))?;
+        if append_newline {
             file.write_all(b"\n")
                 .and_then(|_| file.flush())
                 .and_then(|_| file.sync_all())
@@ -2252,9 +2255,36 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 
-    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    // Direct Win32 calls do not inherit Rust's long-path handling. Generation
+    // staging paths under the system temp directory can exceed MAX_PATH.
+    fn extended_path(path: &Path) -> Result<Vec<u16>, String> {
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|error| format!("Current directory lookup failed: {error}"))?
+                .join(path)
+        };
+        let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+        let unc_prefix: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+        let normal_prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+        let mut result = if wide.starts_with(&[b'\\' as u16, b'\\' as u16]) {
+            let mut value = unc_prefix;
+            value.extend_from_slice(&wide[2..]);
+            value
+        } else if wide.starts_with(&normal_prefix) {
+            wide
+        } else {
+            let mut value = normal_prefix;
+            value.extend_from_slice(&wide);
+            value
+        };
+        result.push(0);
+        Ok(result)
+    }
 
-    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let source_wide = extended_path(source)?;
+    let target_wide = extended_path(target)?;
 
     let result = unsafe {
         MoveFileExW(
