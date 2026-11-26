@@ -63,7 +63,9 @@ fn verify_unit_conversion(c: &DomainCheck, answer: &str) -> Result<DomainCheckRe
     let value = c.input_value.ok_or_else(|| format!("Unit conversion {} requires input_value", c.id))?;
     let from = c.input_unit.as_deref().ok_or_else(|| format!("Unit conversion {} requires input_unit", c.id))?;
     let to = c.output_unit.as_deref().ok_or_else(|| format!("Unit conversion {} requires output_unit", c.id))?;
-    let expected = convert_unit(value, from, to).ok_or_else(|| format!("Unit conversion {} uses unsupported or incompatible units", c.id))?;
+    if !value.is_finite() { return Err(format!("Unit conversion {} requires a finite input value", c.id)); }
+    let expected = convert_unit(value, from, to).filter(|value| value.is_finite())
+        .ok_or_else(|| format!("Unit conversion {} uses unsupported or incompatible units", c.id))?;
     let scope = assertion_scope(c, answer).unwrap_or("");
     let unit_present = scope.to_lowercase().split(|ch: char| !(ch.is_alphanumeric() || ch == '°')).any(|token| token == to.to_lowercase());
     let observed = find_numeric_answer(scope, expected);
@@ -73,11 +75,17 @@ fn verify_unit_conversion(c: &DomainCheck, answer: &str) -> Result<DomainCheckRe
 }
 fn verify_configuration(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
     if c.config_requirements.is_empty() { return Err(format!("Configuration check {} requires config_requirements", c.id)); }
-    let normalized = answer.to_lowercase();
+    let mut observed = std::collections::HashMap::new();
+    for line in answer.lines() {
+        let trimmed = line.trim().trim_matches(|ch| ch == ',' || ch == '{' || ch == '}');
+        if let Some((key, value)) = trimmed.split_once('=').or_else(|| trimmed.split_once(':')) {
+            let key = key.trim().trim_matches('"').trim_matches('\'').to_lowercase();
+            let value = value.trim().trim_end_matches(',').trim().trim_matches('"').trim_matches('\'').to_lowercase();
+            if !key.is_empty() { observed.insert(key, value); }
+        }
+    }
     let missing = c.config_requirements.iter().filter(|pair| {
-        if pair.key.trim().is_empty() { return true; }
-        let key = pair.key.to_lowercase(); let value = pair.value.to_lowercase();
-        !normalized.contains(&format!("{key}={value}")) && !normalized.contains(&format!("{key}: {value}"))
+        pair.key.trim().is_empty() || observed.get(&pair.key.to_lowercase()) != Some(&pair.value.trim().trim_matches('"').trim_matches('\'').to_lowercase())
     }).map(|pair| pair.key.clone()).collect::<Vec<_>>();
     let passed = missing.is_empty();
     Ok(result(c, if passed {"passed"} else {"failed"}, None, None,
@@ -268,13 +276,25 @@ mod tests {
     #[test] fn arithmetic_rejects_wrong_value(){let mut c=check("arithmetic");c.expression=Some("2*8".into());assert_eq!(evaluate(&[c],"The result is 15.").unwrap()[0].status,"failed");}
     #[test] fn unit_conversion_is_independently_calculated(){let mut c=check("unit_conversion");c.input_value=Some(1.0);c.input_unit=Some("km".into());c.output_unit=Some("m".into());assert_eq!(evaluate(&[c],"1 km equals 1000 m.").unwrap()[0].status,"passed");}
     #[test] fn config_pairs_are_checked(){let mut c=check("configuration");c.config_requirements=vec![ConfigRequirement{key:"MaxConnections".into(),value:"200".into()}];assert_eq!(evaluate(&[c],"MaxConnections = 200").unwrap()[0].status,"passed");}
+    #[test] fn arithmetic_assertion_scope_prevents_unrelated_number_match(){
+        let mut c=check("arithmetic");c.expression=Some("6*7".into());c.assertion=Some("the calculated result is".into());
+        assert_eq!(evaluate(&[c],"The version is 42. The calculated result is 41.").unwrap()[0].status,"failed");
+    }
+    #[test] fn config_parser_accepts_yaml_toml_and_ini_spacing(){
+        let mut c=check("configuration");c.config_requirements=vec![ConfigRequirement{key:"MaxConnections".into(),value:"200".into()}];
+        assert_eq!(evaluate(&[c],"MaxConnections : 200").unwrap()[0].status,"passed");
+    }
+    #[test] fn citation_markers_cannot_satisfy_numeric_domain_checks(){
+        let mut c=check("arithmetic");c.expression=Some("1".into());
+        assert_eq!(evaluate(&[c],"The result is 2 [K1].").unwrap()[0].status,"failed");
+    }
     #[test] fn incompatible_units_are_rejected(){let mut c=check("unit_conversion");c.input_value=Some(1.0);c.input_unit=Some("kg".into());c.output_unit=Some("m".into());assert!(evaluate(&[c],"1").is_err());}
     #[test] fn code_execution_requires_expected_output_and_known_runtime(){
         let mut c=check("code_execution");c.language=Some("unknown-language".into());
         assert!(evaluate(&[c.clone()],"answer").is_err());
         c.expected_output=Some(String::new());
         let tick=char::from(96);
-        let answer=format!("{tick}{tick}{tick}unknown-language\\nsource\\n{tick}{tick}{tick}");
+        let answer=format!("{tick}{tick}{tick}unknown-language\nsource\n{tick}{tick}{tick}");
         assert_eq!(evaluate(&[c],&answer).unwrap()[0].status,"unavailable");
     }
 }
