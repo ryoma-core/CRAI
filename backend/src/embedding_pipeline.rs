@@ -89,25 +89,11 @@ pub async fn build_generation_embeddings(
     let (mut store, checkpoint_count, previous_count) =
         tokio::task::spawn_blocking(move || {
             let previous_started = Instant::now();
-            let generation_embeddings = restore_generation.join("embeddings.jsonl");
-
-            // A published Generation may already contain a complete embedding
-            // artifact when a prior run crashed between embedding publication and
-            // activation. Prefer that exact Generation-local artifact over the
-            // active Generation so retries do not regenerate changed documents.
-            let (mut previous, cache_source) = if generation_embeddings.is_file() {
-                match EmbeddingStore::load(&generation_embeddings, &restore_model) {
-                    Ok(store) => (store, "generation"),
-                    Err(error) => {
-                        eprintln!(
-                            "Generation-local embedding artifact is not reusable; falling back to active Generation: {error}"
-                        );
-                        (load_previous_store(&restore_root, &restore_model)?, "active")
-                    }
-                }
-            } else {
-                (load_previous_store(&restore_root, &restore_model)?, "active")
-            };
+            let (mut previous, cache_source) = load_generation_or_previous_store(
+                &restore_generation,
+                &restore_root,
+                &restore_model,
+            )?;
             let previous_count = previous.len();
             eprintln!(
                 "Knowledge embedding cache loaded: source={}, vectors={}, elapsed_secs={:.1}",
@@ -436,6 +422,23 @@ fn load_previous_store(knowledge_root: &Path, model_id: &str) -> Result<Embeddin
     }
 }
 
+fn load_generation_or_previous_store(
+    generation_dir: &Path,
+    knowledge_root: &Path,
+    model_id: &str,
+) -> Result<(EmbeddingStore, &'static str), String> {
+    let generation_embeddings = generation_dir.join("embeddings.jsonl");
+    if generation_embeddings.is_file() {
+        match EmbeddingStore::load(&generation_embeddings, model_id) {
+            Ok(store) => return Ok((store, "generation")),
+            Err(error) => eprintln!(
+                "Generation-local embedding artifact is not reusable; falling back to active Generation: {error}"
+            ),
+        }
+    }
+    Ok((load_previous_store(knowledge_root, model_id)?, "active"))
+}
+
 fn checkpoint_directory(knowledge_root: &Path, model_id: &str) -> PathBuf {
     let model_hash = hex::encode(Sha256::digest(model_id.as_bytes()));
     knowledge_root
@@ -689,6 +692,52 @@ mod tests {
             .unwrap();
         assert_eq!(chunk.chunk_id, "a");
         assert_eq!(chunk.content, "alpha");
+    }
+
+    #[test]
+    fn published_generation_embeddings_are_preferred_over_active_generation() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-generation-embedding-reuse-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let knowledge_root = root.join("Knowledge");
+        let generation_dir = knowledge_root.join("Generations").join("generation-new");
+        let active_dir = knowledge_root.join("Generations").join("generation-active");
+        fs::create_dir_all(&generation_dir).unwrap();
+        fs::create_dir_all(&active_dir).unwrap();
+        fs::create_dir_all(knowledge_root.join("State")).unwrap();
+
+        let mut active = EmbeddingStore::new("test-model").unwrap();
+        active.upsert([EmbeddingRecord {
+            chunk_id: "old-chunk".into(),
+            model_id: "test-model".into(),
+            dimensions: 2,
+            embedding: vec![0.1, 0.2],
+        }]).unwrap();
+        active.save(&active_dir.join("embeddings.jsonl")).unwrap();
+        fs::write(
+            knowledge_root.join("State").join("active-generation.txt"),
+            "generation-active",
+        ).unwrap();
+
+        let mut published = EmbeddingStore::new("test-model").unwrap();
+        published.upsert([EmbeddingRecord {
+            chunk_id: "new-chunk".into(),
+            model_id: "test-model".into(),
+            dimensions: 2,
+            embedding: vec![0.8, 0.9],
+        }]).unwrap();
+        published.save(&generation_dir.join("embeddings.jsonl")).unwrap();
+
+        let (reused, source) =
+            load_generation_or_previous_store(&generation_dir, &knowledge_root, "test-model")
+                .unwrap();
+        assert_eq!(source, "generation");
+        assert_eq!(reused.len(), 1);
+        assert!(reused.get("new-chunk").is_some());
+        assert!(reused.get("old-chunk").is_none());
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
