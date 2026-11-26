@@ -592,7 +592,7 @@ fn evaluate_case(
     };
     let domain_check_results = crate::answer_domain_verifier::evaluate(&expected.domain_checks, &response.answer)?;
     let domain_check_unavailable_count = domain_check_results.iter().filter(|item| item.status == "unavailable").count();
-    let domain_check_evaluated = domain_check_results.iter().filter(|item| item.status == "passed" || item.status == "failed").collect::<Vec<_>>();
+    let domain_check_evaluated = domain_check_results.iter().filter(|item| matches!(item.status.as_str(), "passed" | "failed" | "timeout")).collect::<Vec<_>>();
     let domain_check_pass_rate = if domain_check_evaluated.is_empty() { None } else {
         Some(domain_check_evaluated.iter().filter(|item| item.status == "passed").count() as f64 / domain_check_evaluated.len() as f64)
     };
