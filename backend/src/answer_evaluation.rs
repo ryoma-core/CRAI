@@ -1386,7 +1386,8 @@ mod tests {
             id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
         }];
         dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
-            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported
+            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported,
+            annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true
         }];
         assert!(evaluate(dataset, vec![response]).is_err());
     }
