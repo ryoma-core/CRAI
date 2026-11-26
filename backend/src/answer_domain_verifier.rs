@@ -407,9 +407,14 @@ fn find_numeric_answer(answer: &str, expected: f64, tolerance: f64) -> Option<f6
     }
     sanitized.push_str(rest);
     for ch in sanitized.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '+') { token.push(ch); }
+        if ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '+' | '%') { token.push(ch); }
         else if !token.is_empty() {
-            if let Some(v) = token.replace(',', "").trim_end_matches('.').parse::<f64>().ok().filter(|v| v.is_finite()) { values.push(v); }
+            let percent=token.ends_with('%');
+            let numeric=token.trim_end_matches('%').replace(',', "").trim_end_matches('.').to_string();
+            if let Some(mut value)=numeric.parse::<f64>().ok().filter(|value|value.is_finite()) {
+                if percent {value/=100.0;}
+                values.push(value);
+            }
             token.clear();
         }
     }
