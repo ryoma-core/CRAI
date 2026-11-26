@@ -394,9 +394,9 @@ pub fn evaluate(
             response_count: model_results.len(),
             expected_claim_coverage: avg(|case| case.expected_claim_coverage),
             semantic_completeness_coverage: mean_optional(model_results.iter().map(|case| case.semantic_completeness_coverage)),
-            reasoning_review_coverage: mean_optional(model_results.iter().map(|case| case.reasoning_review_coverage)),
-            reasoning_semantic_validity: mean_optional(model_results.iter().map(|case| case.reasoning_semantic_validity)),
-            reasoning_consistency_validity: mean_optional(model_results.iter().map(|case| case.reasoning_consistency_validity)),
+            reasoning_review_coverage: mean_present(model_results.iter().map(|case| case.reasoning_review_coverage)),
+            reasoning_semantic_validity: mean_present(model_results.iter().map(|case| case.reasoning_semantic_validity)),
+            reasoning_consistency_validity: mean_present(model_results.iter().map(|case| case.reasoning_consistency_validity)),
             reasoning_reviewed_step_count: model_results.iter().map(|case| case.reasoning_reviewed_step_count).sum(),
             domain_check_pass_rate: {
                 let evaluated=model_results.iter().map(|case|case.domain_check_evaluated_count).sum::<usize>();
@@ -427,9 +427,9 @@ pub fn evaluate(
         .sum::<f64>()
         / count;
     let semantic_completeness_coverage = mean_optional(cases.iter().map(|case| case.semantic_completeness_coverage));
-    let reasoning_review_coverage = mean_optional(cases.iter().map(|case| case.reasoning_review_coverage));
-    let reasoning_semantic_validity = mean_optional(cases.iter().map(|case| case.reasoning_semantic_validity));
-    let reasoning_consistency_validity = mean_optional(cases.iter().map(|case| case.reasoning_consistency_validity));
+    let reasoning_review_coverage = mean_present(cases.iter().map(|case| case.reasoning_review_coverage));
+    let reasoning_semantic_validity = mean_present(cases.iter().map(|case| case.reasoning_semantic_validity));
+    let reasoning_consistency_validity = mean_present(cases.iter().map(|case| case.reasoning_consistency_validity));
     let reasoning_reviewed_step_count = cases.iter().map(|case| case.reasoning_reviewed_step_count).sum();
     let domain_check_passed_count=cases.iter().map(|case|case.domain_check_passed_count).sum::<usize>();
     let domain_check_evaluated_count=cases.iter().map(|case|case.domain_check_evaluated_count).sum::<usize>();
@@ -636,10 +636,10 @@ fn evaluate_case(
     let (reasoning_review_coverage, reasoning_semantic_validity, reasoning_reviewed_step_count) =
         evaluate_reasoning_reviews(expected, response, model_id)?;
     let reasoning_dependency_violations = validate_reasoning_verdict_propagation(&response.reasoning_steps, &response.reasoning_reviews);
-    let reasoning_consistency_validity = if response.reasoning_steps.is_empty() || response.reasoning_reviews.is_empty() {
+    let reasoning_consistency_validity = if response.reasoning_steps.is_empty() {
         None
     } else {
-        Some(if reasoning_dependency_violations.is_empty() { 1.0 } else { 0.0 })
+        Some(if !response.reasoning_reviews.is_empty() && reasoning_dependency_violations.is_empty() { 1.0 } else { 0.0 })
     };
     let domain_check_results = crate::answer_domain_verifier::evaluate(&expected.domain_checks, &response.answer)?;
     let domain_check_unavailable_count = domain_check_results.iter().filter(|item| item.status == "unavailable").count();
@@ -992,7 +992,7 @@ fn evaluate_reasoning_reviews(
         if !response.reasoning_reviews.is_empty() { return Err(format!("Case {} has reasoning reviews without steps", expected.id)); }
         return Ok((None, None, 0));
     }
-    if response.reasoning_reviews.is_empty() { return Ok((None, None, 0)); }
+    if response.reasoning_reviews.is_empty() { return Ok((Some(0.0), Some(0.0), 0)); }
     let step_evidence: HashMap<&str, HashSet<&str>> = response.reasoning_steps.iter()
         .map(|step| (step.id.as_str(), step.evidence_ids.iter().map(String::as_str).collect()))
         .collect();
@@ -1015,6 +1015,11 @@ fn evaluate_reasoning_reviews(
     }
     let total = response.reasoning_steps.len();
     Ok((Some(seen.len() as f64 / total as f64), Some(supported as f64 / total as f64), total))
+}
+
+fn mean_present(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    let values=values.flatten().collect::<Vec<_>>();
+    if values.is_empty() {None} else {Some(values.iter().sum::<f64>()/values.len() as f64)}
 }
 
 fn mean_optional(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
