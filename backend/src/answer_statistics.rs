@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 
 const BOOTSTRAP_RESAMPLES: usize = 4_000;
+const HIERARCHICAL_BOOTSTRAP_RESAMPLES: usize = 2_000;
 const TIE_EPSILON: f64 = 1e-12;
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,8 +145,8 @@ pub fn compare_hierarchical(
 }
 
 fn hierarchical_bootstrap_interval(runs: &[Vec<f64>], seed: u64) -> (f64,f64) {
-    let mut state=seed;let mut means=Vec::with_capacity(BOOTSTRAP_RESAMPLES);
-    for _ in 0..BOOTSTRAP_RESAMPLES {
+    let mut state=seed;let mut means=Vec::with_capacity(HIERARCHICAL_BOOTSTRAP_RESAMPLES);
+    for _ in 0..HIERARCHICAL_BOOTSTRAP_RESAMPLES {
         let mut total=0.0;let mut count=0usize;
         for _ in 0..runs.len() {
             let selected_run=(next_random(&mut state) as usize)%runs.len();
@@ -158,8 +159,8 @@ fn hierarchical_bootstrap_interval(runs: &[Vec<f64>], seed: u64) -> (f64,f64) {
         means.push(total/count as f64);
     }
     means.sort_by(f64::total_cmp);
-    let lower=((BOOTSTRAP_RESAMPLES as f64)*0.025).floor() as usize;
-    let upper=((BOOTSTRAP_RESAMPLES as f64)*0.975).floor() as usize;
+    let lower=((HIERARCHICAL_BOOTSTRAP_RESAMPLES as f64)*0.025).floor() as usize;
+    let upper=((HIERARCHICAL_BOOTSTRAP_RESAMPLES as f64)*0.975).floor() as usize;
     (means[lower.min(means.len()-1)],means[upper.min(means.len()-1)])
 }
 
