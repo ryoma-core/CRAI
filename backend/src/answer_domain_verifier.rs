@@ -144,7 +144,6 @@ fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckRes
             Ok(result(c, if passed {"passed"} else {"failed"}, None, None,
                 format!("exit_code={exit_code}; expected_exit_code={expected_exit}; stdout_matches_expected={output_matches}; {detail}")))
         }
-        Err(SandboxFailure::Rejected(detail)) => Ok(result(c, "failed", None, None, detail)),
         Err(SandboxFailure::Unavailable(detail)) => Ok(result(c, "unavailable", None, None, detail)),
         Err(SandboxFailure::TimedOut) => Ok(result(c, "timeout", None, None, "Sandboxed code execution exceeded its wall-clock deadline.")),
     }
