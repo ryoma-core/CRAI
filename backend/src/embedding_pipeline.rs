@@ -14,7 +14,6 @@ use tokio::io::AsyncBufReadExt;
 
 const DEFAULT_EMBEDDING_BATCH_SIZE: usize = 128;
 const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
-const EMBEDDING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 fn configured_embedding_batch_size() -> usize {
     std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
@@ -58,13 +57,12 @@ pub async fn build_generation_embeddings(
     };
 
     let api_key = std::env::var("CRAI_EMBEDDING_API_KEY").ok();
-    // Long-running local ingestion must not lose hours of work to a short HTTP deadline.
-    // The 30-day ceiling is a final safety bound; transient failures are retried below.
-    let provider = OpenAiCompatibleEmbeddingProvider::new(
+    // Knowledge Sync has no request deadline. Transient transport/server failures
+    // retain the current batch and retry with backoff; permanent 4xx errors still fail.
+    let provider = OpenAiCompatibleEmbeddingProvider::new_unbounded(
         base_url,
         model_id.clone(),
         api_key,
-        EMBEDDING_REQUEST_TIMEOUT,
     )?;
 
     let chunks_path = generation_dir.join("chunks.jsonl");

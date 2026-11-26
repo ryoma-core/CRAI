@@ -489,7 +489,7 @@ Sync 응답의 success만 보지 말고 Generation ID, 처리 통계 및 오류�
 
 고성능 Sync 정책:
 - PowerShell 호출은 `-TimeoutSec 0`으로 클라이언트 측 대기 제한을 두지 않는다.
-- Embedding HTTP 요청은 30일 안전 상한을 사용하고, 연결 오류/응답 오류/HTTP 408·429·5xx는 최대 60초 간격으로 계속 재시도한다. 잘못된 요청 등 HTTP 4xx는 무한 재시도하지 않는다.
+- Knowledge Sync의 Embedding HTTP 요청에는 고정 Timeout을 적용하지 않는다. 연결 오류/응답 오류/HTTP 408·429·5xx는 최대 60초 간격으로 계속 재시도하고, 잘못된 요청 등 영구적인 HTTP 4xx는 즉시 실패시킨다. 전체 Sync의 취소와 재시작은 Checkpoint 기반으로 처리한다.
 - Extraction/Chunking은 병렬 Worker로 처리한다. 기본 Worker 수는 논리 CPU 수 기준 최대 24개이며 `CRAI_KNOWLEDGE_WORKERS`로 최대 32개까지 조정할 수 있다.
 - Embedding Batch 기본값은 128개이며 `CRAI_EMBEDDING_BATCH_SIZE`로 최대 512개까지 조정할 수 있다. 실제 최적값은 Embedding Runtime의 처리량과 메모리를 측정해 결정한다.
 - 완료된 문서 Artifact는 이전 Generation에서 Source SHA-256이 일치하면 같은 볼륨의 Hard Link로 재사용하고, 지원되지 않는 파일시스템에서는 Copy로 fallback한다. 기존 Generation은 불변으로 취급한다.
