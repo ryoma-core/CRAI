@@ -33,7 +33,10 @@ fn safe_archive_entry(name: &str) -> Result<PathBuf, String> {
     let normalized = name.replace('\\', "/");
     let path = Path::new(&normalized);
     if path.components().any(|component| {
-        matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
     }) {
         return Err(format!("Unsafe ZIP entry path: {name:?}"));
     }
@@ -132,7 +135,10 @@ pub fn ingest_root_archives(
         .map(|entry| entry.path())
         .filter(|path| {
             path.is_file()
-                && path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+                && path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
         })
         .collect::<Vec<_>>();
     archives.sort();
@@ -173,7 +179,10 @@ pub fn ingest_root_archives(
         let staging = state_root.join(format!(".staging-{key}-{archive_hash}"));
         if staging.exists() {
             fs::remove_dir_all(&staging).map_err(|error| {
-                format!("Stale archive staging cleanup failed for {}: {error}", staging.display())
+                format!(
+                    "Stale archive staging cleanup failed for {}: {error}",
+                    staging.display()
+                )
             })?;
         }
         fs::create_dir_all(&staging)
@@ -189,11 +198,17 @@ pub fn ingest_root_archives(
             let entry = entry.map_err(|error| format!("Archive staging scan failed: {error}"))?;
             if entry.file_type().is_symlink() {
                 let _ = fs::remove_dir_all(&staging);
-                return Err(format!("ZIP symlink entries are not allowed: {}", entry.path().display()));
+                return Err(format!(
+                    "ZIP symlink entries are not allowed: {}",
+                    entry.path().display()
+                ));
             }
             if entry.file_type().is_file() {
-                let relative = entry.path().strip_prefix(&staging)
-                    .map_err(|error| error.to_string())?.to_path_buf();
+                let relative = entry
+                    .path()
+                    .strip_prefix(&staging)
+                    .map_err(|error| error.to_string())?
+                    .to_path_buf();
                 safe_archive_entry(&relative.to_string_lossy())?;
                 staged_files.push((entry.path().to_path_buf(), relative));
             }
@@ -206,18 +221,28 @@ pub fn ingest_root_archives(
             let destination = source_root.join(&relative);
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|error| {
-                    format!("Archive destination directory creation failed for {}: {error}", parent.display())
+                    format!(
+                        "Archive destination directory creation failed for {}: {error}",
+                        parent.display()
+                    )
                 })?;
             }
             if let Ok(metadata) = fs::symlink_metadata(&destination) {
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
                     let _ = fs::remove_dir_all(&staging);
-                    return Err(format!("Archive file conflicts with a non-regular destination: {}", destination.display()));
+                    return Err(format!(
+                        "Archive file conflicts with a non-regular destination: {}",
+                        destination.display()
+                    ));
                 }
                 archive_replaced += 1;
             }
             fs::copy(&staged_file, &destination).map_err(|error| {
-                format!("Archive file publication failed: {} -> {}: {error}", staged_file.display(), destination.display())
+                format!(
+                    "Archive file publication failed: {} -> {}: {error}",
+                    staged_file.display(),
+                    destination.display()
+                )
             })?;
             archive_written += 1;
         }
@@ -245,14 +270,29 @@ mod tests {
 
     #[test]
     fn rejects_zip_path_traversal_and_absolute_paths() {
-        for path in ["../escape.txt", "a/../../escape.txt", "/rooted.txt", r"..\escape.txt", r"C:\escape.txt"] {
-            assert!(safe_archive_entry(path).is_err(), "accepted unsafe path: {path}");
+        for path in [
+            "../escape.txt",
+            "a/../../escape.txt",
+            "/rooted.txt",
+            r"..\escape.txt",
+            r"C:\escape.txt",
+        ] {
+            assert!(
+                safe_archive_entry(path).is_err(),
+                "accepted unsafe path: {path}"
+            );
         }
     }
 
     #[test]
     fn accepts_normal_relative_zip_paths() {
-        assert_eq!(safe_archive_entry("Blender/manual/index.md").unwrap(), PathBuf::from("Blender/manual/index.md"));
-        assert_eq!(safe_archive_entry("README.md").unwrap(), PathBuf::from("README.md"));
+        assert_eq!(
+            safe_archive_entry("Blender/manual/index.md").unwrap(),
+            PathBuf::from("Blender/manual/index.md")
+        );
+        assert_eq!(
+            safe_archive_entry("README.md").unwrap(),
+            PathBuf::from("README.md")
+        );
     }
 }

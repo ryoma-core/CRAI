@@ -1,4 +1,3 @@
-mod archive_ingest;
 mod agent_control;
 mod agent_execution;
 mod ann_api;
@@ -10,6 +9,7 @@ mod answer_benchmark;
 mod answer_domain_verifier;
 mod answer_evaluation;
 mod answer_statistics;
+mod archive_ingest;
 mod asset;
 mod bm25;
 mod cognitive_core;
