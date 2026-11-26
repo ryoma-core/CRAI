@@ -394,9 +394,9 @@ fn evaluate_case(
                 unmatched_claims.push(claim.text.clone());
                 continue;
             }
-            if claim.expected_claim_id.is_some() {
-                asserted_expected_ids.insert(claim_id.to_string());
-            }
+            // The harness may deliberately withhold expected IDs from the model.
+            // A deterministic claim match still means the response asserted it.
+            asserted_expected_ids.insert(claim_id.to_string());
             let index = expected.expected_claims.iter().position(|item| item.id == claim_id).unwrap();
             matched_expected.insert(index);
             let required = reference
@@ -783,6 +783,18 @@ mod tests {
         let report = evaluate(dataset, vec![response]).unwrap();
         assert_eq!(report.metrics.semantic_reviewed_claim_count, 1);
         assert_eq!(report.metrics.supported_claim_rate, Some(1.0));
+    }
+
+    #[test]
+    fn detects_exclusive_claims_from_lexical_matches_without_model_supplied_ids() {
+        let (mut dataset, mut response) = fixture();
+        dataset.cases[0].mutually_exclusive_claim_groups =
+            vec![vec!["claim-1".into(), "claim-2".into()]];
+        for claim in &mut response.claims {
+            claim.expected_claim_id = None;
+        }
+        let report = evaluate(dataset, vec![response]).unwrap();
+        assert_eq!(report.metrics.contradiction_count, 1);
     }
 
     #[test]
