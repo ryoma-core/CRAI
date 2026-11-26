@@ -288,7 +288,7 @@ pub fn evaluate(
         created_at_unix,
         dataset_version: dataset.version,
         dataset_fingerprint,
-        evaluation_scope: "deterministic_lexical_and_citation_structure_only",
+        evaluation_scope: "deterministic_claim_citation_reasoning_graph_and_external_review_aggregation",
         metrics: AnswerEvaluationMetrics {
             expected_claim_coverage,
             citation_source_precision,

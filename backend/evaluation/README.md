@@ -369,3 +369,6 @@ and vector count from Windows Performance Monitor for a production conclusion.
 ~~~
 
 Reasoning Steps는 모델의 비공개 Chain-of-Thought가 아니라, 외부 검증이 가능한 전제/근거/결론 연결 정보만 기록한다. Reviewer 결과 역시 자동으로 참이 되는 것은 아니며 Reviewer 품질 자체를 별도 Benchmark로 평가해야 한다.
+
+
+중요: 이 API는 모델을 직접 실행하는 벤치마크 러너가 아니라, 외부에서 수집한 Answer/Reviewer 결과를 평가하는 채점 API다. 비교 대상 모델마다 Dataset의 모든 Case에 대한 응답을 제공해야 하며, 빠진 Case가 있는 모델 비교는 거부된다. 실제 모델 실행 및 독립 Reviewer Runtime 자동 호출은 아직 별도 통합 작업이다.

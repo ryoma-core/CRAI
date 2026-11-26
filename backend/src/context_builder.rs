@@ -779,7 +779,7 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
             {
                 let cited = extract_citation_ids(sentence);
                 if cited.is_empty() {
-                    let candidate = sentence.trim().trim_start_matches(['#', '-', '*', '>']).trim();
+                    let candidate = sentence.trim().trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>')).trim();
                     let is_substantive = candidate.chars().count() >= 36
                         && !candidate.ends_with('?')
                         && !candidate.ends_with('？');

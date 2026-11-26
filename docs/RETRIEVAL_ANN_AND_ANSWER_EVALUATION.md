@@ -539,3 +539,6 @@ Knowledge 응답의 `crai_evidence_gate`는 잘못된 Citation ID 또는 약한 
 ~~~
 
 Reviewer는 Answer Model과 구분된 Runtime/Model이어야 한다. API는 ID의 형식적 구분과 Citation ID 존재 여부를 검사하지만, 실제 프로세스 분리·모델 가중치 독립성·Reviewer의 판정 품질은 별도 운영/Benchmark에서 검증해야 한다. `insufficient_evidence`는 환각 확정이 아니라 근거 부족이며, `contradicted`와 분리해 집계한다.
+
+
+현재 `POST /api/evaluation/answers/run`은 모델을 직접 호출하지 않는다. 동일한 Case Set을 각 모델과 독립 Reviewer로 실행해 얻은 응답/판정 레코드를 받아 점수화하는 API다. 모델 실행, Reviewer Runtime 격리, Prompt/Generation 통제는 별도의 실행 Orchestrator가 담당해야 한다. 이 API의 모델 비교는 각 모델이 Dataset의 모든 Case에 대해 응답을 제출하도록 강제해 불균형 표본 비교를 거부한다.
