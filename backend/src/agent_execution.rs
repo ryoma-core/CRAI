@@ -4269,6 +4269,7 @@ async fn persist_round_plan(
     round_actions: &[AgentAction],
     all_actions: &[AgentAction],
     tool_feedback: Option<&str>,
+    request_payload: &Value,
 ) -> Result<(), String> {
     if round_actions.is_empty() {
         return Err("Cannot persist an empty Agent action round".into());
@@ -4280,6 +4281,7 @@ async fn persist_round_plan(
         .begin()
         .await
         .map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
@@ -4317,6 +4319,7 @@ async fn append_round_two_actions(
     new_actions: &[AgentAction],
     all_actions: &[AgentAction],
     tool_feedback: &str,
+    request_payload: &Value,
 ) -> Result<(Vec<AgentAction>, Vec<AgentAction>), String> {
     if new_actions.is_empty() || !action_budget_allows(all_actions.len(), new_actions.len()) {
         return Err("Additional Agent actions exceed the remaining run budget".into());
@@ -4326,6 +4329,7 @@ async fn append_round_two_actions(
         .begin()
         .await
         .map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     let existing = sqlx::query(
         "SELECT actions_json,action_count,status FROM agent_run_rounds
          WHERE run_id=? AND project_id=? AND action_round=2",
@@ -4665,6 +4669,7 @@ async fn run_additional_action_cycles(
             &next_actions,
             all_actions,
             feedback,
+            request_payload,
         )
         .await?;
         *round_two_actions = combined_round;
@@ -6444,7 +6449,7 @@ pub async fn process_chat_response(
         }
         if !actions.is_empty() {
             if let Err(error) =
-                persist_round_plan(state, project_id, &run_id, 1, &actions, &actions, None).await
+                persist_round_plan(state, project_id, &run_id, 1, &actions, &actions, None, &request_payload).await
             {
                 checkpoint_failed = true;
                 results.push(
@@ -6563,6 +6568,7 @@ pub async fn process_chat_response(
                         &round_two_actions,
                         &combined_actions,
                         Some(&analysis),
+                        &request_payload,
                     )
                     .await
                     {
@@ -7942,6 +7948,7 @@ pub(crate) async fn resume_run_impl(
             &planned,
             &all_actions,
             None,
+            &request_payload,
         )
         .await
         {
@@ -8034,6 +8041,7 @@ pub(crate) async fn resume_run_impl(
                         &next_actions,
                         &combined_actions,
                         Some(&analysis),
+                        &request_payload,
                     )
                     .await
                     {
@@ -8200,6 +8208,7 @@ pub(crate) async fn resume_run_impl(
                                     &next_actions,
                                     &all_actions,
                                     &analysis,
+                                    &request_payload,
                                 )
                                 .await
                                 {
@@ -8220,6 +8229,7 @@ pub(crate) async fn resume_run_impl(
                                     &next_actions,
                                     &combined_actions,
                                     Some(&analysis),
+                                    &request_payload,
                                 )
                                 .await
                                 {
