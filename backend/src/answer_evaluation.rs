@@ -32,6 +32,9 @@ pub struct ReviewerGoldClaim {
     #[serde(default)]
     pub evidence_ids: Vec<String>,
     pub verdict: ClaimVerdict,
+    pub annotator_ids: Vec<String>,
+    #[serde(default)]
+    pub adjudicated: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -122,6 +125,9 @@ pub struct ReviewerCalibrationClassMetrics {
 #[derive(Debug, Clone, Serialize)]
 pub struct ReviewerCalibrationMetrics {
     pub label_count: usize,
+    pub adjudicated_label_count: usize,
+    pub single_annotator_label_count: usize,
+    pub gold_standard_status: &'static str,
     pub accuracy: f64,
     pub macro_precision: f64,
     pub macro_recall: f64,
@@ -690,6 +696,8 @@ fn combine_reviewer_calibration<'a>(
     if values.is_empty() { return None; }
     let classes = [ClaimVerdict::Supported, ClaimVerdict::Contradicted, ClaimVerdict::InsufficientEvidence, ClaimVerdict::Unverifiable];
     let label_count = values.iter().map(|item| item.label_count).sum::<usize>();
+    let adjudicated_label_count = values.iter().map(|item| item.adjudicated_label_count).sum::<usize>();
+    let single_annotator_label_count = values.iter().map(|item| item.single_annotator_label_count).sum::<usize>();
     if label_count == 0 { return None; }
     let accuracy = values.iter().map(|item| item.accuracy * item.label_count as f64).sum::<f64>() / label_count as f64;
     let mut per_class = Vec::new();
@@ -709,7 +717,11 @@ fn combine_reviewer_calibration<'a>(
     let macro_precision=supported_classes.iter().map(|item|item.precision).sum::<f64>()/supported_classes.len() as f64;
     let macro_recall=supported_classes.iter().map(|item|item.recall).sum::<f64>()/supported_classes.len() as f64;
     let macro_f1=supported_classes.iter().map(|item|item.f1).sum::<f64>()/supported_classes.len() as f64;
-    Some(ReviewerCalibrationMetrics { label_count, accuracy, macro_precision, macro_recall, macro_f1, per_class })
+    Some(ReviewerCalibrationMetrics {
+        label_count, adjudicated_label_count, single_annotator_label_count,
+        gold_standard_status:if single_annotator_label_count == 0 {"fully_adjudicated_multi_annotator"} else {"contains_single_annotator_reference_labels"},
+        accuracy, macro_precision, macro_recall, macro_f1, per_class
+    })
 }
 
 fn evaluate_reviewer_calibration(
@@ -725,12 +737,20 @@ fn evaluate_reviewer_calibration(
         return Ok(None);
     }
     let mut gold = HashMap::new();
+    let mut adjudicated_label_count = 0usize;
+    let mut single_annotator_label_count = 0usize;
     for label in &expected.reviewer_gold_claims {
         if label.id.trim().is_empty() || label.text.trim().is_empty()
             || gold.insert(label.id.as_str(), label).is_some()
             || label.evidence_ids.is_empty()
             || label.evidence_ids.iter().any(|id| !citation_map.contains_key(id.as_str()))
+            || label.annotator_ids.is_empty()
+            || label.annotator_ids.iter().any(|id| id.trim().is_empty())
+            || label.annotator_ids.iter().collect::<HashSet<_>>().len() != label.annotator_ids.len()
+            || (label.adjudicated && label.annotator_ids.len() < 2)
+            || (!label.adjudicated && label.annotator_ids.len() != 1)
         { return Err(format!("Case {} has invalid human reviewer gold label {}", expected.id, label.id)); }
+        if label.adjudicated { adjudicated_label_count += 1; } else { single_annotator_label_count += 1; }
     }
     let mut predictions = HashMap::new();
     for review in &response.reviewer_calibration_reviews {
@@ -766,7 +786,9 @@ fn evaluate_reviewer_calibration(
     let accuracy = gold.iter().filter(|(id, actual)| predictions.get(id).is_some_and(|review| review.verdict == actual.verdict)).count() as f64 / gold.len() as f64;
     let count=per_class.len() as f64;
     Ok(Some(ReviewerCalibrationMetrics {
-        label_count:gold.len(), accuracy,
+        label_count:gold.len(), adjudicated_label_count, single_annotator_label_count,
+        gold_standard_status:if single_annotator_label_count == 0 {"fully_adjudicated_multi_annotator"} else {"contains_single_annotator_reference_labels"},
+        accuracy,
         macro_precision:per_class.iter().map(|item|item.precision).sum::<f64>()/count,
         macro_recall:per_class.iter().map(|item|item.recall).sum::<f64>()/count,
         macro_f1:per_class.iter().map(|item|item.f1).sum::<f64>()/count,
@@ -1325,8 +1347,8 @@ mod tests {
             text:"The source states that Kerberos validates service tickets.".into()
         }];
         dataset.cases[0].reviewer_gold_claims = vec![
-            ReviewerGoldClaim { id:"gold-supported".into(), text:"Kerberos validates service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported },
-            ReviewerGoldClaim { id:"gold-contradicted".into(), text:"Kerberos never uses service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Contradicted },
+            ReviewerGoldClaim { id:"gold-supported".into(), text:"Kerberos validates service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported, annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true },
+            ReviewerGoldClaim { id:"gold-contradicted".into(), text:"Kerberos never uses service tickets.".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Contradicted, annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true },
         ];
         response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
         response.reviewer_calibration_reviews = vec![
@@ -1347,7 +1369,7 @@ mod tests {
             id:"E1".into(), source_path:"Security/kerberos.md".into(), text:"Evidence".into()
         }];
         dataset.cases[0].reviewer_gold_claims = vec![ReviewerGoldClaim {
-            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported
+            id:"gold-1".into(), text:"Claim".into(), evidence_ids:vec!["E1".into()], verdict:ClaimVerdict::Supported, annotator_ids:vec!["annotator-1".into(),"annotator-2".into()], adjudicated:true
         }];
         response.citation_sources = vec![CitationSource { id:"E1".into(), source_path:"Security/kerberos.md".into() }];
         response.reviewer_calibration_reviews = vec![ReviewerCalibrationReview {
