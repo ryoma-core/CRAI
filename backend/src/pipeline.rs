@@ -908,7 +908,7 @@ impl CheckpointJournal {
         if path.is_file() {
             let bytes = fs::read(path)
                 .map_err(|error| format!("Checkpoint journal read failed: {error}"))?;
-            for (index, line) in bytes.split(|byte| *byte == b'\\n').enumerate() {
+            for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
@@ -937,14 +937,6 @@ impl CheckpointJournal {
         })
     }
 
-    fn contains(&self, checkpoint: &DocumentCheckpoint) -> bool {
-        self.entries.get(&checkpoint.document.document_id).is_some_and(|entry| {
-            entry.source_sha256 == checkpoint.source_sha256
-                && entry.artifact_sha256 == checkpoint.document.artifact_sha256
-                && entry.artifact_size_bytes == checkpoint.document.artifact_size_bytes
-        })
-    }
-
     fn append(&mut self, checkpoint: &DocumentCheckpoint) -> Result<(), String> {
         let entry = CheckpointJournalEntry {
             document_id: checkpoint.document.document_id.clone(),
@@ -956,7 +948,7 @@ impl CheckpointJournal {
         serde_json::to_writer(&mut self.file, &entry)
             .map_err(|error| format!("Checkpoint journal serialization failed: {error}"))?;
         self.file
-            .write_all(b"\\n")
+            .write_all(b"\n")
             .map_err(|error| format!("Checkpoint journal append failed: {error}"))?;
         self.entries.insert(entry.document_id.clone(), entry);
         self.pending += 1;
@@ -1013,43 +1005,14 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
         .open(&temporary)
         .map_err(|error| format!("Checkpoint temporary file creation failed: {error}"))?;
     if let Err(error) = serde_json::to_writer(&mut file, value) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("Checkpoint serialization failed: {error}"));
-    }
-    file.write_all(b"\n")
-        .map_err(|error| format!("Checkpoint write failed: {error}"))?;
-    file.sync_all()
-        .map_err(|error| format!("Checkpoint durable flush failed: {error}"))?;
-    drop(file);
-    replace_file(&temporary, path)
-        .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
-}
-
-fn write_checkpoint_atomically_unflushed<T: Serialize>(
-    path: &Path,
-    value: &T,
-) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("Checkpoint path has no parent: {}", path.display()))?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("Checkpoint directory creation failed: {error}"))?;
-    let temporary = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().and_then(|name| name.to_str()).unwrap_or("checkpoint"),
-        Uuid::new_v4()
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|error| format!("Checkpoint temporary file creation failed: {error}"))?;
-    if let Err(error) = serde_json::to_writer(&mut file, value)
-        .and_then(|_| file.write_all(b"\\n").map_err(serde_json::Error::io))
-    {
         drop(file);
         let _ = fs::remove_file(&temporary);
         return Err(format!("Checkpoint serialization failed: {error}"));
+    }
+    if let Err(error) = file.write_all(b"\\n") {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Checkpoint write failed: {error}"));
     }
     file.flush()
         .map_err(|error| format!("Checkpoint flush failed: {error}"))?;
