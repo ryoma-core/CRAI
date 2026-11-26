@@ -349,6 +349,36 @@ fn parse_chunk_line(line: &str, line_number: usize) -> Result<Option<ChunkInput>
     Ok(Some(chunk))
 }
 
+fn latest_published_embeddings_path(knowledge_root: &Path) -> Result<Option<PathBuf>, String> {
+    let generations_root = knowledge_root.join("Generations");
+    if !generations_root.is_dir() {
+        return Ok(None);
+    }
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(&generations_root)
+        .map_err(|error| format!("Embedding Generation scan failed: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("Embedding Generation entry failed: {error}"))?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|name| name.starts_with("generation-")) {
+            continue;
+        }
+        let embeddings = entry.path().join("embeddings.jsonl");
+        if !embeddings.is_file() {
+            continue;
+        }
+        let modified = fs::metadata(&embeddings)
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        candidates.push((modified, embeddings));
+    }
+    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    Ok(candidates.into_iter().next().map(|(_, path)| path))
+}
+
 fn load_previous_store(knowledge_root: &Path, model_id: &str) -> Result<EmbeddingStore, String> {
     let pointer = knowledge_root.join("State").join("active-generation.txt");
     if !pointer.exists() {
