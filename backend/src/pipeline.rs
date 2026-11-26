@@ -845,6 +845,22 @@ struct DocumentCheckpoint {
     lossy_decoded: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SourceInventoryEntry {
+    size_bytes: u64,
+    modified_unix_nanos: Option<u64>,
+    sha256: String,
+    verified_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SourceInventoryCache {
+    version: u32,
+    source_root: String,
+    #[serde(default)]
+    entries: BTreeMap<String, SourceInventoryEntry>,
+}
+
 fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let parent = path
         .parent()
@@ -1234,22 +1250,99 @@ pub fn build_generation(
     }
     sources.sort();
 
-    // Hash the inventory in parallel. Its fingerprint identifies the immutable
-    // Generation, while the stable staging key below allows per-document resume
-    // when sources are added, removed, or modified between attempts.
-    let hash_workers = knowledge_worker_count().min(sources.len().max(1));
+    // Reuse cached source digests only while size and modification timestamp
+    // are unchanged. Every entry is forcibly rehashed at least once per week.
+    // Set CRAI_KNOWLEDGE_FORCE_HASH=1 to bypass this optimization for an audit.
+    let canonical_source_root = fs::canonicalize(source_root)
+        .map_err(|error| format!("Knowledge source root canonicalization failed: {error}"))?
+        .to_string_lossy()
+        .into_owned();
+    let cache_path = knowledge_root.join("State").join("source-inventory.json");
+    let mut source_cache = if cache_path.is_file() {
+        match fs::read(&cache_path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| serde_json::from_slice::<SourceInventoryCache>(&bytes).map_err(|error| error.to_string()))
+        {
+            Ok(cache) if cache.version == 1 && cache.source_root == canonical_source_root => cache,
+            Ok(_) => SourceInventoryCache {
+                version: 1,
+                source_root: canonical_source_root.clone(),
+                entries: BTreeMap::new(),
+            },
+            Err(error) => {
+                eprintln!("Ignoring invalid Source Inventory Cache: {error}");
+                SourceInventoryCache {
+                    version: 1,
+                    source_root: canonical_source_root.clone(),
+                    entries: BTreeMap::new(),
+                }
+            }
+        }
+    } else {
+        SourceInventoryCache {
+            version: 1,
+            source_root: canonical_source_root.clone(),
+            entries: BTreeMap::new(),
+        }
+    };
+    let force_hash = std::env::var("CRAI_KNOWLEDGE_FORCE_HASH")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+    let now = now_unix();
+    let mut files = Vec::with_capacity(sources.len());
+    let mut sources_to_hash = Vec::new();
+    let mut next_cache_entries = BTreeMap::new();
+    let mut reused_hashes = 0usize;
+
+    for source in &sources {
+        let metadata = fs::metadata(source)
+            .map_err(|error| format!("Source metadata read failed for {}: {error}", source.display()))?;
+        let relative = source
+            .strip_prefix(source_root)
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let modified_unix_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|duration| u64::try_from(duration.as_nanos()).ok());
+        let cached = source_cache.entries.get(&relative);
+        let reusable = !force_hash
+            && modified_unix_nanos.is_some()
+            && cached.is_some_and(|entry| {
+                entry.size_bytes == metadata.len()
+                    && entry.modified_unix_nanos == modified_unix_nanos
+                    && !entry.sha256.is_empty()
+                    && now.saturating_sub(entry.verified_at_unix) < ARTIFACT_AUDIT_INTERVAL_SECS
+            });
+
+        if reusable {
+            let entry = cached.expect("reusable cache entry must exist").clone();
+            files.push((source.clone(), entry.sha256.clone()));
+            next_cache_entries.insert(relative, entry);
+            reused_hashes += 1;
+        } else {
+            sources_to_hash.push((source.clone(), relative, metadata.len(), modified_unix_nanos));
+        }
+    }
+
+    let hash_workers = knowledge_worker_count().min(sources_to_hash.len().max(1));
     let next_hash = AtomicUsize::new(0);
-    let hashed_sources = Mutex::new(Vec::with_capacity(sources.len()));
+    let hashed_sources = Mutex::new(Vec::with_capacity(sources_to_hash.len()));
     std::thread::scope(|scope| -> Result<(), String> {
         let mut workers = Vec::with_capacity(hash_workers);
         for _ in 0..hash_workers {
             workers.push(scope.spawn(|| -> Result<(), String> {
                 loop {
                     let index = next_hash.fetch_add(1, Ordering::Relaxed);
-                    let Some(source) = sources.get(index) else {
+                    let Some((source, relative, size_bytes, modified_unix_nanos)) =
+                        sources_to_hash.get(index)
+                    else {
                         break;
                     };
-                    let result = sha256_file(source).map(|hash| (source.clone(), hash));
+                    let result = sha256_file(source).map(|hash| {
+                        (source.clone(), relative.clone(), *size_bytes, *modified_unix_nanos, hash)
+                    });
                     hashed_sources
                         .lock()
                         .map_err(|_| "Knowledge hash result lock poisoned".to_string())?
@@ -1265,15 +1358,32 @@ pub fn build_generation(
         }
         Ok(())
     })?;
-    let mut files = hashed_sources
+
+    let hashed_sources = hashed_sources
         .into_inner()
         .map_err(|_| "Knowledge hash result lock poisoned".to_string())?
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
+    for (source, relative, size_bytes, modified_unix_nanos, sha256) in hashed_sources {
+        next_cache_entries.insert(
+            relative,
+            SourceInventoryEntry {
+                size_bytes,
+                modified_unix_nanos,
+                sha256: sha256.clone(),
+                verified_at_unix: now,
+            },
+        );
+        files.push((source, sha256));
+    }
     files.sort_by(|left, right| left.0.cmp(&right.0));
+    source_cache.entries = next_cache_entries;
+    write_json_atomically(&cache_path, &source_cache)?;
     eprintln!(
-        "Knowledge inventory complete: files={}, elapsed_ms={}",
+        "Knowledge inventory complete: files={}, hashes_computed={}, hashes_reused={}, elapsed_ms={}",
         files.len(),
+        sources_to_hash.len(),
+        reused_hashes,
         inventory_started.elapsed().as_millis()
     );
 
