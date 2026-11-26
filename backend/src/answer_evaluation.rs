@@ -94,7 +94,8 @@ pub struct ModelQualityMetrics {
     pub observed_claim_precision: f64,
     pub citation_id_validity: f64,
     pub unsupported_claim_rate: f64,
-    pub reasoning_structure_validity: f64,
+    pub reasoning_structure_validity: Option<f64>,
+    pub reasoning_evaluated_case_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,18 +174,24 @@ pub fn evaluate(
     let model_comparison = model_cases.into_iter().map(|(model_id, model_results)| {
         let n = model_results.len() as f64;
         let avg = |f: fn(&AnswerCaseResult) -> f64| model_results.iter().map(|case| f(case)).sum::<f64>() / n;
-        let reasoning = model_results.iter().map(|case| {
-            if case.reasoning_step_count == 0 { 0.0 }
-            else if case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle { 1.0 }
-            else { 0.0 }
-        }).sum::<f64>() / n;
+        let reasoning_cases = model_results.iter().copied()
+            .filter(|case| case.reasoning_step_count > 0)
+            .collect::<Vec<_>>();
+        let reasoning_structure_validity = if reasoning_cases.is_empty() {
+            None
+        } else {
+            Some(reasoning_cases.iter().filter(|case|
+                case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle
+            ).count() as f64 / reasoning_cases.len() as f64)
+        };
         (model_id, ModelQualityMetrics {
             response_count: model_results.len(),
             expected_claim_coverage: avg(|case| case.expected_claim_coverage),
             observed_claim_precision: avg(|case| case.observed_claim_precision),
             citation_id_validity: avg(|case| case.citation_id_validity),
             unsupported_claim_rate: avg(|case| case.unsupported_claim_rate),
-            reasoning_structure_validity: reasoning,
+            reasoning_structure_validity,
+            reasoning_evaluated_case_count: reasoning_cases.len(),
         })
     }).collect();
 
@@ -201,12 +208,16 @@ pub fn evaluate(
         mean_non_empty(cases.iter().map(|case| case.unsupported_claim_rate));
     let observed_claim_precision =
         mean_non_empty(cases.iter().map(|case| case.observed_claim_precision));
-    let reasoning_structure_validity =
-        mean_non_empty(cases.iter().map(|case| {
-            if case.reasoning_step_count == 0 { 0.0 }
-            else if case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle { 1.0 }
-            else { 0.0 }
-        }));
+    let reasoning_cases = cases.iter()
+        .filter(|case| case.reasoning_step_count > 0)
+        .collect::<Vec<_>>();
+    let reasoning_structure_validity = if reasoning_cases.is_empty() {
+        None
+    } else {
+        Some(reasoning_cases.iter().filter(|case|
+            case.invalid_reasoning_dependencies.is_empty() && !case.reasoning_cycle
+        ).count() as f64 / reasoning_cases.len() as f64)
+    };
     let contradiction_count = cases.iter().map(|case| case.contradiction_count).sum();
 
     let created_at_unix = SystemTime::now()
@@ -456,7 +467,11 @@ fn validate_dataset(dataset: &AnswerEvaluationDataset) -> Result<(), String> {
             }
         }
         for group in &case.mutually_exclusive_claim_groups {
-            if group.len() < 2 || group.iter().any(|id| !claim_ids.contains(id.as_str())) {
+            let unique = group.iter().map(String::as_str).collect::<HashSet<_>>();
+            if group.len() < 2
+                || unique.len() != group.len()
+                || group.iter().any(|id| !claim_ids.contains(id.as_str()))
+            {
                 return Err(format!("Case {} has an invalid mutually exclusive claim group", case.id));
             }
         }
@@ -634,6 +649,7 @@ mod tests {
         let report = evaluate(dataset, vec![response]).unwrap();
         assert_eq!(report.model_comparison["fixture-model"].response_count, 1);
         assert_eq!(report.metrics.observed_claim_precision, 1.0);
+        assert_eq!(report.metrics.reasoning_structure_validity, None);
     }
 
     #[test]
