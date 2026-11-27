@@ -2182,11 +2182,10 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
         let Ok(content) = String::from_utf8(bytes) else {
             continue;
         };
-        let lowercase_content = content.to_lowercase();
-        for (line_index, (line, lowercase_line)) in
-            content.lines().zip(lowercase_content.lines()).enumerate()
-        {
-            if lowercase_line.contains(&needle) {
+        // Lowercase one line at a time. Keeping a second full-file String
+        // doubled the peak text memory for every scanned source file.
+        for (line_index, line) in content.lines().enumerate() {
+            if line.to_lowercase().contains(&needle) {
                 matches.push(json!({ "path": relative, "line": line_index + 1, "text": line.chars().take(500).collect::<String>() }));
                 if matches.len() >= limit {
                     truncated = true;
