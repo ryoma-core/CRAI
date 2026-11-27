@@ -827,6 +827,9 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
                     continue;
                 }
                 let claim = sentence.replace("[", " ").replace("]", " ");
+                if claim.trim().is_empty() {
+                    continue;
+                }
                 let evidence_ids = cited
                     .iter()
                     .filter_map(|id| citations.iter().find(|source| source.id == *id))
@@ -890,8 +893,10 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         "claim_extraction": {
             "method": "sentence_split_heuristic_v1",
             "scope": "sentences_with_valid_citation_markers",
+            "atomicity": "not_guaranteed_by_candidate_extractor",
+            "atomic_decomposition": "independent_reviewer_required",
             "semantic_entailment": "not_evaluated",
-            "warning": "These are heuristic claim candidates, not ground-truth atomic claims."
+            "warning": "These are sentence-level candidates, not ground-truth atomic claims. Atomic decomposition is a separate reviewer output and must pass link validation."
         },
         "invalid_citations": invalid_ids,
         "weak_evidence_claims": weak_evidence_claims,

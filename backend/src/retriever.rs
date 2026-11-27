@@ -512,6 +512,11 @@ impl Retriever {
                 }
             }
 
+            if query_vectors.is_some() && ann_ids.is_empty() {
+                trace.fallback_reasons.push(format!(
+                    "ANN returned no valid candidates for query {query_index}; using BM25"
+                ));
+            }
             let fused_ids = if ann_ids.is_empty() {
                 bm25_ids.into_iter().take(query_top_k).collect::<Vec<_>>()
             } else {

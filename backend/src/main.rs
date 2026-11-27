@@ -7972,3 +7972,53 @@ mod workspace_patch_batch_http_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod evidence_contract_atomic_claim_tests {
+    use super::*;
+
+    fn parent_claim() -> Value {
+        json!({
+            "claim_id": "claim-1",
+            "citation_ids": ["K1"],
+            "cited_evidence": [{ "id": "evidence-1", "citation_id": "K1" }]
+        })
+    }
+
+    #[test]
+    fn atomic_claim_requires_parent_scoped_citation_and_evidence_ids() {
+        let parsed = json!({
+            "atomic_claims": [{
+                "claim_id": "claim-1.a1",
+                "parent_claim_id": "claim-1",
+                "text": "The claim states one independently verifiable proposition.",
+                "citation_ids": ["K1"],
+                "evidence_ids": ["evidence-1"],
+                "verdict": "supported",
+                "rationale": "The cited source directly supports the proposition."
+            }]
+        });
+        let (claims, valid) = validate_atomic_claims(&parsed, &[parent_claim()]);
+        assert!(valid);
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0]["claim_id"], "claim-1.a1");
+        assert_eq!(claims[0]["evidence_ids"][0], "evidence-1");
+    }
+
+    #[test]
+    fn atomic_claim_rejects_evidence_not_attached_to_parent() {
+        let parsed = json!({
+            "atomic_claims": [{
+                "claim_id": "claim-1.a1",
+                "parent_claim_id": "claim-1",
+                "text": "The claim states one independently verifiable proposition.",
+                "citation_ids": ["K1"],
+                "evidence_ids": ["invented-evidence"],
+                "verdict": "supported"
+            }]
+        });
+        let (claims, valid) = validate_atomic_claims(&parsed, &[parent_claim()]);
+        assert!(!valid);
+        assert!(claims.is_empty());
+    }
+}
