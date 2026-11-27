@@ -456,7 +456,7 @@ impl Retriever {
                 .iter()
                 .map(|result| result.document_id.clone())
                 .collect::<Vec<_>>();
-            for (rank, result) in bm25_results.iter().take(query_top_k).enumerate() {
+            for (rank, result) in bm25_results.iter().take(channel_top_k).enumerate() {
                 trace.channel_hits.push(RetrievalChannelHit {
                     query_index,
                     channel: "bm25".to_string(),
@@ -492,7 +492,7 @@ impl Retriever {
                                     continue;
                                 }
                                 let rank = ann_ids.len() + 1;
-                                if rank <= query_top_k {
+                                if rank <= channel_top_k {
                                     trace.channel_hits.push(RetrievalChannelHit {
                                         query_index,
                                         channel: "ann_hnsw".to_string(),

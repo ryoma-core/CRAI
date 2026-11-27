@@ -6868,6 +6868,10 @@ async fn chat(
             .pointer("/crai_grounding/semantic_verification")
             .cloned()
             .unwrap_or(Value::Null);
+        let semantic_entailment = semantic_verification
+            .get("status")
+            .cloned()
+            .unwrap_or_else(|| json!("not_evaluated"));
         body["crai_evidence_flow"] = json!({
             "schema": "cr-evidence-envelope/1.0.0",
             "query_execution_id": query_execution_id,
@@ -6881,7 +6885,7 @@ async fn chat(
             "claim_extraction": claim_extraction,
             "semantic_verification": semantic_verification,
             "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
-            "semantic_entailment": semantic_verification.get("status").cloned().unwrap_or_else(|| json!("not_evaluated"))
+            "semantic_entailment": semantic_entailment
         });
     }
 
