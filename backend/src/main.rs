@@ -5100,6 +5100,78 @@ async fn verify_project_claim_semantics(
     }
 }
 
+fn validate_atomic_claims(parsed: &Value, parent_claims: &[Value]) -> (Vec<Value>, bool) {
+    let Some(raw_claims) = parsed.get("atomic_claims").and_then(Value::as_array) else {
+        return (Vec::new(), false);
+    };
+    if raw_claims.is_empty() || raw_claims.len() > 96 {
+        return (Vec::new(), false);
+    }
+
+    let mut validated = Vec::with_capacity(raw_claims.len());
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut parent_counts = std::collections::HashMap::<String, usize>::new();
+    let mut all_valid = true;
+
+    for raw in raw_claims {
+        let claim_id = raw.get("claim_id").and_then(Value::as_str).unwrap_or_default();
+        let parent_id = raw.get("parent_claim_id").and_then(Value::as_str).unwrap_or_default();
+        let text = raw.get("text").and_then(Value::as_str).unwrap_or_default().trim();
+        let verdict = raw.get("verdict").and_then(Value::as_str).unwrap_or_default();
+        let parent = parent_claims.iter().find(|parent| {
+            parent.get("claim_id").and_then(Value::as_str) == Some(parent_id)
+        });
+        let Some(parent) = parent else {
+            all_valid = false;
+            continue;
+        };
+        let parent_citations = parent.get("citation_ids").and_then(Value::as_array)
+            .into_iter().flatten().filter_map(Value::as_str)
+            .collect::<std::collections::HashSet<_>>();
+        let parent_evidence = parent.get("cited_evidence").and_then(Value::as_array)
+            .into_iter().flatten().filter_map(|source| source.get("id").and_then(Value::as_str))
+            .collect::<std::collections::HashSet<_>>();
+        let citation_ids = raw.get("citation_ids").and_then(Value::as_array);
+        let evidence_ids = raw.get("evidence_ids").and_then(Value::as_array);
+        let valid_verdict = matches!(verdict,
+            "supported" | "partially_supported" | "unsupported" |
+            "contradicted" | "insufficient_evidence" | "unverifiable"
+        );
+        let valid_id = claim_id.starts_with(&format!("{parent_id}.a"))
+            && claim_id.strip_prefix(&format!("{parent_id}.a"))
+                .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()));
+        let citations = citation_ids.into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+        let evidence = evidence_ids.into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+        let valid_links = !citations.is_empty() && !evidence.is_empty()
+            && citations.iter().all(|id| parent_citations.contains(id))
+            && evidence.iter().all(|id| parent_evidence.contains(id));
+        if !valid_id || !seen_ids.insert(claim_id.to_string()) || text.is_empty()
+            || text.chars().count() > 2048 || !valid_verdict || !valid_links
+        {
+            all_valid = false;
+            continue;
+        }
+        *parent_counts.entry(parent_id.to_string()).or_default() += 1;
+        validated.push(json!({
+            "claim_id": claim_id,
+            "parent_claim_id": parent_id,
+            "text": text,
+            "citation_ids": citations,
+            "evidence_ids": evidence,
+            "verdict": verdict,
+            "rationale": raw.get("rationale").cloned().unwrap_or(Value::Null)
+        }));
+    }
+
+    if parent_claims.iter().any(|parent| {
+        parent.get("claim_id").and_then(Value::as_str)
+            .is_none_or(|id| parent_counts.get(id).copied().unwrap_or(0) == 0)
+    }) {
+        all_valid = false;
+    }
+    (validated, all_valid && validated.len() == raw_claims.len())
+}
+
 fn primary_model_sha256(model_id: &str, request_payload: &Value) -> String {
     if let Some(fingerprint) = request_payload
         .pointer("/crai_agent_runtime_model_sha256/primary")
@@ -5314,13 +5386,26 @@ async fn verify_knowledge_answer_semantics(
                 "contradicted means evidence directly conflicts with the claim.",
                 "insufficient_evidence means no usable cited source text was supplied.",
                 "unverifiable means the claim cannot be evaluated from this source material.",
-                "Return exactly one verdict for every claim_id. Never cite evidence IDs not attached to that claim.",
+                "Return exactly one verdict for every input claim_id. Never cite evidence IDs not attached to that claim.",
+                "Decompose every input claim into the smallest independently verifiable atomic propositions. If the input already expresses one proposition, return exactly one atomic claim for it.",
+                "Each atomic claim must have a unique claim_id formed as <parent_claim_id>.a1, <parent_claim_id>.a2, and so on, plus parent_claim_id, exact text, citation_ids, evidence_ids, verdict, and rationale.",
+                "Atomic claims may use only the citation_ids and durable evidence_ids supplied on their parent claim. Do not invent, broaden, or transfer evidence between parent claims.",
+                "Judge every atomic claim independently against its attached source text. Do not mark an entire compound sentence supported when only one atomic proposition is supported.",
                 "Decompose the user question into all material requirements needed for a sufficient answer. Do not invent unrelated requirements.",
                 "Evaluate whether the complete answer addresses each requirement, not just whether individual claims are factual.",
                 "For every covered requirement, cite the claim IDs that satisfy it. Mark missing or only partially answered requirements as uncovered."
             ],
             "claims":extracted,
             "required_schema":{
+                "atomic_claims":[{
+                    "claim_id":"claim-1.a1",
+                    "parent_claim_id":"claim-1",
+                    "text":"one independently verifiable proposition",
+                    "citation_ids":["K1"],
+                    "evidence_ids":["<durable evidence_id>"],
+                    "verdict":"supported|partially_supported|unsupported|contradicted|insufficient_evidence|unverifiable",
+                    "rationale":"short explanation grounded in supplied source text"
+                }],
                 "verdicts":[{
                     "claim_id":"claim-1",
                     "verdict":"supported|partially_supported|unsupported|contradicted|insufficient_evidence|unverifiable",
@@ -5328,7 +5413,7 @@ async fn verify_knowledge_answer_semantics(
                     "rationale":"short explanation grounded in supplied source text"
                 }],
                 "cross_claim_contradictions":[{
-                    "claim_ids":["knowledge-claim-1","knowledge-claim-2"],
+                    "claim_ids":["claim-1","claim-2"],
                     "rationale":"why these claims cannot both be true"
                 }],
                 "completeness":{
@@ -5336,7 +5421,7 @@ async fn verify_knowledge_answer_semantics(
                         "requirement_id":"R1",
                         "description":"atomic requirement from the question",
                         "covered":true,
-                        "supporting_claim_ids":["knowledge-claim-1"],
+                        "supporting_claim_ids":["claim-1"],
                         "rationale":"why the answer satisfies or omits this requirement"
                     }]
                 }
@@ -5587,13 +5672,19 @@ async fn verify_knowledge_answer_semantics(
                                 "claim_id":id,
                                 "claim":item.get("claim"),
                                 "citation_ids":item.get("citation_ids"),
-                                "evidence_ids":item.get("cited_evidence").and_then(Value::as_array).map(|items| items.iter().filter_map(|source| source.get("id").cloned()).collect::<Vec<_>>()).unwrap_or_default(),
                                 "verdict":verdict,
                                 "evidence_ids":evidence_ids,
                                 "rationale":review.and_then(|value| value.get("rationale")).cloned().unwrap_or(Value::Null)
                             }));
                         }
-                        let complete = reviewed_claims
+                        let (atomic_claims, atomic_decomposition_valid) =
+                            validate_atomic_claims(&parsed, &extracted);
+                        if !atomic_decomposition_valid
+                            || atomic_claims.iter().any(|claim| claim["verdict"] != "supported")
+                        {
+                            all_supported = false;
+                        }
+                        let complete = atomic_decomposition_valid && reviewed_claims
                             .iter()
                             .all(|claim| claim["verdict"] != "not_reviewed");
                         json!({
@@ -5602,6 +5693,11 @@ async fn verify_knowledge_answer_semantics(
                             "total_claims":total_claims,
                             "truncated_claim_count":truncated_claim_count,
                             "claims":reviewed_claims,
+                            "atomic_decomposition": {
+                                "status": if atomic_decomposition_valid { "validated" } else { "missing_or_invalid" },
+                                "claim_count": atomic_claims.len(),
+                                "claims": atomic_claims
+                            },
                             "cross_claim_contradictions":cross_claim_contradictions,
                             "cross_claim_contradiction_count":cross_claim_contradictions.len(),
                             "completeness":completeness_audit,
