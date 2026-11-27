@@ -371,4 +371,15 @@ Set-Location D:\SaveProject\AI\CRAI
 
 Knowledge 수집은 일회성 기반 작업으로 마감하지만 CRAI 기능 개발은 계속 진행한다. DAG Execution Scheduler, Multi-Agent 협업, Self-Repair Policy Engine, Asset Agent E2E, Game Development E2E, Project Engineering 및 Persistent Experience Memory는 별도 기능 로드맵에서 계속 추적한다.
 
+
+## Knowledge Intelligence & Advanced Reasoning Roadmap
+
+CRAI의 Knowledge Base와 Answer Engine을 단순한 RAG + LLM 조합에서 **Evidence-Driven Knowledge & Reasoning Platform**으로 발전시키기 위한 장기 설계다.
+
+- [Knowledge Intelligence Layer 및 Advanced Reasoning & Generation 설계/로드맵](docs/knowledge/KNOWLEDGE_INTELLIGENCE_ROADMAP.md)
+
+이 로드맵은 기존 KB/Answer 기능을 대체하지 않고 확장한다. 현재 구현 상태와 제안 상태를 구분하며, 문서에 계획된 기능을 이미 구현된 기능으로 간주하지 않는다.
+
+**개발 원칙:** Provenance와 Evidence를 먼저 확보하고, 기존 Generation Publish/Rollback 및 Incremental Sync를 보존한다. 파생 지식은 원본과 처리기 버전에 연결하고 변경 영향 범위만 재생성한다. Query/Answer 기능은 Evaluation Harness의 정량 결과로 개선 여부를 판정한다.
+
 <!-- knowledge-published-generation-recovery-policy -->
