@@ -398,3 +398,31 @@ Use these labels in roadmap updates:
 - **Quality validated:** relevant golden evaluation demonstrates the required quality.
 
 A module or type existing in the repository is not, by itself, evidence of runtime use or quality validation.
+
+
+## 8.2 GitLab Execution Issues and Implementation Tracking
+
+The roadmap is tracked as eight phase-scoped GitLab issues. An issue is not considered complete when code is merely present; its acceptance criteria require runtime integration, regression coverage, and Evaluation Harness evidence.
+
+| Phase | GitLab issue | Scope |
+|---:|---|---|
+| 1 | [#1](https://gitlab.com/jim186918/CRAI/-/work_items/1) | Evidence lineage, grounded-answer enforcement, content-addressed storage |
+| 2 | [#2](https://gitlab.com/jim186918/CRAI/-/work_items/2) | Structured query understanding and bounded reasoning plans |
+| 3 | [#3](https://gitlab.com/jim186918/CRAI/-/work_items/3) | Multi-level representation and query-adaptive retrieval |
+| 4 | [#4](https://gitlab.com/jim186918/CRAI/-/work_items/4) | Dependency invalidation, temporal validity, confidence |
+| 5 | [#5](https://gitlab.com/jim186918/CRAI/-/work_items/5) | Entity resolution, graph storage, multi-hop retrieval |
+| 6 | [#6](https://gitlab.com/jim186918/CRAI/-/work_items/6) | Contradiction detection, counterfactual verification, calibration |
+| 7 | [#7](https://gitlab.com/jim186918/CRAI/-/work_items/7) | Independent parallel reasoning and bounded self-correction |
+| 8 | [#8](https://gitlab.com/jim186918/CRAI/-/work_items/8) | Knowledge gap analysis, governed acquisition, selective refresh |
+
+## 8.3 Implementation Delta: Generation-Linked Citation Provenance
+
+Implemented on master:
+
+- Retriever reads the immutable Generation manifest.json when present and carries its generation_id and each document's source SHA-256 into retrieved chunks.
+- A malformed manifest, invalid source digest, missing document identity, or Generation-directory ID mismatch fails the Generation load instead of silently fabricating provenance.
+- Legacy chunk stores without a manifest remain loadable and explicitly produce locator-only provenance.
+- Citation provenance identity now includes Generation ID and source SHA-256 when available. This prevents identical chunk locators/content from collapsing across distinct source generations.
+- Citation metadata exposes the available lineage and marks its completeness as either source_manifest_linked or chunk_locator_only.
+
+This is a lineage improvement, not full provenance completion: it does not yet persist the complete source-to-extraction-to-chunk transformation DAG, prove that source bytes still match the manifest at query time, or establish semantic entailment between every answer claim and its cited evidence. Those remain Phase 1 acceptance criteria.
