@@ -5986,17 +5986,18 @@ async fn enforce_answer_gate(
                                     );
                                 }
                                 completeness_validator::validate_response(&mut revised, question);
+                                let knowledge_retrieval_attempted = !citations.is_empty()
+                                    || revised
+                                        .pointer("/crai_knowledge_gap/detected")
+                                        .and_then(Value::as_bool)
+                                        == Some(true);
                                 verify_knowledge_answer_semantics(
                                     state,
                                     &mut revised,
                                     citations,
                                     &verification_payload,
                                     chat_runtime_url,
-                                    !citations.is_empty()
-                                        || revised
-                                            .pointer("/crai_knowledge_gap/detected")
-                                            .and_then(Value::as_bool)
-                                            == Some(true),
+                                    knowledge_retrieval_attempted,
                                 )
                                 .await;
                                 if let Some(evidence) = project_evidence {
