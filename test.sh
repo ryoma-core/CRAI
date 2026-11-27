@@ -80,25 +80,43 @@ if [ "$missing" -ne 0 ]; then
     exit 2
 fi
 
+# Keep Rust compilation within the memory budget of the small OCI instance.
+# Test-profile debug symbols and incremental state are unnecessary for CI validation.
+export CARGO_BUILD_JOBS="${CRAI_CARGO_BUILD_JOBS:-1}"
+export CARGO_INCREMENTAL="${CRAI_CARGO_INCREMENTAL:-0}"
+
+log "[INFO] Cargo build jobs: $CARGO_BUILD_JOBS"
+log "[INFO] Cargo incremental: $CARGO_INCREMENTAL"
+
 # Resolve dependencies online. This allows Cargo to download missing crates and
 # update backend/Cargo.lock when the manifest and committed lockfile are out of sync.
 # The resulting lockfile change is reported below and must be reviewed/committed.
 run_step "Backend Cargo Check (online dependency resolution)" cargo check --manifest-path backend/Cargo.toml
 
+# Test binaries are substantially more expensive to compile than cargo check.
+# Disable test debug info and limit codegen parallelism to reduce peak RAM usage.
+export CARGO_PROFILE_TEST_DEBUG="${CRAI_TEST_DEBUG_INFO:-0}"
+export CARGO_PROFILE_TEST_CODEGEN_UNITS="${CRAI_TEST_CODEGEN_UNITS:-16}"
+export CARGO_TEST_THREADS="${CRAI_TEST_THREADS:-1}"
+
+log "[INFO] Cargo test debug info: $CARGO_PROFILE_TEST_DEBUG"
+log "[INFO] Cargo test codegen units: $CARGO_PROFILE_TEST_CODEGEN_UNITS"
+log "[INFO] Rust test threads: $CARGO_TEST_THREADS"
+
 # Run the complete test suite against the exact lockfile produced/validated above.
 # Keep network access enabled so uncached crates can be downloaded.
-run_step "Backend Cargo Test (locked)" cargo test --locked --manifest-path backend/Cargo.toml
+run_step "Backend Cargo Test (locked, memory constrained)" cargo test --locked --manifest-path backend/Cargo.toml -- --test-threads="$CARGO_TEST_THREADS"
 
 if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
     LOCKFILE_SHA_AFTER="$(sha256sum "$LOCKFILE" | awk '{print $1}')"
     if [ -n "$LOCKFILE_SHA_BEFORE" ] && [ "$LOCKFILE_SHA_BEFORE" != "$LOCKFILE_SHA_AFTER" ]; then
-        log "[WARN] backend/Cargo.lock changed during offline dependency resolution."
+        log "[WARN] backend/Cargo.lock changed during online dependency resolution."
         log "[WARN] Review the lockfile diff and commit the intended dependency resolution."
-        printf '[WARN] backend/Cargo.lock changed during offline dependency resolution; review and commit it.\n' >> "$RESULTS"
+        printf '[WARN] backend/Cargo.lock changed during online dependency resolution; review and commit it.\n' >> "$RESULTS"
     elif [ -z "$LOCKFILE_SHA_BEFORE" ]; then
-        log "[WARN] backend/Cargo.lock was created during offline dependency resolution."
+        log "[WARN] backend/Cargo.lock was created during online dependency resolution."
         log "[WARN] Review the generated lockfile and commit it if intentional."
-        printf '[WARN] backend/Cargo.lock was created during offline dependency resolution; review and commit it.\n' >> "$RESULTS"
+        printf '[WARN] backend/Cargo.lock was created during online dependency resolution; review and commit it.\n' >> "$RESULTS"
     else
         log "[OK] backend/Cargo.lock unchanged."
     fi
