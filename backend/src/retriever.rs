@@ -105,12 +105,31 @@ impl Retriever {
         embeddings_path: &Path,
         provider: Option<Arc<dyn EmbeddingProvider>>,
     ) -> Result<Self, String> {
+        let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+        Self::load_generation_with_ann_policy(chunks_path, embeddings_path, provider, ann_enabled)
+    }
+
+    fn load_generation_with_ann_policy(
+        chunks_path: &Path,
+        embeddings_path: &Path,
+        provider: Option<Arc<dyn EmbeddingProvider>>,
+        ann_enabled: bool,
+    ) -> Result<Self, String> {
         let mut retriever = Self::new();
         retriever.load(chunks_path)?;
 
         let Some(provider) = provider else {
             return Ok(retriever);
         };
+
+        if !ann_enabled {
+            retriever.vector_index_state = "ann_opted_out";
+            retriever.vector_index_error = Some(
+                "ANN is disabled by default; set CRAI_KNOWLEDGE_ANN_ENABLED=1 to load a prebuilt artifact".into()
+            );
+            return Ok(retriever);
+        }
 
         if !embeddings_path.is_file() {
             retriever.vector_index_state = "embedding_source_missing";
@@ -177,47 +196,16 @@ impl Retriever {
                     &generation_id,
                     provider.model_id(),
                 )?;
-                let (artifact_path, vector_count) = match existing_artifact {
-                    Some(path) => match crate::ann_hnsw::validate_artifact_against_source(
-                        &path,
-                        embeddings_path,
-                        &generation_id,
-                        provider.model_id(),
-                    ) {
-                        Ok(count) => (path, count),
-                        Err(error) => {
-                            eprintln!("Existing ANN artifact is invalid; preserving it and rebuilding: {error}");
-                            let report = crate::ann_hnsw::build_artifact(
-                                embeddings_path,
-                                &artifact_root,
-                                &generation_id,
-                                provider.model_id(),
-                            )?;
-                            let path = PathBuf::from(report.artifact_path);
-                            let count = crate::ann_hnsw::validate_artifact(
-                                &path,
-                                &generation_id,
-                                provider.model_id(),
-                            )?;
-                            (path, count)
-                        }
-                    },
-                    None => {
-                        let report = crate::ann_hnsw::build_artifact(
-                            embeddings_path,
-                            &artifact_root,
-                            &generation_id,
-                            provider.model_id(),
-                        )?;
-                        let path = PathBuf::from(report.artifact_path);
-                        let count = crate::ann_hnsw::validate_artifact(
-                            &path,
-                            &generation_id,
-                            provider.model_id(),
-                        )?;
-                        (path, count)
-                    }
+                let Some(path) = existing_artifact else {
+                    return Err("No prebuilt ANN artifact exists for this Generation and model; use the explicit ANN build endpoint".into());
                 };
+                let count = crate::ann_hnsw::validate_artifact_against_source(
+                    &path,
+                    embeddings_path,
+                    &generation_id,
+                    provider.model_id(),
+                )?;
+                (path, count)
                 let mapping = retriever
                     .index
                     .as_ref()
@@ -816,7 +804,7 @@ mod tests {
             calls: std::sync::Mutex::new(Vec::new()),
         });
         let retriever =
-            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider.clone()))
+            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider.clone()), true)
                 .unwrap();
         let queries = vec!["alpha token".to_string(), "beta token".to_string()];
         let results = retriever.search_hybrid_queries(&queries, 3).await;
@@ -875,7 +863,7 @@ mod tests {
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever =
-            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
         assert!(retriever.has_vector_index());
         assert_eq!(retriever.document_count(), 2);
         assert_eq!(retriever.vector_document_count(), 2);
@@ -911,7 +899,7 @@ mod tests {
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever =
-            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
         assert!(!retriever.has_vector_index());
         assert_eq!(retriever.vector_index_state(), "ann_unavailable");
         assert!(retriever.vector_index_error().is_some());
@@ -947,7 +935,7 @@ mod tests {
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever =
-            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
         assert!(!retriever.has_vector_index());
         assert_eq!(retriever.vector_index_state(), "ann_chunk_mapping_mismatch");
         assert_eq!(retriever.unmatched_embedding_record_count(), 1);
@@ -987,7 +975,7 @@ mod tests {
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever =
-            Retriever::load_generation(&chunks_path, &embeddings_path, Some(provider)).unwrap();
+            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
         let results = retriever.search_hybrid("unrelated query tokens", 1).await;
 
         assert_eq!(results.len(), 1);
