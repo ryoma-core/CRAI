@@ -371,20 +371,30 @@ function App() {
   useEffect(() => {
     if (backendStatus !== 'connected') return
     let cancelled = false
+    let inFlight = false
     const refreshRuntimeProfile = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') return
+      inFlight = true
       try {
         const status = await apiRequest<RuntimeProfileStatus>(API_BASE + '/runtime/profile', { cache: 'no-store' })
         if (cancelled) return
         setRuntimeProfile(status.switching_supported ? status.active_profile : null)
       } catch {
         // The primary runtime health indicator reports connection failures separately.
+      } finally {
+        inFlight = false
       }
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshRuntimeProfile()
     }
     void refreshRuntimeProfile()
     const interval = window.setInterval(() => void refreshRuntimeProfile(), 5000)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       cancelled = true
       window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [backendStatus])
 
@@ -762,15 +772,32 @@ function App() {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
+    let inFlight = false
+    const refreshBackend = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') return
+      inFlight = true
+      try {
+        await checkBackend()
+      } finally {
+        inFlight = false
+      }
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshBackend()
+    }
     const initialCheck = window.setTimeout(() => {
-      void checkBackend()
+      void refreshBackend()
     }, 0)
     const timer = window.setInterval(() => {
-      void checkBackend()
+      void refreshBackend()
     }, 15000)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
+      cancelled = true
       window.clearTimeout(initialCheck)
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [checkBackend])
 
@@ -799,10 +826,28 @@ function App() {
 
   useEffect(() => {
     if (backendStatus !== 'connected') return
-    const timer = window.setInterval(() => {
-      void fetchRuntimeStatus().then(applyRuntimeStatus)
-    }, 15000)
-    return () => window.clearInterval(timer)
+    let cancelled = false
+    let inFlight = false
+    const refreshRuntimeStatus = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') return
+      inFlight = true
+      try {
+        applyRuntimeStatus(await fetchRuntimeStatus())
+      } finally {
+        inFlight = false
+      }
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshRuntimeStatus()
+    }
+    void refreshRuntimeStatus()
+    const timer = window.setInterval(() => void refreshRuntimeStatus(), 15000)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [backendStatus, applyRuntimeStatus, fetchRuntimeStatus])
 
   useEffect(() => {
