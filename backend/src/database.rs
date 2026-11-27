@@ -1669,6 +1669,28 @@ pub async fn complete_query_execution(
 }
 
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+    use uuid::Uuid;
+
+    struct TestDatabaseDir(PathBuf);
+
+    impl TestDatabaseDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("crai-db-test-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&path).expect("create temporary database directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDatabaseDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[tokio::test]
     async fn query_execution_and_retrieval_run_are_independently_persisted_and_linked() {
         let temp = TestDatabaseDir::new();
@@ -1762,28 +1784,6 @@ pub async fn complete_query_execution(
 
         databases.user.close().await;
         databases.agent.close().await;
-    }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
-    use uuid::Uuid;
-
-    struct TestDatabaseDir(PathBuf);
-
-    impl TestDatabaseDir {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("crai-db-test-{}", Uuid::new_v4()));
-            std::fs::create_dir_all(&path).expect("create temporary database directory");
-            Self(path)
-        }
-    }
-
-    impl Drop for TestDatabaseDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     #[tokio::test]
