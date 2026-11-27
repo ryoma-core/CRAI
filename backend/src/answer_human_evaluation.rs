@@ -258,14 +258,18 @@ mod tests {
                 {"case_id":"cpp-001","model_id":"model-a"},
                 {"case_id":"rust-001","model_id":"model-a"},
                 {"case_id":"linux-001","model_id":"model-a"},
-                {"case_id":"cpp-001","model_id":"model-b"}
+                {"case_id":"cpp-001","model_id":"model-b"},
+                {"case_id":"rust-001","model_id":"model-b"},
+                {"case_id":"linux-001","model_id":"model-b"}
             ]
         });
         let reviews = vec![
             HumanAnswerReview { case_id:"cpp-001".into(), model_id:"model-a".into(), verdict:HumanAnswerVerdict::Correct, reviewer_id:"human-1".into(), rationale:"All required facts are correct.".into() },
             HumanAnswerReview { case_id:"rust-001".into(), model_id:"model-a".into(), verdict:HumanAnswerVerdict::PartiallyCorrect, reviewer_id:"human-1".into(), rationale:"A required caveat is missing.".into() },
             HumanAnswerReview { case_id:"linux-001".into(), model_id:"model-a".into(), verdict:HumanAnswerVerdict::Incorrect, reviewer_id:"human-1".into(), rationale:"The central behavior is incorrect.".into() },
-            HumanAnswerReview { case_id:"cpp-001".into(), model_id:"model-b".into(), verdict:HumanAnswerVerdict::Ungradable, reviewer_id:"human-1".into(), rationale:"The response cannot be graded.".into() }
+            HumanAnswerReview { case_id:"cpp-001".into(), model_id:"model-b".into(), verdict:HumanAnswerVerdict::Ungradable, reviewer_id:"human-1".into(), rationale:"The response cannot be graded.".into() },
+            HumanAnswerReview { case_id:"rust-001".into(), model_id:"model-b".into(), verdict:HumanAnswerVerdict::Ungradable, reviewer_id:"human-1".into(), rationale:"The response cannot be graded.".into() },
+            HumanAnswerReview { case_id:"linux-001".into(), model_id:"model-b".into(), verdict:HumanAnswerVerdict::Ungradable, reviewer_id:"human-1".into(), rationale:"The response cannot be graded.".into() }
         ];
         (benchmark, HumanAnswerReviewSubmission { run_id, dataset_fingerprint:fingerprint, reviews })
     }
