@@ -5169,7 +5169,8 @@ fn validate_atomic_claims(parsed: &Value, parent_claims: &[Value]) -> (Vec<Value
     }) {
         all_valid = false;
     }
-    (validated, all_valid && validated.len() == raw_claims.len())
+    let complete = all_valid && validated.len() == raw_claims.len();
+    (validated, complete)
 }
 
 fn primary_model_sha256(model_id: &str, request_payload: &Value) -> String {

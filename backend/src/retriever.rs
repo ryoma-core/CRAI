@@ -228,13 +228,12 @@ impl Retriever {
                     &generation_id,
                     provider.model_id(),
                 )?;
-                (path, count)
                 let mapping = retriever
                     .index
                     .as_ref()
                     .ok_or("Disk BM25 index is unavailable during ANN mapping validation")?
-                    .validate_chunk_mapping(&artifact_path.join("chunk_ids.jsonl"))?;
-                Ok((artifact_path, vector_count, mapping))
+                    .validate_chunk_mapping(&path.join("chunk_ids.jsonl"))?;
+                Ok((path, count, mapping))
             })();
 
         let (artifact_path, vector_count, mapping) = match ann_result {
