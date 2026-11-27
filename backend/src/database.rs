@@ -1698,7 +1698,7 @@ pub async fn persist_retrieval_run(
         }
     }
     let transitioned = sqlx::query(
-        "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned' AND backend_instance_id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+        "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
     )
     .bind(query_execution_id)
     .bind(backend_instance_id)
@@ -1768,7 +1768,7 @@ pub async fn complete_query_execution(
     fencing_token: i64,
 ) -> Result<(), sqlx::Error> {
     let result = sqlx::query(
-        "UPDATE query_executions SET status='answered', outcome_json=?, generation_completed_at=COALESCE(generation_completed_at,CURRENT_TIMESTAMP), completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+        "UPDATE query_executions SET status='answered', outcome_json=?, generation_completed_at=COALESCE(generation_completed_at,CURRENT_TIMESTAMP), completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
     )
     .bind(outcome.to_string())
     .bind(id)
