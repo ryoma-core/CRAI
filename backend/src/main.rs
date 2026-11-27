@@ -6252,8 +6252,14 @@ async fn chat(
     let mut citation_sources: Vec<context_builder::CitationSource> = Vec::new();
     let mut acquisition_citations: Vec<Value> = Vec::new();
     let mut knowledge_gap_report: Option<Value> = None;
+    // One QueryExecution and one RetrievalRun identify this chat turn's local
+    // Knowledge lookup. K# remains a response-local citation alias.
+    let mut query_execution_id: Option<String> = None;
+    let mut retrieval_run_id: Option<String> = None;
 
     if let Some(query) = user_query.as_deref() {
+        query_execution_id = Some(Uuid::new_v4().to_string());
+        retrieval_run_id = Some(Uuid::new_v4().to_string());
         let retriever = state.retriever.read().await.clone();
         let retrieval_top_k = cognitive_plan
             .as_ref()
@@ -6701,6 +6707,32 @@ async fn chat(
         effective_tokens,
     )
     .await;
+
+    if let (Some(query_execution_id), Some(retrieval_run_id)) =
+        (query_execution_id, retrieval_run_id)
+    {
+        let evidence_ids = citation_sources
+            .iter()
+            .map(|source| source.provenance.provenance_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let citation_map = citation_sources
+            .iter()
+            .map(|source| {
+                (source.id.clone(), source.provenance.provenance_id.clone())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        body["crai_evidence_flow"] = json!({
+            "schema": "cr-evidence-flow/1.0.0",
+            "query_execution_id": query_execution_id,
+            "retrieval_run_id": retrieval_run_id,
+            "status": if citation_sources.is_empty() { "no_local_evidence" } else { "evidence_linked" },
+            "citation_to_evidence": citation_map,
+            "evidence_ids": evidence_ids,
+            "claims": body.pointer("/crai_grounding/claims").cloned().unwrap_or_else(|| json!([])),
+            "claim_extraction": body.pointer("/crai_grounding/claim_extraction").cloned().unwrap_or(Value::Null),
+            "semantic_entailment": "not_evaluated"
+        });
+    }
 
     Ok(Json(body))
 }
