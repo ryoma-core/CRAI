@@ -764,6 +764,11 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
                 "source_path": source.source_path,
                 "chunk_index": source.chunk_index,
                 "score": source.score,
+                "provenance_id": source.provenance.provenance_id,
+                "chunk_content_sha256": source.provenance.chunk_content_sha256,
+                "provenance_completeness": source.provenance.completeness,
+                "source_sha256": source.provenance.source_sha256,
+                "generation_id": source.provenance.generation_id,
                 "used": used_ids.contains(&source.id)
             })
         })
@@ -926,6 +931,12 @@ fn validate_citation_markers(
 mod citation_tests {
     use super::*;
 
+    fn test_provenance() -> crate::provenance::KnowledgeProvenance {
+        crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
+            "doc-1", "test/source.md", "test-chunk", 0, "test evidence content",
+        )
+    }
+
     #[test]
     fn flags_cited_claims_with_no_lexical_support_from_the_cited_chunk() {
         let mut response = json!({
@@ -940,6 +951,7 @@ mod citation_tests {
             source_path: "Windows/ActiveDirectory/gc.md".into(),
             chunk_index: 0,
             score: 0.01,
+            provenance: test_provenance(),
             evidence_content: "A Global Catalog stores partial read-only replicas of other domain naming contexts.".into(),
         }];
 
@@ -1073,6 +1085,7 @@ mod citation_tests {
             source_path: "Security/Identity/kerberos.md".to_string(),
             chunk_index: 0,
             score: 0.01,
+            provenance: test_provenance(),
             evidence_content:
                 "Kerberos tickets are validated using a service ticket and session key.".into(),
         }];
@@ -1113,6 +1126,7 @@ mod citation_tests {
             source_path: "Security/Identity/kerberos.md".to_string(),
             chunk_index: 0,
             score: 0.9,
+            provenance: test_provenance(),
             evidence_content:
                 "Global Catalog availability affects universal group membership lookup.".into(),
         }];
@@ -1558,5 +1572,41 @@ mod prompt_policy_tests {
             .unwrap()
             .iter()
             .any(|id| id == "stage.initial-analysis-guardrails@1"));
+    }
+}
+
+#[cfg(test)]
+mod provenance_response_tests {
+    use super::*;
+
+    #[test]
+    fn response_citation_metadata_exposes_provenance_without_claiming_full_lineage() {
+        let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
+            "doc-42", "Rust/ownership.md", "chunk-7", 7, "Ownership is a set of rules.",
+        );
+        let mut response = json!({
+            "choices": [{
+                "message": { "content": "Ownership follows a set of rules [K1]." }
+            }]
+        });
+        let citations = vec![CitationSource {
+            id: "K1".into(),
+            chunk_id: "chunk-7".into(),
+            document_id: "doc-42".into(),
+            source_path: "Rust/ownership.md".into(),
+            chunk_index: 7,
+            score: 0.8,
+            provenance: provenance.clone(),
+            evidence_content: "Ownership is a set of rules.".into(),
+        }];
+
+        validate_response(&mut response, &citations);
+
+        let metadata = &response["crai_grounding"]["citations"][0];
+        assert_eq!(metadata["provenance_id"], provenance.provenance_id);
+        assert_eq!(metadata["chunk_content_sha256"], provenance.chunk_content_sha256);
+        assert_eq!(metadata["provenance_completeness"], "chunk_locator_only");
+        assert!(metadata["source_sha256"].is_null());
+        assert!(metadata["generation_id"].is_null());
     }
 }
