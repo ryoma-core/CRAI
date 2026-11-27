@@ -426,3 +426,174 @@ Implemented on master:
 - Citation metadata exposes the available lineage and marks its completeness as either source_manifest_linked or chunk_locator_only.
 
 This is a lineage improvement, not full provenance completion: it does not yet persist the complete source-to-extraction-to-chunk transformation DAG, prove that source bytes still match the manifest at query time, or establish semantic entailment between every answer claim and its cited evidence. Those remain Phase 1 acceptance criteria.
+
+
+## 11. Cross-Cutting Capabilities (Added 2026-11-27)
+
+The eight phases define the Knowledge and Reasoning capability progression. They do
+not fully describe the operational, security, governance, and feedback contracts
+required to run those capabilities safely across personal and enterprise data.
+The following tracks apply across Phases 1–8. They are not separate retrieval or
+reasoning engines and must reuse the existing Generation, Retriever, Cognitive
+Core, Agent Runtime, and Evaluation Harness infrastructure.
+
+### 11.1 Knowledge Security & Access Control
+
+**Goal:** Ensure that retrieval, graph traversal, citations, caches, and generated
+answers never expose knowledge outside the requesting principal's authorization.
+
+- Source-level and document-level identity, ownership, tenant, and ACL metadata.
+- Authorization-aware filtering before evidence enters the model context, not only
+after answer generation.
+- Permission propagation to chunks, summaries, claims, entities, graph edges,
+embeddings, and derived artifacts.
+- Revalidation when permissions change; stale retrieval caches must not bypass ACLs.
+- Explicit policy for service identities, delegated access, and cross-project scope.
+- Audit records for denied evidence access without leaking protected content.
+
+**Acceptance direction:** Tests prove that unauthorized evidence cannot appear in
+retrieval candidates, context, citations, graph paths, cached results, or persisted
+answer metadata. Permission revocation takes effect within a defined consistency
+window. Missing ACL metadata follows an explicit deny/allow policy, never an
+implicit assumption.
+
+### 11.2 Knowledge Governance & Lifecycle
+
+**Goal:** Track whether data may be collected, retained, transformed, shared, and
+removed, and ensure lifecycle actions propagate to derived artifacts.
+
+- Source trust and authority policies, license/usage constraints, and collection
+provenance.
+- Retention classes, expiration, legal/administrative holds, and deletion requests.
+- Source deletion/tombstone propagation through chunks, embeddings, summaries,
+claims, entity mentions, graph edges, caches, and backups according to policy.
+- Reproducible audit history for acquisition, approval, transformation, promotion,
+supersession, and retirement.
+- Separation of technical deduplication from policy-level data ownership.
+
+**Acceptance direction:** A lifecycle operation identifies every affected descendant
+and reports completion or an explicit blocked state. Deletion and retention tests
+cover active and inactive Generations, caches, derived artifacts, and recovery
+behavior. License restrictions are checked before acquisition and reuse.
+
+### 11.3 Multimodal Knowledge Representation
+
+**Goal:** Preserve evidence from non-text and layout-sensitive sources without
+pretending that flattened text retains all original meaning.
+
+- Image, screenshot, diagram, scanned PDF, table, audio transcript, and video-frame
+evidence as typed source artifacts where supported.
+- Layout-aware references such as page, bounding box, table/cell, frame timestamp,
+and OCR/transcription processor version when the extractor can preserve them.
+- Links between original media, extracted text, visual regions, and derived claims.
+- Modality-specific retrieval and evaluation, with text-only fallback when a
+modality is unavailable.
+- Explicit distinction between extracted observation and model-generated
+interpretation of media.
+
+**Acceptance direction:** Every multimodal claim resolves to the original artifact
+and a valid region/time locator when available. OCR, table extraction, and visual
+interpretation are evaluated separately. Unsupported locators are omitted rather
+than fabricated.
+
+### 11.4 Knowledge Observability & Execution Trace
+
+**Goal:** Make a Query-to-Answer execution inspectable and diagnosable without
+logging sensitive source content unnecessarily.
+
+- Correlation IDs across query planning, retrieval channels, Generation selection,
+provenance validation, context construction, Reviewer, and final answer.
+- Structured stage events, durations, candidate counts, fallback reasons, token
+budgets, truncation, and error classifications.
+- Evidence-flow diagnostics: unresolved citation IDs, incomplete lineage,
+claim-evidence coverage, reviewer coverage, and gate decisions.
+- Redaction and access policy for trace payloads; metadata-first telemetry.
+- Replayable evaluation traces using immutable references and versioned processor
+identities, subject to source availability and authorization.
+
+**Acceptance direction:** An operator can trace a sampled answer to its retrieval
+and evidence decisions using one execution ID. Traces expose stage timings and
+failure causes while respecting ACL and retention policies. Instrumentation overhead
+is measured and bounded.
+
+### 11.5 Human Feedback & Review Loop
+
+**Goal:** Convert user corrections and expert review into governed evaluation and
+knowledge-improvement signals rather than blindly training on conversation text.
+
+- Explicit feedback types: factual correction, missing evidence, stale source,
+wrong scope, bad retrieval, formatting, and preference.
+- Reviewer adjudication and conflict resolution for high-impact knowledge changes.
+- Feedback-to-claim/evidence/query linkage with origin, timestamp, and policy
+version.
+- Dataset curation, label provenance, reviewer agreement, and feedback poisoning
+defenses.
+- Optional promotion of approved corrections into Knowledge Acquisition; never
+mutate authoritative Knowledge directly from unreviewed user feedback.
+
+**Acceptance direction:** Feedback can be traced to the affected answer and evidence,
+reviewed, accepted/rejected with rationale, and converted into versioned evaluation
+examples. Unreviewed feedback cannot silently alter canonical claims or source data.
+
+### 11.6 Reliability, Recovery & Resource Governance
+
+**Goal:** Keep long-running Knowledge and reasoning workflows bounded, resumable,
+and operationally predictable under partial failure.
+
+- Idempotent stage execution and durable checkpoints for ingestion, extraction,
+indexing, graph derivation, and evaluation.
+- Cancellation, deadlines, concurrency limits, backpressure, and per-stage resource
+budgets.
+- Retry classification, exponential backoff, poison-item isolation, and dead-letter
+inspection for non-recoverable inputs.
+- Crash recovery and reconciliation between staged artifacts and active Generation
+publication state.
+- Capacity controls for disk, memory, GPU, embedding queues, and trace retention.
+
+**Acceptance direction:** Fault-injection tests cover process termination, duplicate
+work, partial artifact writes, exhausted resources, and recovery during Generation
+publication. Repeated execution is idempotent and does not trigger unnecessary
+re-embedding or full corpus rebuilds.
+
+### 11.7 Knowledge Federation & Source Connectors
+
+**Goal:** Search multiple independently managed Knowledge Sources through a common
+contract while retaining source-specific identity, freshness, and authorization.
+
+- Connector contract for discovery, incremental change tokens, fetch, deletion,
+health, and source capability declarations.
+- Stable external identity mapped to internal source/document/version identities.
+- Per-source ACL, rate limit, trust, freshness, and failure-isolation policies.
+- Federated retrieval with source-aware ranking and deduplication that does not
+erase provenance or authorization boundaries.
+- Connector checkpoints and reconciliation for missed or reordered source events.
+
+**Acceptance direction:** A failed or stale connector does not corrupt healthy source
+Generations. Federated results preserve source identity and permissions, and
+incremental synchronization resumes from durable checkpoints without scanning or
+re-embedding unchanged content unnecessarily.
+
+### 11.8 Recommended implementation order
+
+These tracks are cross-cutting and should be introduced in dependency order rather
+than treated as a ninth-through-fifteenth sequential roadmap:
+
+1. **Security & Access Control:** establish principal and ACL contracts before
+exposing more graph, multimodal, or federated evidence.
+2. **Governance & Lifecycle:** define retention, deletion, trust, and license rules
+before autonomous acquisition expands.
+3. **Observability & Execution Trace:** correlate the existing Query-to-Answer path
+so later changes can be diagnosed and evaluated.
+4. **Reliability & Resource Governance:** make long-running pipelines and new
+derived artifacts resumable and bounded.
+5. **Human Feedback & Review:** add governed feedback after claims and evidence have
+durable identities.
+6. **Knowledge Federation:** add connectors behind the common source contract and
+authorization boundary.
+7. **Multimodal Knowledge:** extend representation and retrieval once provenance,
+lifecycle, and evaluation can preserve modality-specific evidence.
+
+All tracks must preserve immutable Generation semantics, incremental processing,
+legacy compatibility, and the rule that a capability is not considered complete
+until runtime integration, regression tests, and Evaluation Harness results support
+its acceptance criteria.
