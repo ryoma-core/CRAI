@@ -5266,12 +5266,17 @@ async fn verify_knowledge_answer_semantics(
         for id in citation_ids.iter().take(2) {
             if let Some(source) = citations.iter().find(|source| source.id == *id) {
                 if !source.evidence_content.trim().is_empty() {
+                    let reviewer_excerpt = source.evidence_content.chars().take(1200).collect::<String>();
+                    let reviewer_excerpt_sha256 = hex::encode(sha2::Sha256::digest(reviewer_excerpt.as_bytes()));
                     evidence.push(json!({
                         "id":source.provenance.provenance_id,
                         "citation_id":source.id,
                         "source_path":source.source_path,
                         "chunk_id":source.chunk_id,
-                        "text":source.evidence_content.chars().take(1200).collect::<String>()
+                        "text":reviewer_excerpt,
+                        "reviewer_excerpt_sha256":reviewer_excerpt_sha256,
+                        "reviewer_excerpt_limit_chars":1200,
+                        "reviewer_presentation_policy":"knowledge_evidence_prefix_1200_v1"
                     }));
                 }
             }
@@ -5445,6 +5450,13 @@ async fn verify_knowledge_answer_semantics(
             "stream":false,
             "response_format":{"type":"json_object"}
         });
+        let reviewer_prompt_version = "cr-knowledge-semantic-review-prompt/1.1.0";
+        let reviewer_input_sha256 = hex::encode(sha2::Sha256::digest(
+            serde_json::to_vec(&extracted).unwrap_or_default()
+        ));
+        let reviewer_request_sha256 = hex::encode(sha2::Sha256::digest(
+            serde_json::to_vec(&request).unwrap_or_default()
+        ));
         let review_response = state
             .client
             .post(format!(
@@ -5743,6 +5755,12 @@ async fn verify_knowledge_answer_semantics(
 
     audit["reviewer_role"] = json!("independent_citation_reviewer");
     audit["review_policy_version"] = json!("cr-knowledge-review/1.0.0");
+    audit["reviewer_model_id"] = json!(reviewer_model);
+    audit["reviewer_prompt_version"] = json!("cr-knowledge-semantic-review-prompt/1.1.0");
+    audit["reviewer_input_sha256"] = json!(reviewer_input_sha256);
+    audit["reviewer_request_sha256"] = json!(reviewer_request_sha256);
+    audit["reviewer_excerpt_limit_chars"] = json!(1200);
+    audit["reviewer_presentation_policy"] = json!("knowledge_evidence_prefix_1200_v1");
     audit["review_method"] = json!("model_entailment_with_durable_evidence_id_constraints");
     if !audit.get("independent_from_primary").is_some() {
         audit["independent_from_primary"] = json!(false);
@@ -6449,6 +6467,8 @@ async fn chat(
             "multi_query_hybrid_rrf",
             retrieval_top_k,
             retrieval_run_metadata.as_ref().expect("RetrievalRun metadata was initialized"),
+            &state.backend_instance_id,
+            query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token(),
         )
         .await
         .map_err(|error| (
@@ -6866,7 +6886,22 @@ async fn chat(
             project_evidence::validate_response_citations(&mut body, evidence);
         }
         completeness_validator::validate_response(&mut body, &question);
-        if let Some(evidence) = project_evidence_metadata.as_ref() {
+        if let Some(execution_id) = query_execution_id.as_deref() {
+        if let Some(guard) = query_execution_guard.as_ref() {
+            if let Err(error) = sqlx::query(
+                "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+            )
+            .bind(execution_id)
+            .bind(guard.owner_instance_id())
+            .bind(guard.fencing_token())
+            .execute(&state.user_db)
+            .await {
+                eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
+            }
+        }
+    }
+
+    if let Some(evidence) = project_evidence_metadata.as_ref() {
             verify_project_claim_semantics(&state, &mut body, evidence, &payload).await;
         }
     }
@@ -6879,6 +6914,18 @@ async fn chat(
         &chat_runtime_url,
     )
     .await;
+    if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
+        if let Err(error) = sqlx::query(
+            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+        )
+        .bind(execution_id)
+        .bind(guard.owner_instance_id())
+        .bind(guard.fencing_token())
+        .execute(&state.user_db)
+        .await {
+            eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
+        }
+    }
     enforce_answer_gate(
         &state,
         &mut body,
