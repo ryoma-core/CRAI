@@ -1,7 +1,8 @@
 # Query-to-Answer Evidence Contract
 
-Status: **Contract proposal / implementation target**  
-Version: `cr-evidence-flow/1.0.0`  
+Status: **Partially implemented; not complete**  
+Logical proposal version: `cr-evidence-flow/1.0.0`  
+Current persisted envelope: `cr-evidence-envelope/1.0.0`  
 Scope: local Knowledge retrieval and grounded chat answers.
 
 This contract connects the existing Query Planner, BM25/HNSW retrieval, immutable
