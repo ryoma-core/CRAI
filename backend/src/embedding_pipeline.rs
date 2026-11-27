@@ -54,6 +54,15 @@ pub struct EmbeddingPipelineStats {
     pub total_chunks: usize,
     pub reused_embeddings: usize,
     pub generated_embeddings: usize,
+    /// Vectors restored from durable embedding checkpoints, separate from prior Generation reuse.
+    #[serde(default)]
+    pub checkpoint_restored_embeddings: usize,
+    #[serde(default)]
+    pub cache_restore_elapsed_ms: u64,
+    #[serde(default)]
+    pub embedding_elapsed_ms: u64,
+    #[serde(default)]
+    pub artifact_write_elapsed_ms: u64,
 }
 
 pub async fn build_generation_embeddings(
@@ -70,6 +79,10 @@ pub async fn build_generation_embeddings(
             total_chunks: 0,
             reused_embeddings: 0,
             generated_embeddings: 0,
+            checkpoint_restored_embeddings: 0,
+            cache_restore_elapsed_ms: 0,
+            embedding_elapsed_ms: 0,
+            artifact_write_elapsed_ms: 0,
         });
     };
 
@@ -285,10 +298,12 @@ pub async fn build_generation_embeddings(
         ));
     }
 
+    let artifact_write_started = Instant::now();
     let output = embedding_path.clone();
     tokio::task::spawn_blocking(move || store.save(&output))
         .await
         .map_err(|error| format!("Embedding store save task failed: {error}"))??;
+    let artifact_write_elapsed_ms = artifact_write_started.elapsed().as_millis() as u64;
 
     Ok(EmbeddingPipelineStats {
         enabled: true,
@@ -296,6 +311,10 @@ pub async fn build_generation_embeddings(
         total_chunks,
         reused_embeddings,
         generated_embeddings,
+        checkpoint_restored_embeddings: checkpoint_count,
+        cache_restore_elapsed_ms: restore_started.elapsed().as_millis() as u64,
+        embedding_elapsed_ms: embedding_started.elapsed().as_millis() as u64,
+        artifact_write_elapsed_ms,
     })
 }
 
