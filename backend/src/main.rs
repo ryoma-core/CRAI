@@ -376,6 +376,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/run", post(run_evaluation))
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
         .route(
+            "/api/evaluation/answers/domain-coverage",
+            get(answer_domain_coverage),
+        )
+        .route(
             "/api/evaluation/answers/benchmark",
             post(run_answer_benchmark).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
@@ -3732,6 +3736,10 @@ async fn run_answer_benchmark_repeated(
         "report_file":result.0,
         "report_path":result.1
     })))
+}
+
+async fn answer_domain_coverage() -> Json<Value> {
+    Json(answer_domain_verifier::coverage_catalog())
 }
 
 async fn run_answer_evaluation(

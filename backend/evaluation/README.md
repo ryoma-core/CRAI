@@ -323,6 +323,21 @@ with system commit, memory-mapped file counters, HNSW artifact size, dimensions,
 and vector count from Windows Performance Monitor for a production conclusion.
 
 
+## Deterministic Answer Domain Coverage
+
+The backend exposes `GET /api/evaluation/answers/domain-coverage` as the
+runtime source of truth for deterministic verifier coverage. It lists only
+implemented check kinds and explicitly reports limitations. Unsupported kinds
+are rejected during dataset validation; sandbox/toolchain-unavailable results
+must be counted as unavailable, never as passed.
+
+The current registry covers arithmetic, unit conversion, configuration
+key/value assertions, code compilation, and code execution. It does not claim
+general semantic correctness, premise verification, network protocol
+correctness, operating-system behavior, or arbitrary configuration semantics.
+Add a verifier kind only with an independently computed oracle and positive,
+negative, boundary, malformed-input, and unavailable-environment tests.
+
 ## Answer Quality 평가
 
 기존 `POST /api/evaluation/answers/run`은 Claim Coverage와 Citation 구조를 계산한다. 다음 필드를 사용하면 모델별 품질과 추론 그래프 구조도 비교할 수 있다.

@@ -39,6 +39,34 @@ pub struct DomainCheckResult {
     pub observed_value: Option<f64>,
     pub detail: String,
 }
+/// Deterministic verifier kinds implemented by this build. This registry is the
+/// source of truth for coverage reporting; an absent kind is never treated as passed.
+pub const fn supported_check_kinds() -> &'static [&'static str] {
+    &[
+        "arithmetic",
+        "unit_conversion",
+        "configuration",
+        "code_compilation",
+        "code_execution",
+    ]
+}
+
+pub fn coverage_catalog() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "supported_kinds": supported_check_kinds(),
+        "unsupported_policy": "reject_dataset_check",
+        "unavailable_policy": "count_as_unavailable_not_passed",
+        "limitations": [
+            "Arithmetic checks evaluate bounded expressions, not arbitrary symbolic mathematics.",
+            "Unit conversion supports only the unit table implemented by convert_unit.",
+            "Configuration checks validate declared key/value pairs, not platform-wide configuration semantics.",
+            "Code checks depend on an available isolated sandbox and language toolchain.",
+            "No verifier kind proves general factual or semantic correctness."
+        ]
+    })
+}
+
 pub fn evaluate(checks: &[DomainCheck], answer: &str) -> Result<Vec<DomainCheckResult>, String> {
     if checks.len() > 64 {
         return Err("A case may contain at most 64 deterministic domain checks".into());
@@ -1134,6 +1162,20 @@ mod tests {
             ..DomainCheck::default()
         }
     }
+    #[test]
+    fn coverage_catalog_matches_dispatch_and_never_claims_general_semantics() {
+        let catalog = coverage_catalog();
+        let kinds = catalog["supported_kinds"].as_array().unwrap();
+        assert_eq!(
+            kinds.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>(),
+            supported_check_kinds()
+        );
+        assert_eq!(catalog["unsupported_policy"], "reject_dataset_check");
+        assert!(catalog["limitations"].as_array().unwrap().len() >= 5);
+        assert!(!supported_check_kinds().contains(&"semantic_correctness"));
+        assert!(!supported_check_kinds().contains(&"premise_verification"));
+    }
+
     #[test]
     fn arithmetic_precedence_and_parentheses() {
         let mut c = check("arithmetic");
