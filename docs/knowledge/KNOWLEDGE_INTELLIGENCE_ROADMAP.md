@@ -323,6 +323,48 @@ Maintain human-labeled gold examples for claims, contradictions, and answer corr
 7. Make all destructive migrations explicit, backed up, and reversible.
 8. Mark features as implemented only after code inspection and relevant evaluation; distinguish code presence from runtime activation and production verification.
 
+## 8.1 Repository Implementation Audit (2026-11-27)
+
+The following status is based on source inspection, not runtime or quality validation. A module or data structure is not proof that a capability is enabled for every request.
+
+| Phase | Capability | Repository evidence | Status |
+|---|---|---|---|
+| 1 | Knowledge Provenance | Retrieval citation registry now carries a deterministic provenance ID and retrieved-chunk SHA-256; source hash and Generation ID are still absent at the retrieval boundary | Partial |
+| 1 | Evidence-Grounded Generation | Citation membership validation, lexical evidence signal, uncited-claim candidate detection, and warning-only evidence gate exist | Partial |
+| 1 | Content-Addressed Knowledge Storage | Source SHA-256, immutable extraction artifact hashes, Generation manifests, and content-fingerprinted BM25 artifacts exist; no unified CAS object store/GC contract verified | Partial |
+| 2 | Advanced Query Understanding | Cognitive Core classifies a bounded set of intents; it explicitly does not perform semantic decomposition | Partial |
+| 2 | Dynamic Reasoning Planner | QueryPlanner conservatively adds explicit list items; no general dependency-aware reasoning DAG planner verified in this path | Partial |
+| 2 | Adaptive Answer Depth | ResponsePlanner selects response modes and token budgets; quality-adaptive depth selection is not verified | Partial |
+| 3 | Multi-Level Knowledge Representation | Extracted sections and code symbols/dependencies exist; a unified Document/Section/Summary/Concept/Claim/Evidence/Chunk hierarchy is not verified | Partial |
+| 3 | Query-Adaptive Retrieval | BM25 and vector/ANN retrieval plus rank fusion exist; intent-driven strategy selection across graph, temporal, symbol, and lexical sources is not verified | Partial |
+| 4 | Knowledge Dependency Invalidation | Incremental source hashes, artifact fingerprints, and Generation rebuild paths exist; a complete processor/schema/model dependency graph is not verified | Partial |
+| 4 | Temporal Knowledge Management | No first-class valid-time and observed/transaction-time claim model verified | Planned |
+| 4 | Knowledge Confidence Model | Reviewer verdict probabilities and calibration metrics exist; source/evidence/freshness/conflict confidence for stored knowledge is not verified | Partial |
+| 5 | Entity Resolution | No canonical entity registry with evidence-backed alias resolution verified | Planned |
+| 5 | Knowledge Graph | No persisted typed entity/claim relationship graph verified | Planned |
+| 5 | Multi-Hop Graph Retrieval | No bounded graph traversal retrieval path verified | Planned |
+| 6 | Knowledge Contradiction Detection | Answer evaluation can collect contradictory reviewer verdicts; knowledge-level contradiction candidates with scope/version handling are not verified | Partial |
+| 6 | Counterfactual Reasoning | No dedicated counterfactual execution/evaluation path verified | Planned |
+| 6 | Answer Calibration | Reviewer calibration includes Brier score and expected calibration error; calibrated user-facing answer uncertainty is not verified | Partial |
+| 7 | Parallel Reasoning & Debate | Specialist agent roles and separate runtime configuration exist; independent parallel debate with measured arbitration quality is not verified | Partial |
+| 7 | Answer Refinement & Self-Correction | Review and repair orchestration foundations exist; a bounded answer-level evidence-driven refinement loop is not verified | Partial |
+| 8 | Active Knowledge Acquisition | HTTPS source validation and content-hash archival exist; automatic acquisition policy and source approval workflow need end-to-end verification | Partial |
+| 8 | Knowledge Gap Analysis | No evaluated claim/evidence coverage gap analyzer verified | Planned |
+| 8 | Selective Knowledge Refresh | Incremental source inventory and rebuild foundations exist; confidence/age/gap-driven selective refresh policy is not verified | Partial |
+
+### Audit interpretation
+
+- **No Phase is fully quality-validated by this repository inspection.**
+- Phases 1–4 have meaningful foundations but still lack end-to-end lineage, semantic verification, or policy integration.
+- Phases 5–8 contain a mixture of foundations and unimplemented capabilities. In particular, the presence of agent roles, reviewer calibration, or acquisition utilities must not be mistaken for the complete roadmap feature.
+- Runtime enablement, full build/test results, real-corpus behavior, and Evaluation Harness quality deltas remain unverified in this audit.
+
+### Current Phase 1 implementation increment
+
+The retrieval citation metadata now exposes `provenance_id`, `chunk_content_sha256`, `provenance_completeness`, `source_sha256`, and `generation_id`. The latter two remain null until the active Generation manifest is joined to the retrieved chunk. This is intentional: missing lineage is visible rather than fabricated.
+
+Focused regression coverage was added for the provenance metadata contract. It has not been executed in the target build environment yet.
+
 ## 9. Initial Implementation Backlog
 
 Start with **Knowledge Provenance** as the first vertical slice.
