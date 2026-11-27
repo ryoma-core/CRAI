@@ -859,6 +859,8 @@ fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
 }
 
 fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
+    #[cfg(not(windows))]
+    let _ = guard;
     #[cfg(unix)]
     unsafe {
         let _ = kill(-(child.id() as i32), 9);
