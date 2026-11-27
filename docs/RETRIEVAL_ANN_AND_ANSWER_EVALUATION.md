@@ -214,8 +214,10 @@ successful `cargo check --locked --offline` in the user's environment. IVF-PQ re
 a separate candidate because it requires deterministic centroid training and
 quantization metadata; it must not be conflated with HNSW.
 
-The HNSW implementation is now integrated into the default Knowledge Retriever when
-an embedding provider and matching Embeddings JSONL are available. Exact-vs-ANN
+HNSW is an explicit opt-in path. Retriever startup does not build or rebuild ANN
+artifacts. By default, Knowledge retrieval remains BM25. Set
+`CRAI_KNOWLEDGE_ANN_ENABLED=1` only after an artifact has been built through the
+explicit ANN build endpoint and validated against the active Generation. Exact-vs-ANN
 measurements and production recall acceptance remain unavailable until the benchmark
 suite runs successfully on the active real Generation.
 
@@ -228,7 +230,12 @@ This module is a metric calculation foundation, not an ANN implementation or a b
 
 ### HNSW compatibility gate
 
-The version comparison is now more specific. `hnsw_rs 0.3.5` declares Edition 2024 and depends on `rand 0.9`, `bincode 1.3`, `indexmap >=2.11`, and the other runtime crates listed in its normalized manifest. Edition 2024 itself is supported from Rust 1.85, so the project's reported Rust 1.88 is new enough for the edition requirement; however, the crate does not declare an explicit `rust-version`, and the full resolved dependency graph still needs validation. `hnsw_rs 0.3.5` updates to `rand 0.10` and other newer dependencies, while docs.rs built it using Rust 1.101 nightly. Therefore 0.3.5 is the preferred pinned candidate for a controlled Rust 1.88 compatibility attempt, not yet an approved dependency. The required gate remains: add it in a matching environment, regenerate `backend/Cargo.lock` with Cargo, then run `cargo check --locked --offline` and tests. No dependency was added and `backend/Cargo.lock` remains unchanged.
+`backend/Cargo.toml` pins `hnsw_rs = "=0.3.5"`. The crate's reverse-edge
+management fix is the reason this version is preferred over 0.3.4 for retrieval
+capacity. The dependency is already present in the repository; remaining acceptance
+work is to compile the committed lockfile with the project's actual toolchain and run
+the real-corpus recall regression suite. Do not describe 0.3.5 as a future candidate
+or claim compatibility until those checks complete.
 
 IVF-PQ remains unimplemented and separate: it needs deterministic training samples, centroid/codebook metadata, quantization and reconstruction validation, and its own exact-neighbor and relevance evaluation.
 
@@ -341,11 +348,12 @@ a graph detached from its I/O owner.
 ## Runtime HNSW evaluation API
 
 The ANN evaluation endpoints remain separate from user-facing search evaluation.
-The default Knowledge Retriever now attempts HNSW initialization automatically when
-an embedding provider is configured and the active Generation has an Embeddings JSONL.
-If ANN artifact validation fails or no usable Chunk IDs map to the Generation, the
-Retriever remains available with BM25-only fallback. Unknown stale Chunk IDs are
-filtered before RRF; valid mapped vectors remain usable.
+The default Knowledge Retriever keeps ANN disabled unless
+`CRAI_KNOWLEDGE_ANN_ENABLED=1` is set. When enabled, it loads and validates an
+already-published artifact matching the active Generation and embedding model.
+Retriever startup never builds or rebuilds ANN artifacts. If the opt-in is disabled,
+the artifact is missing, or validation fails, BM25 remains available. Unknown stale
+Chunk IDs are filtered before RRF; valid mapped vectors remain usable.
 
 - `GET /api/evaluation/ann/status`: reports active Generation, provider configuration, source-file presence, and whether a generation-scoped artifact directory exists. This is intentionally a cheap metadata check; it does not scan or hash the embedding corpus.
 - `POST /api/evaluation/ann/bootstrap-query-set`: scans the active Generation's embedding metadata and Chunk IDs, then writes a new immutable 40-query synthetic starter set. All labels begin as unreviewed.
@@ -353,7 +361,7 @@ filtered before RRF; valid mapped vectors remain usable.
 - `POST /api/evaluation/ann/labels`: validates human-supplied relevant Chunk IDs against the active Generation and publishes a new immutable Query Set version. It never labels Exact results as ground truth.
 - `POST /api/evaluation/ann/run`: embeds each query once, passes the same query vectors to Exact and HNSW, and persists a paired benchmark report.
 
-Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only for human-reviewed cases. HNSW 0.3.5 remains a candidate dependency and requires real-corpus recall regression before adoption; upstream 0.3.5 release notes report a reverse-edge retrieval fix, so the 0.3.5 candidate must not be assumed production-safe. ANN is disabled by default. Set `CRAI_KNOWLEDGE_ANN_ENABLED=1` only after explicitly building and validating an artifact.
+Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only for human-reviewed cases. The repository pins hnsw_rs 0.3.5, but the dependency and ANN path are not considered production-validated until real-corpus recall, latency, and memory measurements pass. ANN is disabled by default. Set `CRAI_KNOWLEDGE_ANN_ENABLED=1` only after explicitly building and validating an artifact.
 
 
 ## 13. Current implementation status (2026-11-24)
