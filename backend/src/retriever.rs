@@ -3,7 +3,7 @@ use crate::{
     vector_search::reciprocal_rank_fusion,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,6 +18,8 @@ pub struct RetrievedChunk {
     pub chunk_index: usize,
     pub content: String,
     pub score: f64,
+    pub generation_id: Option<String>,
+    pub source_sha256: Option<String>,
 }
 
 pub struct Retriever {
@@ -29,6 +31,8 @@ pub struct Retriever {
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     document_count: usize,
     source_path: Option<PathBuf>,
+    generation_id: Option<String>,
+    source_hashes_by_document: HashMap<String, String>,
     vector_index_state: &'static str,
     vector_index_error: Option<String>,
     embedding_records: usize,
@@ -49,6 +53,8 @@ impl Retriever {
             embedding_provider: None,
             document_count: 0,
             source_path: None,
+            generation_id: None,
+            source_hashes_by_document: HashMap::new(),
             vector_index_state: "provider_unconfigured",
             vector_index_error: None,
             embedding_records: 0,
@@ -298,6 +304,48 @@ impl Retriever {
         self.document_count = loaded_count;
         self.index = Some(index);
         self.source_path = Some(path.to_path_buf());
+        self.generation_id = None;
+        self.source_hashes_by_document.clear();
+        let manifest_path = path.parent().map(|parent| parent.join("manifest.json"));
+        if let Some(manifest_path) = manifest_path.filter(|candidate| candidate.is_file()) {
+            let manifest_bytes = std::fs::read(&manifest_path)
+                .map_err(|error| format!("Generation manifest read failed: {error}"))?;
+            let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+                .map_err(|error| format!("Generation manifest parse failed: {error}"))?;
+            let manifest_generation_id = manifest
+                .get("generation_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("Generation manifest has no valid generation_id")?;
+            if path.parent().and_then(Path::file_name).and_then(|value| value.to_str()) == Some(manifest_generation_id)
+                && path.parent().and_then(Path::parent).and_then(Path::file_name).and_then(|value| value.to_str()) == Some("Generations")
+            {
+                self.generation_id = Some(manifest_generation_id.to_owned());
+            } else if path.parent().and_then(Path::file_name).and_then(|value| value.to_str()) == Some("Generations") {
+                return Err("Generation manifest ID does not match its immutable directory".into());
+            } else {
+                self.generation_id = Some(manifest_generation_id.to_owned());
+            }
+            let documents = manifest
+                .get("documents")
+                .and_then(serde_json::Value::as_object)
+                .ok_or("Generation manifest documents must be an object")?;
+            for document in documents.values() {
+                let document_id = document
+                    .get("document_id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or("Generation manifest document has no valid document_id")?;
+                let source_sha256 = document
+                    .get("sha256")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                    .ok_or("Generation manifest document has no valid source SHA-256")?;
+                if self.source_hashes_by_document.insert(document_id.to_owned(), source_sha256.to_ascii_lowercase()).is_some() {
+                    return Err(format!("Duplicate document_id in Generation manifest: {document_id}"));
+                }
+            }
+        }
         Ok(loaded_count)
     }
 
@@ -312,6 +360,8 @@ impl Retriever {
             chunk_index: record.chunk_index,
             content: record.content,
             score: 0.0,
+            generation_id: self.generation_id.clone(),
+            source_sha256: self.source_hashes_by_document.get(&record.document_id).cloned(),
         })
     }
 

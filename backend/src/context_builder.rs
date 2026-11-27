@@ -599,16 +599,21 @@ pub fn apply_knowledge_context(
 
         total_chars += content.chars().count();
 
-        let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
+        let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk_with_lineage(
             &chunk.document_id,
             &chunk.source_path,
             &chunk.chunk_id,
             chunk.chunk_index,
             &chunk.content,
+            chunk.generation_id.as_deref(),
+            chunk.source_sha256.as_deref(),
         );
         context.push_str(&format!(
-            "Provenance ID: {}\nProvenance Completeness: chunk_locator_only\n",
-            provenance.provenance_id
+            "Provenance ID: {}\nProvenance Completeness: {:?}\nGeneration ID: {}\nSource SHA-256: {}\n",
+            provenance.provenance_id,
+            provenance.completeness,
+            provenance.generation_id.as_deref().unwrap_or("unavailable"),
+            provenance.source_sha256.as_deref().unwrap_or("unavailable"),
         ));
 
         citations.push(CitationSource {
@@ -997,6 +1002,8 @@ mod citation_tests {
             chunk_index: 0,
             content: "Kerberos ticket validation".to_string(),
             score: 0.0164,
+            generation_id: None,
+            source_sha256: None,
         }];
 
         apply_knowledge_context(&mut payload, &chunks).unwrap();
@@ -1024,6 +1031,8 @@ mod citation_tests {
                 chunk_index: index,
                 content: format!("Relevant kernel detail number {index}."),
                 score: 1.0 / (index as f64 + 1.0),
+            generation_id: None,
+            source_sha256: None,
             })
             .collect::<Vec<_>>();
 
@@ -1053,6 +1062,8 @@ mod citation_tests {
             chunk_index: 0,
             content: "A unique kernel detail.".to_string(),
             score: 1.0,
+            generation_id: None,
+            source_sha256: None,
         };
 
         let citations = apply_knowledge_context(&mut payload, &[chunk.clone(), chunk]).unwrap();

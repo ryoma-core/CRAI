@@ -21,6 +21,7 @@ pub struct KnowledgeProvenance {
 #[serde(rename_all = "snake_case")]
 pub enum ProvenanceCompleteness {
     ChunkLocatorOnly,
+    SourceManifestLinked,
 }
 
 impl KnowledgeProvenance {
@@ -31,9 +32,24 @@ impl KnowledgeProvenance {
         chunk_index: usize,
         chunk_content: &str,
     ) -> Self {
+        Self::from_retrieved_chunk_with_lineage(
+            document_id, source_path, chunk_id, chunk_index, chunk_content, None, None,
+        )
+    }
+
+    pub fn from_retrieved_chunk_with_lineage(
+        document_id: &str,
+        source_path: &str,
+        chunk_id: &str,
+        chunk_index: usize,
+        chunk_content: &str,
+        generation_id: Option<&str>,
+        source_sha256: Option<&str>,
+    ) -> Self {
         let chunk_content_sha256 = hex::encode(Sha256::digest(chunk_content.as_bytes()));
         let identity = format!(
-            "cr-provenance-v1\0{document_id}\0{source_path}\0{chunk_id}\0{chunk_index}\0{chunk_content_sha256}"
+            "cr-provenance-v2\0{document_id}\0{source_path}\0{chunk_id}\0{chunk_index}\0{chunk_content_sha256}\0{}\0{}",
+            generation_id.unwrap_or(""), source_sha256.unwrap_or("")
         );
         let provenance_id = hex::encode(Sha256::digest(identity.as_bytes()));
 
@@ -45,9 +61,13 @@ impl KnowledgeProvenance {
             chunk_id: chunk_id.to_owned(),
             chunk_index,
             chunk_content_sha256,
-            generation_id: None,
-            source_sha256: None,
-            completeness: ProvenanceCompleteness::ChunkLocatorOnly,
+            generation_id: generation_id.map(str::to_owned),
+            source_sha256: source_sha256.map(str::to_ascii_lowercase),
+            completeness: if generation_id.is_some() && source_sha256.is_some() {
+                ProvenanceCompleteness::SourceManifestLinked
+            } else {
+                ProvenanceCompleteness::ChunkLocatorOnly
+            },
         }
     }
 }
