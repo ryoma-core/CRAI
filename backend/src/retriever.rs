@@ -133,7 +133,7 @@ impl Retriever {
         Self::load_generation_with_ann_policy(chunks_path, embeddings_path, provider, ann_enabled)
     }
 
-    fn load_generation_with_ann_policy(
+    pub(crate) fn load_generation_with_ann_policy(
         chunks_path: &Path,
         embeddings_path: &Path,
         provider: Option<Arc<dyn EmbeddingProvider>>,
@@ -832,6 +832,16 @@ mod tests {
 
     struct FixedEmbeddingProvider;
 
+    fn build_test_ann_artifact(root: &std::path::Path, embeddings_path: &std::path::Path) {
+        crate::ann_hnsw::build_artifact(
+            embeddings_path,
+            &root.join("ANNArtifacts"),
+            "chunks",
+            "test-model",
+        )
+        .expect("build explicit test ANN artifact");
+    }
+
     impl EmbeddingProvider for FixedEmbeddingProvider {
         fn model_id(&self) -> &str {
             "test-model"
@@ -948,6 +958,7 @@ mod tests {
             ])
             .unwrap();
         store.save(&embeddings_path).unwrap();
+        build_test_ann_artifact(&root, &embeddings_path);
         let provider = Arc::new(RecordingEmbeddingProvider {
             calls: std::sync::Mutex::new(Vec::new()),
         });
@@ -1041,6 +1052,7 @@ mod tests {
             ])
             .unwrap();
         store.save(&embeddings_path).unwrap();
+        build_test_ann_artifact(&root, &embeddings_path);
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever =
@@ -1113,6 +1125,7 @@ mod tests {
             }])
             .unwrap();
         store.save(&embeddings_path).unwrap();
+        build_test_ann_artifact(&root, &embeddings_path);
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever =
@@ -1153,6 +1166,7 @@ mod tests {
             }])
             .unwrap();
         store.save(&embeddings_path).unwrap();
+        build_test_ann_artifact(&root, &embeddings_path);
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
         let retriever =

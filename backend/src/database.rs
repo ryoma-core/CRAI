@@ -79,6 +79,11 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .execute(pool)
             .await?;
     }
+    // Version 2 records the additive Evidence Envelope migration independently
+    // from the later QueryExecution/Retrieval schema migration (version 3).
+    sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(2)")
+        .execute(pool)
+        .await?;
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS query_executions (

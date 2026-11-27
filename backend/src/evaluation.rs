@@ -674,11 +674,19 @@ mod tests {
             ])
             .unwrap();
         store.save(&embeddings_path).unwrap();
+        crate::ann_hnsw::build_artifact(
+            &embeddings_path,
+            &root.join("ANNArtifacts"),
+            "chunks",
+            "evaluation-test-model",
+        )
+        .expect("build explicit evaluation ANN artifact");
 
-        let retriever = Retriever::load_generation(
+        let retriever = Retriever::load_generation_with_ann_policy(
             &chunks_path,
             &embeddings_path,
             Some(Arc::new(FixtureEmbeddingProvider)),
+            true,
         )
         .unwrap();
         let dataset = EvaluationDataset {
