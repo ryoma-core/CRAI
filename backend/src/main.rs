@@ -6400,6 +6400,7 @@ async fn chat(
         let queries = query_plan.queries.clone();
         let query_count = queries.len();
 
+        let execution_owner_id = Uuid::new_v4().to_string();
         let fencing_token = database::create_query_execution(
             &state.user_db,
             query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
@@ -6409,6 +6410,7 @@ async fn chat(
             &queries,
             payload.get("project_id").and_then(Value::as_str),
             &state.backend_instance_id,
+            &execution_owner_id,
         )
         .await
         .map_err(|error| (
@@ -6422,6 +6424,7 @@ async fn chat(
             &state.user_db,
             query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
             &state.backend_instance_id,
+            execution_owner_id,
             fencing_token,
         ));
 
@@ -6470,6 +6473,8 @@ async fn chat(
             retrieval_top_k,
             retrieval_run_metadata.as_ref().expect("RetrievalRun metadata was initialized"),
             &state.backend_instance_id,
+            &state.backend_instance_id,
+            query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id(),
             query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token(),
         )
         .await
@@ -6895,9 +6900,10 @@ async fn chat(
 
     if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
         if let Err(error) = sqlx::query(
-            "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+            "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
         )
         .bind(execution_id)
+        .bind(&state.backend_instance_id)
         .bind(guard.owner_instance_id())
         .bind(guard.fencing_token())
         .execute(&state.user_db)
@@ -6928,7 +6934,7 @@ async fn chat(
     .await;
     if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
         if let Err(error) = sqlx::query(
-            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
         )
         .bind(execution_id)
         .bind(guard.owner_instance_id())
