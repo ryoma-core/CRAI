@@ -1515,6 +1515,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn evidence_envelope_column_migrates_existing_messages_without_data_loss() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let legacy_user = open_pool(&user_path).await.expect("open legacy User DB");
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE conversations (
+                id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
+                role TEXT NOT NULL, content TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO conversations(id,title) VALUES ('conversation-1','Existing');
+            INSERT INTO messages(id,conversation_id,role,content)
+                VALUES ('message-1','conversation-1','assistant','legacy answer');
+            "#,
+        )
+        .execute(&legacy_user)
+        .await
+        .expect("seed legacy conversation schema");
+        legacy_user.close().await;
+
+        let databases = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("run additive User DB migration");
+
+        let content: String = sqlx::query_scalar(
+            "SELECT content FROM messages WHERE id='message-1'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .expect("read preserved message");
+        let envelope: Option<String> = sqlx::query_scalar(
+            "SELECT evidence_envelope_json FROM messages WHERE id='message-1'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .expect("read newly added Evidence Envelope column");
+        let migration_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version=2",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .expect("read migration marker");
+
+        assert_eq!(content, "legacy answer");
+        assert_eq!(envelope, None);
+        assert_eq!(migration_count, 1);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+    }
+
+    #[tokio::test]
     async fn acquisition_schema_is_created_only_in_agent_database() {
         let temp = TestDatabaseDir::new();
         let user_path = temp.0.join("crai_user.db");

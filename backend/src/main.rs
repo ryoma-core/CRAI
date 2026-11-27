@@ -5668,12 +5668,15 @@ async fn verify_knowledge_answer_semantics(
                             if verdict != "supported" {
                                 all_supported = false;
                             }
+                            let cited_evidence_ids = source_ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+                            let reviewed_evidence_ids = if invalid_evidence { Vec::new() } else { evidence_ids };
                             reviewed_claims.push(json!({
                                 "claim_id":id,
                                 "claim":item.get("claim"),
                                 "citation_ids":item.get("citation_ids"),
+                                "cited_evidence_ids":cited_evidence_ids,
                                 "verdict":verdict,
-                                "evidence_ids":evidence_ids,
+                                "evidence_ids":reviewed_evidence_ids,
                                 "rationale":review.and_then(|value| value.get("rationale")).cloned().unwrap_or(Value::Null)
                             }));
                         }
