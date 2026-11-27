@@ -1287,6 +1287,9 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
             // Preserve claim-specific diagnostics for unsupported claims even
             // when the reviewer correctly reports an aggregate warning status.
             for (index, claim) in claims.iter().enumerate() {
+                if claim.get("is_factual_claim").and_then(Value::as_bool) == Some(false) {
+                    continue;
+                }
                 let verdict = claim
                     .get("verdict")
                     .and_then(Value::as_str)
