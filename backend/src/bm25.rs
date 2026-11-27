@@ -38,7 +38,6 @@ pub struct SearchResult {
 #[derive(Debug)]
 pub struct Bm25Index {
     documents: Vec<IndexedDocument>,
-    document_frequencies: HashMap<String, usize>,
     inverted_index: HashMap<String, Vec<Posting>>,
     average_document_length: f64,
     total_document_length: usize,
@@ -50,7 +49,6 @@ impl Bm25Index {
     pub fn new() -> Self {
         Self {
             documents: Vec::new(),
-            document_frequencies: HashMap::new(),
             inverted_index: HashMap::new(),
             average_document_length: 0.0,
             total_document_length: 0,
@@ -68,7 +66,6 @@ impl Bm25Index {
 
     fn clear(&mut self) {
         self.documents.clear();
-        self.document_frequencies.clear();
         self.inverted_index.clear();
         self.average_document_length = 0.0;
         self.total_document_length = 0;
@@ -89,14 +86,16 @@ impl Bm25Index {
         self.total_document_length += document_length;
         let document_index = self.documents.len();
 
-        for (term, frequency) in &term_frequencies {
-            *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
+        // Each document contributes at most one posting per term because
+        // term_frequencies is already aggregated. The posting-list length is
+        // therefore the document frequency; keep only one owned term key.
+        for (term, frequency) in term_frequencies {
             self.inverted_index
-                .entry(term.clone())
+                .entry(term)
                 .or_default()
                 .push(Posting {
                     document_index,
-                    term_frequency: *frequency,
+                    term_frequency: frequency,
                 });
         }
 
@@ -121,9 +120,16 @@ impl Bm25Index {
     }
 
     pub fn document_frequency(&self, term: &str) -> usize {
-        self.document_frequencies
-            .get(&term.to_lowercase())
-            .copied()
+        // Query tokens are already normalized, so the common path avoids
+        // allocating a lowercase String. Preserve case-insensitive lookup for
+        // callers that pass an unnormalized term.
+        self.inverted_index
+            .get(term)
+            .or_else(|| {
+                let normalized = term.to_lowercase();
+                self.inverted_index.get(&normalized)
+            })
+            .map(Vec::len)
             .unwrap_or(0)
     }
 
@@ -313,16 +319,16 @@ pub fn tokenize(text: &str) -> Vec<String> {
             return;
         }
 
-        let original = buffer.clone();
-        let token = original.to_lowercase();
-
+        // The buffer is ASCII-only. Normalize it once and split directly from
+        // the reusable buffer instead of cloning the complete identifier.
+        let token = buffer.to_ascii_lowercase();
         if token.len() >= 2 {
-            output.push(token.clone());
+            output.push(token);
+            let full_token = output.last().expect("full token was just pushed");
 
-            for part in split_identifier(&original) {
-                let normalized = part.to_lowercase();
-
-                if normalized.len() >= 2 && normalized != token {
+            for part in split_identifier(buffer) {
+                let normalized = part.to_ascii_lowercase();
+                if normalized.len() >= 2 && normalized != *full_token {
                     output.push(normalized);
                 }
             }
@@ -337,16 +343,23 @@ pub fn tokenize(text: &str) -> Vec<String> {
         }
 
         let word = buffer.to_lowercase();
-
         if word.chars().count() >= 2 {
-            output.push(word.clone());
+            output.push(word);
+            let normalized_word = output.last().expect("full token was just pushed");
 
-            let chars: Vec<char> = word.chars().collect();
-
-            // Hangul syllable bigrams improve Korean partial matching.
-            if chars.iter().any(|c| is_hangul(*c)) && chars.len() >= 2 {
-                for pair in chars.windows(2) {
-                    output.push(pair.iter().collect::<String>());
+            // Avoid allocating a temporary Vec<char> for each Unicode token.
+            // Bigrams are emitted in the same order as the previous windows(2)
+            // implementation.
+            if normalized_word.chars().any(is_hangul) {
+                let mut chars = normalized_word.chars();
+                if let Some(mut previous) = chars.next() {
+                    for current in chars {
+                        let mut pair = String::with_capacity(previous.len_utf8() + current.len_utf8());
+                        pair.push(previous);
+                        pair.push(current);
+                        output.push(pair);
+                        previous = current;
+                    }
                 }
             }
         }
@@ -372,10 +385,12 @@ pub fn tokenize(text: &str) -> Vec<String> {
 
     // Preserve language spellings that cannot be represented by
     // ordinary ASCII identifier splitting.
-    let lower = text.to_lowercase();
-
     for special in ["c++", "c#", "f#"] {
-        if lower.contains(special) && !tokens.iter().any(|t| t == special) {
+        let found = text
+            .as_bytes()
+            .windows(special.len())
+            .any(|window| window.eq_ignore_ascii_case(special.as_bytes()));
+        if found && !tokens.iter().any(|token| token == special) {
             tokens.push(special.to_string());
         }
     }
@@ -734,6 +749,14 @@ mod tests {
 
         assert!(index.document_frequency("windows") >= 2);
         assert_eq!(index.document_frequency("not_existing"), 0);
+    }
+
+    #[test]
+    fn document_frequency_lookup_is_case_insensitive_without_changing_postings() {
+        let mut index = Bm25Index::new();
+        index.add_documents(documents());
+
+        assert_eq!(index.document_frequency("WINDOWS"), index.document_frequency("windows"));
     }
 
     #[test]

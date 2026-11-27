@@ -81,11 +81,15 @@ impl VectorIndex {
                 _ => {}
             }
 
-            if embeddings
-                .insert(document.id.clone(), document.embedding)
-                .is_some()
-            {
-                return Err(format!("Duplicate embedding ID: {}", document.id));
+            // Move the ID into the map instead of allocating a duplicate
+            // String for every indexed embedding.
+            match embeddings.entry(document.id) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    return Err(format!("Duplicate embedding ID: {}", entry.key()));
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(document.embedding);
+                }
             }
         }
 
