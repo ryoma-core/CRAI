@@ -87,33 +87,17 @@ or dataset labels change, treat that as a separate benchmark rather than a direc
 retrieval-mode comparison.
 
 
-## Golden Dataset v1 authoring standard
+## Optional retrieval relevance datasets
 
-A retrieval benchmark is only as trustworthy as its labels. Do not create expected source paths from memory, directory names, or model guesses. Build cases from files that actually exist in the active `Knowledge/Sources` corpus.
+A relevance dataset can be useful when a specific retrieval change needs a controlled offline comparison. It is optional research/evaluation input, not a required Human Gold Dataset and not the primary measure of answer correctness.
 
-Target: 50 cases. Use a balanced mix, adjusting the domain distribution to the actual corpus:
+- Do not create a mandatory target of 50–100 manually labeled cases.
+- Do not write expected answer claims or verdicts merely to make a benchmark pass.
+- If an experiment uses `expected_sources`, record who supplied the relevance judgments, the corpus/Generation fingerprint, and the dataset version. Treat the result as scoped to that experiment.
+- A path existence check proves only that a file is present in the corpus. It does not prove that the file is relevant or that an answer is correct.
+- User feedback from actual CRAI sessions is stored separately from offline relevance labels. Never silently convert either one into the other.
 
-| Question family | Target | What it tests |
-|---|---:|---|
-| Direct fact / definition | 10 | Exact terms, properties, limits, and behavior |
-| Procedure / operation | 10 | Ordered steps, prerequisites, and verification |
-| Troubleshooting / diagnosis | 10 | Symptoms, causes, logs, and remediation |
-| Comparison / distinction | 10 | Differences between related technologies or mechanisms |
-| Multi-source synthesis | 10 | Questions requiring evidence from multiple documents |
-
-Labeling rules:
-
-1. Open the source document and identify the exact section that supports the answer before adding its relative path.
-2. Add every source that materially supports the answer; do not add merely adjacent or topically similar files.
-3. Prefer one to three expected sources per case. Add more only when the answer genuinely requires them.
-4. Keep questions answerable from the indexed corpus. Do not use outside knowledge to fill missing documentation.
-5. Avoid duplicate questions, answer leakage from filenames, and questions that can be answered only by guessing the user's environment.
-6. Record the dataset version and do not silently change labels during a comparison series.
-7. Independently inspect at least 10 cases against the original documents before treating the metrics as a quality baseline.
-
-The current repository does not contain the user's local `Knowledge/Sources` corpus. Therefore the committed three-case Global Catalog dataset is an existing example, not a verified 50-case Golden Dataset. A 50-case file must not be fabricated until the actual source corpus is available for inspection.
-
-The CRAI_Tester `dataset` suite can validate the completed file's 50-case structure and verify that each `expected_sources` path resolves inside the local Knowledge Sources root. That path check does not prove semantic relevance; human source review is still required.
+The existing `run-retrieval-golden.ps1` filename is retained for compatibility. Its name does not make a Golden Dataset mandatory; it runs only when the operator supplies an optional relevance dataset.
 
 ## Workspace semantic and patch evaluation
 
@@ -707,35 +691,14 @@ On Linux, CRAI prefers Bubblewrap (`bwrap`) with `prlimit` and the language tool
 
 A domain check is either `passed`, `failed`, `timeout`, or `unavailable`. Unavailable checks are excluded from the pass-rate denominator and counted separately. Timeouts count as failures.
 
-### Human gold labels for Reviewer calibration
+### Optional legacy Reviewer calibration fixtures
 
-Each case may supply `reviewer_gold_claims`. A gold claim contains an ID, claim text, evidence IDs, and one human verdict from `supported`, `contradicted`, `insufficient_evidence`, or `unverifiable`. The Reviewer sees the claim and evidence but never sees the human verdict or annotator metadata. The benchmark requires one blind Reviewer prediction for every gold label.
+The answer-evaluation schema retains optional `reviewer_gold_claims` support for isolated calibration experiments and compatibility with existing fixtures. CRAI development does not require creating, maintaining, or expanding human-authored Reviewer gold labels. Do not add a Tier 0 task or release gate that depends on these records.
 
-Each gold label must declare provenance:
+For ordinary operation, AI Reviewer findings are attached to the specific evaluation run as advisory output. They can flag unsupported claims, citation mismatches, uncertainty, or omissions, but they are not compared against a manufactured human answer key and are never promoted to ground truth automatically. A user correction or approval is recorded only through an explicit user action in the feedback workflow.
 
-- A single-annotator reference uses exactly one `annotator_ids` entry and `adjudicated: false`.
-- An adjudicated gold label uses at least two distinct `annotator_ids` and `adjudicated: true`.
+Legacy calibration reports, if run, remain diagnostics scoped to their supplied labels. Their Brier/ECE or classification metrics must not silently change live Answer Gate policy or override user feedback.
 
-The report includes accuracy, per-class TP/FP/FN, precision, recall, F1, macro averages, a multiclass Brier score normalized to [0,1], Expected Calibration Error (ECE), and ten-bin reliability data. Lower Brier/ECE values indicate better probability calibration; higher F1 indicates better classification. It also distinguishes adjudicated labels from single-annotator reference labels. Macro averages include classes present in the gold set. Missing predictions, malformed/non-normalized probabilities, unknown evidence, duplicate labels, and non-independent Reviewer identities invalidate the calibration run. The Reviewer must return a four-class probability distribution that sums to one, with the selected verdict as its maximum-probability class.
-
-Example human-label record:
-
-~~~json
-{
-  "reviewer_gold_claims": [
-    {
-      "id": "label-kerberos-001",
-      "text": "The KDC issues a ticket-granting ticket.",
-      "evidence_ids": ["E1"],
-      "verdict": "supported",
-      "annotator_ids": ["annotator-a", "annotator-b"],
-      "adjudicated": true
-    }
-  ]
-}
-~~~
-
-The benchmark replaces these potentially descriptive IDs with opaque ordinal IDs before sending the blind task to the Reviewer. Annotator IDs and adjudication metadata are never sent to the Reviewer. Brier/ECE are calibration diagnostics; they do not automatically fine-tune the Reviewer weights or change the live Answer Gate threshold.
 
 
 ### Repeated model benchmark

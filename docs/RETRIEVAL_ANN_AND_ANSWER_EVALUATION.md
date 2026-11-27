@@ -250,56 +250,12 @@ Existing artifacts are not overwritten. Cached artifacts are checked against the
 current Embeddings JSONL fingerprint at Generation load; expensive checks are not run
 on every query.
 
-## 11. Golden Dataset bootstrap when no reviewed dataset exists
+## 11. Optional unlabeled ANN comparison set
 
-A reviewed Golden Dataset is not assumed to exist. The initial bootstrap must not label
-Exact results as ground truth. Use a two-stage process:
+A versioned unlabeled query set may be used for repeatable ANN-vs-exact neighbor agreement and latency measurements. It is optional and can be sourced from real usage only when the user chooses to retain those queries, or from clearly marked synthetic cases. Do not require manual relevance labels or a 30–50/50–100 case Gold Dataset.
 
-1. **Unlabeled paired Query Set:** create a versioned, immutable list of representative
-   questions from actual CRAI usage domains (Windows/AD, Linux, Rust/C++, networking,
-   security, and general knowledge). Run every query against the same active Generation
-   and the same query embedding. Persist the query text, stable query ID, Generation ID,
-   Embedding Model ID, dimensions, K, and query-set fingerprint. This is sufficient for
-   ANN-vs-Exact neighbor agreement and latency comparisons, but not relevance claims.
-2. **Human-reviewed relevance labels:** for each query, inspect candidate source chunks
-   and record relevant stable Chunk IDs with a short rationale. Keep labels separate
-   from retrieval output so Exact is not treated as the oracle for relevance. Track
-   label status (unreviewed, reviewed, disputed) and reviewer timestamp.
+An unlabeled paired query set can measure neighbor agreement and performance, but it cannot establish relevance or answer correctness. If an experiment later adds relevance judgments, keep them explicitly optional, provenance-tagged, and separate from user feedback. Never treat Exact Search output as relevance ground truth.
 
-The initial Query Set may be small (for example, 30-50 queries) and should cover Korean
-and English, short and long questions, exact error strings, conceptual questions, code
-implementation requests, and ambiguous/low-frequency terminology. Do not fabricate
-queries as if they were user history. Synthetic cases must be marked as synthetic.
-
-Suggested JSONL case shape:
-
-```json
-{
-  "schema_version": 1,
-  "query_id": "rust-ownership-001",
-  "query": "Rust에서 Vec의 소유권과 realloc 동작을 설명해줘",
-  "language": "ko",
-  "domain": "rust",
-  "origin": "synthetic",
-  "generation_id": "immutable-generation-id",
-  "embedding_model_id": "configured-model-id",
-  "dimensions": 1024,
-  "k": 10,
-  "relevant_chunk_ids": [],
-  "label_status": "unreviewed",
-  "label_rationale": null
-}
-```
-
-The dimensions and identifiers above are illustrative placeholders, not CRAI runtime
-values. A dataset validator must reject mixed generations/models/dimensions, duplicate
-query IDs, empty questions, malformed labels, and references to Chunk IDs absent from
-the bound generation. The first benchmark report must explicitly state that relevance
-metrics are unavailable while all labels are empty or unreviewed.
-
-Keep the Query Set and reviewed Golden Dataset as separate artifacts. This allows
-repeatable latency and neighbor-recall measurements immediately, while relevance
-evaluation grows only as labels are reviewed.
 
 ## 12. HNSW 0.3.5 implementation gate and lifecycle
 
@@ -510,43 +466,36 @@ Incremental publication is allowed only when the current embedding source is exa
 This is an explicit opt-in build operation. It does not automatically switch the default retrieval backend or run as part of every Knowledge sync. Recall and peak-memory measurements remain separate evaluation tasks.
 
 
-## 6. Answer Quality Evaluation 확장
+## 6. User-centered Answer Evaluation
 
-Answer Evaluation API는 정답 Claim Coverage만 계산하는 도구가 아니다. 응답 데이터에는 모델 식별자와 구조화된 Claim/Reasoning 정보를 함께 전달한다.
+The Answer Evaluation subsystem has two distinct roles:
 
-- `model_id`: 모델별 결과 집계 키. 동일 Dataset/Case를 여러 모델이 각각 응답하면 모델별 Coverage, Claim Precision, Citation ID Validity, Unsupported Claim Rate 및 Reasoning Structure Validity를 비교한다.
-- `expected_claim_id`: 관측 Claim을 Dataset의 정답 Claim에 명시적으로 연결한다. 지정된 ID는 반드시 해당 Case의 정답 Claim이어야 한다.
-- `reasoning_steps`: 각 단계의 고유 ID, 선행 단계(`depends_on`), 뒷받침하는 정답 Claim ID(`supports_claim_ids`)를 기록한다. 누락된 참조와 순환 의존성을 검출한다. 이는 외부에서 검증 가능한 근거·전제 그래프이며 모델의 비공개 Chain-of-Thought를 수집하는 용도가 아니다.
-- `mutually_exclusive_claim_groups`: 동시에 참이라고 주장할 수 없는 Claim ID 그룹이다. 응답에서 그룹의 Claim을 둘 이상 명시적으로 주장하면 구조적 모순으로 집계한다.
-- `claim_reviews`: 별도 Reviewer가 Claim별로 `supported`, `contradicted`, `insufficient_evidence`, `unverifiable` 중 하나를 기록한다. Reviewer Model ID는 Answer Model ID와 달라야 하며, `supported`와 `contradicted` 판정에는 실제 Citation ID가 필요하다.
+1. **Execution history and user feedback are the primary quality record.** Each evaluated answer must be associated with a stable run identity and preserve the question, answer, model/runtime identity, prompt and generation settings, active Generation, retrieval/citation trace, Reviewer findings, timing, token usage, and any subsequent correction or approval.
+2. **Offline labeled benchmarks are optional diagnostics.** Existing `expected_claims`, `expected_sources`, and `reviewer_gold_claims` formats may support controlled experiments, but they are not required for Tier 0 and must not create a requirement to author a 50–100 case Human Gold Dataset.
 
-이 검사는 추론 그래프의 구조적 무결성과 사전에 정의한 배타 조건을 검증한다. 독립 Reviewer 결과가 제공되면 그 결과를 집계하지만, Reviewer가 실제로 독립적이거나 판정이 옳은지를 시스템이 증명하지는 않는다. 자연어 의미 모순, 전제의 진실성, 복잡한 수학·논리 추론의 정답 여부를 자동 보장하지 않는다.
+### User feedback contract
 
-### Evidence Gate
+Feedback attaches to a specific answer/run and uses distinct event types:
 
-Knowledge 응답의 `crai_evidence_gate`는 잘못된 Citation ID 또는 약한 어휘적 근거 신호가 있으면 `review_required`를 반환한다. 이 Gate는 현재 경고 전용이며 답변 생성을 차단하지 않는다. 출처와 문장의 어휘적 일치가 의미적 함의를 증명하지 않으므로, `evidence_linked_semantics_unverified`도 정답 승인으로 해석하면 안 된다.
+- `incorrect_content`: user identifies a factual or procedural error.
+- `insufficient_evidence`: answer may be plausible but its cited support is missing, weak, or incomplete.
+- `correction_requested`: user requests a revised answer; this is not approval.
+- `approved`: user explicitly accepts the answer or a particular correction.
 
-### 모델 비교 규칙
+Persist the original answer and append feedback/correction events rather than overwriting history. Record actor, timestamp, run ID, answer revision, and claim/evidence references where available. A correction request must never be interpreted as approval. User feedback must not directly mutate authoritative Knowledge; any Knowledge promotion remains a separate governed action.
 
-1. 같은 Dataset Version/Fingerprint와 Case ID를 사용한다.
-2. 각 응답에 정확한 `model_id`를 기록한다.
-3. 동일 Case에 대해 모델별 응답을 각각 제출한다.
-4. 모델 간 비교는 같은 Case 집합에 대한 결과만 비교한다.
-5. 검색 결과/Generation이 다르면 Answer Model 비교와 Retrieval 비교를 분리해 기록한다.
+### AI-assisted evaluation is advisory
 
+A Reviewer may report unsupported claims, invalid or mismatched citations, missing evidence, uncertainty, contradictions, or omissions. Store the Reviewer model/runtime/configuration identity and its findings with the run. Reviewer output is not a gold label, is not a user decision, and cannot approve its own answer or change an Answer Gate policy automatically.
 
-독립 Claim Review 예시:
+### Repeated measurement and comparisons
 
-~~~json
-{
-  "claim_id": "claim-001",
-  "reviewer_model_id": "gemma-reviewer-v1",
-  "verdict": "contradicted",
-  "evidence_ids": ["K2"]
-}
-~~~
+Repeat the same task under controlled model/runtime/configuration versions and preserve per-run results. Report sample count, mean, variance, p50/p95 latency, token usage, and paired deltas. Separate user feedback outcomes, deterministic checks, and AI Reviewer findings in reports; do not collapse them into one opaque correctness score. No feedback means unknown, not approved.
 
-Reviewer는 Answer Model과 구분된 Runtime/Model이어야 한다. API는 ID의 형식적 구분과 Citation ID 존재 여부를 검사하지만, 실제 프로세스 분리·모델 가중치 독립성·Reviewer의 판정 품질은 별도 운영/Benchmark에서 검증해야 한다. `insufficient_evidence`는 환각 확정이 아니라 근거 부족이며, `contradicted`와 분리해 집계한다.
+### Deterministic Regression Gate
 
+Regression gates apply only to checks with objectively machine-verifiable outcomes, including Cargo tests and compiler checks, configuration/schema validation, arithmetic and unit-conversion fixtures, and Asset/GLB structural/load validation. Knowledge, Bevy, Asset, and Recovery E2E tests should record explicit pass/fail/unavailable states. AI Reviewer verdicts and inferred answer correctness are not deterministic gate inputs.
 
-현재 `POST /api/evaluation/answers/run`은 모델을 직접 호출하지 않는다. 동일한 Case Set을 각 모델과 독립 Reviewer로 실행해 얻은 응답/판정 레코드를 받아 점수화하는 API다. 모델 실행, Reviewer Runtime 격리, Prompt/Generation 통제는 별도의 실행 Orchestrator가 담당해야 한다. 이 API의 모델 비교는 각 모델이 Dataset의 모든 Case에 대해 응답을 제출하도록 강제해 불균형 표본 비교를 거부한다.
+### Legacy calibration support
+
+The existing optional `reviewer_gold_claims` path may remain available for focused research and compatibility. It is not a required development deliverable, and no new manually labeled gold set should be created as a prerequisite. Its calibration metrics are descriptive of the supplied sample only and must not be treated as universal Reviewer correctness or user approval.

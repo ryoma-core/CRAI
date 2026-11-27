@@ -237,7 +237,7 @@ Acceptance direction:
 Acceptance direction:
 - Query class selects candidate retrieval channels and budgets.
 - Existing BM25/vector retrieval remains a fallback.
-- Retrieval quality is measured against a stable golden dataset.
+- Retrieval quality can be compared with optional, versioned relevance datasets; a manually authored Gold Dataset is not a Tier 0 prerequisite.
 
 ### Phase 4 — Knowledge Integrity
 
@@ -270,7 +270,7 @@ Acceptance direction:
 Acceptance direction:
 - Version/environment differences are not mislabeled as contradictions.
 - Alternative hypotheses are checked against evidence.
-- Calibration is measured on labeled examples.
+- Reviewer calibration may be explored with optional research labels; it is not a required Tier 0 acceptance gate and must not override direct user feedback.
 
 ### Phase 7 — Advanced Reasoning
 
@@ -295,23 +295,40 @@ Acceptance direction:
 
 ## 7. Evaluation Harness Requirements
 
-Every phase must add measurable regression coverage. Do not use feature presence, generated token count, or model self-reported confidence as proof of quality.
+Every phase must add measurable regression coverage. Do not use feature presence, generated token count, or model self-reported confidence as proof of quality. Evaluation is a continuing capability, not a requirement to manufacture a human-authored answer corpus.
+
+### Tier 0 implementation order
+
+1. **Evaluation execution and result recording:** persist each run's question, answer, model/runtime identity, prompt and generation settings, active Knowledge Generation, dataset/configuration fingerprints where applicable, retrieval trace, citations, Reviewer findings, timings, token usage, and outcome.
+2. **Dataset / Model / Runtime Configuration Versioning:** record immutable identifiers or fingerprints for every input that can affect a run. Do not require a pre-authored answer label set.
+3. **Repeated measurement and statistics:** support repeat runs, per-run distributions, p50/p95 latency, token/cost metrics, variance, and paired comparisons when the same task is repeated under controlled settings.
+4. **Deterministic Regression Gate:** enforce objective checks only, including Cargo tests/compiler checks, configuration/schema validation, arithmetic and unit conversion fixtures, and machine-verifiable artifact constraints. A deterministic gate must not treat an LLM Reviewer verdict as a pass/fail oracle.
+5. **Domain E2E:** Knowledge retrieval and persistence, Bevy project integration, Asset/GLB structure and load validation, and Recovery/crash-restart workflows.
+6. **Evaluation and Security Policy Protection:** protect evaluation records, feedback, dataset/configuration versions, audit history, and approval boundaries from unauthorized mutation.
+
+### User-centered answer evaluation
+
+- Capture user feedback against a specific answer/run, with distinct categories: incorrect content, insufficient or missing evidence, correction requested, and approved.
+- Preserve the original answer, subsequent corrections, approval state, actor, timestamp, and links to relevant claims/citations. Feedback must not silently rewrite authoritative Knowledge.
+- A correction request is not approval. Only an explicit user action may mark an answer or correction as approved.
+- AI-assisted Reviewer output may identify unsupported claims, citation mismatches, uncertainty, and likely omissions. Store it as an advisory assessment with Reviewer model/configuration identity; never convert it into a gold label or accepted truth automatically.
+- Compare models and runtime configurations using the same task/run context where possible. Report user approval and correction trends separately from deterministic pass rates and AI Reviewer findings.
+- Track evaluation coverage and sample counts. Absence of user feedback means unknown, not implicitly correct.
+
+### Metric families
 
 | Area | Candidate metrics |
 |---|---|
-| Retrieval | Recall@K, Precision@K, MRR, nDCG, latency |
-| Provenance | Source attribution accuracy, locator resolution rate, lineage completeness |
-| Entity Resolution | Precision, Recall, merge error rate, unresolved mention rate |
-| Graph Retrieval | Path validity, evidence recall, hop/fan-out cost |
-| Contradiction | Precision, Recall, false-conflict rate |
-| Answer | Correctness, faithfulness, citation/evidence support |
-| Reasoning | Multi-step task accuracy, plan success, tool-use correctness |
-| Calibration | Brier Score, Expected Calibration Error, selective risk/coverage |
-| Self-Correction | Before/after correctness, regression rate, unnecessary-edit rate |
+| Retrieval | Optional relevance Recall@K, Precision@K, MRR, nDCG, latency |
+| Provenance | Locator resolution rate, lineage completeness, citation integrity |
+| User feedback | Approval rate, correction-request rate, incorrect-content rate, insufficient-evidence rate, time-to-approval |
+| AI Reviewer | Finding counts by category, citation mismatch rate, uncertainty flags; advisory only |
+| Deterministic | Test/compiler/configuration pass rate, arithmetic fixture exactness, artifact validation |
+| Reasoning / E2E | Plan completion, tool-use validity, Knowledge/Bevy/Asset/Recovery E2E outcomes |
 | Operations | Sync duration, incremental work avoided, peak memory, storage, latency, token cost |
+| Repeated runs | Mean, variance, p50/p95, paired deltas, sample count |
 
-Maintain human-labeled gold examples for claims, contradictions, and answer correctness. Keep evaluation datasets versioned and compare new behavior against a fixed baseline.
-
+Optional manually labeled retrieval or answer datasets may be used for a focused research experiment, but they are not a Tier 0 prerequisite, must not be fabricated, and must not be conflated with user feedback collected from real sessions.
 ## 8. Engineering Constraints
 
 1. Preserve current Generation Publish/Rollback and recovery guarantees.
