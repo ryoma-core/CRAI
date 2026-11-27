@@ -1923,6 +1923,7 @@ mod tests {
             true,
             &planned,
             None,
+            "backend-test-instance",
         )
         .await
         .expect("persist QueryExecution");
