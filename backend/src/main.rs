@@ -6380,7 +6380,7 @@ async fn chat(
         let queries = query_plan.queries.clone();
         let query_count = queries.len();
 
-        database::create_query_execution(
+        let fencing_token = database::create_query_execution(
             &state.user_db,
             query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
             query,
@@ -6397,13 +6397,6 @@ async fn chat(
                 "error": "QueryExecution persistence failed",
                 "details": error.to_string()
             })),
-        ))?;
-        let fencing_token = database::query_execution_fencing_token(
-            &state.user_db,
-            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
-        ).await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"QueryExecution fencing token lookup failed","details":error.to_string()})),
         ))?;
         query_execution_guard = Some(database::QueryExecutionGuard::new(
             &state.user_db,
