@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use uuid::Uuid;
 
 use crate::agent_control;
@@ -1883,6 +1883,15 @@ pub async fn save_conversation(
         }
     }
 
+    let mut message_ids = HashSet::with_capacity(payload.messages.len());
+    for message in &payload.messages {
+        if let Some(message_id) = message.id.as_deref() {
+            if message_id.trim().is_empty() || message_id.len() > 128 || !message_ids.insert(message_id) {
+                return Err(api_error(StatusCode::BAD_REQUEST, "Message IDs must be non-empty, unique, and at most 128 bytes"));
+            }
+        }
+    }
+
     let id = payload
         .id
         .clone()
@@ -1948,11 +1957,8 @@ pub async fn save_conversation(
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-        sqlx::query("DELETE FROM messages WHERE conversation_id = ?")
-            .bind(&id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        // Preserve stable Message rows. Execution records reference these IDs as
+        // audit anchors, so a conversation save must never delete/recreate them.
     } else {
         sqlx::query(
             "INSERT INTO conversations (id, project_id, title, is_archived)
@@ -1973,9 +1979,14 @@ pub async fn save_conversation(
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-        sqlx::query(
+        let persisted = sqlx::query(
             "INSERT INTO messages (id, conversation_id, role, content, evidence_envelope_json)
-             VALUES (?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                role=excluded.role,
+                content=excluded.content,
+                evidence_envelope_json=excluded.evidence_envelope_json
+             WHERE messages.conversation_id = excluded.conversation_id",
         )
         .bind(&message_id)
         .bind(&id)
@@ -1985,6 +1996,12 @@ pub async fn save_conversation(
         .execute(&mut *tx)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if persisted.rows_affected() != 1 {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Message ID is already owned by another conversation",
+            ));
+        }
 
         if let Some(envelope) = message.evidence_envelope.as_ref() {
             let query_execution_id = envelope

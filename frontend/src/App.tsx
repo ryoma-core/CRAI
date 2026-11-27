@@ -9,6 +9,7 @@ import AssetWorkspace from './AssetWorkspace'
 
 type Message = {
   id: number
+  persistenceId: string
   role: 'user' | 'assistant'
   content: string
   time: string
@@ -818,6 +819,7 @@ function App() {
     evidenceEnvelope?: Message['evidenceEnvelope'],
   ): Message => ({
     id: ++messageIdRef.current,
+    persistenceId: window.crypto.randomUUID(),
     role,
     content,
     completionStatus,
@@ -1029,6 +1031,7 @@ ${fileContext}`
         title,
         is_archived: isArchived || activeConversationProjectId !== null,
         messages: conversationMessages.map((message) => ({
+          id: message.persistenceId,
           role: message.role,
           content: message.content,
           evidence_envelope: message.evidenceEnvelope,
@@ -1112,6 +1115,7 @@ ${fileContext}`
           )
           .map((message) => ({
             id: ++messageIdRef.current,
+            persistenceId: message.id,
             role: message.role,
             content: message.content,
             evidenceEnvelope: message.evidence_envelope ?? undefined,
