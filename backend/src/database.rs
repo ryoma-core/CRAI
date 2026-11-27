@@ -144,13 +144,47 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(3)")
         .execute(pool)
         .await?;
-    // A process restart must not leave executions looking active forever.
+    // Additive QueryExecution lifecycle migration. Existing rows and evidence remain intact.
+    let execution_columns = sqlx::query("PRAGMA table_info(query_executions)")
+        .fetch_all(pool)
+        .await?;
+    let mut existing_columns = execution_columns
+        .iter()
+        .map(|row| row.get::<String, _>("name").to_ascii_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+    for (name, definition) in [
+        ("normalizer_version", "TEXT NOT NULL DEFAULT 'whitespace-v1'"),
+        ("retrieval_started_at", "TEXT"),
+        ("retrieval_completed_at", "TEXT"),
+        ("generation_started_at", "TEXT"),
+        ("generation_completed_at", "TEXT"),
+        ("review_completed_at", "TEXT"),
+        ("owner_instance_id", "TEXT"),
+        ("owner_fencing_token", "INTEGER NOT NULL DEFAULT 0"),
+        ("lease_expires_at", "TEXT"),
+    ] {
+        if existing_columns.insert(name.to_string()) {
+            sqlx::query(&format!("ALTER TABLE query_executions ADD COLUMN {name} {definition}"))
+                .execute(pool)
+                .await?;
+        }
+    }
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_query_executions_lease ON query_executions(status, lease_expires_at)")
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(4)")
+        .execute(pool)
+        .await?;
+    // Recover only executions whose explicit lease expired. A different live
+    // Backend instance may be using this same SQLite database.
     sqlx::query(
         r#"UPDATE query_executions
            SET status='interrupted',
-               outcome_json='{"reason":"backend_restart"}',
+               outcome_json=COALESCE(outcome_json, '{"reason":"execution_lease_expired"}'),
                completed_at=CURRENT_TIMESTAMP
-           WHERE status IN ('planned', 'retrieved')"#,
+           WHERE status IN ('planned', 'retrieved')
+             AND lease_expires_at IS NOT NULL
+             AND lease_expires_at <= CURRENT_TIMESTAMP"#,
     )
     .execute(pool)
     .await?;
@@ -1502,19 +1536,6 @@ pub async fn initialize_split(
     initialize_user_schema(&user).await?;
     initialize_agent_schema(&agent).await?;
 
-    // Recover only non-terminal executions. A handler-level guard records ordinary
-    // failures; this path distinguishes executions abandoned by process termination.
-    sqlx::query(
-        "UPDATE query_executions SET status='interrupted', outcome_json=COALESCE(outcome_json, ?), completed_at=CURRENT_TIMESTAMP WHERE status IN ('planned','retrieved')"
-    )
-    .bind(serde_json::json!({
-        "failure_stage": "backend_restart",
-        "failure_reason": "Backend restarted before QueryExecution reached a terminal state",
-        "retryable": true
-    }).to_string())
-    .execute(&user)
-    .await?;
-
     // A process restart must not leave a Repair Run looking live. Mark it interrupted
     // and retain its evidence so an operator can inspect/resume it without replaying
     // side effects automatically.
@@ -1586,23 +1607,34 @@ pub async fn create_query_execution(
     decomposed: bool,
     planned_queries: &[String],
     project_id: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    owner_instance_id: &str,
+) -> Result<i64, sqlx::Error> {
+    let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let result = sqlx::query(
         r#"INSERT INTO query_executions
-           (id, schema_version, query_text, normalized_query, planner_version, decomposed,
-            planned_queries_json, project_id, status)
-           VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, ?, ?, ?, 'planned')"#,
+           (id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
+            decomposed, planned_queries_json, project_id, status, owner_instance_id,
+            owner_fencing_token, lease_expires_at, retrieval_started_at)
+           VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?,
+             (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
+             datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
     )
     .bind(id)
     .bind(query_text)
-    .bind(query_text.split_whitespace().collect::<Vec<_>>().join(" "))
+    .bind(&normalized_query)
     .bind(planner_version)
     .bind(decomposed)
     .bind(serde_json::to_string(planned_queries).unwrap_or_else(|_| "[]".to_string()))
     .bind(project_id)
+    .bind(owner_instance_id)
     .execute(pool)
     .await?;
-    Ok(())
+    let _ = result;
+    let token: i64 = sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Ok(token)
 }
 
 pub async fn persist_retrieval_run(
@@ -1659,12 +1691,15 @@ pub async fn persist_retrieval_run(
             .await?;
         }
     }
-    sqlx::query(
-        "UPDATE query_executions SET status='retrieved', completed_at=CURRENT_TIMESTAMP WHERE id=?",
+    let transitioned = sqlx::query(
+        "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned'",
     )
     .bind(query_execution_id)
     .execute(&mut *tx)
     .await?;
+    if transitioned.rows_affected() != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -1719,12 +1754,16 @@ pub async fn complete_query_execution(
     pool: &SqlitePool,
     id: &str,
     outcome: &Value,
+    owner_instance_id: &str,
+    fencing_token: i64,
 ) -> Result<(), sqlx::Error> {
     let result = sqlx::query(
-        "UPDATE query_executions SET status='answered', outcome_json=?, completed_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('planned','retrieved')",
+        "UPDATE query_executions SET status='answered', outcome_json=?, generation_completed_at=CURRENT_TIMESTAMP, review_completed_at=CURRENT_TIMESTAMP, completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
     )
     .bind(outcome.to_string())
     .bind(id)
+    .bind(owner_instance_id)
+    .bind(fencing_token)
     .execute(pool)
     .await?;
     if result.rows_affected() != 1 {
@@ -1733,32 +1772,89 @@ pub async fn complete_query_execution(
     Ok(())
 }
 
-/// Best-effort lifecycle guard for a QueryExecution owned by one chat request.
-/// If the handler exits before explicitly completing the execution, Drop schedules
-/// a durable failed state. A process crash still falls back to startup recovery.
+/// Owns a QueryExecution lease. Heartbeats extend the lease while this request
+/// is alive; every state mutation is fenced by owner ID and token.
 pub struct QueryExecutionGuard {
     pool: SqlitePool,
     id: String,
+    owner_instance_id: String,
+    fencing_token: i64,
     armed: bool,
+    heartbeat: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl QueryExecutionGuard {
-    pub fn new(pool: &SqlitePool, id: impl Into<String>) -> Self {
-        Self { pool: pool.clone(), id: id.into(), armed: true }
+    pub fn new(
+        pool: &SqlitePool,
+        id: impl Into<String>,
+        owner_instance_id: impl Into<String>,
+        fencing_token: i64,
+    ) -> Self {
+        let id = id.into();
+        let owner_instance_id = owner_instance_id.into();
+        let heartbeat_pool = pool.clone();
+        let heartbeat_id = id.clone();
+        let heartbeat_owner = owner_instance_id.clone();
+        let heartbeat = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                match sqlx::query(
+                    "UPDATE query_executions SET lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved') AND lease_expires_at > CURRENT_TIMESTAMP"
+                )
+                .bind(&heartbeat_id)
+                .bind(&heartbeat_owner)
+                .bind(fencing_token)
+                .execute(&heartbeat_pool)
+                .await {
+                    Ok(result) if result.rows_affected() == 1 => {}
+                    Ok(_) => {
+                        eprintln!("QueryExecution lease lost for {heartbeat_id}; owner fencing stopped heartbeat");
+                        break;
+                    }
+                    Err(error) => eprintln!("QueryExecution heartbeat failed for {heartbeat_id}: {error}"),
+                }
+            }
+        });
+        Self {
+            pool: pool.clone(),
+            id,
+            owner_instance_id,
+            fencing_token,
+            armed: true,
+            heartbeat: Some(heartbeat),
+        }
+    }
+
+    pub fn owner_instance_id(&self) -> &str {
+        &self.owner_instance_id
+    }
+
+    pub fn fencing_token(&self) -> i64 {
+        self.fencing_token
     }
 
     pub fn disarm(&mut self) {
         self.armed = false;
+        if let Some(task) = self.heartbeat.take() {
+            task.abort();
+        }
     }
 }
 
 impl Drop for QueryExecutionGuard {
     fn drop(&mut self) {
+        if let Some(task) = self.heartbeat.take() {
+            task.abort();
+        }
         if !self.armed {
             return;
         }
         let pool = self.pool.clone();
         let id = self.id.clone();
+        let owner = self.owner_instance_id.clone();
+        let token = self.fencing_token;
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let outcome = serde_json::json!({
@@ -1767,10 +1863,12 @@ impl Drop for QueryExecutionGuard {
                     "retryable": true
                 }).to_string();
                 if let Err(error) = sqlx::query(
-                    "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('planned','retrieved')"
+                    "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved')"
                 )
                 .bind(outcome)
                 .bind(&id)
+                .bind(&owner)
+                .bind(token)
                 .execute(&pool)
                 .await {
                     eprintln!("Failed to persist QueryExecution failure state for {id}: {error}");

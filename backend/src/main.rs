@@ -77,6 +77,7 @@ const PROJECT_MANIFEST_CONTEXT_LIMIT: usize = 32 * 1024;
 const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 
 pub struct AppState {
+    pub(crate) backend_instance_id: String,
     pub(crate) knowledge_root: PathBuf,
     pub(crate) runtime_manager: Arc<runtime_manager::RuntimeManager>,
     pub(crate) client: Client,
@@ -285,8 +286,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // is bound. The API can report liveness while the index initializes.
     let initial_retriever = retriever::Retriever::new();
     let knowledge_status = Arc::new(tokio::sync::RwLock::new("loading".to_string()));
+    // Stable identity for this Backend process; each process gets an independent owner ID.
+    let backend_instance_id = Uuid::new_v4().to_string();
+    println!("CRAI Backend Instance: {backend_instance_id}");
     // Application state
     let state = Arc::new(AppState {
+        backend_instance_id: backend_instance_id.clone(),
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
             Client::builder()
                 .timeout(Duration::from_secs(190))
@@ -6383,6 +6388,7 @@ async fn chat(
             query_plan.decomposed,
             &queries,
             payload.get("project_id").and_then(Value::as_str),
+            &state.backend_instance_id,
         )
         .await
         .map_err(|error| (
@@ -6392,9 +6398,18 @@ async fn chat(
                 "details": error.to_string()
             })),
         ))?;
+        let fencing_token = database::query_execution_fencing_token(
+            &state.user_db,
+            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+        ).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"QueryExecution fencing token lookup failed","details":error.to_string()})),
+        ))?;
         query_execution_guard = Some(database::QueryExecutionGuard::new(
             &state.user_db,
             query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            &state.backend_instance_id,
+            fencing_token,
         ));
 
         // Each planned query gets hybrid retrieval; RRF then combines the
@@ -6940,6 +6955,8 @@ async fn chat(
                 "semantic_verification": body.pointer("/crai_grounding/semantic_verification"),
                 "evidence_status": body.pointer("/crai_evidence_flow/status")
             }),
+            query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id(),
+            query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token(),
         )
         .await
         .map_err(|error| (
