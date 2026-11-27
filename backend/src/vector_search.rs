@@ -130,7 +130,7 @@ impl VectorIndex {
                 best.peek().is_some_and(|worst| {
                     score.total_cmp(&worst.score) == Ordering::Greater
                         || (score.total_cmp(&worst.score) == Ordering::Equal
-                            && document_id < &worst.document_id)
+                            && document_id.as_str() < worst.document_id)
                 })
             };
 
