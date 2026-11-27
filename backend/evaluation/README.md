@@ -334,6 +334,50 @@ model identity are known. The hash cache intentionally trades immediate
 detection of same-size/same-mtime edits for lower I/O; use
 `CRAI_KNOWLEDGE_FORCE_HASH=1` for a full source-hash audit.
 
+## Recovery and large-corpus Sync verification
+
+The following checks complement the unit-level journal/checkpoint recovery tests:
+
+- `benchmark-knowledge-sync-repeat.ps1` calls the Incremental Sync endpoint
+  repeatedly against an already valid active Generation. It records each
+  response's inventory, extraction, validation, aggregate, embedding reuse,
+  and optional backend process memory snapshots. A no-op contract violation
+  (Generation changed, Extraction/Aggregate ran, source changes were reported,
+  or new embeddings were generated) exits with code 2.
+- `verify-generation-recovery.ps1` checks that the durable active pointer,
+  pipeline status, and in-memory Retriever all resolve to the same Generation.
+- `stress-generation-build.ps1` checks concurrent build contention across
+  independent backend processes sharing one Knowledge root.
+
+Run the repeat benchmark only after an initial Sync has completed and the
+active Generation is valid:
+
+```powershell
+.\benchmark-knowledge-sync-repeat.ps1 -BaseUrl http://127.0.0.1:8080 -Repeats 5 -BackendProcessId <backend-pid>
+```
+
+The process memory values are snapshots before and after each request, not
+peak RSS. For peak-memory measurements, collect process working set/private
+bytes at a short sampling interval with an external process monitor while
+running a controlled large-corpus Sync. Keep the source inventory, model
+identity, worker count, and machine load fixed when comparing runs.
+
+The pipeline unit tests also cover partial-staging resume, completed document
+checkpoint reuse, changed-source checkpoint invalidation, torn journal-tail
+repair, and active-pointer preservation. The incremental mutation regression
+covers one modified file, one renamed file, one deleted file, and one unchanged
+file, asserting the exact added/modified/unchanged/deleted counts and resulting
+manifest paths.
+
+A true process-kill test must be performed in an isolated test Knowledge root.
+Do not terminate the production backend or interrupt a live production Sync.
+For a controlled crash/restart run, stop the test backend while Sync is in
+progress, restart it against the same test root, then verify the active pointer
+with `verify-generation-recovery.ps1`. Compare the resumed document count and
+Embedding generated/reused counts with the pre-crash run. Do not infer exactly-once
+Extraction from Chunk totals alone; use checkpoint resume counts and per-document
+checkpoint/journal evidence.
+
 ## HNSW library version
 
 The production dependency is pinned to `hnsw_rs = 0.3.5`. Its upstream
