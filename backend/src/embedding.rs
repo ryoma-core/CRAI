@@ -490,7 +490,7 @@ impl EmbeddingStore {
                 for record in ordered {
                     serde_json::to_writer(&mut writer, record)
                         .map_err(|error| format!("Embedding checkpoint serialization failed: {error}"))?;
-                    writer.write_all(b"\\n")
+                    writer.write_all(b"\n")
                         .map_err(|error| format!("Embedding checkpoint write failed: {error}"))?;
                 }
                 writer.flush()
@@ -669,8 +669,8 @@ mod tests {
         let contents = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].contains("\\"chunk-a\\""));
-        assert!(lines[1].contains("\\"chunk-b\\""));
+        assert!(lines[0].contains(r#""chunk-a""#));
+        assert!(lines[1].contains(r#""chunk-b""#));
         assert_eq!(records[0].embedding, vec![0.3, 0.4]);
 
         std::fs::remove_dir_all(root).unwrap();

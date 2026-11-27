@@ -387,9 +387,10 @@ async fn embed_batch(
         .collect();
 
     // Persist the recovery checkpoint before moving records into the live store.
-    save_checkpoint_batch(checkpoint_dir, model_id, &records)?;
+    let record_count = records.len();
+    save_checkpoint_batch(checkpoint_dir, model_id, &records, store.dimensions())?;
     store.upsert(records)?;
-    Ok(records.len())
+    Ok(record_count)
 }
 
 fn parse_chunk_line(line: &str, line_number: usize) -> Result<Option<ChunkInput>, String> {
@@ -720,6 +721,7 @@ fn save_checkpoint_batch(
     checkpoint_dir: &Path,
     model_id: &str,
     records: &[EmbeddingRecord],
+    existing_dimensions: Option<usize>,
 ) -> Result<(), String> {
     if records.is_empty() {
         return Ok(());
@@ -734,7 +736,7 @@ fn save_checkpoint_batch(
 
     // Serialize borrowed records directly. This avoids cloning every embedding
     // vector just to build a temporary checkpoint store.
-    EmbeddingStore::save_records(&checkpoint_path, model_id, records, None)
+    EmbeddingStore::save_records(&checkpoint_path, model_id, records, existing_dimensions)
 }
 
 #[cfg(test)]
