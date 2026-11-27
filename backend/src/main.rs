@@ -5851,6 +5851,7 @@ async fn enforce_answer_gate(
         });
         return;
     };
+    let initial_missing_knowledge_claims = extract_missing_knowledge_claims(response);
 
     let original_answer = response
         .pointer("/choices/0/message/content")
@@ -5975,7 +5976,15 @@ async fn enforce_answer_gate(
     }
 
     if let Some(final_reason) = answer_benchmark::answer_gate_rejection_reason(response) {
-        let missing_knowledge_claims = extract_missing_knowledge_claims(response);
+        let mut missing_knowledge_claims = extract_missing_knowledge_claims(response);
+        for initial_claim in initial_missing_knowledge_claims {
+            let initial_id = initial_claim.get("claim_id").cloned().unwrap_or(Value::Null);
+            if !missing_knowledge_claims.iter().any(|claim| {
+                claim.get("claim_id").cloned().unwrap_or(Value::Null) == initial_id
+            }) {
+                missing_knowledge_claims.push(initial_claim);
+            }
+        }
         if !citations.is_empty() && !missing_knowledge_claims.is_empty() {
             let mut gap = response.get("crai_knowledge_gap").cloned()
                 .unwrap_or_else(|| json!({"detected":true,"local_retrieval_count":citations.len()}));
