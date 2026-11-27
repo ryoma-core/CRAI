@@ -2,6 +2,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     Row, SqlitePool,
 };
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -78,7 +79,67 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .execute(pool)
             .await?;
     }
-    sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(2)")
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS query_executions (
+            id TEXT PRIMARY KEY,
+            schema_version TEXT NOT NULL,
+            query_text TEXT NOT NULL,
+            planner_version TEXT NOT NULL,
+            decomposed INTEGER NOT NULL DEFAULT 0,
+            planned_queries_json TEXT NOT NULL,
+            project_id TEXT,
+            status TEXT NOT NULL DEFAULT 'planned',
+            outcome_json TEXT,
+            message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_query_executions_created ON query_executions(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_query_executions_message ON query_executions(message_id);
+        CREATE INDEX IF NOT EXISTS idx_query_executions_project ON query_executions(project_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS retrieval_runs (
+            id TEXT PRIMARY KEY,
+            query_execution_id TEXT NOT NULL UNIQUE REFERENCES query_executions(id) ON DELETE CASCADE,
+            schema_version TEXT NOT NULL,
+            generation_id TEXT,
+            strategy TEXT NOT NULL,
+            top_k INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'completed',
+            metadata_json TEXT NOT NULL,
+            message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_retrieval_runs_created ON retrieval_runs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_retrieval_runs_message ON retrieval_runs(message_id);
+        CREATE INDEX IF NOT EXISTS idx_retrieval_runs_generation ON retrieval_runs(generation_id);
+
+        CREATE TABLE IF NOT EXISTS retrieval_channel_hits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            retrieval_run_id TEXT NOT NULL REFERENCES retrieval_runs(id) ON DELETE CASCADE,
+            query_index INTEGER NOT NULL,
+            channel TEXT NOT NULL,
+            chunk_id TEXT NOT NULL,
+            rank INTEGER NOT NULL,
+            score REAL,
+            distance REAL,
+            UNIQUE(retrieval_run_id, query_index, channel, chunk_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_retrieval_channel_hits_run ON retrieval_channel_hits(retrieval_run_id, query_index, channel, rank);
+
+        CREATE TABLE IF NOT EXISTS retrieval_fallbacks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            retrieval_run_id TEXT NOT NULL REFERENCES retrieval_runs(id) ON DELETE CASCADE,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_retrieval_fallbacks_run ON retrieval_fallbacks(retrieval_run_id);
+        "#,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(3)")
         .execute(pool)
         .await?;
     Ok(())
@@ -1573,6 +1634,208 @@ mod tests {
         assert_eq!(content, "legacy answer");
         assert_eq!(envelope, None);
         assert_eq!(migration_count, 1);
+
+        databases.user.close().await;
+        databases.agent.close().await;
+    }
+
+
+pub async fn create_query_execution(
+    pool: &SqlitePool,
+    id: &str,
+    query_text: &str,
+    planner_version: &str,
+    decomposed: bool,
+    planned_queries: &[String],
+    project_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO query_executions
+           (id, schema_version, query_text, planner_version, decomposed,
+            planned_queries_json, project_id, status)
+           VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, ?, ?, 'planned')"#,
+    )
+    .bind(id)
+    .bind(query_text)
+    .bind(planner_version)
+    .bind(decomposed)
+    .bind(serde_json::to_string(planned_queries).unwrap_or_else(|_| "[]".to_string()))
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn persist_retrieval_run(
+    pool: &SqlitePool,
+    id: &str,
+    query_execution_id: &str,
+    generation_id: Option<&str>,
+    strategy: &str,
+    top_k: usize,
+    metadata: &Value,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        r#"INSERT INTO retrieval_runs
+           (id, query_execution_id, schema_version, generation_id, strategy,
+            top_k, status, metadata_json)
+           VALUES (?, ?, 'cr-retrieval-run/1.0.0', ?, ?, ?, 'completed', ?)"#,
+    )
+    .bind(id)
+    .bind(query_execution_id)
+    .bind(generation_id)
+    .bind(strategy)
+    .bind(top_k as i64)
+    .bind(metadata.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(hits) = metadata.get("channel_hits").and_then(Value::as_array) {
+        for hit in hits {
+            sqlx::query(
+                r#"INSERT OR IGNORE INTO retrieval_channel_hits
+                   (retrieval_run_id, query_index, channel, chunk_id, rank, score, distance)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)"#,
+            )
+            .bind(id)
+            .bind(hit.get("query_index").and_then(Value::as_u64).unwrap_or(0) as i64)
+            .bind(hit.get("channel").and_then(Value::as_str).unwrap_or("unknown"))
+            .bind(hit.get("chunk_id").and_then(Value::as_str).unwrap_or(""))
+            .bind(hit.get("rank").and_then(Value::as_u64).unwrap_or(0) as i64)
+            .bind(hit.get("score").and_then(Value::as_f64))
+            .bind(hit.get("distance").and_then(Value::as_f64))
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    if let Some(reasons) = metadata.get("fallback_reasons").and_then(Value::as_array) {
+        for reason in reasons.iter().filter_map(Value::as_str) {
+            sqlx::query(
+                "INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)",
+            )
+            .bind(id)
+            .bind(reason)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    sqlx::query(
+        "UPDATE query_executions SET status='retrieved', completed_at=CURRENT_TIMESTAMP WHERE id=?",
+    )
+    .bind(query_execution_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn complete_query_execution(
+    pool: &SqlitePool,
+    id: &str,
+    outcome: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE query_executions SET status='answered', outcome_json=?, completed_at=CURRENT_TIMESTAMP WHERE id=?",
+    )
+    .bind(outcome.to_string())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+
+    #[tokio::test]
+    async fn query_execution_and_retrieval_run_are_independently_persisted_and_linked() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let databases = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("initialize split databases");
+
+        let planned = vec!["Rust ownership".to_string(), "borrow checker".to_string()];
+        create_query_execution(
+            &databases.user,
+            "qe-1",
+            "Explain Rust ownership",
+            "query-planner/1",
+            true,
+            &planned,
+            None,
+        )
+        .await
+        .expect("persist QueryExecution");
+
+        let metadata = serde_json::json!({
+            "schema": "cr-retrieval-run/1.0.0",
+            "strategy": "multi_query_hybrid_rrf",
+            "channel_hits": [{
+                "query_index": 0,
+                "channel": "bm25",
+                "chunk_id": "chunk-1",
+                "rank": 1,
+                "score": 2.5,
+                "distance": null
+            }],
+            "fallback_reasons": ["ANN unavailable"]
+        });
+        persist_retrieval_run(
+            &databases.user,
+            "rr-1",
+            "qe-1",
+            Some("generation-1"),
+            "multi_query_hybrid_rrf",
+            20,
+            &metadata,
+        )
+        .await
+        .expect("persist RetrievalRun");
+
+        sqlx::query("INSERT INTO conversations(id,title) VALUES('conversation-1','Test')")
+            .execute(&databases.user)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO messages(id,conversation_id,role,content) VALUES('message-1','conversation-1','assistant','answer')",
+        )
+        .execute(&databases.user)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE query_executions SET message_id='message-1' WHERE id='qe-1'")
+            .execute(&databases.user)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE retrieval_runs SET message_id='message-1' WHERE id='rr-1'")
+            .execute(&databases.user)
+            .await
+            .unwrap();
+
+        let qe_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE id='qe-1'")
+            .fetch_one(&databases.user).await.unwrap();
+        let rr_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-1'")
+            .fetch_one(&databases.user).await.unwrap();
+        let hit_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_channel_hits WHERE retrieval_run_id='rr-1'")
+            .fetch_one(&databases.user).await.unwrap();
+        let fallback_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_fallbacks WHERE retrieval_run_id='rr-1'")
+            .fetch_one(&databases.user).await.unwrap();
+        assert_eq!((qe_count, rr_count, hit_count, fallback_count), (1, 1, 1, 1));
+
+        sqlx::query("DELETE FROM messages WHERE id='message-1'")
+            .execute(&databases.user).await.unwrap();
+        let detached_message: Option<String> = sqlx::query_scalar(
+            "SELECT message_id FROM query_executions WHERE id='qe-1'",
+        ).fetch_one(&databases.user).await.unwrap();
+        let retained_run: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-1'",
+        ).fetch_one(&databases.user).await.unwrap();
+        assert_eq!(detached_message, None);
+        assert_eq!(retained_run, 1, "execution records must survive message deletion");
 
         databases.user.close().await;
         databases.agent.close().await;
