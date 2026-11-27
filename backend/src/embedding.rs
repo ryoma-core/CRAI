@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     pin::Pin,
     time::{Duration, Instant},
@@ -424,6 +424,89 @@ impl EmbeddingStore {
         Ok(())
     }
 
+    /// Writes a validated batch directly without cloning its embedding vectors.
+    /// The caller may then move the same records into the in-memory store.
+    pub fn save_records(
+        path: &Path,
+        model_id: &str,
+        records: &[EmbeddingRecord],
+        existing_dimensions: Option<usize>,
+    ) -> Result<(), String> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Embedding checkpoint directory creation failed: {error}"))?;
+        }
+
+        let mut seen = HashSet::with_capacity(records.len());
+        let mut expected_dimensions = existing_dimensions;
+        for record in records {
+            if record.chunk_id.trim().is_empty() {
+                return Err("Embedding chunk ID must not be empty".into());
+            }
+            if record.model_id != model_id {
+                return Err(format!(
+                    "Embedding model mismatch: expected '{}', got '{}'",
+                    model_id, record.model_id
+                ));
+            }
+            if record.dimensions == 0 || record.embedding.len() != record.dimensions {
+                return Err(format!(
+                    "Invalid embedding dimensions for '{}': declared {}, actual {}",
+                    record.chunk_id, record.dimensions, record.embedding.len()
+                ));
+            }
+            if !record.embedding.iter().all(|value| value.is_finite()) {
+                return Err(format!(
+                    "Embedding for '{}' contains a non-finite value",
+                    record.chunk_id
+                ));
+            }
+            if !seen.insert(record.chunk_id.as_str()) {
+                return Err(format!("Duplicate chunk ID in embedding batch: {}", record.chunk_id));
+            }
+            match expected_dimensions {
+                Some(expected) if expected != record.dimensions => {
+                    return Err(format!(
+                        "Embedding dimension mismatch: expected {expected}, got {}",
+                        record.dimensions
+                    ));
+                }
+                None => expected_dimensions = Some(record.dimensions),
+                _ => {}
+            }
+        }
+
+        let temporary = temporary_path(path);
+        let result = (|| {
+            {
+                let file = std::fs::File::create(&temporary)
+                    .map_err(|error| format!("Embedding checkpoint temp file creation failed: {error}"))?;
+                let mut writer = std::io::BufWriter::new(file);
+                let mut ordered: Vec<&EmbeddingRecord> = records.iter().collect();
+                ordered.sort_unstable_by(|left, right| left.chunk_id.cmp(&right.chunk_id));
+                for record in ordered {
+                    serde_json::to_writer(&mut writer, record)
+                        .map_err(|error| format!("Embedding checkpoint serialization failed: {error}"))?;
+                    writer.write_all(b"\\n")
+                        .map_err(|error| format!("Embedding checkpoint write failed: {error}"))?;
+                }
+                writer.flush()
+                    .map_err(|error| format!("Embedding checkpoint flush failed: {error}"))?;
+                writer.get_ref().sync_all()
+                    .map_err(|error| format!("Embedding checkpoint durability sync failed: {error}"))?;
+            }
+            replace_file(&temporary, path)
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -567,6 +650,30 @@ mod tests {
             vec!["chunk-b".to_string()]
         );
         assert_eq!(store.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+    }
+
+    #[test]
+    fn save_records_writes_sorted_checkpoint_without_mutating_input() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-embedding-batch-save-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = root.join("batch.jsonl");
+        let records = vec![
+            record("chunk-b", "test-model", &[0.3, 0.4]),
+            record("chunk-a", "test-model", &[0.1, 0.2]),
+        ];
+
+        EmbeddingStore::save_records(&path, "test-model", &records, None).unwrap();
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\\"chunk-a\\""));
+        assert!(lines[1].contains("\\"chunk-b\\""));
+        assert_eq!(records[0].embedding, vec![0.3, 0.4]);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

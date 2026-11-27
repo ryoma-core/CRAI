@@ -386,8 +386,9 @@ async fn embed_batch(
         })
         .collect();
 
-    store.upsert(records.clone())?;
+    // Persist the recovery checkpoint before moving records into the live store.
     save_checkpoint_batch(checkpoint_dir, model_id, &records)?;
+    store.upsert(records)?;
     Ok(records.len())
 }
 
@@ -724,9 +725,6 @@ fn save_checkpoint_batch(
         return Ok(());
     }
 
-    let mut batch_store = EmbeddingStore::new(model_id)?;
-    batch_store.upsert(records.iter().cloned())?;
-
     let mut hasher = Sha256::new();
     for record in records {
         hasher.update(record.chunk_id.as_bytes());
@@ -734,9 +732,9 @@ fn save_checkpoint_batch(
     }
     let checkpoint_path = checkpoint_dir.join(format!("{}.jsonl", hex::encode(hasher.finalize())));
 
-    // EmbeddingStore::save writes to a temporary sibling and atomically replaces
-    // the destination, so an interrupted write cannot leave a partial checkpoint.
-    batch_store.save(&checkpoint_path)
+    // Serialize borrowed records directly. This avoids cloning every embedding
+    // vector just to build a temporary checkpoint store.
+    EmbeddingStore::save_records(&checkpoint_path, model_id, records, None)
 }
 
 #[cfg(test)]
