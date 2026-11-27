@@ -5803,8 +5803,25 @@ async fn verify_knowledge_answer_semantics(
     });
 }
 
+fn extract_missing_knowledge_claims(response: &Value) -> Vec<Value> {
+    response.pointer("/crai_grounding/semantic_verification/claims")
+        .and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|claim| {
+            let verdict = claim.get("verdict").and_then(Value::as_str)?;
+            if !matches!(verdict, "insufficient_evidence" | "unverifiable") { return None; }
+            let text = claim.get("claim").or_else(|| claim.get("text"))
+                .and_then(Value::as_str).unwrap_or_default().trim();
+            if text.is_empty() { return None; }
+            Some(json!({
+                "claim_id":claim.get("claim_id").cloned().unwrap_or(Value::Null),
+                "claim":text.chars().take(1024).collect::<String>(),
+                "verdict":verdict
+            }))
+        }).take(16).collect()
+}
+
 async fn enforce_answer_gate(
-    state: &AppState,
+    state: &Arc<AppState>,
     response: &mut Value,
     request_payload: &Value,
     chat_runtime_url: &str,
@@ -5958,6 +5975,71 @@ async fn enforce_answer_gate(
     }
 
     if let Some(final_reason) = answer_benchmark::answer_gate_rejection_reason(response) {
+        let missing_knowledge_claims = extract_missing_knowledge_claims(response);
+        if !citations.is_empty() && !missing_knowledge_claims.is_empty() {
+            let mut gap = response.get("crai_knowledge_gap").cloned()
+                .unwrap_or_else(|| json!({"detected":true,"local_retrieval_count":citations.len()}));
+            gap["detected"] = json!(true);
+            gap["reviewer_detected_insufficient_evidence"] = json!(true);
+            gap["missing_claims"] = json!(missing_knowledge_claims);
+            if gap.get("request_id").and_then(Value::as_str).is_none() {
+                let request_id = Uuid::new_v4().to_string();
+                let missing_text = missing_knowledge_claims.iter()
+                    .filter_map(|item| item.get("claim").and_then(Value::as_str))
+                    .collect::<Vec<_>>().join("; ");
+                let mut search_query = format!("{question} {missing_text}");
+                while search_query.len() > 2048 {
+                    let boundary = search_query.char_indices().next_back().map(|(index, _)| index).unwrap_or(0);
+                    search_query.truncate(boundary);
+                }
+                let scope = json!({
+                    "trigger":"answer_gate_insufficient_evidence",
+                    "question":question,
+                    "missing_claims":missing_knowledge_claims,
+                    "local_retrieval_count":citations.len(),
+                    "answer_gate_reason":final_reason
+                }).to_string();
+                match unix_timestamp() {
+                    Ok(now) => {
+                        let saved = sqlx::query(
+                            "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
+                        ).bind(&request_id).bind(&search_query).bind(&scope).bind(now).bind(now)
+                         .execute(&state.agent_db).await;
+                        if saved.is_ok() {
+                            gap["request_id"] = json!(request_id);
+                            gap["research_query"] = json!(search_query);
+                            let auto_search = env::var("CRAI_AUTONOMOUS_KNOWLEDGE_SEARCH")
+                                .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                                .unwrap_or(true);
+                            if !auto_search {
+                                gap["search_status"] = json!("disabled");
+                            } else if env::var("CRAI_SEARCH_ENDPOINT").is_err() {
+                                gap["search_status"] = json!("provider_not_configured");
+                            } else {
+                                let search_request = KnowledgeWebSearchRequest {
+                                    request_id:Some(request_id), query:search_query, limit:5
+                                };
+                                match search_knowledge_sources(State(state.clone()), Json(search_request)).await {
+                                    Ok(Json(result)) => {
+                                        gap["candidates"] = result.get("candidates").cloned().unwrap_or_else(|| json!([]));
+                                        gap["search_status"] = json!("candidates_found");
+                                        gap["next_step"] = json!("Review candidate sources and explicitly select which sources to acquire and sync.");
+                                    }
+                                    Err((status, error)) => {
+                                        gap["search_status"] = json!("failed");
+                                        gap["http_status"] = json!(status.as_u16());
+                                        gap["search_error"] = error.0.get("error").cloned().unwrap_or(Value::Null);
+                                        gap["search_details"] = error.0.get("details").cloned().unwrap_or(Value::Null);
+                                    }
+                                }
+                            }
+                        } else { gap["search_status"] = json!("request_persistence_failed"); }
+                    }
+                    Err(_) => gap["search_status"] = json!("request_persistence_failed")
+                }
+            }
+            response["crai_knowledge_gap"] = gap;
+        }
         let blocked_message = "근거 검증을 통과하지 못해 답변을 보류했습니다. 독립 Reviewer가 핵심 주장을 근거로 확인하지 못했거나, 모순 또는 근거 부족을 발견했습니다.";
         let has_choice = response
             .get("choices")
@@ -8178,5 +8260,33 @@ mod evidence_contract_atomic_claim_tests {
         let (claims, valid) = validate_atomic_claims(&parsed, &[parent_claim()]);
         assert!(!valid);
         assert!(claims.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod knowledge_gap_detection_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn detects_only_insufficient_or_unverifiable_knowledge_claims() {
+        let response = json!({"crai_grounding":{"semantic_verification":{"claims":[
+            {"claim_id":"c1","claim":"supported fact","verdict":"supported"},
+            {"claim_id":"c2","claim":"missing fact","verdict":"insufficient_evidence"},
+            {"claim_id":"c3","claim":"unknown fact","verdict":"unverifiable"},
+            {"claim_id":"c4","claim":"conflicting fact","verdict":"contradicted"}
+        ]}}});
+        let missing = extract_missing_knowledge_claims(&response);
+        assert_eq!(missing.len(), 2);
+        assert_eq!(missing[0]["claim_id"], "c2");
+        assert_eq!(missing[1]["verdict"], "unverifiable");
+    }
+
+    #[test]
+    fn ignores_empty_claim_text() {
+        let response = json!({"crai_grounding":{"semantic_verification":{"claims":[
+            {"claim":"  ","verdict":"insufficient_evidence"}
+        ]}}});
+        assert!(extract_missing_knowledge_claims(&response).is_empty());
     }
 }

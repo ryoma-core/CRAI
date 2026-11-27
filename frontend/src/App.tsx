@@ -906,6 +906,9 @@ ${fileContext}`
         crai_knowledge_gap?: {
           detected?: boolean
           request_id?: string
+          search_status?: string
+          reviewer_detected_insufficient_evidence?: boolean
+          missing_claims?: { claim_id?: string; claim?: string; verdict?: string }[]
           candidates?: KnowledgeCandidate[]
         }
         crai_completion?: {
@@ -945,8 +948,14 @@ ${fileContext}`
         if (Array.isArray(gap.candidates)) setKnowledgeCandidates(gap.candidates)
         const count = Array.isArray(gap.candidates) ? gap.candidates.length : 0
         const gapNotice = count > 0
-          ? '로컬 지식 베이스 근거가 부족해 외부 출처 후보 ' + count + '개를 찾았어. 선택한 출처만 지식 베이스에 추가할 수 있어.'
-          : '로컬 지식 베이스 근거가 부족했지만 외부 후보를 가져오지 못했어. Search Provider 설정을 확인해 줘.'
+          ? '답변 검증에서 근거 부족을 감지했고 외부 출처 후보 ' + count + '개를 찾았어. 선택한 출처만 지식 베이스에 추가할 수 있어.'
+          : gap.search_status === 'provider_not_configured'
+            ? '답변 검증에서 근거 부족을 감지해 조사 요청을 저장했어. 외부 후보 검색을 사용하려면 Search Provider를 설정해 줘.'
+            : gap.search_status === 'disabled'
+              ? '답변 검증에서 근거 부족을 감지해 조사 요청을 저장했어. Knowledge workspace에서 요청을 확인하고 검색을 진행해 줘.'
+              : gap.search_status === 'request_persistence_failed'
+                ? '답변 근거가 부족하지만 조사 요청을 저장하지 못했어. 서버 로그를 확인해 줘.'
+                : '답변 검증에서 근거 부족을 감지해 조사 요청을 등록했지만 외부 후보를 가져오지 못했어. Knowledge workspace에서 요청 상태를 확인해 줘.'
         setKnowledgeNotice(gapNotice)
         setChatKnowledgeGapNotice(gapNotice)
       }
