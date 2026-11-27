@@ -1,11 +1,8 @@
-# CRAI Retrieval Evaluation
+# CRAI Evaluation Harness
 
-The Evaluation Harness measures retrieval quality against a labeled dataset. Each
-case contains a question and one or more relevant source paths. Dataset labels should use paths relative to `Knowledge/Sources`. The evaluator
-normalizes case and slash differences and strips an absolute
-`Knowledge/Sources` prefix from indexed paths, including Windows extended-length
-paths such as `\\?\\D:\\...\\Knowledge\\Sources\\Windows\\...`. This keeps
-committed datasets portable across machines.
+The Evaluation Harness records and compares real execution behavior. The primary answer-quality signal is explicit user feedback on CRAI answers, linked to immutable run context and answer/evidence history. AI Reviewer findings are advisory only and never count as ground truth or user approval.
+
+This document also describes an optional offline retrieval benchmark API that accepts relevance labels (`expected_sources`). Those labels are useful for controlled retrieval experiments, but authoring a 50–100 case Human Gold Dataset is not a Tier 0 requirement. Do not fabricate labels or block normal CRAI development on creating them. Dataset paths, when used, are relative to `Knowledge/Sources`; the evaluator normalizes case/slash differences and strips absolute `Knowledge/Sources` prefixes, including Windows extended-length paths.
 
 ## Dataset format
 
@@ -146,11 +143,9 @@ before treating the Patch API as production-ready.
 The external CRAI_Tester repository provides independent backend/frontend build checks, read-only API smoke tests, workspace-evaluation fixtures, Domain/Cognitive checks, SQLite integrity checks, and optional Retrieval benchmarks. Its suite boundaries and the mutation-test isolation requirements are documented in [CRAI_TESTER_INTEGRATION.md](./CRAI_TESTER_INTEGRATION.md).
 
 
-## Automated Golden Dataset runner
+## Optional offline retrieval benchmark runner
 
-The repository includes PowerShell runners that use the existing Evaluation API.
-They do not invent labels: the dataset must contain reviewed `expected_sources`
-that exist in the active Knowledge corpus.
+The repository includes PowerShell runners that use the existing Evaluation API. They are opt-in diagnostics. The operator must supply a relevance dataset if source-relevance metrics are desired; no such dataset is required for Tier 0.
 
 Run all retrieval modes and compare each against the first mode (BM25 by
 default):
@@ -167,7 +162,7 @@ reports and a summary JSON. Vector-only evaluation requires a ready ANN index.
 
 ## Large-corpus repeated benchmark
 
-Use at least 20 reviewed cases for a useful corpus benchmark. The script repeats
+When an optional relevance dataset is available, repeated runs can compare the same cases under controlled conditions. No minimum number of manually reviewed cases is required for Tier 0. The script repeats
 each mode to capture end-to-end Evaluation API wall time, p50/p95 across runs,
 and average Recall@K, Precision@K, MRR, and nDCG@K:
 
@@ -540,8 +535,7 @@ evidence, semantic evidence gating is marked not applicable rather than
 pretending that a source-backed review occurred.
 
 Sentence-level claim extraction is intentionally conservative and heuristic.
-It is not a universal factuality guarantee; production use requires calibration
-against representative Korean and English answers and human-reviewed labels.
+It is not a universal factuality guarantee; this heuristic must remain advisory. Any optional offline calibration experiment must declare its sample and limitations; it is not a Tier 0 dependency or user approval substitute.
 
 
 A case may include an evidence array. The same evidence and question are sent

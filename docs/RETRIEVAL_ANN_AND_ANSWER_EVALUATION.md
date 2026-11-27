@@ -104,8 +104,8 @@ Keep two independent evaluation suites:
 
 ### Answer and citation evaluation
 
-A separate dataset should contain reviewed questions, reference claims or answer
-criteria, required evidence sources, and claim-to-source relationships. Evaluate:
+An optional offline experiment may supply questions, reference claims or answer
+criteria, required evidence sources, and claim-to-source relationships. Such a dataset is not required for normal Evaluation or Tier 0. When supplied, it can evaluate:
 
 - Claim correctness: each material answer claim is supported by the reference evidence.
 - Citation precision: cited sources support the claim they are attached to.
@@ -116,9 +116,7 @@ criteria, required evidence sources, and claim-to-source relationships. Evaluate
 
 Citation identifier validation is a structural check only. It must not be presented as
 semantic grounding. CRAI's response metadata now reports this distinction explicitly.
-A future semantic evaluator may use deterministic claim matching plus human review or
-an independently configured judge model, but judge-model scores must be labeled as
-model-judged and must not be treated as ground truth.
+A future semantic evaluator may use deterministic checks or an independently configured judge model. Judge-model scores must be labeled as model-judged and must not be treated as ground truth. Human-authored reference labels are optional experiment inputs, not a required quality workflow.
 
 Do not combine retrieval and answer metrics into one aggregate score. Report them
 separately so a retrieval regression cannot be hidden by fluent generation, and a
@@ -126,10 +124,7 @@ generation regression cannot be misattributed to retrieval.
 
 ## 6. Rollout gates
 
-ANN must not be enabled by default until exact-vs-ANN and labeled retrieval comparisons
-are complete on the user's real active generation. Answer evaluation must not claim
-semantic correctness until its dataset has reviewed evidence labels and its scoring
-has been independently checked.
+ANN must not be enabled by default until exact-vs-ANN neighbor agreement, latency, and memory comparisons are complete on the user's real active generation. Optional relevance labels may add a separate relevance signal, but their absence does not block Evaluation. Answer evaluation must not claim semantic correctness from Reviewer scores or lexical matching alone; use explicit user feedback and deterministic checks for their respective scopes.
 
 No test pass, benchmark result, ANN recall, or answer-quality score is claimed by this
 design document.
@@ -150,8 +145,7 @@ Important limitation: observed claims must currently be supplied as structured
 annotations. The engine uses deterministic token-set Jaccard similarity as a
 candidate claim matcher. This is a lexical heuristic, not semantic entailment or
 proof that a source supports a claim. The report explicitly marks semantic
-correctness as not evaluated. Human-reviewed claim annotations remain the quality
-ground truth; an independent judge model is a future optional evaluator.
+correctness as not evaluated. These annotations are optional offline experiment inputs, not the primary quality authority. For live CRAI use, explicit user feedback is the quality authority; an independent Reviewer remains advisory.
 
 ### Intent-specific Top-K profile evaluation
 
@@ -317,7 +311,7 @@ Chunk IDs are filtered before RRF; valid mapped vectors remain usable.
 - `POST /api/evaluation/ann/labels`: validates human-supplied relevant Chunk IDs against the active Generation and publishes a new immutable Query Set version. It never labels Exact results as ground truth.
 - `POST /api/evaluation/ann/run`: embeds each query once, passes the same query vectors to Exact and HNSW, and persists a paired benchmark report.
 
-Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only for human-reviewed cases. The repository pins hnsw_rs 0.3.5, but the dependency and ANN path are not considered production-validated until real-corpus recall, latency, and memory measurements pass. ANN is disabled by default. Set `CRAI_KNOWLEDGE_ANN_ENABLED=1` only after explicitly building and validating an artifact.
+Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only when optional relevance labels are supplied. The repository pins hnsw_rs 0.3.5, but the dependency and ANN path are not considered production-validated until real-corpus recall, latency, and memory measurements pass. ANN is disabled by default. Set `CRAI_KNOWLEDGE_ANN_ENABLED=1` only after explicitly building and validating an artifact.
 
 
 ## 13. Current implementation status (2026-11-24)
