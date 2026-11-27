@@ -16,7 +16,7 @@ for selected results. The existing `VectorIndex` remains an exact-search referen
 the paired ANN evaluator and in bounded project-semantic retrieval; it is no longer the
 default Knowledge vector index.
 
-The HNSW query path reloads the immutable artifact through `HnswIo`, retains the I/O
+When explicitly enabled, the HNSW query path reloads the immutable artifact through `HnswIo`, retains the I/O
 owner for the graph lifetime, maps point IDs through disk-backed Chunk ID/offset files,
 and fuses BM25 and ANN rankings with RRF. The multi-gigabyte Embeddings JSONL is streamed
 during index construction rather than materialized as a `Vec<SourceVector>`.
@@ -206,7 +206,7 @@ Example request profile:
 
 ## 8. HNSW dependency assessment
 
-The backend now pins `hnsw_rs = 0.3.4` in `backend/Cargo.toml` and uses its
+The backend now pins `hnsw_rs = 0.3.5` in `backend/Cargo.toml` and uses its
 construction, graph dump/reload, cosine distance, and `HnswIo` loading paths.
 Artifact validation checks the pinned crate version and HNSW parameters. The actual
 project toolchain build and offline dependency-cache compatibility still require a
@@ -228,7 +228,7 @@ This module is a metric calculation foundation, not an ANN implementation or a b
 
 ### HNSW compatibility gate
 
-The version comparison is now more specific. `hnsw_rs 0.3.4` declares Edition 2024 and depends on `rand 0.9`, `bincode 1.3`, `indexmap >=2.11`, and the other runtime crates listed in its normalized manifest. Edition 2024 itself is supported from Rust 1.85, so the project's reported Rust 1.88 is new enough for the edition requirement; however, the crate does not declare an explicit `rust-version`, and the full resolved dependency graph still needs validation. `hnsw_rs 0.3.5` updates to `rand 0.10` and other newer dependencies, while docs.rs built it using Rust 1.101 nightly. Therefore 0.3.4 is the preferred pinned candidate for a controlled Rust 1.88 compatibility attempt, not yet an approved dependency. The required gate remains: add it in a matching environment, regenerate `backend/Cargo.lock` with Cargo, then run `cargo check --locked --offline` and tests. No dependency was added and `backend/Cargo.lock` remains unchanged.
+The version comparison is now more specific. `hnsw_rs 0.3.5` declares Edition 2024 and depends on `rand 0.9`, `bincode 1.3`, `indexmap >=2.11`, and the other runtime crates listed in its normalized manifest. Edition 2024 itself is supported from Rust 1.85, so the project's reported Rust 1.88 is new enough for the edition requirement; however, the crate does not declare an explicit `rust-version`, and the full resolved dependency graph still needs validation. `hnsw_rs 0.3.5` updates to `rand 0.10` and other newer dependencies, while docs.rs built it using Rust 1.101 nightly. Therefore 0.3.5 is the preferred pinned candidate for a controlled Rust 1.88 compatibility attempt, not yet an approved dependency. The required gate remains: add it in a matching environment, regenerate `backend/Cargo.lock` with Cargo, then run `cargo check --locked --offline` and tests. No dependency was added and `backend/Cargo.lock` remains unchanged.
 
 IVF-PQ remains unimplemented and separate: it needs deterministic training samples, centroid/codebook metadata, quantization and reconstruction validation, and its own exact-neighbor and relevance evaluation.
 
@@ -294,9 +294,9 @@ Keep the Query Set and reviewed Golden Dataset as separate artifacts. This allow
 repeatable latency and neighbor-recall measurements immediately, while relevance
 evaluation grows only as labels are reviewed.
 
-## 12. HNSW 0.3.4 implementation gate and lifecycle
+## 12. HNSW 0.3.5 implementation gate and lifecycle
 
-The requested pinned candidate remains `hnsw_rs = 0.3.4`. Its published crate documentation
+The repository pins `hnsw_rs = 0.3.5` in `backend/Cargo.toml`. Its published crate documentation
 describes cosine-distance support, parallel insertion/search, and a two-file dump/reload
 format (`.hnsw.graph` and `.hnsw.data`). CRAI must keep these crate payloads inside a
 private staging directory and publish the containing directory only after both files
@@ -304,8 +304,8 @@ and the CRAI manifest have been flushed and verified.
 
 **Important upstream caveat:** the upstream Changes.md for 0.3.5 records a reverse-edge
 management fix in 0.3.5 and says it affected retrieval capacity through `Hnsw::search`.
-This does not silently change the requested pin, but it means 0.3.4 must pass a recall
-regression suite against the exact index before any production use. The 0.3.4 pin is an
+This does not silently change the requested pin, but it means 0.3.5 must pass a recall
+regression suite against the exact index before any production use. The 0.3.5 pin is an
 evaluation candidate, not a production recommendation.
 
 ### Required build/reload lifecycle
@@ -353,7 +353,7 @@ filtered before RRF; valid mapped vectors remain usable.
 - `POST /api/evaluation/ann/labels`: validates human-supplied relevant Chunk IDs against the active Generation and publishes a new immutable Query Set version. It never labels Exact results as ground truth.
 - `POST /api/evaluation/ann/run`: embeds each query once, passes the same query vectors to Exact and HNSW, and persists a paired benchmark report.
 
-Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only for human-reviewed cases. HNSW 0.3.4 remains a candidate dependency and requires real-corpus recall regression before adoption; upstream 0.3.5 release notes report a reverse-edge retrieval fix, so the 0.3.4 candidate must not be assumed production-safe. The existing default retriever remains unchanged.
+Synthetic unreviewed queries contribute Neighbor Recall@K and latency only. Relevance Recall@K is available only for human-reviewed cases. HNSW 0.3.5 remains a candidate dependency and requires real-corpus recall regression before adoption; upstream 0.3.5 release notes report a reverse-edge retrieval fix, so the 0.3.5 candidate must not be assumed production-safe. ANN is disabled by default. Set `CRAI_KNOWLEDGE_ANN_ENABLED=1` only after explicitly building and validating an artifact.
 
 
 ## 13. Current implementation status (2026-11-24)
