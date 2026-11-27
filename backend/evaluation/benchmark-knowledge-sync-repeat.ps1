@@ -18,6 +18,7 @@ function Invoke-KnowledgeSync {
  param([int]$Iteration)
  $before=Get-ProcessMemorySample -ProcessId $BackendProcessId
  $sampler=$null
+ $memorySamples=@()
  if($BackendProcessId -gt 0){
   $sampler=Start-Job -ArgumentList $BackendProcessId,$SampleIntervalMs -ScriptBlock {
    param($ProcessId,$Interval)
