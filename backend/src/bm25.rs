@@ -13,7 +13,7 @@ const MIN_SCORE: f64 = 0.0;
 #[derive(Debug, Clone)]
 pub struct Bm25Document {
     pub id: String,
-    pub content: String,
+    pub content: std::sync::Arc<str>,
 }
 
 #[derive(Debug)]

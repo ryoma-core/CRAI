@@ -2803,7 +2803,10 @@ pub async fn build_project_code_context(
     };
 
     let semantic_record_count = rows.len();
-    let mut metadata = BTreeMap::<String, (String, Value, Option<String>, i64, String)>::new();
+    let mut metadata = BTreeMap::<
+        String,
+        (String, Value, Option<String>, i64, std::sync::Arc<str>),
+    >::new();
     let mut bm25_documents = Vec::<Bm25Document>::new();
     for row in rows {
         let path: String = row.get("path");
@@ -2859,9 +2862,12 @@ pub async fn build_project_code_context(
         }
         let compact_analysis =
             json!({"symbols":indexed_symbols,"dependencies":indexed_dependencies});
+        // BM25 and semantic reranking share the same immutable search text.
+        // Arc avoids retaining two full String allocations for every file.
+        let searchable: std::sync::Arc<str> = searchable.into();
         bm25_documents.push(Bm25Document {
             id: path.clone(),
-            content: searchable.clone(),
+            content: std::sync::Arc::clone(&searchable),
         });
         metadata.insert(
             path,
@@ -2884,7 +2890,7 @@ pub async fn build_project_code_context(
         let mut embedding_inputs = vec![retrieval_query.clone()];
         for path in lexical_ranked.iter().take(24) {
             if let Some((_, _, _, _, searchable)) = metadata.get(path) {
-                embedding_inputs.push(searchable.clone());
+                embedding_inputs.push(searchable.to_string());
             }
         }
         if embedding_inputs.len() > 1 {

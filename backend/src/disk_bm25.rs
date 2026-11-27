@@ -946,7 +946,10 @@ mod tests {
                 serde_json::json!({"chunk_id": id, "content": content})
             )
             .unwrap();
-            documents.push(Bm25Document { id, content });
+            documents.push(Bm25Document {
+                id,
+                content: content.into(),
+            });
         }
         drop(file);
 
