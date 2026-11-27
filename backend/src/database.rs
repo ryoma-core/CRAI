@@ -1960,6 +1960,8 @@ mod tests {
             "multi_query_hybrid_rrf",
             20,
             &metadata,
+            "backend-test-instance",
+            1,
         )
         .await
         .expect("persist RetrievalRun");

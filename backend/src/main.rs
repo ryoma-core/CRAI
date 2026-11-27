@@ -5343,6 +5343,11 @@ async fn verify_knowledge_answer_semantics(
         && !primary_hash.eq_ignore_ascii_case(&reviewer_hash);
     let independent =
         identity_verified && different_runtime && different_model && different_weights;
+    let reviewer_prompt_version = "cr-knowledge-semantic-review-prompt/1.1.0";
+    let reviewer_input_sha256 = hex::encode(sha2::Sha256::digest(
+        serde_json::to_vec(&extracted).unwrap_or_default()
+    ));
+    let mut reviewer_request_sha256 = String::new();
 
     let mut audit = if !identity_verified {
         json!({
@@ -5450,11 +5455,7 @@ async fn verify_knowledge_answer_semantics(
             "stream":false,
             "response_format":{"type":"json_object"}
         });
-        let reviewer_prompt_version = "cr-knowledge-semantic-review-prompt/1.1.0";
-        let reviewer_input_sha256 = hex::encode(sha2::Sha256::digest(
-            serde_json::to_vec(&extracted).unwrap_or_default()
-        ));
-        let reviewer_request_sha256 = hex::encode(sha2::Sha256::digest(
+        reviewer_request_sha256 = hex::encode(sha2::Sha256::digest(
             serde_json::to_vec(&request).unwrap_or_default()
         ));
         let review_response = state
@@ -5756,7 +5757,7 @@ async fn verify_knowledge_answer_semantics(
     audit["reviewer_role"] = json!("independent_citation_reviewer");
     audit["review_policy_version"] = json!("cr-knowledge-review/1.0.0");
     audit["reviewer_model_id"] = json!(reviewer_model);
-    audit["reviewer_prompt_version"] = json!("cr-knowledge-semantic-review-prompt/1.1.0");
+    audit["reviewer_prompt_version"] = json!(reviewer_prompt_version);
     audit["reviewer_input_sha256"] = json!(reviewer_input_sha256);
     audit["reviewer_request_sha256"] = json!(reviewer_request_sha256);
     audit["reviewer_excerpt_limit_chars"] = json!(1200);
