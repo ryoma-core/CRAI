@@ -412,7 +412,7 @@ Use these labels in roadmap updates:
 - **Planned:** design accepted, implementation not established.
 - **Implemented:** code and focused tests exist.
 - **Runtime verified:** behavior has been exercised in the target runtime with recorded evidence.
-- **Quality validated:** relevant golden evaluation demonstrates the required quality.
+- **Quality validated:** relevant evaluation evidence supports the required quality; this may include explicit user feedback, deterministic regression results, operational measurements, and optional scoped benchmarks. No single signal is treated as universal ground truth.
 
 A module or type existing in the repository is not, by itself, evidence of runtime use or quality validation.
 
