@@ -599,7 +599,7 @@ pub fn apply_knowledge_context(
 
         total_chars += content.chars().count();
 
-        let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk_with_lineage(
+        let provenance = crate::provenance::KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
             &chunk.document_id,
             &chunk.source_path,
             &chunk.chunk_id,
@@ -607,7 +607,7 @@ pub fn apply_knowledge_context(
             &chunk.content,
             chunk.generation_id.as_deref(),
             chunk.source_sha256.as_deref(),
-        );
+        )?;
         context.push_str(&format!(
             "Provenance ID: {}\nProvenance Completeness: {:?}\nGeneration ID: {}\nSource SHA-256: {}\n",
             provenance.provenance_id,
