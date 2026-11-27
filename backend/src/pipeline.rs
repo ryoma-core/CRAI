@@ -702,19 +702,29 @@ fn validate_generation(
         }
 
         let file = File::open(&artifact).map_err(|e| e.to_string())?;
-        let reader = BufReader::new(file);
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::with_capacity(4096);
+        let mut line_number = 0usize;
         let mut count = 0usize;
 
-        for (line_number, line) in reader.lines().enumerate() {
-            let line = line.map_err(|e| e.to_string())?;
-            if line.trim().is_empty() {
+        loop {
+            line.clear();
+            let bytes_read = reader
+                .read_until(b'\\n', &mut line)
+                .map_err(|error| error.to_string())?;
+            if bytes_read == 0 {
+                break;
+            }
+            line_number += 1;
+            let line_text = std::str::from_utf8(&line).map_err(|error| error.to_string())?;
+            if line_text.trim().is_empty() {
                 continue;
             }
-            let chunk: ChunkRecord = serde_json::from_str(&line).map_err(|e| {
+            let chunk: ChunkRecord = serde_json::from_slice(&line).map_err(|e| {
                 format!(
                     "Invalid chunk in {} line {}: {e}",
                     document.source_path,
-                    line_number + 1
+                    line_number
                 )
             })?;
             let expected_id = format!(

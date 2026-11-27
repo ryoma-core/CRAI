@@ -393,7 +393,9 @@ impl Retriever {
         queries: &[String],
         top_k: usize,
     ) -> Vec<RetrievedChunk> {
-        self.search_hybrid_queries_with_trace(queries, top_k).await.0
+        self.search_hybrid_queries_impl(queries, top_k, false)
+            .await
+            .0
     }
 
     /// Executes the same multi-query hybrid RRF path while retaining the
@@ -402,6 +404,15 @@ impl Retriever {
         &self,
         queries: &[String],
         top_k: usize,
+    ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
+        self.search_hybrid_queries_impl(queries, top_k, true).await
+    }
+
+    async fn search_hybrid_queries_impl(
+        &self,
+        queries: &[String],
+        top_k: usize,
+        capture_trace: bool,
     ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
         let mut trace = RetrievalRunTrace {
             channel_hits: Vec::new(),
@@ -417,10 +428,12 @@ impl Retriever {
         let vector_provider = if vector_usable {
             self.embedding_provider.as_ref()
         } else {
-            trace.fallback_reasons.push(format!(
-                "ANN channel unavailable: {}",
-                self.vector_index_error().unwrap_or_else(|| self.vector_index_state())
-            ));
+            if capture_trace {
+                trace.fallback_reasons.push(format!(
+                    "ANN channel unavailable: {}",
+                    self.vector_index_error().unwrap_or_else(|| self.vector_index_state())
+                ));
+            }
             None
         };
 
@@ -428,16 +441,81 @@ impl Retriever {
             match provider.embed(queries).await {
                 Ok(vectors) if vectors.len() == queries.len() => Some(vectors),
                 Ok(vectors) => {
-                    trace.fallback_reasons.push(format!(
-                        "Query embedding batch count mismatch: expected {}, received {}",
-                        queries.len(),
-                        vectors.len()
-                    ));
+                    if capture_trace {
+                        trace.fallback_reasons.push(format!(
+                            "Query embedding batch count mismatch: expected {}, received {}",
+                            queries.len(),
+                            vectors.len()
+                        ));
+                    }
                     None
                 }
                 Err(error) => {
-                    trace.fallback_reasons.push(format!("Query embedding failed: {error}"));
+                    if capture_trace {
+                        trace.fallback_reasons.push(format!("Query embedding failed: {error}"));
+                    }
                     None
+                }
+            }
+        } else {
+            None
+        };
+
+        // Load the mmap-backed HNSW graph once for the entire planned-query batch.
+        // If batch validation fails, retry each vector independently so one bad
+        // query does not suppress valid ANN results for its siblings.
+        let ann_batches = if let (
+            Some(vectors),
+            Some(artifact),
+            Some(generation),
+            Some(model),
+        ) = (
+            query_vectors.as_ref(),
+            self.ann_artifact_path.as_ref(),
+            self.ann_generation_id.as_deref(),
+            self.ann_model_id.as_deref(),
+        ) {
+            match crate::ann_hnsw::search_batch_from_validated_artifact(
+                artifact,
+                generation,
+                model,
+                vectors,
+                channel_top_k,
+            ) {
+                Ok(batches) if batches.len() == queries.len() => Some(batches),
+                Ok(_) => {
+                    if capture_trace {
+                        trace.fallback_reasons.push(format!(
+                            "ANN batch result count mismatch: expected {}",
+                            queries.len()
+                        ));
+                    }
+                    None
+                }
+                Err(_) => {
+                    let mut isolated_batches = Vec::with_capacity(vectors.len());
+                    for (query_index, vector) in vectors.iter().enumerate() {
+                        match crate::ann_hnsw::search_batch_from_validated_artifact(
+                            artifact,
+                            generation,
+                            model,
+                            std::slice::from_ref(vector),
+                            channel_top_k,
+                        ) {
+                            Ok(mut batches) => {
+                                isolated_batches.push(batches.pop().unwrap_or_default());
+                            }
+                            Err(error) => {
+                                if capture_trace {
+                                    trace.fallback_reasons.push(format!(
+                                        "ANN search failed for query {query_index}: {error}"
+                                    ));
+                                }
+                                isolated_batches.push(Vec::new());
+                            }
+                        }
+                    }
+                    Some(isolated_batches)
                 }
             }
         } else {
@@ -455,63 +533,50 @@ impl Retriever {
                 .iter()
                 .map(|result| result.document_id.clone())
                 .collect::<Vec<_>>();
-            for (rank, result) in bm25_results.iter().take(channel_top_k).enumerate() {
-                trace.channel_hits.push(RetrievalChannelHit {
-                    query_index,
-                    channel: "bm25".to_string(),
-                    chunk_id: result.document_id.clone(),
-                    rank: rank + 1,
-                    score: Some(result.score),
-                    distance: None,
-                });
-            }
-
-            let mut ann_ids = Vec::new();
-            if let (Some(vectors), Some(artifact), Some(generation), Some(model)) = (
-                query_vectors.as_ref(),
-                self.ann_artifact_path.as_ref(),
-                self.ann_generation_id.as_deref(),
-                self.ann_model_id.as_deref(),
-            ) {
-                if let Some(vector) = vectors.get(query_index) {
-                    match crate::ann_hnsw::search_batch_from_validated_artifact(
-                        artifact,
-                        generation,
-                        model,
-                        &[vector.clone()],
-                        channel_top_k,
-                    ) {
-                        Ok(mut batches) => {
-                            let mut seen = HashSet::new();
-                            let hits = batches.pop().unwrap_or_default();
-                            for hit in hits {
-                                if !seen.insert(hit.chunk_id.clone())
-                                    || !self.index.as_ref().is_some_and(|index| index.contains_chunk_id(&hit.chunk_id))
-                                {
-                                    continue;
-                                }
-                                let rank = ann_ids.len() + 1;
-                                if rank <= channel_top_k {
-                                    trace.channel_hits.push(RetrievalChannelHit {
-                                        query_index,
-                                        channel: "ann_hnsw".to_string(),
-                                        chunk_id: hit.chunk_id.clone(),
-                                        rank,
-                                        score: None,
-                                        distance: Some(hit.distance as f64),
-                                    });
-                                }
-                                ann_ids.push(hit.chunk_id);
-                            }
-                        }
-                        Err(error) => trace.fallback_reasons.push(format!(
-                            "ANN search failed for query {query_index}: {error}"
-                        )),
-                    }
+            if capture_trace {
+                for (rank, result) in bm25_results.iter().take(channel_top_k).enumerate() {
+                    trace.channel_hits.push(RetrievalChannelHit {
+                        query_index,
+                        channel: "bm25".to_string(),
+                        chunk_id: result.document_id.clone(),
+                        rank: rank + 1,
+                        score: Some(result.score),
+                        distance: None,
+                    });
                 }
             }
 
-            if query_vectors.is_some() && ann_ids.is_empty() {
+            let mut ann_ids = Vec::new();
+            if let Some(hits) = ann_batches
+                .as_ref()
+                .and_then(|batches| batches.get(query_index))
+            {
+                let mut seen = HashSet::with_capacity(hits.len());
+                for hit in hits {
+                    if !seen.insert(hit.chunk_id.as_str())
+                        || !self
+                            .index
+                            .as_ref()
+                            .is_some_and(|index| index.contains_chunk_id(&hit.chunk_id))
+                    {
+                        continue;
+                    }
+                    let rank = ann_ids.len() + 1;
+                    if capture_trace && rank <= channel_top_k {
+                        trace.channel_hits.push(RetrievalChannelHit {
+                            query_index,
+                            channel: "ann_hnsw".to_string(),
+                            chunk_id: hit.chunk_id.clone(),
+                            rank,
+                            score: None,
+                            distance: Some(hit.distance as f64),
+                        });
+                    }
+                    ann_ids.push(hit.chunk_id.clone());
+                }
+            }
+
+            if capture_trace && query_vectors.is_some() && ann_ids.is_empty() {
                 trace.fallback_reasons.push(format!(
                     "ANN returned no valid candidates for query {query_index}; using BM25"
                 ));

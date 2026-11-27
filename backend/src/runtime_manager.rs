@@ -246,14 +246,14 @@ impl RuntimeManager {
             .json::<Value>()
             .await
             .map_err(|error| format!("Invalid llama.cpp /models response: {error}"))?;
-        let models = body
+        let entry = body
             .get("data")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let entry = models
-            .iter()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(model_id));
+            .and_then(|models| {
+                models
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(model_id))
+            });
         let Some(entry) = entry else {
             return Err(format!(
                 "Model ID '{}' was not discovered by the llama.cpp router",
