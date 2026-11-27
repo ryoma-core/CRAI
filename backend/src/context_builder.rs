@@ -607,7 +607,7 @@ pub fn apply_knowledge_context(
             &chunk.content,
         );
         context.push_str(&format!(
-            "Provenance ID: {}\\nProvenance Completeness: chunk_locator_only\\n",
+            "Provenance ID: {}\nProvenance Completeness: chunk_locator_only\n",
             provenance.provenance_id
         ));
 
