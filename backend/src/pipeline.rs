@@ -94,8 +94,14 @@ pub struct PipelineStats {
     pub extraction_elapsed_ms: u64,
     #[serde(default)]
     pub validation_elapsed_ms: u64,
+    /// True when Extraction artifacts were reused from an already published Generation.
+    #[serde(default)]
+    pub extraction_reused: bool,
     #[serde(default)]
     pub aggregate_elapsed_ms: u64,
+    /// True only when this Sync wrote a new aggregate chunks artifact.
+    #[serde(default)]
+    pub aggregate_written: bool,
     #[serde(default)]
     pub artifact_bytes: u64,
     #[serde(default)]
@@ -1387,9 +1393,11 @@ fn stats_for_published_generation(
     if manifest.documents.len() != files.len() {
         return Err("Published Generation source inventory does not match current sources".into());
     }
+    let validation_started = std::time::Instant::now();
     let mut validated_manifest = manifest.clone();
     let (total_chunks, manifest_changed) =
         validate_generation(generation_dir, &mut validated_manifest)?;
+    let validation_elapsed_ms = validation_started.elapsed().as_millis() as u64;
     if manifest_changed {
         write_json_atomically(&generation_dir.join("manifest.json"), &validated_manifest)?;
     }
@@ -1415,8 +1423,10 @@ fn stats_for_published_generation(
         hash_cache_misses: 0,
         inventory_elapsed_ms: 0,
         extraction_elapsed_ms: 0,
-        validation_elapsed_ms: 0,
+        validation_elapsed_ms,
+        extraction_reused: true,
         aggregate_elapsed_ms: 0,
+        aggregate_written: false,
         artifact_bytes: manifest
             .documents
             .values()
@@ -2039,7 +2049,9 @@ pub fn build_generation(
         inventory_elapsed_ms,
         extraction_elapsed_ms: extraction_started.elapsed().as_millis() as u64,
         validation_elapsed_ms: 0,
+        extraction_reused: false,
         aggregate_elapsed_ms: 0,
+        aggregate_written: false,
         artifact_bytes: 0,
         total_elapsed_ms: 0,
     };
@@ -2088,6 +2100,7 @@ pub fn build_generation(
     let aggregate_started = std::time::Instant::now();
     write_aggregate(&generation_dir, &manifest)?;
     stats.aggregate_elapsed_ms = aggregate_started.elapsed().as_millis() as u64;
+    stats.aggregate_written = true;
     eprintln!(
         "Knowledge aggregate write complete: elapsed_ms={}",
         aggregate_started.elapsed().as_millis()
