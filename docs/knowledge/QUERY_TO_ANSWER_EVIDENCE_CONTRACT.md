@@ -222,8 +222,9 @@ message, not reconstructed later from the active Knowledge Generation.
 Target persistence shape:
 
 - Keep `messages.content` unchanged for existing clients.
-- Add nullable `metadata_json` (or an equivalent versioned sidecar keyed by
-  message ID) through an additive migration.
+- Add nullable `messages.evidence_envelope_json` through an additive migration.
+- The current implementation does this in User DB schema initialization and
+  exposes the value as `evidence_envelope` in Conversation save/read APIs.
 - Store `AnswerEnvelope` in metadata only for assistant messages that have one.
 - Keep user/system messages and old assistant messages valid with null metadata.
 - Conversation replacement must replace message metadata in the same transaction
@@ -302,3 +303,57 @@ HNSW, or reindexing the existing Knowledge corpus.
 - Storing a second copy of the entire Knowledge corpus in the User DB.
 - Enabling a strict semantic gate before its precision/recall and false-block
   behavior have been evaluated.
+
+
+## 9. Current implementation status (2026-11-27)
+
+The current code is an initial end-to-end implementation slice. It does **not**
+satisfy the complete acceptance criteria above and must not be treated as
+Evidence Contract completion.
+
+### Implemented
+
+- Chat creates one `query_execution_id` and one `retrieval_run_id` per local
+  Knowledge lookup.
+- The response-local citation alias `K#` maps to the durable
+  `KnowledgeProvenance.provenance_id`.
+- The independent Knowledge Reviewer receives durable evidence IDs and returns
+  claim verdicts linked to `claim_id` and `evidence_ids`.
+- Reviewer atomic decomposition is requested as `atomic_claims`. Backend
+  validation rejects unknown parent claims, unknown citation/evidence IDs,
+  duplicate IDs, invalid verdicts, empty text, and parents with no atomic child.
+  A failed or missing decomposition cannot produce an all-claims-supported
+  status.
+- Retrieval trace records the multi-query hybrid RRF strategy, query plan,
+  active Generation ID when available, BM25 rank and score, HNSW rank and
+  distance, fused final rank/score, and observed fallback reasons. The channel
+  rank trace is bounded by the per-query channel candidate limit.
+- The response's Evidence Envelope includes citations, candidate claims,
+  Reviewer semantic verification, and RetrievalRun details.
+- Conversation persistence adds nullable `messages.evidence_envelope_json`.
+  Existing User DBs are upgraded additively; Conversation save/read round trips
+  carry the envelope through the Frontend.
+
+### Not yet complete or not yet verified
+
+1. Sentence-level extraction remains the initial candidate-generation stage.
+   Atomic decomposition depends on the Reviewer model. Its semantic accuracy,
+   split/merge errors, and evidence attribution still require a human-labelled
+   benchmark with precision/recall and regression thresholds.
+2. QueryExecution does not yet persist a separate durable record with planner
+   version, normalized query, and timestamps. Its IDs and original query are
+   currently carried in the message envelope.
+3. RetrievalRun is persisted inside the message's Evidence Envelope, not yet as
+   an independently queryable RetrievalRun table.
+4. Conversation persistence does not yet enforce a dedicated envelope schema
+   validator, maximum serialized envelope size, or strict dangling-reference
+   rejection before commit.
+5. Reviewer identity/policy metadata, evidence quote offsets, and a durable
+   audit history across answer regeneration still need stronger normalization.
+6. End-to-end tests for chat -> Reviewer -> Envelope -> Conversation save/read,
+   retry/regeneration, and deletion behavior remain outstanding.
+7. The new Rust tests and Frontend build have been authored but have not yet
+   been executed in the user's runtime.
+
+No change in this implementation requires rebuilding the Knowledge corpus,
+BM25 index, embeddings, HNSW artifacts, or Generation data.

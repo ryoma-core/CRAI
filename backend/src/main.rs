@@ -5434,7 +5434,7 @@ async fn verify_knowledge_answer_semantics(
                 {"role":"user","content":task.to_string()}
             ],
             "temperature":0,
-            "max_tokens":4096,
+            "max_tokens":8192,
             "stream":false,
             "response_format":{"type":"json_object"}
         });
@@ -6387,6 +6387,8 @@ async fn chat(
             },
             "generation_id": retriever.generation_id(),
             "top_k": retrieval_top_k,
+            "per_query_fusion_limit": retrieval_top_k.saturating_mul(4),
+            "per_query_channel_candidate_limit": retrieval_top_k.saturating_mul(16),
             "channels": {
                 "bm25": { "enabled": true, "score_semantics": "BM25 score" },
                 "ann": {
