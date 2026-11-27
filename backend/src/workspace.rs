@@ -1868,6 +1868,21 @@ pub async fn save_conversation(
         return Err(api_error(StatusCode::BAD_REQUEST, "Invalid message role"));
     }
 
+    // Validate all metadata before opening the replacement transaction. This keeps
+    // malformed envelopes from deleting/replacing a previously saved conversation.
+    for message in &payload.messages {
+        if let Some(envelope) = message.evidence_envelope.as_ref() {
+            if message.role != "assistant" {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Evidence Envelope metadata is only valid on assistant messages",
+                ));
+            }
+            crate::evidence_envelope::validate_envelope(envelope)
+                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        }
+    }
+
     let id = payload
         .id
         .clone()

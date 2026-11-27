@@ -1502,6 +1502,19 @@ pub async fn initialize_split(
     initialize_user_schema(&user).await?;
     initialize_agent_schema(&agent).await?;
 
+    // Recover only non-terminal executions. A handler-level guard records ordinary
+    // failures; this path distinguishes executions abandoned by process termination.
+    sqlx::query(
+        "UPDATE query_executions SET status='interrupted', outcome_json=COALESCE(outcome_json, ?), completed_at=CURRENT_TIMESTAMP WHERE status IN ('planned','retrieved')"
+    )
+    .bind(serde_json::json!({
+        "failure_stage": "backend_restart",
+        "failure_reason": "Backend restarted before QueryExecution reached a terminal state",
+        "retryable": true
+    }).to_string())
+    .execute(&user)
+    .await?;
+
     // A process restart must not leave a Repair Run looking live. Mark it interrupted
     // and retain its evidence so an operator can inspect/resume it without replaying
     // side effects automatically.
@@ -1700,14 +1713,64 @@ pub async fn complete_query_execution(
     id: &str,
     outcome: &Value,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE query_executions SET status='answered', outcome_json=?, completed_at=CURRENT_TIMESTAMP WHERE id=?",
+    let result = sqlx::query(
+        "UPDATE query_executions SET status='answered', outcome_json=?, completed_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('planned','retrieved')",
     )
     .bind(outcome.to_string())
     .bind(id)
     .execute(pool)
     .await?;
+    if result.rows_affected() != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
     Ok(())
+}
+
+/// Best-effort lifecycle guard for a QueryExecution owned by one chat request.
+/// If the handler exits before explicitly completing the execution, Drop schedules
+/// a durable failed state. A process crash still falls back to startup recovery.
+pub struct QueryExecutionGuard {
+    pool: SqlitePool,
+    id: String,
+    armed: bool,
+}
+
+impl QueryExecutionGuard {
+    pub fn new(pool: &SqlitePool, id: impl Into<String>) -> Self {
+        Self { pool: pool.clone(), id: id.into(), armed: true }
+    }
+
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for QueryExecutionGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let pool = self.pool.clone();
+        let id = self.id.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let outcome = serde_json::json!({
+                    "failure_stage": "chat_request",
+                    "failure_reason": "request exited before QueryExecution was finalized",
+                    "retryable": true
+                }).to_string();
+                if let Err(error) = sqlx::query(
+                    "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('planned','retrieved')"
+                )
+                .bind(outcome)
+                .bind(&id)
+                .execute(&pool)
+                .await {
+                    eprintln!("Failed to persist QueryExecution failure state for {id}: {error}");
+                }
+            });
+        }
+    }
 }
 
 

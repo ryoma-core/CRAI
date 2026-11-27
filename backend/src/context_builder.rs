@@ -1,6 +1,7 @@
 use crate::config::CraiConfig;
 use crate::retriever::RetrievedChunk;
 use serde::Serialize;
+use sha2::Digest;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -501,6 +502,11 @@ pub struct CitationSource {
     pub chunk_index: usize,
     pub score: f64,
     pub provenance: crate::provenance::KnowledgeProvenance,
+    /// Digest and policy for the exact excerpt injected into the model context.
+    pub context_excerpt_sha256: String,
+    pub context_excerpt_truncated: bool,
+    pub context_excerpt_limit_chars: usize,
+    pub context_presentation_policy: String,
     #[serde(skip)]
     pub evidence_content: String,
 }
@@ -624,6 +630,10 @@ pub fn apply_knowledge_context(
             chunk_index: chunk.chunk_index,
             score: chunk.score,
             provenance,
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest(content.as_bytes())),
+            context_excerpt_truncated: truncated,
+            context_excerpt_limit_chars: limit,
+            context_presentation_policy: "knowledge_context_prefix_v1".to_string(),
             evidence_content: content.clone(),
         });
     }
@@ -776,6 +786,10 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
                 "provenance_completeness": source.provenance.completeness,
                 "source_sha256": source.provenance.source_sha256,
                 "generation_id": source.provenance.generation_id,
+                "context_excerpt_sha256": source.context_excerpt_sha256,
+                "context_excerpt_truncated": source.context_excerpt_truncated,
+                "context_excerpt_limit_chars": source.context_excerpt_limit_chars,
+                "context_presentation_policy": source.context_presentation_policy,
                 "used": used_ids.contains(&source.id)
             })
         })
@@ -987,6 +1001,10 @@ mod citation_tests {
             chunk_index: 0,
             score: 0.01,
             provenance: test_provenance(),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("test evidence content".as_bytes())),
+            context_excerpt_truncated: false,
+            context_excerpt_limit_chars: 3000,
+            context_presentation_policy: "knowledge_context_prefix_v1".into(),
             evidence_content: "A Global Catalog stores partial read-only replicas of other domain naming contexts.".into(),
         }];
 
@@ -1127,6 +1145,10 @@ mod citation_tests {
             chunk_index: 0,
             score: 0.01,
             provenance: test_provenance(),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("test evidence content".as_bytes())),
+            context_excerpt_truncated: false,
+            context_excerpt_limit_chars: 3000,
+            context_presentation_policy: "knowledge_context_prefix_v1".into(),
             evidence_content:
                 "Kerberos tickets are validated using a service ticket and session key.".into(),
         }];
@@ -1168,6 +1190,10 @@ mod citation_tests {
             chunk_index: 0,
             score: 0.9,
             provenance: test_provenance(),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("test evidence content".as_bytes())),
+            context_excerpt_truncated: false,
+            context_excerpt_limit_chars: 3000,
+            context_presentation_policy: "knowledge_context_prefix_v1".into(),
             evidence_content:
                 "Global Catalog availability affects universal group membership lookup.".into(),
         }];
@@ -1638,6 +1664,10 @@ mod provenance_response_tests {
             chunk_index: 7,
             score: 0.8,
             provenance: provenance.clone(),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("Ownership is a set of rules.".as_bytes())),
+            context_excerpt_truncated: false,
+            context_excerpt_limit_chars: 3000,
+            context_presentation_policy: "knowledge_context_prefix_v1".into(),
             evidence_content: "Ownership is a set of rules.".into(),
         }];
 
@@ -1676,6 +1706,10 @@ mod provenance_response_tests {
             chunk_index: 7,
             score: 0.8,
             provenance: provenance.clone(),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("Ownership is a set of rules.".as_bytes())),
+            context_excerpt_truncated: false,
+            context_excerpt_limit_chars: 3000,
+            context_presentation_policy: "knowledge_context_prefix_v1".into(),
             evidence_content: "Ownership is a set of rules.".into(),
         }];
 

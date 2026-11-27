@@ -22,6 +22,7 @@ mod context_builder;
 mod database;
 mod disk_bm25;
 mod domain_intelligence;
+mod evidence_envelope;
 mod embedding;
 mod embedding_pipeline;
 mod evaluation;
@@ -6360,6 +6361,7 @@ async fn chat(
     let mut query_execution_id: Option<String> = None;
     let mut retrieval_run_id: Option<String> = None;
     let mut retrieval_run_metadata: Option<Value> = None;
+    let mut query_execution_guard: Option<database::QueryExecutionGuard> = None;
 
     if let Some(query) = user_query.as_deref() {
         query_execution_id = Some(Uuid::new_v4().to_string());
@@ -6390,6 +6392,10 @@ async fn chat(
                 "details": error.to_string()
             })),
         ))?;
+        query_execution_guard = Some(database::QueryExecutionGuard::new(
+            &state.user_db,
+            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+        ));
 
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
@@ -6943,6 +6949,9 @@ async fn chat(
                 "details": error.to_string()
             })),
         ))?;
+        if let Some(guard) = query_execution_guard.as_mut() {
+            guard.disarm();
+        }
     }
 
     Ok(Json(body))
