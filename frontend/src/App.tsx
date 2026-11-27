@@ -832,7 +832,8 @@ function App() {
       if (cancelled || inFlight || document.visibilityState !== 'visible') return
       inFlight = true
       try {
-        applyRuntimeStatus(await fetchRuntimeStatus())
+        const status = await fetchRuntimeStatus()
+        if (!cancelled) applyRuntimeStatus(status)
       } finally {
         inFlight = false
       }
