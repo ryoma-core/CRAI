@@ -6372,6 +6372,24 @@ async fn chat(
         let queries = query_plan.queries.clone();
         let query_count = queries.len();
 
+        database::create_query_execution(
+            &state.user_db,
+            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            query,
+            "query-planner/1.0.0",
+            query_plan.decomposed,
+            &queries,
+            payload.get("project_id").and_then(Value::as_str),
+        )
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "QueryExecution persistence failed",
+                "details": error.to_string()
+            })),
+        ))?;
+
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
         let (chunks, retrieval_trace) = retriever
@@ -6408,6 +6426,23 @@ async fn chat(
                 "fusion_score": chunk.score
             })).collect::<Vec<_>>()
         }));
+        database::persist_retrieval_run(
+            &state.user_db,
+            retrieval_run_id.as_deref().expect("RetrievalRun ID was initialized"),
+            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            retriever.generation_id(),
+            "multi_query_hybrid_rrf",
+            retrieval_top_k,
+            retrieval_run_metadata.as_ref().expect("RetrievalRun metadata was initialized"),
+        )
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "RetrievalRun persistence failed",
+                "details": error.to_string()
+            })),
+        ))?;
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {
@@ -6890,6 +6925,23 @@ async fn chat(
             "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
             "semantic_entailment": semantic_entailment
         });
+        database::complete_query_execution(
+            &state.user_db,
+            &query_execution_id,
+            &json!({
+                "answer_gate": body.get("crai_answer_gate"),
+                "semantic_verification": body.pointer("/crai_grounding/semantic_verification"),
+                "evidence_status": body.pointer("/crai_evidence_flow/status")
+            }),
+        )
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "QueryExecution completion persistence failed",
+                "details": error.to_string()
+            })),
+        ))?;
     }
 
     Ok(Json(body))
