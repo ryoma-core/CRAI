@@ -1750,50 +1750,52 @@ pub fn build_generation(
     let hash_cache_misses = sources_to_hash.len();
     let hash_workers = knowledge_worker_count().min(sources_to_hash.len().max(1));
     let next_hash = AtomicUsize::new(0);
-    let hashed_sources = Mutex::new(Vec::with_capacity(sources_to_hash.len()));
+    let mut hashed_sources = Vec::with_capacity(sources_to_hash.len());
     std::thread::scope(|scope| -> Result<(), String> {
         let mut workers = Vec::with_capacity(hash_workers);
         for _ in 0..hash_workers {
-            workers.push(scope.spawn(|| -> Result<(), String> {
+            workers.push(scope.spawn(|| -> Result<Vec<(usize, Result<String, String>)>, String> {
+                let mut local_results = Vec::new();
                 loop {
                     let index = next_hash.fetch_add(1, Ordering::Relaxed);
-                    let Some((source, relative, size_bytes, modified_unix_nanos)) =
+                    let Some((source, _, size_bytes, modified_unix_nanos)) =
                         sources_to_hash.get(index)
                     else {
                         break;
                     };
-                    let result = sha256_source_snapshot(source, *size_bytes, *modified_unix_nanos)
-                        .map(|hash| {
-                            (
-                                source.clone(),
-                                relative.clone(),
-                                *size_bytes,
-                                *modified_unix_nanos,
-                                hash,
-                            )
-                        });
-                    hashed_sources
-                        .lock()
-                        .map_err(|_| "Knowledge hash result lock poisoned".to_string())?
-                        .push(result);
+                    local_results.push((
+                        index,
+                        sha256_source_snapshot(source, *size_bytes, *modified_unix_nanos),
+                    ));
                 }
-                Ok(())
+                Ok(local_results)
             }));
         }
         for worker in workers {
-            worker
+            let mut local_results = worker
                 .join()
                 .map_err(|_| "Knowledge hash worker panicked".to_string())??;
+            hashed_sources.append(&mut local_results);
         }
         Ok(())
     })?;
 
-    let hashed_sources = hashed_sources
-        .into_inner()
-        .map_err(|_| "Knowledge hash result lock poisoned".to_string())?
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-    for (source, relative, size_bytes, modified_unix_nanos, sha256) in hashed_sources {
+    // Worker-local result buffers avoid one contended Mutex acquisition and
+    // PathBuf/String clone pair per file. Restore inventory order before pairing
+    // hashes with their owned source metadata.
+    hashed_sources.sort_unstable_by_key(|(index, _)| *index);
+    if hashed_sources.len() != sources_to_hash.len() {
+        return Err("Knowledge hash worker result count mismatch".into());
+    }
+    for (
+        expected_index,
+        ((source, relative, size_bytes, modified_unix_nanos), (actual_index, hash_result)),
+    ) in sources_to_hash.into_iter().zip(hashed_sources).enumerate()
+    {
+        if expected_index != actual_index {
+            return Err("Knowledge hash worker result index mismatch".into());
+        }
+        let sha256 = hash_result?;
         next_cache_entries.insert(
             relative,
             SourceInventoryEntry {
