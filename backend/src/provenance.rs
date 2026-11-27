@@ -101,6 +101,25 @@ mod tests {
     }
 
     #[test]
+    fn manifest_lineage_is_included_in_provenance_identity() {
+        let linked = KnowledgeProvenance::from_retrieved_chunk_with_lineage(
+            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
+            Some("generation-1"),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        );
+        assert_eq!(linked.generation_id.as_deref(), Some("generation-1"));
+        assert_eq!(linked.source_sha256.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(linked.completeness, ProvenanceCompleteness::SourceManifestLinked);
+
+        let another_generation = KnowledgeProvenance::from_retrieved_chunk_with_lineage(
+            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
+            Some("generation-2"),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        );
+        assert_ne!(linked.provenance_id, another_generation.provenance_id);
+    }
+
+    #[test]
     fn unavailable_source_and_generation_metadata_are_not_invented() {
         let provenance = KnowledgeProvenance::from_retrieved_chunk(
             "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",

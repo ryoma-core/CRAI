@@ -351,6 +351,7 @@ impl Retriever {
 
     fn load_chunk(&self, chunk_id: &str) -> Option<RetrievedChunk> {
         let record = self.index.as_ref()?.load_chunk(chunk_id)?;
+        let source_sha256 = self.source_hashes_by_document.get(&record.document_id).cloned();
         Some(RetrievedChunk {
             chunk_id: record.chunk_id,
             document_id: record.document_id,
@@ -361,7 +362,7 @@ impl Retriever {
             content: record.content,
             score: 0.0,
             generation_id: self.generation_id.clone(),
-            source_sha256: self.source_hashes_by_document.get(&record.document_id).cloned(),
+            source_sha256,
         })
     }
 
