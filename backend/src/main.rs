@@ -6916,18 +6916,6 @@ async fn chat(
         &chat_runtime_url,
     )
     .await;
-    if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
-        if let Err(error) = sqlx::query(
-            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-        )
-        .bind(execution_id)
-        .bind(guard.owner_instance_id())
-        .bind(guard.fencing_token())
-        .execute(&state.user_db)
-        .await {
-            eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
-        }
-    }
     enforce_answer_gate(
         &state,
         &mut body,
@@ -6940,6 +6928,18 @@ async fn chat(
         effective_tokens,
     )
     .await;
+    if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
+        if let Err(error) = sqlx::query(
+            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+        )
+        .bind(execution_id)
+        .bind(guard.owner_instance_id())
+        .bind(guard.fencing_token())
+        .execute(&state.user_db)
+        .await {
+            eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
+        }
+    }
 
     if let (Some(query_execution_id), Some(retrieval_run_id)) =
         (query_execution_id, retrieval_run_id)
