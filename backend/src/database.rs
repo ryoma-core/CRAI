@@ -1970,6 +1970,8 @@ mod tests {
             &databases.user,
             "qe-1",
             &serde_json::json!({ "answer_gate": "accepted" }),
+            "backend-test-instance",
+            1,
         )
         .await
         .unwrap();
@@ -2123,9 +2125,12 @@ mod tests {
             false,
             &["test interrupted query".to_string()],
             None,
+            "backend-test-instance",
         )
         .await
         .unwrap();
+        sqlx::query("UPDATE query_executions SET lease_expires_at=datetime('now', '-1 seconds') WHERE id='qe-interrupted'")
+            .execute(&first.user).await.unwrap();
         first.user.close().await;
         first.agent.close().await;
 
@@ -2149,7 +2154,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(status, "interrupted");
-        assert!(outcome.contains("backend_restart"));
+        assert!(outcome.contains("execution_lease_expired"));
         restarted.user.close().await;
         restarted.agent.close().await;
     }
