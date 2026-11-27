@@ -335,17 +335,44 @@ Evidence Contract completion.
   Existing User DBs are upgraded additively; Conversation save/read round trips
   carry the envelope through the Frontend.
 
+### Independent execution persistence
+
+The User DB now owns three independently queryable record sets:
+
+- `query_executions`: one record per user Knowledge query, including planner
+  version, original query, planned query list, project scope, lifecycle status,
+  outcome, and timestamps.
+- `retrieval_runs`: one record per retrieval attempt, linked to its
+  QueryExecution and retaining Generation ID, strategy, top-k, and the full
+  versioned metadata document.
+- `retrieval_channel_hits` and `retrieval_fallbacks`: normalized child records
+  for per-query BM25/HNSW rank/score data and observed fallback reasons.
+
+Chat creates the QueryExecution before retrieval. RetrievalRun and its child
+rows are committed in one transaction after retrieval. The QueryExecution is
+then finalized with answer-gate and semantic-verification outcome metadata.
+When the Frontend saves the assistant Conversation Message, the save
+transaction validates both IDs and links both records to that message.
+Message deletion detaches the records using `ON DELETE SET NULL`; the
+execution records remain independently durable.
+
+On backend startup, records left in `planned` or `retrieved` are marked
+`interrupted` rather than being silently treated as completed.
+
 ### Not yet complete or not yet verified
 
 1. Sentence-level extraction remains the initial candidate-generation stage.
    Atomic decomposition depends on the Reviewer model. Its semantic accuracy,
    split/merge errors, and evidence attribution still require a human-labelled
    benchmark with precision/recall and regression thresholds.
-2. QueryExecution does not yet persist a separate durable record with planner
-   version, normalized query, and timestamps. Its IDs and original query are
-   currently carried in the message envelope.
-3. RetrievalRun is persisted inside the message's Evidence Envelope, not yet as
-   an independently queryable RetrievalRun table.
+2. QueryExecution now has an independent User DB record containing the
+   original query, planner version, planned query list, project scope, lifecycle
+   status, timestamps, and final outcome. Incomplete records are marked
+   `interrupted` on backend restart.
+3. RetrievalRun now has an independent User DB record linked to QueryExecution.
+   Channel ranks/scores and fallback reasons are normalized into child tables;
+   the full versioned retrieval metadata is retained as JSON for forward
+   compatibility.
 4. Conversation persistence does not yet enforce a dedicated envelope schema
    validator, maximum serialized envelope size, or strict dangling-reference
    rejection before commit.
@@ -355,6 +382,10 @@ Evidence Contract completion.
    retry/regeneration, and deletion behavior remain outstanding.
 7. The new Rust tests and Frontend build have been authored but have not yet
    been executed in the user's runtime.
+
+The independent execution tables are stored in the User DB alongside Conversation
+data. Their lifecycle is separate from the assistant message row; a dedicated
+retention/cleanup policy for detached execution records remains future work.
 
 No change in this implementation requires rebuilding the Knowledge corpus,
 BM25 index, embeddings, HNSW artifacts, or Generation data.

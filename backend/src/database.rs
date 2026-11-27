@@ -142,6 +142,16 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(3)")
         .execute(pool)
         .await?;
+    // A process restart must not leave executions looking active forever.
+    sqlx::query(
+        r#"UPDATE query_executions
+           SET status='interrupted',
+               outcome_json='{"reason":"backend_restart"}',
+               completed_at=CURRENT_TIMESTAMP
+           WHERE status IN ('planned', 'retrieved')"#,
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -1840,6 +1850,57 @@ mod tests {
         databases.agent.close().await;
     }
 
+
+    #[tokio::test]
+    async fn startup_marks_incomplete_query_executions_as_interrupted() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let first = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("initialize User DB");
+        create_query_execution(
+            &first.user,
+            "qe-interrupted",
+            "test interrupted query",
+            "query-planner/1.0.0",
+            false,
+            &["test interrupted query".to_string()],
+            None,
+        )
+        .await
+        .unwrap();
+        first.user.close().await;
+        first.agent.close().await;
+
+        let restarted = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("restart User DB");
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM query_executions WHERE id='qe-interrupted'",
+        )
+        .fetch_one(&restarted.user)
+        .await
+        .unwrap();
+        let outcome: String = sqlx::query_scalar(
+            "SELECT outcome_json FROM query_executions WHERE id='qe-interrupted'",
+        )
+        .fetch_one(&restarted.user)
+        .await
+        .unwrap();
+        assert_eq!(status, "interrupted");
+        assert!(outcome.contains("backend_restart"));
+        restarted.user.close().await;
+        restarted.agent.close().await;
+    }
 
     #[tokio::test]
     async fn acquisition_schema_is_created_only_in_agent_database() {
