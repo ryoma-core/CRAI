@@ -1222,6 +1222,24 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .execute(pool).await?;
     }
 
+    // These partial indexes keep the scheduler's periodic recovery scans bounded
+    // as completed dispatch history grows. They are created after legacy-column
+    // migrations so older databases can be upgraded safely.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_retry_due
+         ON agent_task_dispatches(retry_after_unix,updated_at_unix)
+         WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<3",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_active_lease
+         ON agent_task_dispatches(project_id,lease_expires_at_unix)
+         WHERE status IN ('claimed','running')",
+    )
+    .execute(pool)
+    .await?;
+
     let patch_batch_columns = sqlx::query("PRAGMA table_info(project_patch_batches)")
         .fetch_all(pool)
         .await?;
@@ -2901,5 +2919,42 @@ mod tests {
         );
         recovered.user.close().await;
         recovered.agent.close().await;
+    }
+
+    #[tokio::test]
+    async fn scheduler_dispatch_partial_indexes_are_created() {
+        let temp = TestDatabaseDir::new();
+        let user_path = temp.0.join("crai_user.db");
+        let agent_path = temp.0.join("crai_agent.db");
+        let databases = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .expect("initialize split databases");
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master
+             WHERE type='index'
+               AND name IN (
+                 'idx_agent_task_dispatches_retry_due',
+                 'idx_agent_task_dispatches_active_lease'
+               )
+             ORDER BY name",
+        )
+        .fetch_all(&databases.agent)
+        .await
+        .expect("read scheduler dispatch indexes");
+
+        assert_eq!(
+            indexes,
+            vec![
+                "idx_agent_task_dispatches_active_lease".to_string(),
+                "idx_agent_task_dispatches_retry_due".to_string(),
+            ]
+        );
+        databases.user.close().await;
+        databases.agent.close().await;
     }
 }
