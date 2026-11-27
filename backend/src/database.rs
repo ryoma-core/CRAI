@@ -159,6 +159,7 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("generation_started_at", "TEXT"),
         ("generation_completed_at", "TEXT"),
         ("review_completed_at", "TEXT"),
+        ("backend_instance_id", "TEXT"),
         ("owner_instance_id", "TEXT"),
         ("owner_fencing_token", "INTEGER NOT NULL DEFAULT 0"),
         ("lease_expires_at", "TEXT"),
@@ -1607,15 +1608,16 @@ pub async fn create_query_execution(
     decomposed: bool,
     planned_queries: &[String],
     project_id: Option<&str>,
+    backend_instance_id: &str,
     owner_instance_id: &str,
 ) -> Result<i64, sqlx::Error> {
     let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
     let result = sqlx::query(
         r#"INSERT INTO query_executions
            (id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
-            decomposed, planned_queries_json, project_id, status, owner_instance_id,
-            owner_fencing_token, lease_expires_at, retrieval_started_at)
-           VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?,
+            decomposed, planned_queries_json, project_id, status, backend_instance_id,
+            owner_instance_id, owner_fencing_token, lease_expires_at, retrieval_started_at)
+           VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
              (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
              datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
     )
@@ -1626,6 +1628,7 @@ pub async fn create_query_execution(
     .bind(decomposed)
     .bind(serde_json::to_string(planned_queries).unwrap_or_else(|_| "[]".to_string()))
     .bind(project_id)
+    .bind(backend_instance_id)
     .bind(owner_instance_id)
     .execute(pool)
     .await?;
@@ -1645,6 +1648,7 @@ pub async fn persist_retrieval_run(
     strategy: &str,
     top_k: usize,
     metadata: &Value,
+    backend_instance_id: &str,
     owner_instance_id: &str,
     fencing_token: i64,
 ) -> Result<(), sqlx::Error> {
@@ -1694,9 +1698,10 @@ pub async fn persist_retrieval_run(
         }
     }
     let transitioned = sqlx::query(
-        "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned' AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+        "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned' AND backend_instance_id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
     )
     .bind(query_execution_id)
+    .bind(backend_instance_id)
     .bind(owner_instance_id)
     .bind(fencing_token)
     .execute(&mut *tx)
@@ -1758,6 +1763,7 @@ pub async fn complete_query_execution(
     pool: &SqlitePool,
     id: &str,
     outcome: &Value,
+    backend_instance_id: &str,
     owner_instance_id: &str,
     fencing_token: i64,
 ) -> Result<(), sqlx::Error> {
@@ -1766,6 +1772,7 @@ pub async fn complete_query_execution(
     )
     .bind(outcome.to_string())
     .bind(id)
+    .bind(backend_instance_id)
     .bind(owner_instance_id)
     .bind(fencing_token)
     .execute(pool)
@@ -1781,6 +1788,7 @@ pub async fn complete_query_execution(
 pub struct QueryExecutionGuard {
     pool: SqlitePool,
     id: String,
+    backend_instance_id: String,
     owner_instance_id: String,
     fencing_token: i64,
     armed: bool,
@@ -1791,13 +1799,16 @@ impl QueryExecutionGuard {
     pub fn new(
         pool: &SqlitePool,
         id: impl Into<String>,
+        backend_instance_id: impl Into<String>,
         owner_instance_id: impl Into<String>,
         fencing_token: i64,
     ) -> Self {
         let id = id.into();
+        let backend_instance_id = backend_instance_id.into();
         let owner_instance_id = owner_instance_id.into();
         let heartbeat_pool = pool.clone();
         let heartbeat_id = id.clone();
+        let heartbeat_backend = backend_instance_id.clone();
         let heartbeat_owner = owner_instance_id.clone();
         let heartbeat = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(15));
@@ -1805,9 +1816,10 @@ impl QueryExecutionGuard {
             loop {
                 interval.tick().await;
                 match sqlx::query(
-                    "UPDATE query_executions SET lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved') AND lease_expires_at > CURRENT_TIMESTAMP"
+                    "UPDATE query_executions SET lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved') AND lease_expires_at > CURRENT_TIMESTAMP"
                 )
                 .bind(&heartbeat_id)
+                .bind(&heartbeat_backend)
                 .bind(&heartbeat_owner)
                 .bind(fencing_token)
                 .execute(&heartbeat_pool)
@@ -1824,6 +1836,7 @@ impl QueryExecutionGuard {
         Self {
             pool: pool.clone(),
             id,
+            backend_instance_id,
             owner_instance_id,
             fencing_token,
             armed: true,
@@ -1857,6 +1870,7 @@ impl Drop for QueryExecutionGuard {
         }
         let pool = self.pool.clone();
         let id = self.id.clone();
+        let backend = self.backend_instance_id.clone();
         let owner = self.owner_instance_id.clone();
         let token = self.fencing_token;
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -1867,10 +1881,11 @@ impl Drop for QueryExecutionGuard {
                     "retryable": true
                 }).to_string();
                 if let Err(error) = sqlx::query(
-                    "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved')"
+                    "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved')"
                 )
                 .bind(outcome)
                 .bind(&id)
+                .bind(&backend)
                 .bind(&owner)
                 .bind(token)
                 .execute(&pool)
