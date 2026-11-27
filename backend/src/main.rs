@@ -5389,6 +5389,7 @@ async fn verify_knowledge_answer_semantics(
             .unwrap_or_default();
         let task = json!({
             "task":"independent_claim_evidence_entailment_review",
+            "prompt_version":reviewer_prompt_version,
             "question":question,
             "answer":answer,
             "rules":[

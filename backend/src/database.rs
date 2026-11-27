@@ -1919,7 +1919,7 @@ mod tests {
         .expect("initialize split databases");
 
         let planned = vec!["Rust ownership".to_string(), "borrow checker".to_string()];
-        create_query_execution(
+        let fencing_token = create_query_execution(
             &databases.user,
             "qe-1",
             "Explain Rust ownership",
@@ -1938,6 +1938,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(normalized_query, "Explain Rust ownership");
+        let normalizer_version: String = sqlx::query_scalar(
+            "SELECT normalizer_version FROM query_executions WHERE id='qe-1'",
+        ).fetch_one(&databases.user).await.unwrap();
+        assert_eq!(normalizer_version, "whitespace-v1");
 
         let metadata = serde_json::json!({
             "schema": "cr-retrieval-run/1.0.0",
@@ -1961,7 +1965,7 @@ mod tests {
             20,
             &metadata,
             "backend-test-instance",
-            1,
+            fencing_token,
         )
         .await
         .expect("persist RetrievalRun");
@@ -1978,7 +1982,7 @@ mod tests {
             "qe-1",
             &serde_json::json!({ "answer_gate": "accepted" }),
             "backend-test-instance",
-            1,
+            fencing_token,
         )
         .await
         .unwrap();
@@ -2010,6 +2014,17 @@ mod tests {
         .await
         .unwrap();
         assert!(linked, "both execution records should link to the assistant message");
+
+        // A conversation snapshot save updates the same stable Message ID rather
+        // than deleting it. The FK anchor must remain attached to Message A.
+        let upserted = sqlx::query(
+            "INSERT INTO messages(id,conversation_id,role,content) VALUES('message-1','conversation-1','assistant','updated answer') ON CONFLICT(id) DO UPDATE SET content=excluded.content WHERE messages.conversation_id=excluded.conversation_id"
+        ).execute(&mut *tx).await.unwrap();
+        assert_eq!(upserted.rows_affected(), 1);
+        let stable_link: Option<String> = sqlx::query_scalar(
+            "SELECT message_id FROM query_executions WHERE id='qe-1'"
+        ).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(stable_link.as_deref(), Some("message-1"));
 
         sqlx::query("INSERT INTO messages(id,conversation_id,role,content) VALUES('message-2','conversation-1','assistant','duplicate link')")
             .execute(&mut *tx).await.unwrap();
@@ -2136,6 +2151,20 @@ mod tests {
         )
         .await
         .unwrap();
+        // Starting another Backend against the same DB must not interrupt a
+        // still-leased execution owned by the first instance.
+        let second = initialize_split(
+            user_path.to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        ).await.expect("initialize second Backend instance");
+        let live_status: String = sqlx::query_scalar(
+            "SELECT status FROM query_executions WHERE id='qe-interrupted'"
+        ).fetch_one(&second.user).await.unwrap();
+        assert_eq!(live_status, "planned", "a live foreign lease must not be recovered");
+        second.user.close().await;
+        second.agent.close().await;
+
         sqlx::query("UPDATE query_executions SET lease_expires_at=datetime('now', '-1 seconds') WHERE id='qe-interrupted'")
             .execute(&first.user).await.unwrap();
         first.user.close().await;
