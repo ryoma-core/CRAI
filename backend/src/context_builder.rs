@@ -769,6 +769,8 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
                 "source_path": source.source_path,
                 "chunk_index": source.chunk_index,
                 "score": source.score,
+                // evidence_id is the durable identity; K# remains a turn-local alias.
+                "evidence_id": source.provenance.provenance_id,
                 "provenance_id": source.provenance.provenance_id,
                 "chunk_content_sha256": source.provenance.chunk_content_sha256,
                 "provenance_completeness": source.provenance.completeness,
@@ -793,6 +795,9 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         .collect::<std::collections::HashMap<_, _>>();
     let mut weak_evidence_claims = Vec::new();
     let mut uncited_claim_candidates = Vec::new();
+    // This is deliberately a heuristic extraction, not a semantic claim parser.
+    // Each claim links only to evidence IDs in the validated, turn-local citation registry.
+    let mut claim_evidence_links = Vec::new();
     if let Some(choices) = response.get("choices").and_then(Value::as_array) {
         for choice in choices {
             let Some(answer) = choice.pointer("/message/content").and_then(Value::as_str) else {
@@ -822,6 +827,19 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
                     continue;
                 }
                 let claim = sentence.replace("[", " ").replace("]", " ");
+                let evidence_ids = cited
+                    .iter()
+                    .filter_map(|id| citations.iter().find(|source| source.id == *id))
+                    .map(|source| source.provenance.provenance_id.clone())
+                    .collect::<Vec<_>>();
+                claim_evidence_links.push(json!({
+                    "claim_id": format!("claim-{}", claim_evidence_links.len() + 1),
+                    "text": sentence.trim(),
+                    "citation_ids": cited,
+                    "evidence_ids": evidence_ids,
+                    "extraction": "sentence_split_heuristic_v1",
+                    "semantic_status": "not_evaluated"
+                }));
                 let best = cited
                     .iter()
                     .filter_map(|id| evidence_by_id.get(id.as_str()))
@@ -868,6 +886,13 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
         "semantic_grounding": "lexical_heuristic_only_not_entailment_or_fact_verification",
         "cross_lingual_entailment": "not_evaluated",
         "citations": citation_metadata,
+        "claims": claim_evidence_links,
+        "claim_extraction": {
+            "method": "sentence_split_heuristic_v1",
+            "scope": "sentences_with_valid_citation_markers",
+            "semantic_entailment": "not_evaluated",
+            "warning": "These are heuristic claim candidates, not ground-truth atomic claims."
+        },
         "invalid_citations": invalid_ids,
         "weak_evidence_claims": weak_evidence_claims,
         "uncited_claim_candidates": uncited_claim_candidates,
@@ -1589,6 +1614,44 @@ mod prompt_policy_tests {
 #[cfg(test)]
 mod provenance_response_tests {
     use super::*;
+
+    #[test]
+    fn validated_claims_link_turn_local_citations_to_durable_evidence_ids() {
+        let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
+            "doc-42", "Rust/ownership.md", "chunk-7", 7, "Ownership is a set of rules.",
+        );
+        let mut response = json!({
+            "choices": [{
+                "message": { "content": "Ownership is a set of rules and each value has one owner [K1]." }
+            }]
+        });
+        let citations = vec![CitationSource {
+            id: "K1".into(),
+            chunk_id: "chunk-7".into(),
+            document_id: "doc-42".into(),
+            source_path: "Rust/ownership.md".into(),
+            chunk_index: 7,
+            score: 0.8,
+            provenance: provenance.clone(),
+            evidence_content: "Ownership is a set of rules.".into(),
+        }];
+
+        validate_response(&mut response, &citations);
+
+        let claim = &response["crai_grounding"]["claims"][0];
+        assert_eq!(claim["claim_id"], "claim-1");
+        assert_eq!(claim["citation_ids"][0], "K1");
+        assert_eq!(claim["evidence_ids"][0], provenance.provenance_id);
+        assert_eq!(claim["semantic_status"], "not_evaluated");
+        assert_eq!(
+            response["crai_grounding"]["claim_extraction"]["method"],
+            "sentence_split_heuristic_v1"
+        );
+        assert_eq!(
+            response["crai_grounding"]["citations"][0]["evidence_id"],
+            provenance.provenance_id
+        );
+    }
 
     #[test]
     fn response_citation_metadata_exposes_provenance_without_claiming_full_lineage() {
