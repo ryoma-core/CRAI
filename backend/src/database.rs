@@ -1692,20 +1692,27 @@ pub async fn link_execution_records_to_message(
     if query_exists != 1 || retrieval_matches != 1 {
         return Ok(false);
     }
-    sqlx::query("UPDATE query_executions SET message_id = ? WHERE id = ?")
-        .bind(message_id)
-        .bind(query_execution_id)
-        .execute(&mut *connection)
-        .await?;
-    let linked = sqlx::query(
-        "UPDATE retrieval_runs SET message_id = ? WHERE id = ? AND query_execution_id = ?",
+    let execution_link = sqlx::query(
+        "UPDATE query_executions SET message_id = ? WHERE id = ? AND (message_id IS NULL OR message_id = ?)",
+    )
+    .bind(message_id)
+    .bind(query_execution_id)
+    .bind(message_id)
+    .execute(&mut *connection)
+    .await?;
+    if execution_link.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let retrieval_link = sqlx::query(
+        "UPDATE retrieval_runs SET message_id = ? WHERE id = ? AND query_execution_id = ? AND (message_id IS NULL OR message_id = ?)",
     )
     .bind(message_id)
     .bind(retrieval_run_id)
     .bind(query_execution_id)
+    .bind(message_id)
     .execute(&mut *connection)
     .await?;
-    Ok(linked.rows_affected() == 1)
+    Ok(retrieval_link.rows_affected() == 1)
 }
 
 pub async fn complete_query_execution(
@@ -1896,6 +1903,16 @@ mod tests {
         .await
         .unwrap();
         assert!(linked, "both execution records should link to the assistant message");
+
+        sqlx::query("INSERT INTO messages(id,conversation_id,role,content) VALUES('message-2','conversation-1','assistant','duplicate link')")
+            .execute(&mut *tx).await.unwrap();
+        let relinked = link_execution_records_to_message(
+            &mut *tx,
+            "message-2",
+            "qe-1",
+            "rr-1",
+        ).await.unwrap();
+        assert!(!relinked, "an execution record must not be silently reassigned to another message");
         tx.commit().await.unwrap();
 
         let qe_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE id='qe-1'")
