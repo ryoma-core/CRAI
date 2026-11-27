@@ -44,7 +44,7 @@ Project task state `verified` requires user-supplied verification evidence. CRAI
 
 ## Knowledge Intelligence
 
-Chat responses may include a `crai_knowledge_gap` field when local retrieval returns fewer than two chunks or the independent Knowledge Reviewer marks a cited claim as `insufficient_evidence` or `unverifiable`. In the latter case CRAI persists a research request containing the original question and missing claim descriptions, then searches the configured provider when autonomous search is enabled. The frontend surfaces the request and candidates so the user can review and explicitly acquire selected sources. Candidate discovery does not automatically download or admit a source.
+Chat responses may include a `crai_knowledge_gap` field when local retrieval returns fewer than two chunks or the independent Knowledge Reviewer marks a factual claim, including an uncited claim, as `insufficient_evidence` or `unverifiable`. The Reviewer classifies non-factual prose separately so greetings and transitions do not become false factual failures. In the latter case CRAI persists a research request containing the original question and missing claim descriptions, then searches the configured provider when autonomous search is enabled. The frontend surfaces the request and candidates so the user can review and explicitly acquire selected sources. Candidate discovery does not automatically download or admit a source.
 
 Candidate discovery does not automatically download or admit a source. The `knowledge.acquire` permission capability is reserved and cannot currently be issued through the permission API.
 

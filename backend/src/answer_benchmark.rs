@@ -1440,6 +1440,37 @@ mod answer_gate_tests {
     }
 
     #[test]
+    fn answer_gate_ignores_non_factual_prose_but_rejects_uncited_facts() {
+        let non_factual = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"all_claims_supported",
+                    "independent_from_primary":true,
+                    "claims":[{"is_factual_claim":false,"verdict":"not_a_claim"}],
+                    "cross_claim_contradictions":[],
+                    "completeness":{"status":"complete"}
+                }
+            }
+        });
+        assert_eq!(answer_gate_rejection_reason(&non_factual), None);
+
+        let uncited_fact = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"warnings_found",
+                    "independent_from_primary":true,
+                    "claims":[{"is_factual_claim":true,"verdict":"insufficient_evidence","citation_ids":[],"evidence_ids":[]}],
+                    "cross_claim_contradictions":[],
+                    "completeness":{"status":"complete"}
+                }
+            }
+        });
+        assert!(answer_gate_rejection_reason(&uncited_fact)
+            .unwrap()
+            .contains("knowledge_claim_1:insufficient_evidence"));
+    }
+
+    #[test]
     fn answer_gate_rejects_missing_semantic_completeness() {
         let response = json!({
             "crai_grounding": {

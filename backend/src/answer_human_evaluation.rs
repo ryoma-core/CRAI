@@ -304,6 +304,12 @@ mod tests {
         let (benchmark, mut submission) = fixture();
         submission.dataset_fingerprint = "b".repeat(64);
         assert!(evaluate_submission(&benchmark, submission).is_err());
+
+        let (mut benchmark, submission) = fixture();
+        benchmark["dataset"]["cases"][0]["question"] = serde_json::json!("tampered question");
+        assert!(evaluate_submission(&benchmark, submission)
+            .unwrap_err()
+            .contains("does not match its report fingerprint"));
     }
 
     #[test]
