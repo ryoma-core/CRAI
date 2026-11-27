@@ -626,3 +626,266 @@ All tracks must preserve immutable Generation semantics, incremental processing,
 legacy compatibility, and the rule that a capability is not considered complete
 until runtime integration, regression tests, and Evaluation Harness results support
 its acceptance criteria.
+
+## 12. Missing Runtime Contracts and Design Decisions (Added 2026-11-27)
+
+This section closes design gaps that were still implicit in the phase descriptions.
+It defines the minimum contracts needed to implement the phases without creating
+parallel runtimes or corrupting existing Knowledge state. These are design
+requirements, not claims of implementation.
+
+### 12.1 Shared identity and version contract
+
+All durable objects must use stable IDs and explicit schema/processor versions.
+Do not overload a display name, file path, array position, or turn-local citation
+label as a durable identity.
+
+| Object | Stable identity | Required version/context |
+|---|---|---|
+| Source | source_id + canonical external identity | connector/source policy version |
+| Source revision | source_id + content SHA-256 | observed time, source metadata |
+| Document | document_id | extraction schema and extractor version |
+| Derived artifact | artifact_id/content hash | input artifact IDs and processor fingerprint |
+| Generation | generation_id | manifest schema and build fingerprint |
+| Evidence | provenance_id | source revision, Generation, locator completeness |
+| Entity | entity_id | entity type, namespace, resolution state |
+| Claim | claim_id | predicate schema, scope, valid/observed time |
+| Query execution | query_execution_id | planner and policy version |
+| Answer | answer_revision_id | model/runtime, prompt/config and evidence envelope |
+
+IDs must be opaque and immutable. Human-readable aliases belong in separate fields.
+Every cross-layer reference must be validated at the boundary where it is consumed.
+
+### 12.2 Query plan contract and planner invariants (Phase 2)
+
+A reasoning plan is a bounded DAG, not an arbitrary list of LLM-generated tasks.
+Each node has: node_id, node_type, input_refs, output_contract, dependencies,
+timeout/budget, retry_policy, and status. Node types should initially be limited
+to query clarification, retrieval, deterministic verification, specialist
+analysis, reconciliation, and answer composition.
+
+Planner invariants:
+
+- Preserve the original user query byte-for-byte; normalization is a separate
+  derived field.
+- Record ambiguity and missing constraints. Ask the user only when the missing
+  value changes correctness or safety materially.
+- Each node may consume only declared outputs from completed dependencies.
+- Reject cycles, unknown node types, dangling references, and plans exceeding
+  configured node/depth/parallelism/token/time limits before execution.
+- Tool or acquisition nodes require an allowlisted capability and explicit
+  authorization. A plan cannot grant itself permissions.
+- A planner failure or invalid plan falls back to the existing direct/hybrid
+  path, with a traceable fallback reason.
+- Plan revisions are immutable snapshots. Retries create attempts, not rewritten
+  historical outputs.
+
+Initial complexity routing should use deterministic signals and measured cost
+budgets. LLM-based decomposition can propose a plan, but a deterministic
+validator must constrain and approve its executable shape.
+
+### 12.3 Retrieval arbitration contract (Phase 3)
+
+Retrieval channels must return a common candidate envelope while preserving
+channel-specific facts:
+
+- candidate_id, document_id, chunk_id, Generation ID, provenance identity;
+- channel name, channel-local rank, raw channel score and score semantics;
+- query/facet that produced the candidate;
+- authorization decision and filter version;
+- deduplication key and any suppression reason.
+
+Do not normalize unrelated raw scores and then treat them as calibrated
+probabilities. Use rank fusion or a separately evaluated reranker. Retrieval
+policy should select channels and candidate budgets from query intent, available
+indexes, ACL scope, and latency budget. Missing graph/vector capability must
+degrade to supported channels without failing the whole request.
+
+Deduplication must not erase multiple independent sources supporting the same
+claim. Keep one display candidate if needed, but retain the supporting source
+identities and provenance multiplicity.
+
+Candidate allocation and reranking must be evaluated against a fixed query set
+and a recorded baseline. Optimize for evidence recall and answer support, not
+only top-k similarity. Record why a channel was selected, skipped, or failed.
+
+### 12.4 Knowledge object and graph semantics (Phases 3–5)
+
+Use a typed object model with explicit lifecycle:
+
+- Document and Section describe source structure.
+- Chunk is a retrieval unit and retains its source locator.
+- Concept and Entity represent normalized subjects; concepts may be abstract,
+  while entities identify a scoped real or software object.
+- Claim is an assertion with predicate, object/value, qualifiers, scope, and time.
+- Evidence is a source-backed observation supporting, contradicting, or
+  contextualizing a claim.
+- Relationship connects typed objects and carries provenance, scope, and status.
+
+A graph edge is not automatically a fact. Every evidence-bearing edge must point
+to one or more Evidence records; inferred edges must be labeled as inferred and
+must never be promoted to source-observed facts without verification.
+
+Entity resolution must use candidate generation followed by a decision stage.
+Signals may include exact qualified identifiers, aliases, type compatibility,
+namespace, surrounding evidence, and temporal scope. Ambiguous matches remain
+unresolved. Merge operations require a reversible merge record with the
+surviving ID, retired ID, rationale, evidence, and actor/policy version.
+
+Multi-hop retrieval must define maximum hops, maximum frontier width, relation
+allowlist, per-hop timeout, and total candidate budget. Cycles are detected by
+visited identity, and traversal must not cross ACL or tenant boundaries. Return
+the path and evidence for every traversed edge, not only the destination entity.
+
+### 12.5 Integrity, confidence, and temporal decision policy (Phase 4)
+
+Confidence must remain decomposable. Store source authority, evidence quality,
+independent-source support, freshness, verifier outcome, and conflict state as
+separate observations. Do not multiply arbitrary scores into a single value
+unless a calibration study demonstrates that the result is meaningful.
+
+Confidence policy requirements:
+
+- Correlated mirrors or syndicated copies count as one source family unless
+  independence is established.
+- A newer source is not automatically more authoritative than a normative
+  specification or direct runtime observation.
+- Missing timestamps and unknown scope remain unknown; do not invent defaults.
+- Supersession is an explicit relationship, not destructive replacement.
+- Contradictory claims remain queryable with their scopes and time intervals.
+- Confidence changes are versioned and explainable from the evidence/policy
+  snapshot that produced them.
+
+Temporal queries must specify whether they ask what is true now, what was true
+at a valid-time point, or what CRAI knew at an observed-time point. When the
+question omits a time dimension and multiple materially different answers exist,
+the answer should disclose the scope ambiguity or ask a targeted clarification.
+
+Dependency invalidation must be computed from artifact input fingerprints.
+A changed source invalidates its descendants; a changed processor invalidates
+only artifacts produced by that processor or downstream consumers whose
+contracts depend on its output. Embedding-model changes must not silently force
+re-extraction. Preserve old immutable artifacts until the replacement Generation
+is validated and activated.
+
+### 12.6 Verification and calibration contract (Phase 6)
+
+Verification stages must be distinguishable:
+
+1. Structural validation: schema, IDs, references, and output shape.
+2. Deterministic domain verification: arithmetic, units, parsers, compilers,
+   configuration invariants, and machine-checkable artifacts.
+3. Evidence validation: citation resolution, provenance completeness, scope,
+   freshness, and source authority.
+4. Semantic assessment: whether evidence actually entails or contradicts a
+   claim, with method/model identity and measured error rates.
+5. Human adjudication: explicit user/expert feedback with actor and revision scope.
+
+Passing one stage does not imply passing later stages. A citation that resolves
+does not prove entailment; a Reviewer vote does not override a failed compiler;
+a deterministic pass does not establish factual correctness outside its domain.
+
+Counterfactual analysis must state the hypothesis being tested, the observation
+that would disconfirm it, and the evidence searched. It must not fabricate
+negative evidence from retrieval absence. "No supporting result found" means
+not found in the searched corpus under the recorded retrieval policy, not false.
+
+Calibration requires a defined target event, representative samples, sample
+counts, confidence intervals, and separate slices by task/domain/source type.
+Report calibration drift and abstention behavior. If sufficient labels are not
+available, expose categorical uncertainty and do not claim calibrated
+probabilities.
+
+### 12.7 Independent reasoning and reconciliation contract (Phase 7)
+
+Parallel agents are independent only if their evidence paths and prompts are
+sufficiently separated to reduce shared-error risk. Running the same model with
+the same context multiple times is repeated sampling, not independent expertise.
+
+Each branch records role, model/runtime, prompt/config fingerprint, input
+evidence IDs, tools used, output claims, token/time budget, and completion state.
+The reconciler must compare claim-level agreement and disagreement, resolve
+which evidence supports each position, and preserve unresolved conflicts.
+
+The reconciler cannot create evidence, approve its own output, or silently
+discard a dissenting branch. Reviewer is advisory unless an independently
+validated domain policy assigns a specific gate. Self-correction must stop when
+the budget is exhausted, when no new evidence is available, or when successive
+passes do not improve the defined evaluation signals. Preserve all revisions
+and the reason for stopping.
+
+### 12.8 Autonomous evolution policy (Phase 8)
+
+Knowledge evolution is a proposal-and-promotion workflow, not an unrestricted
+self-modifying loop:
+
+1. Detect a gap from unanswered queries, insufficient evidence, stale claims,
+   unresolved contradictions, or source/processor lifecycle events.
+2. Rank the gap by impact, recurrence, risk, freshness, and expected acquisition
+   cost. Keep the scoring inputs visible.
+3. Propose candidate sources and explain source authority, license/usage status,
+   freshness, network destination, and expected processing cost.
+4. Apply source allowlists, DNS/IP safety checks, size/type limits, rate limits,
+   and acquisition budgets before fetching.
+5. Archive immutable original bytes and metadata, then process in a staged
+   Generation.
+6. Validate extraction, provenance, ACL, integrity, retrieval and regression
+   invariants before activation.
+7. Require human approval for new source classes, policy changes, ambiguous
+   authority, destructive lifecycle actions, or high-impact claims.
+8. Publish atomically; retain rollback to the previous active Generation.
+9. Measure whether the acquired source actually closes the original evidence
+   gap. Otherwise record the failed hypothesis and suppress repeated wasteful
+   acquisition attempts.
+
+Autonomous refresh may update already approved sources under a bounded policy,
+but it must not silently broaden trust, license, or authorization scope.
+
+### 12.9 Failure taxonomy and recovery contract (all phases)
+
+Every stage should return a typed outcome rather than a generic error string:
+invalid_input, unauthorized, unsupported, dependency_unavailable, timeout,
+resource_exhausted, retryable_io, integrity_failure, policy_blocked,
+conflict_unresolved, and internal_error.
+
+Retry only transient classes, with bounded exponential backoff and jitter.
+Do not retry deterministic validation failures or policy denials. Persist
+idempotency keys and attempt IDs. A retry must not duplicate claims, graph
+edges, archive objects, feedback events, or Generation publication.
+
+Cancellation and timeout are first-class terminal/paused outcomes. Recovery
+must reconcile staged files, database state, and active Generation pointer
+before resuming. If consistency cannot be proven, fail closed and preserve
+the last known-good active Generation.
+
+### 12.10 Phase exit gates and rollout order
+
+A phase can move through four distinct gates:
+
+- **Design complete:** contracts, invariants, migration and failure behavior
+  reviewed.
+- **Code complete:** implementation and focused unit/integration tests exist.
+- **Runtime verified:** tests and E2E workflows ran in the target environment
+  with recorded logs and configuration fingerprints.
+- **Quality validated:** a baseline comparison demonstrates acceptable quality,
+  reliability, and resource cost for the intended workload.
+
+Do not combine these gates into one completion percentage. A feature can be
+code-complete but not runtime-verified, or runtime-verified but not quality-
+validated.
+
+Recommended cross-phase vertical slices:
+
+1. QueryExecution + RetrievalRun + Evidence identity + AnswerEnvelope round trip.
+2. Structured QueryPlan + adaptive retrieval policy + traceable fallback.
+3. Typed Claim/Evidence/Entity storage with provenance and additive migrations.
+4. Temporal/conflict/dependency integrity with selective invalidation.
+5. Bounded graph traversal with ACL and evidence-path preservation.
+6. Deterministic/evidence/semantic verification stages with calibrated abstention.
+7. Independent agent branches, claim-level reconciliation, and bounded revision.
+8. Gap detection, governed acquisition, staged validation, and atomic promotion.
+
+Each slice must retain the existing direct answer and BM25/HNSW retrieval fallback.
+New graph or semantic features remain optional until their own health and
+compatibility checks pass.
+
