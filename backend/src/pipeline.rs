@@ -2652,6 +2652,62 @@ mod tests {
     }
 
     #[test]
+    fn incremental_sync_accounts_for_modified_deleted_and_renamed_sources() {
+        let workspace = TestWorkspace::new();
+        workspace.write_source("keep.md", "Stable document content");
+        workspace.write_source("modify.md", "Original document content");
+        workspace.write_source("rename-old.md", "Document that will be renamed");
+        workspace.write_source("delete.md", "Document that will be deleted");
+
+        let first = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::FullRebuild,
+        )
+        .unwrap();
+        activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
+
+        fs::write(
+            workspace.source.join("modify.md"),
+            "Modified document content with a different size",
+        )
+        .unwrap();
+        fs::rename(
+            workspace.source.join("rename-old.md"),
+            workspace.source.join("rename-new.md"),
+        )
+        .unwrap();
+        fs::remove_file(workspace.source.join("delete.md")).unwrap();
+
+        let second = build_generation(
+            &workspace.source,
+            &workspace.knowledge,
+            BuildMode::Incremental,
+        )
+        .unwrap();
+
+        assert_ne!(second.generation_id, first.generation_id);
+        assert_eq!(second.scanned, 3);
+        assert_eq!(second.added, 1, "renamed source must be a new document identity");
+        assert_eq!(second.modified, 1);
+        assert_eq!(second.unchanged, 1);
+        assert_eq!(second.deleted, 2, "old rename path and deleted source must disappear");
+
+        let manifest = workspace.manifest(&second.generation_id);
+        let paths = manifest
+            .documents
+            .values()
+            .map(|document| document.source_path.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert!(paths.contains("keep.md"));
+        assert!(paths.contains("modify.md"));
+        assert!(paths.contains("rename-new.md"));
+        assert!(!paths.contains("rename-old.md"));
+        assert!(!paths.contains("delete.md"));
+        assert_eq!(manifest.documents.len(), 3);
+    }
+
+    #[test]
     fn checkpoint_journal_group_commits_multiple_document_checkpoints() {
         let root = std::env::temp_dir().join(format!("crai-checkpoint-journal-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
