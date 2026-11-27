@@ -23,10 +23,10 @@ mod context_builder;
 mod database;
 mod disk_bm25;
 mod domain_intelligence;
-mod evidence_envelope;
 mod embedding;
 mod embedding_pipeline;
 mod evaluation;
+mod evidence_envelope;
 mod extractor;
 mod intent_evaluation;
 mod knowledge_acquisition;
@@ -36,8 +36,8 @@ mod knowledge_extraction;
 mod knowledge_search;
 mod patch_engine;
 mod pipeline;
-mod provenance;
 mod project_evidence;
+mod provenance;
 mod query_planner;
 mod response_planner;
 mod response_prompt;
@@ -5147,44 +5147,87 @@ fn validate_atomic_claims(parsed: &Value, parent_claims: &[Value]) -> (Vec<Value
     let mut all_valid = true;
 
     for raw in raw_claims {
-        let claim_id = raw.get("claim_id").and_then(Value::as_str).unwrap_or_default();
-        let parent_id = raw.get("parent_claim_id").and_then(Value::as_str).unwrap_or_default();
-        let text = raw.get("text").and_then(Value::as_str).unwrap_or_default().trim();
-        let verdict = raw.get("verdict").and_then(Value::as_str).unwrap_or_default();
-        let parent = parent_claims.iter().find(|parent| {
-            parent.get("claim_id").and_then(Value::as_str) == Some(parent_id)
-        });
+        let claim_id = raw
+            .get("claim_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let parent_id = raw
+            .get("parent_claim_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let text = raw
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let verdict = raw
+            .get("verdict")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let parent = parent_claims
+            .iter()
+            .find(|parent| parent.get("claim_id").and_then(Value::as_str) == Some(parent_id));
         let Some(parent) = parent else {
             all_valid = false;
             continue;
         };
-        let parent_citations = parent.get("citation_ids").and_then(Value::as_array)
-            .into_iter().flatten().filter_map(Value::as_str)
+        let parent_citations = parent
+            .get("citation_ids")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
             .collect::<std::collections::HashSet<_>>();
-        let parent_evidence = parent.get("cited_evidence").and_then(Value::as_array)
-            .into_iter().flatten().filter_map(|source| source.get("id").and_then(Value::as_str))
+        let parent_evidence = parent
+            .get("cited_evidence")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|source| source.get("id").and_then(Value::as_str))
             .collect::<std::collections::HashSet<_>>();
         let citation_ids = raw.get("citation_ids").and_then(Value::as_array);
         let evidence_ids = raw.get("evidence_ids").and_then(Value::as_array);
-        let valid_verdict = matches!(verdict,
-            "supported" | "partially_supported" | "unsupported" |
-            "contradicted" | "insufficient_evidence" | "unverifiable"
+        let valid_verdict = matches!(
+            verdict,
+            "supported"
+                | "partially_supported"
+                | "unsupported"
+                | "contradicted"
+                | "insufficient_evidence"
+                | "unverifiable"
         );
         let valid_id = claim_id.starts_with(&format!("{parent_id}.a"))
-            && claim_id.strip_prefix(&format!("{parent_id}.a"))
-                .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()));
-        let citations = citation_ids.into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
-        let evidence = evidence_ids.into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+            && claim_id
+                .strip_prefix(&format!("{parent_id}.a"))
+                .is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                });
+        let citations = citation_ids
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        let evidence = evidence_ids
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
         let valid_links = if parent_citations.is_empty() && parent_evidence.is_empty() {
-            citations.is_empty() && evidence.is_empty()
+            citations.is_empty()
+                && evidence.is_empty()
                 && matches!(verdict, "insufficient_evidence" | "unverifiable")
         } else {
-            !citations.is_empty() && !evidence.is_empty()
+            !citations.is_empty()
+                && !evidence.is_empty()
                 && citations.iter().all(|id| parent_citations.contains(id))
                 && evidence.iter().all(|id| parent_evidence.contains(id))
         };
-        if !valid_id || !seen_ids.insert(claim_id.to_string()) || text.is_empty()
-            || text.chars().count() > 2048 || !valid_verdict || !valid_links
+        if !valid_id
+            || !seen_ids.insert(claim_id.to_string())
+            || text.is_empty()
+            || text.chars().count() > 2048
+            || !valid_verdict
+            || !valid_links
         {
             all_valid = false;
             continue;
@@ -5202,7 +5245,9 @@ fn validate_atomic_claims(parsed: &Value, parent_claims: &[Value]) -> (Vec<Value
     }
 
     if parent_claims.iter().any(|parent| {
-        parent.get("claim_id").and_then(Value::as_str)
+        parent
+            .get("claim_id")
+            .and_then(Value::as_str)
             .is_none_or(|id| parent_counts.get(id).copied().unwrap_or(0) == 0)
     }) {
         all_valid = false;
@@ -5299,8 +5344,13 @@ async fn verify_knowledge_answer_semantics(
         for id in citation_ids.iter().take(2) {
             if let Some(source) = citations.iter().find(|source| source.id == *id) {
                 if !source.evidence_content.trim().is_empty() {
-                    let reviewer_excerpt = source.evidence_content.chars().take(1200).collect::<String>();
-                    let reviewer_excerpt_sha256 = hex::encode(sha2::Sha256::digest(reviewer_excerpt.as_bytes()));
+                    let reviewer_excerpt = source
+                        .evidence_content
+                        .chars()
+                        .take(1200)
+                        .collect::<String>();
+                    let reviewer_excerpt_sha256 =
+                        hex::encode(sha2::Sha256::digest(reviewer_excerpt.as_bytes()));
                     evidence.push(json!({
                         "id":source.provenance.provenance_id,
                         "citation_id":source.id,
@@ -5378,7 +5428,7 @@ async fn verify_knowledge_answer_semantics(
         identity_verified && different_runtime && different_model && different_weights;
     let reviewer_prompt_version = "cr-knowledge-semantic-review-prompt/1.2.0";
     let reviewer_input_sha256 = hex::encode(sha2::Sha256::digest(
-        serde_json::to_vec(&extracted).unwrap_or_default()
+        serde_json::to_vec(&extracted).unwrap_or_default(),
     ));
     let mut reviewer_request_sha256 = String::new();
 
@@ -5494,7 +5544,7 @@ async fn verify_knowledge_answer_semantics(
             "response_format":{"type":"json_object"}
         });
         reviewer_request_sha256 = hex::encode(sha2::Sha256::digest(
-            serde_json::to_vec(&request).unwrap_or_default()
+            serde_json::to_vec(&request).unwrap_or_default(),
         ));
         let review_response = state
             .client
@@ -5548,12 +5598,17 @@ async fn verify_knowledge_answer_semantics(
                                 break;
                             }
                         }
-                        let factual_ids = expected_ids.iter().filter(|id| {
-                            by_id.get(*id)
-                                .and_then(|review| review.get("is_factual_claim"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true)
-                        }).cloned().collect::<std::collections::HashSet<_>>();
+                        let factual_ids = expected_ids
+                            .iter()
+                            .filter(|id| {
+                                by_id
+                                    .get(*id)
+                                    .and_then(|review| review.get("is_factual_claim"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(true)
+                            })
+                            .cloned()
+                            .collect::<std::collections::HashSet<_>>();
                         let mut cross_claim_contradictions = Vec::new();
                         let contradiction_pairs = parsed
                             .get("cross_claim_contradictions")
@@ -5716,19 +5771,35 @@ async fn verify_knowledge_answer_semantics(
                                     verdict = "not_reviewed".to_string();
                                 }
                                 if !has_source_text
-                                    && matches!(verdict.as_str(), "supported" | "partially_supported" | "unsupported" | "contradicted")
+                                    && matches!(
+                                        verdict.as_str(),
+                                        "supported"
+                                            | "partially_supported"
+                                            | "unsupported"
+                                            | "contradicted"
+                                    )
                                 {
                                     verdict = "insufficient_evidence".to_string();
                                 }
                                 if evidence_ids.is_empty()
-                                    && matches!(verdict.as_str(), "supported" | "partially_supported" | "unsupported" | "contradicted")
+                                    && matches!(
+                                        verdict.as_str(),
+                                        "supported"
+                                            | "partially_supported"
+                                            | "unsupported"
+                                            | "contradicted"
+                                    )
                                 {
                                     verdict = "not_reviewed".to_string();
                                 }
                                 if !matches!(
                                     verdict.as_str(),
-                                    "supported" | "partially_supported" | "unsupported" |
-                                    "contradicted" | "insufficient_evidence" | "unverifiable"
+                                    "supported"
+                                        | "partially_supported"
+                                        | "unsupported"
+                                        | "contradicted"
+                                        | "insufficient_evidence"
+                                        | "unverifiable"
                                 ) {
                                     verdict = "not_reviewed".to_string();
                                 }
@@ -5736,8 +5807,15 @@ async fn verify_knowledge_answer_semantics(
                                     all_supported = false;
                                 }
                             }
-                            let cited_evidence_ids = source_ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
-                            let reviewed_evidence_ids = if invalid_evidence || !is_factual_claim { Vec::new() } else { evidence_ids };
+                            let cited_evidence_ids = source_ids
+                                .iter()
+                                .map(|id| (*id).to_string())
+                                .collect::<Vec<_>>();
+                            let reviewed_evidence_ids = if invalid_evidence || !is_factual_claim {
+                                Vec::new()
+                            } else {
+                                evidence_ids
+                            };
                             reviewed_claims.push(json!({
                                 "claim_id":id,
                                 "claim":item.get("claim"),
@@ -5749,23 +5827,34 @@ async fn verify_knowledge_answer_semantics(
                                 "rationale":review.and_then(|value| value.get("rationale")).cloned().unwrap_or(Value::Null)
                             }));
                         }
-                        let factual_parent_claims = extracted.iter().filter(|item| {
-                            let id = item.get("claim_id").and_then(Value::as_str).unwrap_or_default();
-                            by_id.get(id)
-                                .and_then(|review| review.get("is_factual_claim"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true)
-                        }).cloned().collect::<Vec<_>>();
+                        let factual_parent_claims = extracted
+                            .iter()
+                            .filter(|item| {
+                                let id = item
+                                    .get("claim_id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                by_id
+                                    .get(id)
+                                    .and_then(|review| review.get("is_factual_claim"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(true)
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
                         let (atomic_claims, atomic_decomposition_valid) =
                             validate_atomic_claims(&parsed, &factual_parent_claims);
                         if !atomic_decomposition_valid
-                            || atomic_claims.iter().any(|claim| claim["verdict"] != "supported")
+                            || atomic_claims
+                                .iter()
+                                .any(|claim| claim["verdict"] != "supported")
                         {
                             all_supported = false;
                         }
-                        let complete = atomic_decomposition_valid && reviewed_claims
-                            .iter()
-                            .all(|claim| claim["verdict"] != "not_reviewed");
+                        let complete = atomic_decomposition_valid
+                            && reviewed_claims
+                                .iter()
+                                .all(|claim| claim["verdict"] != "not_reviewed");
                         json!({
                             "status":if complete && all_supported {"all_claims_supported"} else if complete {"warnings_found"} else {"incomplete_review"},
                             "reviewed_claims":reviewed_claims.iter().filter(|claim| claim["verdict"] != "not_reviewed").count(),
@@ -5837,20 +5926,33 @@ async fn verify_knowledge_answer_semantics(
 }
 
 fn extract_missing_knowledge_claims(response: &Value) -> Vec<Value> {
-    response.pointer("/crai_grounding/semantic_verification/claims")
-        .and_then(Value::as_array).into_iter().flatten()
+    response
+        .pointer("/crai_grounding/semantic_verification/claims")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
         .filter_map(|claim| {
             let verdict = claim.get("verdict").and_then(Value::as_str)?;
-            if !matches!(verdict, "insufficient_evidence" | "unverifiable") { return None; }
-            let text = claim.get("claim").or_else(|| claim.get("text"))
-                .and_then(Value::as_str).unwrap_or_default().trim();
-            if text.is_empty() { return None; }
+            if !matches!(verdict, "insufficient_evidence" | "unverifiable") {
+                return None;
+            }
+            let text = claim
+                .get("claim")
+                .or_else(|| claim.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if text.is_empty() {
+                return None;
+            }
             Some(json!({
                 "claim_id":claim.get("claim_id").cloned().unwrap_or(Value::Null),
                 "claim":text.chars().take(1024).collect::<String>(),
                 "verdict":verdict
             }))
-        }).take(16).collect()
+        })
+        .take(16)
+        .collect()
 }
 
 async fn enforce_answer_gate(
@@ -6022,27 +6124,38 @@ async fn enforce_answer_gate(
     if let Some(final_reason) = answer_benchmark::answer_gate_rejection_reason(response) {
         let mut missing_knowledge_claims = extract_missing_knowledge_claims(response);
         for initial_claim in initial_missing_knowledge_claims {
-            let initial_id = initial_claim.get("claim_id").cloned().unwrap_or(Value::Null);
-            if !missing_knowledge_claims.iter().any(|claim| {
-                claim.get("claim_id").cloned().unwrap_or(Value::Null) == initial_id
-            }) {
+            let initial_id = initial_claim
+                .get("claim_id")
+                .cloned()
+                .unwrap_or(Value::Null);
+            if !missing_knowledge_claims
+                .iter()
+                .any(|claim| claim.get("claim_id").cloned().unwrap_or(Value::Null) == initial_id)
+            {
                 missing_knowledge_claims.push(initial_claim);
             }
         }
         if !missing_knowledge_claims.is_empty() {
-            let mut gap = response.get("crai_knowledge_gap").cloned()
-                .unwrap_or_else(|| json!({"detected":true,"local_retrieval_count":citations.len()}));
+            let mut gap = response.get("crai_knowledge_gap").cloned().unwrap_or_else(
+                || json!({"detected":true,"local_retrieval_count":citations.len()}),
+            );
             gap["detected"] = json!(true);
             gap["reviewer_detected_insufficient_evidence"] = json!(true);
             gap["missing_claims"] = json!(missing_knowledge_claims);
             if gap.get("request_id").and_then(Value::as_str).is_none() {
                 let request_id = Uuid::new_v4().to_string();
-                let missing_text = missing_knowledge_claims.iter()
+                let missing_text = missing_knowledge_claims
+                    .iter()
                     .filter_map(|item| item.get("claim").and_then(Value::as_str))
-                    .collect::<Vec<_>>().join("; ");
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 let mut search_query = format!("{question} {missing_text}");
                 while search_query.len() > 2048 {
-                    let boundary = search_query.char_indices().next_back().map(|(index, _)| index).unwrap_or(0);
+                    let boundary = search_query
+                        .char_indices()
+                        .next_back()
+                        .map(|(index, _)| index)
+                        .unwrap_or(0);
                     search_query.truncate(boundary);
                 }
                 let scope = json!({
@@ -6051,7 +6164,8 @@ async fn enforce_answer_gate(
                     "missing_claims":missing_knowledge_claims,
                     "local_retrieval_count":citations.len(),
                     "answer_gate_reason":final_reason
-                }).to_string();
+                })
+                .to_string();
                 match unix_timestamp() {
                     Ok(now) => {
                         let saved = sqlx::query(
@@ -6062,7 +6176,12 @@ async fn enforce_answer_gate(
                             gap["request_id"] = json!(request_id);
                             gap["research_query"] = json!(search_query);
                             let auto_search = env::var("CRAI_AUTONOMOUS_KNOWLEDGE_SEARCH")
-                                .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                                .map(|value| {
+                                    matches!(
+                                        value.trim().to_ascii_lowercase().as_str(),
+                                        "1" | "true" | "yes" | "on"
+                                    )
+                                })
                                 .unwrap_or(true);
                             if !auto_search {
                                 gap["search_status"] = json!("disabled");
@@ -6070,25 +6189,39 @@ async fn enforce_answer_gate(
                                 gap["search_status"] = json!("provider_not_configured");
                             } else {
                                 let search_request = KnowledgeWebSearchRequest {
-                                    request_id:Some(request_id), query:search_query, limit:5
+                                    request_id: Some(request_id),
+                                    query: search_query,
+                                    limit: 5,
                                 };
-                                match search_knowledge_sources(State(state.clone()), Json(search_request)).await {
+                                match search_knowledge_sources(
+                                    State(state.clone()),
+                                    Json(search_request),
+                                )
+                                .await
+                                {
                                     Ok(Json(result)) => {
-                                        gap["candidates"] = result.get("candidates").cloned().unwrap_or_else(|| json!([]));
+                                        gap["candidates"] = result
+                                            .get("candidates")
+                                            .cloned()
+                                            .unwrap_or_else(|| json!([]));
                                         gap["search_status"] = json!("candidates_found");
                                         gap["next_step"] = json!("Review candidate sources and explicitly select which sources to acquire and sync.");
                                     }
                                     Err((status, error)) => {
                                         gap["search_status"] = json!("failed");
                                         gap["http_status"] = json!(status.as_u16());
-                                        gap["search_error"] = error.0.get("error").cloned().unwrap_or(Value::Null);
-                                        gap["search_details"] = error.0.get("details").cloned().unwrap_or(Value::Null);
+                                        gap["search_error"] =
+                                            error.0.get("error").cloned().unwrap_or(Value::Null);
+                                        gap["search_details"] =
+                                            error.0.get("details").cloned().unwrap_or(Value::Null);
                                     }
                                 }
                             }
-                        } else { gap["search_status"] = json!("request_persistence_failed"); }
+                        } else {
+                            gap["search_status"] = json!("request_persistence_failed");
+                        }
                     }
-                    Err(_) => gap["search_status"] = json!("request_persistence_failed")
+                    Err(_) => gap["search_status"] = json!("request_persistence_failed"),
                 }
             }
             response["crai_knowledge_gap"] = gap;
@@ -6562,7 +6695,9 @@ async fn chat(
         let execution_owner_id = Uuid::new_v4().to_string();
         let fencing_token = database::create_query_execution(
             &state.user_db,
-            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            query_execution_id
+                .as_deref()
+                .expect("QueryExecution ID was initialized"),
             query,
             "query-planner/1.0.0",
             query_plan.decomposed,
@@ -6572,16 +6707,20 @@ async fn chat(
             &execution_owner_id,
         )
         .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "QueryExecution persistence failed",
-                "details": error.to_string()
-            })),
-        ))?;
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "QueryExecution persistence failed",
+                    "details": error.to_string()
+                })),
+            )
+        })?;
         query_execution_guard = Some(database::QueryExecutionGuard::new(
             &state.user_db,
-            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            query_execution_id
+                .as_deref()
+                .expect("QueryExecution ID was initialized"),
             &state.backend_instance_id,
             execution_owner_id,
             fencing_token,
@@ -6625,24 +6764,38 @@ async fn chat(
         }));
         database::persist_retrieval_run(
             &state.user_db,
-            retrieval_run_id.as_deref().expect("RetrievalRun ID was initialized"),
-            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            retrieval_run_id
+                .as_deref()
+                .expect("RetrievalRun ID was initialized"),
+            query_execution_id
+                .as_deref()
+                .expect("QueryExecution ID was initialized"),
             retriever.generation_id(),
             "multi_query_hybrid_rrf",
             retrieval_top_k,
-            retrieval_run_metadata.as_ref().expect("RetrievalRun metadata was initialized"),
+            retrieval_run_metadata
+                .as_ref()
+                .expect("RetrievalRun metadata was initialized"),
             &state.backend_instance_id,
-            query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id(),
-            query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token(),
+            query_execution_guard
+                .as_ref()
+                .expect("QueryExecution guard must exist")
+                .owner_instance_id(),
+            query_execution_guard
+                .as_ref()
+                .expect("QueryExecution guard must exist")
+                .fencing_token(),
         )
         .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "RetrievalRun persistence failed",
-                "details": error.to_string()
-            })),
-        ))?;
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "RetrievalRun persistence failed",
+                    "details": error.to_string()
+                })),
+            )
+        })?;
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {
@@ -7051,12 +7204,15 @@ async fn chat(
             project_evidence::validate_response_citations(&mut body, evidence);
         }
         completeness_validator::validate_response(&mut body, &question);
-    if let Some(evidence) = project_evidence_metadata.as_ref() {
+        if let Some(evidence) = project_evidence_metadata.as_ref() {
             verify_project_claim_semantics(&state, &mut body, evidence, &payload).await;
         }
     }
 
-    if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
+    if let (Some(execution_id), Some(guard)) = (
+        query_execution_id.as_deref(),
+        query_execution_guard.as_ref(),
+    ) {
         if let Err(error) = sqlx::query(
             "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
         )
@@ -7091,7 +7247,10 @@ async fn chat(
         effective_tokens,
     )
     .await;
-    if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
+    if let (Some(execution_id), Some(guard)) = (
+        query_execution_id.as_deref(),
+        query_execution_guard.as_ref(),
+    ) {
         if let Err(error) = sqlx::query(
             "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
         )
@@ -7114,9 +7273,7 @@ async fn chat(
             .collect::<std::collections::BTreeSet<_>>();
         let citation_map = citation_sources
             .iter()
-            .map(|source| {
-                (source.id.clone(), source.provenance.provenance_id.clone())
-            })
+            .map(|source| (source.id.clone(), source.provenance.provenance_id.clone()))
             .collect::<std::collections::BTreeMap<_, _>>();
         let claims = body
             .pointer("/crai_grounding/claims")
@@ -7162,17 +7319,25 @@ async fn chat(
                 "evidence_status": body.pointer("/crai_evidence_flow/status")
             }),
             &state.backend_instance_id,
-            query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id(),
-            query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token(),
+            query_execution_guard
+                .as_ref()
+                .expect("QueryExecution guard must exist")
+                .owner_instance_id(),
+            query_execution_guard
+                .as_ref()
+                .expect("QueryExecution guard must exist")
+                .fencing_token(),
         )
         .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "QueryExecution completion persistence failed",
-                "details": error.to_string()
-            })),
-        ))?;
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "QueryExecution completion persistence failed",
+                    "details": error.to_string()
+                })),
+            )
+        })?;
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }

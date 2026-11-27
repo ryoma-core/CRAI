@@ -352,7 +352,8 @@ pub fn tokenize(text: &str) -> Vec<String> {
                 let mut chars = word.chars();
                 if let Some(mut previous) = chars.next() {
                     for current in chars {
-                        let mut pair = String::with_capacity(previous.len_utf8() + current.len_utf8());
+                        let mut pair =
+                            String::with_capacity(previous.len_utf8() + current.len_utf8());
                         pair.push(previous);
                         pair.push(current);
                         output.push(pair);
@@ -753,7 +754,10 @@ mod tests {
         let mut index = Bm25Index::new();
         index.add_documents(documents());
 
-        assert_eq!(index.document_frequency("WINDOWS"), index.document_frequency("windows"));
+        assert_eq!(
+            index.document_frequency("WINDOWS"),
+            index.document_frequency("windows")
+        );
     }
 
     #[test]

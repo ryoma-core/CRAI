@@ -1167,7 +1167,10 @@ mod tests {
         let catalog = coverage_catalog();
         let kinds = catalog["supported_kinds"].as_array().unwrap();
         assert_eq!(
-            kinds.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>(),
+            kinds
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>(),
             supported_check_kinds()
         );
         assert_eq!(catalog["unsupported_policy"], "reject_dataset_check");

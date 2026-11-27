@@ -337,11 +337,25 @@ impl Retriever {
                 .and_then(serde_json::Value::as_str)
                 .filter(|value| !value.trim().is_empty())
                 .ok_or("Generation manifest has no valid generation_id")?;
-            if path.parent().and_then(Path::file_name).and_then(|value| value.to_str()) == Some(manifest_generation_id)
-                && path.parent().and_then(Path::parent).and_then(Path::file_name).and_then(|value| value.to_str()) == Some("Generations")
+            if path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|value| value.to_str())
+                == Some(manifest_generation_id)
+                && path
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .and_then(|value| value.to_str())
+                    == Some("Generations")
             {
                 self.generation_id = Some(manifest_generation_id.to_owned());
-            } else if path.parent().and_then(Path::file_name).and_then(|value| value.to_str()) == Some("Generations") {
+            } else if path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|value| value.to_str())
+                == Some("Generations")
+            {
                 return Err("Generation manifest ID does not match its immutable directory".into());
             } else {
                 self.generation_id = Some(manifest_generation_id.to_owned());
@@ -359,10 +373,18 @@ impl Retriever {
                 let source_sha256 = document
                     .get("sha256")
                     .and_then(serde_json::Value::as_str)
-                    .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                    .filter(|value| {
+                        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
                     .ok_or("Generation manifest document has no valid source SHA-256")?;
-                if self.source_hashes_by_document.insert(document_id.to_owned(), source_sha256.to_ascii_lowercase()).is_some() {
-                    return Err(format!("Duplicate document_id in Generation manifest: {document_id}"));
+                if self
+                    .source_hashes_by_document
+                    .insert(document_id.to_owned(), source_sha256.to_ascii_lowercase())
+                    .is_some()
+                {
+                    return Err(format!(
+                        "Duplicate document_id in Generation manifest: {document_id}"
+                    ));
                 }
             }
         }
@@ -371,7 +393,10 @@ impl Retriever {
 
     fn load_chunk(&self, chunk_id: &str) -> Option<RetrievedChunk> {
         let record = self.index.as_ref()?.load_chunk(chunk_id)?;
-        let source_sha256 = self.source_hashes_by_document.get(&record.document_id).cloned();
+        let source_sha256 = self
+            .source_hashes_by_document
+            .get(&record.document_id)
+            .cloned();
         Some(RetrievedChunk {
             chunk_id: record.chunk_id,
             document_id: record.document_id,
@@ -431,7 +456,8 @@ impl Retriever {
             if capture_trace {
                 trace.fallback_reasons.push(format!(
                     "ANN channel unavailable: {}",
-                    self.vector_index_error().unwrap_or_else(|| self.vector_index_state())
+                    self.vector_index_error()
+                        .unwrap_or_else(|| self.vector_index_state())
                 ));
             }
             None
@@ -452,7 +478,9 @@ impl Retriever {
                 }
                 Err(error) => {
                     if capture_trace {
-                        trace.fallback_reasons.push(format!("Query embedding failed: {error}"));
+                        trace
+                            .fallback_reasons
+                            .push(format!("Query embedding failed: {error}"));
                     }
                     None
                 }
@@ -464,12 +492,7 @@ impl Retriever {
         // Load the mmap-backed HNSW graph once for the entire planned-query batch.
         // If batch validation fails, retry each vector independently so one bad
         // query does not suppress valid ANN results for its siblings.
-        let ann_batches = if let (
-            Some(vectors),
-            Some(artifact),
-            Some(generation),
-            Some(model),
-        ) = (
+        let ann_batches = if let (Some(vectors), Some(artifact), Some(generation), Some(model)) = (
             query_vectors.as_ref(),
             self.ann_artifact_path.as_ref(),
             self.ann_generation_id.as_deref(),
@@ -1027,9 +1050,13 @@ mod tests {
         let provider = Arc::new(RecordingEmbeddingProvider {
             calls: std::sync::Mutex::new(Vec::new()),
         });
-        let retriever =
-            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider.clone()), true)
-                .unwrap();
+        let retriever = Retriever::load_generation_with_ann_policy(
+            &chunks_path,
+            &embeddings_path,
+            Some(provider.clone()),
+            true,
+        )
+        .unwrap();
         let queries = vec!["alpha token".to_string(), "beta token".to_string()];
         let results = retriever.search_hybrid_queries(&queries, 3).await;
         let ids = results
@@ -1067,23 +1094,35 @@ mod tests {
             r#"{"chunk_id":"chunk-a","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"alpha lexical evidence"}"#.to_string() + "\n",
         ).unwrap();
         let mut store = EmbeddingStore::new("test-model").unwrap();
-        store.upsert([EmbeddingRecord {
-            chunk_id: "chunk-a".into(),
-            model_id: "test-model".into(),
-            dimensions: 2,
-            embedding: vec![1.0, 0.0],
-        }]).unwrap();
+        store
+            .upsert([EmbeddingRecord {
+                chunk_id: "chunk-a".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![1.0, 0.0],
+            }])
+            .unwrap();
         store.save(&embeddings_path).unwrap();
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
 
         let retriever = Retriever::load_generation_with_ann_policy(
-            &chunks_path, &embeddings_path, Some(provider), false,
-        ).unwrap();
+            &chunks_path,
+            &embeddings_path,
+            Some(provider),
+            false,
+        )
+        .unwrap();
 
         assert_eq!(retriever.vector_index_state(), "ann_opted_out");
         assert!(!retriever.has_vector_index());
         assert!(!root.join("ANNArtifacts").exists());
-        assert_eq!(retriever.search("alpha", 1).first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
+        assert_eq!(
+            retriever
+                .search("alpha", 1)
+                .first()
+                .map(|chunk| chunk.chunk_id.as_str()),
+            Some("chunk-a")
+        );
 
         drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
@@ -1120,8 +1159,13 @@ mod tests {
         build_test_ann_artifact(&root, &embeddings_path);
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
-        let retriever =
-            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
+        let retriever = Retriever::load_generation_with_ann_policy(
+            &chunks_path,
+            &embeddings_path,
+            Some(provider),
+            true,
+        )
+        .unwrap();
         assert!(retriever.has_vector_index());
         assert_eq!(retriever.document_count(), 2);
         assert_eq!(retriever.vector_document_count(), 2);
@@ -1156,8 +1200,13 @@ mod tests {
         std::fs::write(&embeddings_path, "{invalid embedding json}\n").unwrap();
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
-        let retriever =
-            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
+        let retriever = Retriever::load_generation_with_ann_policy(
+            &chunks_path,
+            &embeddings_path,
+            Some(provider),
+            true,
+        )
+        .unwrap();
         assert!(!retriever.has_vector_index());
         assert_eq!(retriever.vector_index_state(), "ann_unavailable");
         assert!(retriever.vector_index_error().is_some());
@@ -1193,8 +1242,13 @@ mod tests {
         build_test_ann_artifact(&root, &embeddings_path);
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
-        let retriever =
-            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
+        let retriever = Retriever::load_generation_with_ann_policy(
+            &chunks_path,
+            &embeddings_path,
+            Some(provider),
+            true,
+        )
+        .unwrap();
         assert!(!retriever.has_vector_index());
         assert_eq!(retriever.vector_index_state(), "ann_chunk_mapping_mismatch");
         assert_eq!(retriever.unmatched_embedding_record_count(), 1);
@@ -1234,8 +1288,13 @@ mod tests {
         build_test_ann_artifact(&root, &embeddings_path);
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
-        let retriever =
-            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, Some(provider), true).unwrap();
+        let retriever = Retriever::load_generation_with_ann_policy(
+            &chunks_path,
+            &embeddings_path,
+            Some(provider),
+            true,
+        )
+        .unwrap();
         let results = retriever.search_hybrid("unrelated query tokens", 1).await;
 
         assert_eq!(results.len(), 1);
@@ -1243,10 +1302,11 @@ mod tests {
 
         drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
-    }    
+    }
     #[tokio::test]
     async fn traced_hybrid_search_records_bm25_rank_and_ann_fallback_reason() {
-        let root = std::env::temp_dir().join(format!("crai-retrieval-trace-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-retrieval-trace-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let chunks_path = root.join("chunks.jsonl");
         let embeddings_path = root.join("embeddings.jsonl");
@@ -1255,23 +1315,30 @@ mod tests {
             r#"{"chunk_id":"chunk-a","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"alpha retrieval evidence"}"#.to_string() + "\n",
         ).unwrap();
 
-        let retriever = Retriever::load_generation_with_ann_policy(
-            &chunks_path,
-            &embeddings_path,
-            None,
-            false,
-        ).unwrap();
+        let retriever =
+            Retriever::load_generation_with_ann_policy(&chunks_path, &embeddings_path, None, false)
+                .unwrap();
         let queries = vec!["alpha retrieval".to_string()];
-        let (chunks, trace) = retriever.search_hybrid_queries_with_trace(&queries, 1).await;
+        let (chunks, trace) = retriever
+            .search_hybrid_queries_with_trace(&queries, 1)
+            .await;
 
-        assert_eq!(chunks.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
+        assert_eq!(
+            chunks.first().map(|chunk| chunk.chunk_id.as_str()),
+            Some("chunk-a")
+        );
         assert!(trace.channel_hits.iter().any(|hit| {
-            hit.channel == "bm25" && hit.chunk_id == "chunk-a" && hit.rank == 1 && hit.score.is_some()
+            hit.channel == "bm25"
+                && hit.chunk_id == "chunk-a"
+                && hit.rank == 1
+                && hit.score.is_some()
         }));
-        assert!(trace.fallback_reasons.iter().any(|reason| reason.contains("ANN channel unavailable")));
+        assert!(trace
+            .fallback_reasons
+            .iter()
+            .any(|reason| reason.contains("ANN channel unavailable")));
 
         drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
-
 }

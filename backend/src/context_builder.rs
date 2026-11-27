@@ -1,8 +1,8 @@
 use crate::config::CraiConfig;
 use crate::retriever::RetrievedChunk;
 use serde::Serialize;
-use sha2::Digest;
 use serde_json::{json, Value};
+use sha2::Digest;
 use std::collections::HashSet;
 
 const AGENT_ENGINEERING_RULES: &str =
@@ -605,15 +605,16 @@ pub fn apply_knowledge_context(
 
         total_chars += content.chars().count();
 
-        let provenance = crate::provenance::KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            &chunk.document_id,
-            &chunk.source_path,
-            &chunk.chunk_id,
-            chunk.chunk_index,
-            &chunk.content,
-            chunk.generation_id.as_deref(),
-            chunk.source_sha256.as_deref(),
-        )?;
+        let provenance =
+            crate::provenance::KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
+                &chunk.document_id,
+                &chunk.source_path,
+                &chunk.chunk_id,
+                chunk.chunk_index,
+                &chunk.content,
+                chunk.generation_id.as_deref(),
+                chunk.source_sha256.as_deref(),
+            )?;
         context.push_str(&format!(
             "Provenance ID: {}\nProvenance Completeness: {:?}\nGeneration ID: {}\nSource SHA-256: {}\n",
             provenance.provenance_id,
@@ -982,7 +983,11 @@ mod citation_tests {
 
     fn test_provenance() -> crate::provenance::KnowledgeProvenance {
         crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
-            "doc-1", "test/source.md", "test-chunk", 0, "test evidence content",
+            "doc-1",
+            "test/source.md",
+            "test-chunk",
+            0,
+            "test evidence content",
         )
     }
 
@@ -1079,8 +1084,8 @@ mod citation_tests {
                 chunk_index: index,
                 content: format!("Relevant kernel detail number {index}."),
                 score: 1.0 / (index as f64 + 1.0),
-            generation_id: None,
-            source_sha256: None,
+                generation_id: None,
+                source_sha256: None,
             })
             .collect::<Vec<_>>();
 
@@ -1145,7 +1150,9 @@ mod citation_tests {
             chunk_index: 0,
             score: 0.01,
             provenance: test_provenance(),
-            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("test evidence content".as_bytes())),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest(
+                "test evidence content".as_bytes(),
+            )),
             context_excerpt_truncated: false,
             context_excerpt_limit_chars: 3000,
             context_presentation_policy: "knowledge_context_prefix_v1".into(),
@@ -1190,7 +1197,9 @@ mod citation_tests {
             chunk_index: 0,
             score: 0.9,
             provenance: test_provenance(),
-            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("test evidence content".as_bytes())),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest(
+                "test evidence content".as_bytes(),
+            )),
             context_excerpt_truncated: false,
             context_excerpt_limit_chars: 3000,
             context_presentation_policy: "knowledge_context_prefix_v1".into(),
@@ -1649,7 +1658,11 @@ mod provenance_response_tests {
     #[test]
     fn validated_claims_link_turn_local_citations_to_durable_evidence_ids() {
         let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
-            "doc-42", "Rust/ownership.md", "chunk-7", 7, "Ownership is a set of rules.",
+            "doc-42",
+            "Rust/ownership.md",
+            "chunk-7",
+            7,
+            "Ownership is a set of rules.",
         );
         let mut response = json!({
             "choices": [{
@@ -1664,7 +1677,9 @@ mod provenance_response_tests {
             chunk_index: 7,
             score: 0.8,
             provenance: provenance.clone(),
-            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("Ownership is a set of rules.".as_bytes())),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest(
+                "Ownership is a set of rules.".as_bytes(),
+            )),
             context_excerpt_truncated: false,
             context_excerpt_limit_chars: 3000,
             context_presentation_policy: "knowledge_context_prefix_v1".into(),
@@ -1691,7 +1706,11 @@ mod provenance_response_tests {
     #[test]
     fn response_citation_metadata_exposes_provenance_without_claiming_full_lineage() {
         let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
-            "doc-42", "Rust/ownership.md", "chunk-7", 7, "Ownership is a set of rules.",
+            "doc-42",
+            "Rust/ownership.md",
+            "chunk-7",
+            7,
+            "Ownership is a set of rules.",
         );
         let mut response = json!({
             "choices": [{
@@ -1706,7 +1725,9 @@ mod provenance_response_tests {
             chunk_index: 7,
             score: 0.8,
             provenance: provenance.clone(),
-            context_excerpt_sha256: hex::encode(sha2::Sha256::digest("Ownership is a set of rules.".as_bytes())),
+            context_excerpt_sha256: hex::encode(sha2::Sha256::digest(
+                "Ownership is a set of rules.".as_bytes(),
+            )),
             context_excerpt_truncated: false,
             context_excerpt_limit_chars: 3000,
             context_presentation_policy: "knowledge_context_prefix_v1".into(),
@@ -1717,7 +1738,10 @@ mod provenance_response_tests {
 
         let metadata = &response["crai_grounding"]["citations"][0];
         assert_eq!(metadata["provenance_id"], provenance.provenance_id);
-        assert_eq!(metadata["chunk_content_sha256"], provenance.chunk_content_sha256);
+        assert_eq!(
+            metadata["chunk_content_sha256"],
+            provenance.chunk_content_sha256
+        );
         assert_eq!(metadata["provenance_completeness"], "chunk_locator_only");
         assert!(metadata["source_sha256"].is_null());
         assert!(metadata["generation_id"].is_null());

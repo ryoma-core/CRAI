@@ -1886,8 +1886,14 @@ pub async fn save_conversation(
     let mut message_ids = HashSet::with_capacity(payload.messages.len());
     for message in &payload.messages {
         if let Some(message_id) = message.id.as_deref() {
-            if message_id.trim().is_empty() || message_id.len() > 128 || !message_ids.insert(message_id) {
-                return Err(api_error(StatusCode::BAD_REQUEST, "Message IDs must be non-empty, unique, and at most 128 bytes"));
+            if message_id.trim().is_empty()
+                || message_id.len() > 128
+                || !message_ids.insert(message_id)
+            {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Message IDs must be non-empty, unique, and at most 128 bytes",
+                ));
             }
         }
     }
@@ -2003,7 +2009,7 @@ pub async fn save_conversation(
             // Zero rows means either the stable row was unchanged or its ID belongs
             // to another conversation. Distinguish these cases without rewriting it.
             let same_conversation: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?"
+                "SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?",
             )
             .bind(&message_id)
             .bind(&id)
@@ -2019,12 +2025,8 @@ pub async fn save_conversation(
         }
 
         if let Some(envelope) = message.evidence_envelope.as_ref() {
-            let query_execution_id = envelope
-                .get("query_execution_id")
-                .and_then(Value::as_str);
-            let retrieval_run_id = envelope
-                .get("retrieval_run_id")
-                .and_then(Value::as_str);
+            let query_execution_id = envelope.get("query_execution_id").and_then(Value::as_str);
+            let retrieval_run_id = envelope.get("retrieval_run_id").and_then(Value::as_str);
             match (query_execution_id, retrieval_run_id) {
                 (Some(query_id), Some(retrieval_id)) if message.role == "assistant" => {
                     let linked = crate::database::link_execution_records_to_message(

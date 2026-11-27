@@ -2803,10 +2803,8 @@ pub async fn build_project_code_context(
     };
 
     let semantic_record_count = rows.len();
-    let mut metadata = BTreeMap::<
-        String,
-        (String, Value, Option<String>, i64, std::sync::Arc<str>),
-    >::new();
+    let mut metadata =
+        BTreeMap::<String, (String, Value, Option<String>, i64, std::sync::Arc<str>)>::new();
     let mut bm25_documents = Vec::<Bm25Document>::new();
     for row in rows {
         let path: String = row.get("path");

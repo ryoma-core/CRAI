@@ -1,8 +1,8 @@
+use serde_json::Value;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     Row, SqlitePool,
 };
-use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -72,7 +72,8 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .fetch_all(pool)
         .await?;
     let has_evidence_envelope = message_columns.iter().any(|row| {
-        row.get::<String, _>("name").eq_ignore_ascii_case("evidence_envelope_json")
+        row.get::<String, _>("name")
+            .eq_ignore_ascii_case("evidence_envelope_json")
     });
     if !has_evidence_envelope {
         sqlx::query("ALTER TABLE messages ADD COLUMN evidence_envelope_json TEXT")
@@ -158,7 +159,10 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .map(|row| row.get::<String, _>("name").to_ascii_lowercase())
         .collect::<std::collections::HashSet<_>>();
     for (name, definition) in [
-        ("normalizer_version", "TEXT NOT NULL DEFAULT 'whitespace-v1'"),
+        (
+            "normalizer_version",
+            "TEXT NOT NULL DEFAULT 'whitespace-v1'",
+        ),
         ("retrieval_started_at", "TEXT"),
         ("retrieval_completed_at", "TEXT"),
         ("generation_started_at", "TEXT"),
@@ -170,9 +174,11 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("lease_expires_at", "TEXT"),
     ] {
         if existing_columns.insert(name.to_string()) {
-            sqlx::query(&format!("ALTER TABLE query_executions ADD COLUMN {name} {definition}"))
-                .execute(pool)
-                .await?;
+            sqlx::query(&format!(
+                "ALTER TABLE query_executions ADD COLUMN {name} {definition}"
+            ))
+            .execute(pool)
+            .await?;
         }
     }
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_query_executions_lease ON query_executions(status, lease_expires_at)")
@@ -1656,10 +1662,11 @@ pub async fn create_query_execution(
     .execute(pool)
     .await?;
     let _ = result;
-    let token: i64 = sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
-        .bind(id)
-        .fetch_one(pool)
-        .await?;
+    let token: i64 =
+        sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
     Ok(token)
 }
 
@@ -1700,7 +1707,11 @@ pub async fn persist_retrieval_run(
             )
             .bind(id)
             .bind(hit.get("query_index").and_then(Value::as_u64).unwrap_or(0) as i64)
-            .bind(hit.get("channel").and_then(Value::as_str).unwrap_or("unknown"))
+            .bind(
+                hit.get("channel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown"),
+            )
             .bind(hit.get("chunk_id").and_then(Value::as_str).unwrap_or(""))
             .bind(hit.get("rank").and_then(Value::as_u64).unwrap_or(0) as i64)
             .bind(hit.get("score").and_then(Value::as_f64))
@@ -1711,13 +1722,11 @@ pub async fn persist_retrieval_run(
     }
     if let Some(reasons) = metadata.get("fallback_reasons").and_then(Value::as_array) {
         for reason in reasons.iter().filter_map(Value::as_str) {
-            sqlx::query(
-                "INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)",
-            )
-            .bind(id)
-            .bind(reason)
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query("INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)")
+                .bind(id)
+                .bind(reason)
+                .execute(&mut *tx)
+                .await?;
         }
     }
     let transitioned = sqlx::query(
@@ -1736,19 +1745,17 @@ pub async fn persist_retrieval_run(
     Ok(())
 }
 
-
 pub async fn link_execution_records_to_message(
     connection: &mut sqlx::SqliteConnection,
     message_id: &str,
     query_execution_id: &str,
     retrieval_run_id: &str,
 ) -> Result<bool, sqlx::Error> {
-    let query_exists: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM query_executions WHERE id = ?",
-    )
-    .bind(query_execution_id)
-    .fetch_one(&mut *connection)
-    .await?;
+    let query_exists: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE id = ?")
+            .bind(query_execution_id)
+            .fetch_one(&mut *connection)
+            .await?;
     let retrieval_matches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM retrieval_runs WHERE id = ? AND query_execution_id = ?",
     )
@@ -1920,7 +1927,6 @@ impl Drop for QueryExecutionGuard {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1970,16 +1976,17 @@ mod tests {
         )
         .await
         .expect("persist QueryExecution");
-        let normalized_query: String = sqlx::query_scalar(
-            "SELECT normalized_query FROM query_executions WHERE id='qe-1'",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .unwrap();
+        let normalized_query: String =
+            sqlx::query_scalar("SELECT normalized_query FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
         assert_eq!(normalized_query, "Explain Rust ownership");
-        let normalizer_version: String = sqlx::query_scalar(
-            "SELECT normalizer_version FROM query_executions WHERE id='qe-1'",
-        ).fetch_one(&databases.user).await.unwrap();
+        let normalizer_version: String =
+            sqlx::query_scalar("SELECT normalizer_version FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
         assert_eq!(normalizer_version, "whitespace-v1");
 
         let metadata = serde_json::json!({
@@ -2010,12 +2017,11 @@ mod tests {
         .await
         .expect("persist RetrievalRun");
 
-        let query_status: String = sqlx::query_scalar(
-            "SELECT status FROM query_executions WHERE id='qe-1'",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .unwrap();
+        let query_status: String =
+            sqlx::query_scalar("SELECT status FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
         assert_eq!(query_status, "retrieved");
         complete_query_execution(
             &databases.user,
@@ -2027,12 +2033,11 @@ mod tests {
         )
         .await
         .unwrap();
-        let completed_status: String = sqlx::query_scalar(
-            "SELECT status FROM query_executions WHERE id='qe-1'",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .unwrap();
+        let completed_status: String =
+            sqlx::query_scalar("SELECT status FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
         assert_eq!(completed_status, "answered");
 
         sqlx::query("INSERT INTO conversations(id,title) VALUES('conversation-1','Test')")
@@ -2046,15 +2051,13 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
-        let linked = link_execution_records_to_message(
-            &mut *tx,
-            "message-1",
-            "qe-1",
-            "rr-1",
-        )
-        .await
-        .unwrap();
-        assert!(linked, "both execution records should link to the assistant message");
+        let linked = link_execution_records_to_message(&mut *tx, "message-1", "qe-1", "rr-1")
+            .await
+            .unwrap();
+        assert!(
+            linked,
+            "both execution records should link to the assistant message"
+        );
 
         // A conversation snapshot save updates the same stable Message ID rather
         // than deleting it. The FK anchor must remain attached to Message A.
@@ -2062,42 +2065,70 @@ mod tests {
             "INSERT INTO messages(id,conversation_id,role,content) VALUES('message-1','conversation-1','assistant','updated answer') ON CONFLICT(id) DO UPDATE SET content=excluded.content WHERE messages.conversation_id=excluded.conversation_id"
         ).execute(&mut *tx).await.unwrap();
         assert_eq!(upserted.rows_affected(), 1);
-        let stable_link: Option<String> = sqlx::query_scalar(
-            "SELECT message_id FROM query_executions WHERE id='qe-1'"
-        ).fetch_one(&mut *tx).await.unwrap();
+        let stable_link: Option<String> =
+            sqlx::query_scalar("SELECT message_id FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
         assert_eq!(stable_link.as_deref(), Some("message-1"));
 
         sqlx::query("INSERT INTO messages(id,conversation_id,role,content) VALUES('message-2','conversation-1','assistant','duplicate link')")
             .execute(&mut *tx).await.unwrap();
-        let relinked = link_execution_records_to_message(
-            &mut *tx,
-            "message-2",
-            "qe-1",
-            "rr-1",
-        ).await.unwrap();
-        assert!(!relinked, "an execution record must not be silently reassigned to another message");
+        let relinked = link_execution_records_to_message(&mut *tx, "message-2", "qe-1", "rr-1")
+            .await
+            .unwrap();
+        assert!(
+            !relinked,
+            "an execution record must not be silently reassigned to another message"
+        );
         tx.commit().await.unwrap();
 
-        let qe_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE id='qe-1'")
-            .fetch_one(&databases.user).await.unwrap();
-        let rr_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-1'")
-            .fetch_one(&databases.user).await.unwrap();
-        let hit_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_channel_hits WHERE retrieval_run_id='rr-1'")
-            .fetch_one(&databases.user).await.unwrap();
-        let fallback_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_fallbacks WHERE retrieval_run_id='rr-1'")
-            .fetch_one(&databases.user).await.unwrap();
-        assert_eq!((qe_count, rr_count, hit_count, fallback_count), (1, 1, 1, 1));
+        let qe_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
+        let rr_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
+        let hit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM retrieval_channel_hits WHERE retrieval_run_id='rr-1'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .unwrap();
+        let fallback_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM retrieval_fallbacks WHERE retrieval_run_id='rr-1'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .unwrap();
+        assert_eq!(
+            (qe_count, rr_count, hit_count, fallback_count),
+            (1, 1, 1, 1)
+        );
 
         sqlx::query("DELETE FROM messages WHERE id='message-1'")
-            .execute(&databases.user).await.unwrap();
-        let detached_message: Option<String> = sqlx::query_scalar(
-            "SELECT message_id FROM query_executions WHERE id='qe-1'",
-        ).fetch_one(&databases.user).await.unwrap();
-        let retained_run: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-1'",
-        ).fetch_one(&databases.user).await.unwrap();
+            .execute(&databases.user)
+            .await
+            .unwrap();
+        let detached_message: Option<String> =
+            sqlx::query_scalar("SELECT message_id FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
+        let retained_run: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
         assert_eq!(detached_message, None);
-        assert_eq!(retained_run, 1, "execution records must survive message deletion");
+        assert_eq!(
+            retained_run, 1,
+            "execution records must survive message deletion"
+        );
 
         databases.user.close().await;
         databases.agent.close().await;
@@ -2140,24 +2171,21 @@ mod tests {
         .await
         .expect("run additive User DB migration");
 
-        let content: String = sqlx::query_scalar(
-            "SELECT content FROM messages WHERE id='message-1'",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .expect("read preserved message");
-        let envelope: Option<String> = sqlx::query_scalar(
-            "SELECT evidence_envelope_json FROM messages WHERE id='message-1'",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .expect("read newly added Evidence Envelope column");
-        let migration_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=2",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .expect("read migration marker");
+        let content: String =
+            sqlx::query_scalar("SELECT content FROM messages WHERE id='message-1'")
+                .fetch_one(&databases.user)
+                .await
+                .expect("read preserved message");
+        let envelope: Option<String> =
+            sqlx::query_scalar("SELECT evidence_envelope_json FROM messages WHERE id='message-1'")
+                .fetch_one(&databases.user)
+                .await
+                .expect("read newly added Evidence Envelope column");
+        let migration_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations WHERE version=2")
+                .fetch_one(&databases.user)
+                .await
+                .expect("read migration marker");
 
         assert_eq!(content, "legacy answer");
         assert_eq!(envelope, None);
@@ -2166,7 +2194,6 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
     }
-
 
     #[tokio::test]
     async fn startup_marks_incomplete_query_executions_as_interrupted() {
@@ -2199,11 +2226,18 @@ mod tests {
             user_path.to_str().unwrap(),
             agent_path.to_str().unwrap(),
             None,
-        ).await.expect("initialize second Backend instance");
-        let live_status: String = sqlx::query_scalar(
-            "SELECT status FROM query_executions WHERE id='qe-interrupted'"
-        ).fetch_one(&second.user).await.unwrap();
-        assert_eq!(live_status, "planned", "a live foreign lease must not be recovered");
+        )
+        .await
+        .expect("initialize second Backend instance");
+        let live_status: String =
+            sqlx::query_scalar("SELECT status FROM query_executions WHERE id='qe-interrupted'")
+                .fetch_one(&second.user)
+                .await
+                .unwrap();
+        assert_eq!(
+            live_status, "planned",
+            "a live foreign lease must not be recovered"
+        );
         second.user.close().await;
         second.agent.close().await;
 
@@ -2219,12 +2253,11 @@ mod tests {
         )
         .await
         .expect("restart User DB");
-        let status: String = sqlx::query_scalar(
-            "SELECT status FROM query_executions WHERE id='qe-interrupted'",
-        )
-        .fetch_one(&restarted.user)
-        .await
-        .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM query_executions WHERE id='qe-interrupted'")
+                .fetch_one(&restarted.user)
+                .await
+                .unwrap();
         let outcome: String = sqlx::query_scalar(
             "SELECT outcome_json FROM query_executions WHERE id='qe-interrupted'",
         )

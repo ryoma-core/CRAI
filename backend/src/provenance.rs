@@ -61,7 +61,9 @@ impl KnowledgeProvenance {
             ("chunk_id", chunk_id),
         ] {
             if value.trim().is_empty() || value.contains('\0') {
-                return Err(format!("Provenance {name} must be non-empty and contain no NUL"));
+                return Err(format!(
+                    "Provenance {name} must be non-empty and contain no NUL"
+                ));
             }
         }
 
@@ -78,7 +80,9 @@ impl KnowledgeProvenance {
         let source_sha256 = match source_sha256 {
             Some(value) => {
                 if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return Err("Provenance source_sha256 must be exactly 64 hexadecimal characters".into());
+                    return Err(
+                        "Provenance source_sha256 must be exactly 64 hexadecimal characters".into(),
+                    );
                 }
                 Some(value.to_ascii_lowercase())
             }
@@ -140,16 +144,23 @@ impl KnowledgeProvenance {
 mod tests {
     use super::*;
 
-    const VALID_SHA256: &str =
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const VALID_SHA256: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     #[test]
     fn provenance_id_is_stable_for_the_same_retrieved_chunk() {
         let first = KnowledgeProvenance::from_retrieved_chunk(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "ownership and borrowing",
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "ownership and borrowing",
         );
         let second = KnowledgeProvenance::from_retrieved_chunk(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "ownership and borrowing",
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "ownership and borrowing",
         );
         assert_eq!(first, second);
         assert_eq!(first.provenance_id.len(), 64);
@@ -158,10 +169,18 @@ mod tests {
     #[test]
     fn provenance_id_changes_when_chunk_content_changes() {
         let first = KnowledgeProvenance::from_retrieved_chunk(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "old content",
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "old content",
         );
         let second = KnowledgeProvenance::from_retrieved_chunk(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "new content",
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "new content",
         );
         assert_ne!(first.provenance_id, second.provenance_id);
         assert_ne!(first.chunk_content_sha256, second.chunk_content_sha256);
@@ -170,30 +189,57 @@ mod tests {
     #[test]
     fn manifest_lineage_is_included_in_provenance_identity() {
         let linked = KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-            Some("generation-1"), Some(VALID_SHA256),
-        ).unwrap();
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
+            Some("generation-1"),
+            Some(VALID_SHA256),
+        )
+        .unwrap();
         assert_eq!(linked.generation_id.as_deref(), Some("generation-1"));
         assert_eq!(linked.source_sha256.as_deref(), Some(VALID_SHA256));
-        assert_eq!(linked.completeness, ProvenanceCompleteness::SourceManifestLinked);
+        assert_eq!(
+            linked.completeness,
+            ProvenanceCompleteness::SourceManifestLinked
+        );
 
         let another_generation = KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-            Some("generation-2"), Some(VALID_SHA256),
-        ).unwrap();
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
+            Some("generation-2"),
+            Some(VALID_SHA256),
+        )
+        .unwrap();
         assert_ne!(linked.provenance_id, another_generation.provenance_id);
     }
 
     #[test]
     fn source_hash_is_case_canonicalized_before_identity_is_computed() {
         let lower = KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-            Some("generation-1"), Some(VALID_SHA256),
-        ).unwrap();
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
+            Some("generation-1"),
+            Some(VALID_SHA256),
+        )
+        .unwrap();
         let upper = KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-            Some("generation-1"), Some(&VALID_SHA256.to_ascii_uppercase()),
-        ).unwrap();
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
+            Some("generation-1"),
+            Some(&VALID_SHA256.to_ascii_uppercase()),
+        )
+        .unwrap();
         assert_eq!(lower.provenance_id, upper.provenance_id);
         assert_eq!(upper.source_sha256.as_deref(), Some(VALID_SHA256));
     }
@@ -202,52 +248,100 @@ mod tests {
     fn malformed_lineage_is_rejected() {
         for invalid_hash in ["", "abc", &"g".repeat(64), &"a".repeat(63), &"a".repeat(65)] {
             assert!(KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-                "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-                Some("generation-1"), Some(invalid_hash),
-            ).is_err());
+                "doc-1",
+                "Rust/ownership.md",
+                "chunk-1",
+                0,
+                "content",
+                Some("generation-1"),
+                Some(invalid_hash),
+            )
+            .is_err());
         }
 
         for invalid_generation in ["", " ", " generation-1", "generation-1 "] {
             assert!(KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-                "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-                Some(invalid_generation), Some(VALID_SHA256),
-            ).is_err());
+                "doc-1",
+                "Rust/ownership.md",
+                "chunk-1",
+                0,
+                "content",
+                Some(invalid_generation),
+                Some(VALID_SHA256),
+            )
+            .is_err());
         }
 
         assert!(KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-            None, Some(VALID_SHA256),
-        ).is_err());
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
+            None,
+            Some(VALID_SHA256),
+        )
+        .is_err());
     }
 
     #[test]
     fn partial_lineage_is_explicitly_locator_only() {
         let provenance = KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
-            Some("generation-1"), None,
-        ).unwrap();
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
+            Some("generation-1"),
+            None,
+        )
+        .unwrap();
         assert_eq!(provenance.generation_id.as_deref(), Some("generation-1"));
         assert_eq!(provenance.source_sha256, None);
-        assert_eq!(provenance.completeness, ProvenanceCompleteness::ChunkLocatorOnly);
+        assert_eq!(
+            provenance.completeness,
+            ProvenanceCompleteness::ChunkLocatorOnly
+        );
     }
 
     #[test]
     fn empty_or_delimiter_unsafe_chunk_identity_is_rejected() {
         assert!(KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "", "Rust/ownership.md", "chunk-1", 0, "content", None, None,
-        ).is_err());
+            "",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
+            None,
+            None,
+        )
+        .is_err());
         assert!(KnowledgeProvenance::try_from_retrieved_chunk_with_lineage(
-            "doc-1", "Rust/ownership.md", "chunk\0one", 0, "content", None, None,
-        ).is_err());
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk\0one",
+            0,
+            "content",
+            None,
+            None,
+        )
+        .is_err());
     }
 
     #[test]
     fn unavailable_source_and_generation_metadata_are_not_invented() {
         let provenance = KnowledgeProvenance::from_retrieved_chunk(
-            "doc-1", "Rust/ownership.md", "chunk-1", 0, "content",
+            "doc-1",
+            "Rust/ownership.md",
+            "chunk-1",
+            0,
+            "content",
         );
         assert_eq!(provenance.generation_id, None);
         assert_eq!(provenance.source_sha256, None);
-        assert_eq!(provenance.completeness, ProvenanceCompleteness::ChunkLocatorOnly);
+        assert_eq!(
+            provenance.completeness,
+            ProvenanceCompleteness::ChunkLocatorOnly
+        );
     }
 }

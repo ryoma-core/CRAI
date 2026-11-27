@@ -723,8 +723,7 @@ fn validate_generation(
             let chunk: ChunkRecord = serde_json::from_slice(&line).map_err(|e| {
                 format!(
                     "Invalid chunk in {} line {}: {e}",
-                    document.source_path,
-                    line_number
+                    document.source_path, line_number
                 )
             })?;
             let expected_id = format!(
@@ -1754,22 +1753,24 @@ pub fn build_generation(
     std::thread::scope(|scope| -> Result<(), String> {
         let mut workers = Vec::with_capacity(hash_workers);
         for _ in 0..hash_workers {
-            workers.push(scope.spawn(|| -> Result<Vec<(usize, Result<String, String>)>, String> {
-                let mut local_results = Vec::new();
-                loop {
-                    let index = next_hash.fetch_add(1, Ordering::Relaxed);
-                    let Some((source, _, size_bytes, modified_unix_nanos)) =
-                        sources_to_hash.get(index)
-                    else {
-                        break;
-                    };
-                    local_results.push((
-                        index,
-                        sha256_source_snapshot(source, *size_bytes, *modified_unix_nanos),
-                    ));
-                }
-                Ok(local_results)
-            }));
+            workers.push(scope.spawn(
+                || -> Result<Vec<(usize, Result<String, String>)>, String> {
+                    let mut local_results = Vec::new();
+                    loop {
+                        let index = next_hash.fetch_add(1, Ordering::Relaxed);
+                        let Some((source, _, size_bytes, modified_unix_nanos)) =
+                            sources_to_hash.get(index)
+                        else {
+                            break;
+                        };
+                        local_results.push((
+                            index,
+                            sha256_source_snapshot(source, *size_bytes, *modified_unix_nanos),
+                        ));
+                    }
+                    Ok(local_results)
+                },
+            ));
         }
         for worker in workers {
             let mut local_results = worker
@@ -2700,10 +2701,16 @@ mod tests {
 
         assert_ne!(second.generation_id, first.generation_id);
         assert_eq!(second.scanned, 3);
-        assert_eq!(second.added, 1, "renamed source must be a new document identity");
+        assert_eq!(
+            second.added, 1,
+            "renamed source must be a new document identity"
+        );
         assert_eq!(second.modified, 1);
         assert_eq!(second.unchanged, 1);
-        assert_eq!(second.deleted, 2, "old rename path and deleted source must disappear");
+        assert_eq!(
+            second.deleted, 2,
+            "old rename path and deleted source must disappear"
+        );
 
         let manifest = workspace.manifest(&second.generation_id);
         let paths = manifest

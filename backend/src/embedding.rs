@@ -436,8 +436,9 @@ impl EmbeddingStore {
             return Ok(());
         }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("Embedding checkpoint directory creation failed: {error}"))?;
+            std::fs::create_dir_all(parent).map_err(|error| {
+                format!("Embedding checkpoint directory creation failed: {error}")
+            })?;
         }
 
         let mut seen = HashSet::with_capacity(records.len());
@@ -455,7 +456,9 @@ impl EmbeddingStore {
             if record.dimensions == 0 || record.embedding.len() != record.dimensions {
                 return Err(format!(
                     "Invalid embedding dimensions for '{}': declared {}, actual {}",
-                    record.chunk_id, record.dimensions, record.embedding.len()
+                    record.chunk_id,
+                    record.dimensions,
+                    record.embedding.len()
                 ));
             }
             if !record.embedding.iter().all(|value| value.is_finite()) {
@@ -465,7 +468,10 @@ impl EmbeddingStore {
                 ));
             }
             if !seen.insert(record.chunk_id.as_str()) {
-                return Err(format!("Duplicate chunk ID in embedding batch: {}", record.chunk_id));
+                return Err(format!(
+                    "Duplicate chunk ID in embedding batch: {}",
+                    record.chunk_id
+                ));
             }
             match expected_dimensions {
                 Some(expected) if expected != record.dimensions => {
@@ -482,21 +488,26 @@ impl EmbeddingStore {
         let temporary = temporary_path(path);
         let result = (|| {
             {
-                let file = std::fs::File::create(&temporary)
-                    .map_err(|error| format!("Embedding checkpoint temp file creation failed: {error}"))?;
+                let file = std::fs::File::create(&temporary).map_err(|error| {
+                    format!("Embedding checkpoint temp file creation failed: {error}")
+                })?;
                 let mut writer = std::io::BufWriter::new(file);
                 let mut ordered: Vec<&EmbeddingRecord> = records.iter().collect();
                 ordered.sort_unstable_by(|left, right| left.chunk_id.cmp(&right.chunk_id));
                 for record in ordered {
-                    serde_json::to_writer(&mut writer, record)
-                        .map_err(|error| format!("Embedding checkpoint serialization failed: {error}"))?;
-                    writer.write_all(b"\n")
+                    serde_json::to_writer(&mut writer, record).map_err(|error| {
+                        format!("Embedding checkpoint serialization failed: {error}")
+                    })?;
+                    writer
+                        .write_all(b"\n")
                         .map_err(|error| format!("Embedding checkpoint write failed: {error}"))?;
                 }
-                writer.flush()
+                writer
+                    .flush()
                     .map_err(|error| format!("Embedding checkpoint flush failed: {error}"))?;
-                writer.get_ref().sync_all()
-                    .map_err(|error| format!("Embedding checkpoint durability sync failed: {error}"))?;
+                writer.get_ref().sync_all().map_err(|error| {
+                    format!("Embedding checkpoint durability sync failed: {error}")
+                })?;
             }
             replace_file(&temporary, path)
         })();
