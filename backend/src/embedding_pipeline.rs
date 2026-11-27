@@ -143,13 +143,14 @@ pub async fn build_generation_embeddings(
         })
         .await
         .map_err(|error| format!("Embedding cache restore task failed: {error}"))??;
+    let cache_restore_elapsed_ms = restore_started.elapsed().as_millis() as u64;
     eprintln!(
         "Knowledge embedding resume complete: model={}, previous_vectors={}, checkpoint_new_vectors={}, total_cached_vectors={}, load_elapsed_ms={}, checkpoint_dir={}",
         model_id,
         previous_count,
         checkpoint_count,
         store.len(),
-        restore_started.elapsed().as_millis(),
+        cache_restore_elapsed_ms,
         checkpoint_dir.display()
     );
 
@@ -283,6 +284,8 @@ pub async fn build_generation_embeddings(
         embedding_started.elapsed().as_secs_f64()
     );
 
+    let embedding_elapsed_ms = embedding_started.elapsed().as_millis() as u64;
+
     // Previous generations and checkpoints can contain vectors for deleted
     // documents. The published artifact must contain only current chunk IDs.
     store.retain_chunk_ids(seen_chunk_ids.iter().map(String::as_str));
@@ -312,8 +315,8 @@ pub async fn build_generation_embeddings(
         reused_embeddings,
         generated_embeddings,
         checkpoint_restored_embeddings: checkpoint_count,
-        cache_restore_elapsed_ms: restore_started.elapsed().as_millis() as u64,
-        embedding_elapsed_ms: embedding_started.elapsed().as_millis() as u64,
+        cache_restore_elapsed_ms,
+        embedding_elapsed_ms,
         artifact_write_elapsed_ms,
     })
 }
