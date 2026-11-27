@@ -17,23 +17,23 @@ pub struct VectorSearchResult {
     pub score: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct HeapEntry {
-    document_id: String,
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HeapEntry<'a> {
+    document_id: &'a str,
     score: f32,
 }
 
 // BinaryHeap is a max-heap. Reverse the ordering so its head is the
 // worst retained candidate (lowest score, then lexicographically largest ID).
-impl Eq for HeapEntry {}
+impl Eq for HeapEntry<'_> {}
 
-impl PartialOrd for HeapEntry {
+impl PartialOrd for HeapEntry<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for HeapEntry {
+impl Ord for HeapEntry<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
         other
             .score
@@ -116,7 +116,7 @@ impl VectorIndex {
         // Keep only the best K candidates while scanning. Materializing and
         // sorting every vector result makes memory usage proportional to the
         // entire corpus (millions of IDs) even though callers need only K.
-        let mut best: BinaryHeap<HeapEntry> =
+        let mut best: BinaryHeap<HeapEntry<'_>> =
             BinaryHeap::with_capacity(top_k.min(self.embeddings.len()));
 
         for (document_id, embedding) in &self.embeddings {
@@ -139,7 +139,7 @@ impl VectorIndex {
                     best.pop();
                 }
                 best.push(HeapEntry {
-                    document_id: document_id.clone(),
+                    document_id: document_id.as_str(),
                     score,
                 });
             }
@@ -156,7 +156,7 @@ impl VectorIndex {
         results
             .into_iter()
             .map(|entry| VectorSearchResult {
-                document_id: entry.document_id,
+                document_id: entry.document_id.to_owned(),
                 score: entry.score,
             })
             .collect()
