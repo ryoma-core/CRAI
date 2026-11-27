@@ -396,50 +396,49 @@ pub fn tokenize(text: &str) -> Vec<String> {
     tokens
 }
 
-fn split_identifier(token: &str) -> Vec<String> {
-    let chars: Vec<char> = token.chars().collect();
+// The tokenizer only calls this for ASCII identifiers, so byte boundaries
+// are character boundaries. Return borrowed slices and avoid allocating a
+// Vec<char> plus one String per identifier component.
+fn split_identifier(token: &str) -> Vec<&str> {
+    let bytes = token.as_bytes();
     let mut parts = Vec::new();
-    let mut current = String::new();
+    let mut start = 0usize;
 
-    for (index, ch) in chars.iter().copied().enumerate() {
-        if ch == '_' {
-            push_identifier_part(&mut current, &mut parts);
+    for index in 0..bytes.len() {
+        let current = bytes[index];
+        if current == b'_' {
+            if index.saturating_sub(start) >= 2 {
+                parts.push(&token[start..index]);
+            }
+            start = index + 1;
             continue;
         }
 
-        let previous = current.chars().last();
-
-        let next = chars.get(index + 1).copied();
-
-        let camel_boundary = match (previous, Some(ch)) {
-            (Some(prev), Some(curr)) => {
-                (prev.is_ascii_lowercase() && curr.is_ascii_uppercase())
-                    || (prev.is_ascii_digit() != curr.is_ascii_digit())
+        let previous = (index > start).then(|| bytes[index - 1]);
+        let next = bytes.get(index + 1).copied();
+        let camel_boundary = match previous {
+            Some(prev) => {
+                (prev.is_ascii_lowercase() && current.is_ascii_uppercase())
+                    || (prev.is_ascii_digit() != current.is_ascii_digit())
                     || (prev.is_ascii_uppercase()
-                        && curr.is_ascii_uppercase()
-                        && next.is_some_and(|n| n.is_ascii_lowercase()))
+                        && current.is_ascii_uppercase()
+                        && next.is_some_and(|value| value.is_ascii_lowercase()))
             }
-            _ => false,
+            None => false,
         };
 
         if camel_boundary {
-            push_identifier_part(&mut current, &mut parts);
+            if index.saturating_sub(start) >= 2 {
+                parts.push(&token[start..index]);
+            }
+            start = index;
         }
-
-        current.push(ch);
     }
 
-    push_identifier_part(&mut current, &mut parts);
-
+    if bytes.len().saturating_sub(start) >= 2 {
+        parts.push(&token[start..]);
+    }
     parts
-}
-
-fn push_identifier_part(current: &mut String, output: &mut Vec<String>) {
-    if current.len() >= 2 {
-        output.push(current.clone());
-    }
-
-    current.clear();
 }
 fn is_hangul(ch: char) -> bool {
     matches!(
