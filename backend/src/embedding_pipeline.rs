@@ -871,7 +871,7 @@ mod tests {
                 embedding: vec![0.3, 0.4],
             },
         ];
-        save_checkpoint_batch(&checkpoint_dir, "test-model", &first_batch).unwrap();
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &first_batch, None).unwrap();
 
         let second_batch = vec![EmbeddingRecord {
             chunk_id: "chunk-c".into(),
@@ -879,7 +879,7 @@ mod tests {
             dimensions: 2,
             embedding: vec![0.5, 0.6],
         }];
-        save_checkpoint_batch(&checkpoint_dir, "test-model", &second_batch).unwrap();
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &second_batch, Some(2)).unwrap();
 
         let mut resumed = EmbeddingStore::new("test-model").unwrap();
         let restored = load_checkpoint_store(&knowledge_root, "test-model", &mut resumed).unwrap();
@@ -918,7 +918,7 @@ mod tests {
             dimensions: 2,
             embedding: vec![0.25, 0.75],
         }];
-        save_checkpoint_batch(&old_checkpoint_dir, &old_model_id, &records).unwrap();
+        save_checkpoint_batch(&old_checkpoint_dir, &old_model_id, &records, None).unwrap();
 
         let mut resumed = EmbeddingStore::new(new_model_id.clone()).unwrap();
         let restored = load_checkpoint_store(&knowledge_root, &new_model_id, &mut resumed).unwrap();
