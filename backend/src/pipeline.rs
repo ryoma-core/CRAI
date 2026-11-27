@@ -1785,6 +1785,7 @@ pub fn build_generation(
     // PathBuf/String clone pair per file. Restore inventory order before pairing
     // hashes with their owned source metadata.
     hashed_sources.sort_unstable_by_key(|(index, _)| *index);
+    let hashes_computed = sources_to_hash.len();
     if hashed_sources.len() != sources_to_hash.len() {
         return Err("Knowledge hash worker result count mismatch".into());
     }
@@ -1810,7 +1811,7 @@ pub fn build_generation(
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
     let cache_changed =
-        !sources_to_hash.is_empty() || source_cache.entries.len() != next_cache_entries.len();
+        hashes_computed != 0 || source_cache.entries.len() != next_cache_entries.len();
     source_cache.entries = next_cache_entries;
     if cache_changed {
         write_json_atomically(&cache_path, &source_cache)?;
@@ -1819,7 +1820,7 @@ pub fn build_generation(
     eprintln!(
         "Knowledge inventory complete: files={}, hashes_computed={}, hashes_reused={}, elapsed_ms={}",
         files.len(),
-        sources_to_hash.len(),
+        hashes_computed,
         reused_hashes,
         inventory_started.elapsed().as_millis()
     );
