@@ -356,11 +356,7 @@ active Generation is valid:
 .\benchmark-knowledge-sync-repeat.ps1 -BaseUrl http://127.0.0.1:8080 -Repeats 5 -BackendProcessId <backend-pid>
 ```
 
-The process memory values are snapshots before and after each request, not
-peak RSS. For peak-memory measurements, collect process working set/private
-bytes at a short sampling interval with an external process monitor while
-running a controlled large-corpus Sync. Keep the source inventory, model
-identity, worker count, and machine load fixed when comparing runs.
+The script samples Working Set, Private Bytes, and Virtual Bytes every 200 ms by default while each Sync request is active, and records sampled peaks plus before/after snapshots. This is an observed sampled peak, not an exact OS high-water mark; short spikes between samples can be missed. Keep the source inventory, model identity, worker count, and machine load fixed when comparing runs.
 
 The pipeline unit tests also cover partial-staging resume, completed document
 checkpoint reuse, changed-source checkpoint invalidation, torn journal-tail
@@ -369,12 +365,16 @@ covers one modified file, one renamed file, one deleted file, and one unchanged
 file, asserting the exact added/modified/unchanged/deleted counts and resulting
 manifest paths.
 
-A true process-kill test must be performed in an isolated test Knowledge root.
-Do not terminate the production backend or interrupt a live production Sync.
-For a controlled crash/restart run, stop the test backend while Sync is in
-progress, restart it against the same test root, then verify the active pointer
-with `verify-generation-recovery.ps1`. Compare the resumed document count and
-Embedding generated/reused counts with the pre-crash run. Do not infer exactly-once
+A guarded process-kill harness is provided as `test-knowledge-sync-crash.ps1`.
+It requires an explicit confirmation switch, a local-only backend URL, an
+explicit PID, a dedicated Knowledge root containing `.crai-isolated-test-root`,
+and an exact match between that root and the API-reported backend root. It
+forcibly terminates only the supplied backend PID while an Incremental Sync
+request is in flight. It does not restart the backend: restart it manually with
+the same `CRAI_KNOWLEDGE_DIR` and `CRAI_KNOWLEDGE_SOURCE_DIR`, then run
+`verify-generation-recovery.ps1`. Compare resumed document and Embedding
+reuse/generated counts with the pre-crash run. Never point this harness at the
+production Knowledge root or production backend. Do not infer exactly-once
 Extraction from Chunk totals alone; use checkpoint resume counts and per-document
 checkpoint/journal evidence.
 
