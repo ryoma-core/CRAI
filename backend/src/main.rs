@@ -5548,6 +5548,12 @@ async fn verify_knowledge_answer_semantics(
                                 break;
                             }
                         }
+                        let factual_ids = expected_ids.iter().filter(|id| {
+                            by_id.get(*id)
+                                .and_then(|review| review.get("is_factual_claim"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true)
+                        }).cloned().collect::<std::collections::HashSet<_>>();
                         let mut cross_claim_contradictions = Vec::new();
                         let contradiction_pairs = parsed
                             .get("cross_claim_contradictions")
@@ -5587,12 +5593,6 @@ async fn verify_knowledge_answer_semantics(
                             by_id.clear();
                             cross_claim_contradictions.clear();
                         }
-                        let factual_ids = expected_ids.iter().filter(|id| {
-                            by_id.get(*id)
-                                .and_then(|review| review.get("is_factual_claim"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true)
-                        }).cloned().collect::<std::collections::HashSet<_>>();
                         let mut completeness_requirements = Vec::new();
                         let mut completeness_ids = std::collections::HashSet::new();
                         let mut completeness_valid = true;
@@ -5992,6 +5992,11 @@ async fn enforce_answer_gate(
                                     citations,
                                     &verification_payload,
                                     chat_runtime_url,
+                                    !citations.is_empty()
+                                        || revised
+                                            .pointer("/crai_knowledge_gap/detected")
+                                            .and_then(Value::as_bool)
+                                            == Some(true),
                                 )
                                 .await;
                                 if let Some(evidence) = project_evidence {
