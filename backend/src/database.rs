@@ -1943,6 +1943,7 @@ mod tests {
             &planned,
             None,
             "backend-test-instance",
+            "execution-owner-1",
         )
         .await
         .expect("persist QueryExecution");
@@ -1980,6 +1981,7 @@ mod tests {
             20,
             &metadata,
             "backend-test-instance",
+            "execution-owner-1",
             fencing_token,
         )
         .await
@@ -1997,6 +1999,7 @@ mod tests {
             "qe-1",
             &serde_json::json!({ "answer_gate": "accepted" }),
             "backend-test-instance",
+            "execution-owner-1",
             fencing_token,
         )
         .await
@@ -2163,6 +2166,7 @@ mod tests {
             &["test interrupted query".to_string()],
             None,
             "backend-test-instance",
+            "execution-owner-1",
         )
         .await
         .unwrap();
