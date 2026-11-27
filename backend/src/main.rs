@@ -6856,21 +6856,32 @@ async fn chat(
             .pointer("/crai_grounding/claims")
             .cloned()
             .unwrap_or_else(|| json!([]));
+        let citations = body
+            .pointer("/crai_grounding/citations")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
         let claim_extraction = body
             .pointer("/crai_grounding/claim_extraction")
             .cloned()
             .unwrap_or(Value::Null);
+        let semantic_verification = body
+            .pointer("/crai_grounding/semantic_verification")
+            .cloned()
+            .unwrap_or(Value::Null);
         body["crai_evidence_flow"] = json!({
-            "schema": "cr-evidence-flow/1.0.0",
+            "schema": "cr-evidence-envelope/1.0.0",
             "query_execution_id": query_execution_id,
             "retrieval_run_id": retrieval_run_id,
+            "user_query": user_query,
             "status": if citation_sources.is_empty() { "no_local_evidence" } else { "evidence_linked" },
             "citation_to_evidence": citation_map,
             "evidence_ids": evidence_ids,
+            "citations": citations,
             "claims": claims,
             "claim_extraction": claim_extraction,
+            "semantic_verification": semantic_verification,
             "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
-            "semantic_entailment": "not_evaluated"
+            "semantic_entailment": semantic_verification.get("status").cloned().unwrap_or_else(|| json!("not_evaluated"))
         });
     }
 

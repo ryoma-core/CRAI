@@ -1160,5 +1160,35 @@ mod tests {
 
         drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
+    }    
+    #[tokio::test]
+    async fn traced_hybrid_search_records_bm25_rank_and_ann_fallback_reason() {
+        let root = std::env::temp_dir().join(format!("crai-retrieval-trace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+        std::fs::write(
+            &chunks_path,
+            r#"{"chunk_id":"chunk-a","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"alpha retrieval evidence"}"#.to_string() + "\n",
+        ).unwrap();
+
+        let retriever = Retriever::load_generation_with_ann_policy(
+            &chunks_path,
+            &embeddings_path,
+            None,
+            false,
+        ).unwrap();
+        let queries = vec!["alpha retrieval".to_string()];
+        let (chunks, trace) = retriever.search_hybrid_queries_with_trace(&queries, 1).await;
+
+        assert_eq!(chunks.first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
+        assert!(trace.channel_hits.iter().any(|hit| {
+            hit.channel == "bm25" && hit.chunk_id == "chunk-a" && hit.rank == 1 && hit.score.is_some()
+        }));
+        assert!(trace.fallback_reasons.iter().any(|reason| reason.contains("ANN channel unavailable")));
+
+        drop(retriever);
+        std::fs::remove_dir_all(root).unwrap();
     }
+
 }
