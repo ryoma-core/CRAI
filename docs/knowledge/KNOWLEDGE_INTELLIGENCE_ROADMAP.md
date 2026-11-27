@@ -575,23 +575,35 @@ re-embedding unchanged content unnecessarily.
 
 ### 11.8 Recommended implementation order
 
-These tracks are cross-cutting and should be introduced in dependency order rather
-than treated as a ninth-through-fifteenth sequential roadmap:
+Keep Phases 1–8 intact. Run the following cross-cutting work as a prioritized
+implementation track alongside those phases. The Evidence Contract is the first
+dependency because the remaining capabilities need stable identities and links
+between query execution, retrieval, evidence, claims, review, and persisted
+answers.
 
-1. **Security & Access Control:** establish principal and ACL contracts before
-exposing more graph, multimodal, or federated evidence.
-2. **Governance & Lifecycle:** define retention, deletion, trust, and license rules
-before autonomous acquisition expands.
-3. **Observability & Execution Trace:** correlate the existing Query-to-Answer path
-so later changes can be diagnosed and evaluated.
-4. **Reliability & Resource Governance:** make long-running pipelines and new
-derived artifacts resumable and bounded.
-5. **Human Feedback & Review:** add governed feedback after claims and evidence have
-durable identities.
-6. **Knowledge Federation:** add connectors behind the common source contract and
-authorization boundary.
-7. **Multimodal Knowledge:** extend representation and retrieval once provenance,
-lifecycle, and evaluation can preserve modality-specific evidence.
+1. **Evidence Contract runtime integration:** connect the logical contract in
+   `QUERY_TO_ANSWER_EVIDENCE_CONTRACT.md` to the live Query Planner, Retriever,
+   Provenance, Context Builder, Reviewer, Answer Gate, and conversation persistence
+   paths. Add the query execution identity and durable AnswerEnvelope round trip.
+2. **Security & Access Control:** establish principal and ACL contracts and
+   enforce authorization before evidence can enter context, citations, graph
+   traversal, caches, or persisted answer metadata.
+3. **Governance & Lifecycle:** define source trust, license, retention, deletion,
+   tombstone, and derived-artifact lifecycle rules.
+4. **Observability & Execution Trace:** correlate the complete Query-to-Answer
+   path and record bounded, redacted stage telemetry and fallback reasons.
+5. **Reliability & Resource Governance:** make long-running pipelines and derived
+   artifacts idempotent, resumable, cancellable, and resource-bounded.
+6. **Human Feedback & Review:** add typed, auditable feedback linked to durable
+   claims and evidence, with explicit adjudication before knowledge promotion.
+7. **Knowledge Federation:** add connectors behind the common source contract and
+   authorization boundary, with durable checkpoints and failure isolation.
+8. **Multimodal Knowledge:** extend representation and retrieval once provenance,
+   lifecycle, security, and evaluation can preserve modality-specific evidence.
+
+For every item, distinguish contract/design, runtime wiring, and verified
+completion. Do not mark an item complete until regression tests and relevant
+Evaluation Harness results support its acceptance criteria.
 
 All tracks must preserve immutable Generation semantics, incremental processing,
 legacy compatibility, and the rule that a capability is not considered complete
