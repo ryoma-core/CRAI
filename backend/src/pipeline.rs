@@ -710,7 +710,7 @@ fn validate_generation(
         loop {
             line.clear();
             let bytes_read = reader
-                .read_until(b'\\n', &mut line)
+                .read_until(b'\n', &mut line)
                 .map_err(|error| error.to_string())?;
             if bytes_read == 0 {
                 break;
