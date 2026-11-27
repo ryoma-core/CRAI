@@ -2,7 +2,7 @@
 
 The Evaluation Harness records and compares real execution behavior. The primary answer-quality signal is explicit user feedback on CRAI answers, linked to immutable run context and answer/evidence history. AI Reviewer findings are advisory only and never count as ground truth or user approval.
 
-This document also describes an optional offline retrieval benchmark API that accepts relevance labels (`expected_sources`). Those labels are useful for controlled retrieval experiments, but authoring a 50–100 case Human Gold Dataset is not a Tier 0 requirement. Do not fabricate labels or block normal CRAI development on creating them. Dataset paths, when used, are relative to `Knowledge/Sources`; the evaluator normalizes case/slash differences and strips absolute `Knowledge/Sources` prefixes, including Windows extended-length paths.
+This document describes both retrieval evaluation and end-to-end answer-accuracy evaluation. The answer-accuracy target is a **500-case Human Gold Dataset** spanning C++, Rust, Linux, Windows Internals, Active Directory, and CRAI implementation. The target is not considered complete merely because 500 questions exist: each case needs human-authored expected claims, required source paths, and inspectable evidence from the intended Knowledge corpus. LLM Reviewer output must never be promoted to ground truth. The 500-case dataset has not been supplied or validated in this repository yet; do not fabricate labels to fill the count. Dataset paths are relative to `Knowledge/Sources`; the evaluator normalizes case/slash differences and strips absolute `Knowledge/Sources` prefixes, including Windows extended-length paths.
 
 ## Dataset format
 
@@ -86,9 +86,9 @@ retrieval-mode comparison.
 
 ## Optional retrieval relevance datasets
 
-A relevance dataset can be useful when a specific retrieval change needs a controlled offline comparison. It is optional research/evaluation input, not a required Human Gold Dataset and not the primary measure of answer correctness.
+A relevance dataset can be useful when a specific retrieval change needs a controlled offline comparison. It is a separate artifact from the 500-case Human Gold Dataset: source relevance labels evaluate retrieval, while human adjudication of complete generated answers evaluates end-to-end correctness.
 
-- Do not create a mandatory target of 50–100 manually labeled cases.
+- Build the answer-accuracy dataset toward 500 human-reviewed cases; record progress by domain and label completeness.
 - Do not write expected answer claims or verdicts merely to make a benchmark pass.
 - If an experiment uses `expected_sources`, record who supplied the relevance judgments, the corpus/Generation fingerprint, and the dataset version. Treat the result as scoped to that experiment.
 - A path existence check proves only that a file is present in the corpus. It does not prove that the file is relevant or that an answer is correct.
@@ -162,7 +162,7 @@ reports and a summary JSON. Vector-only evaluation requires a ready ANN index.
 
 ## Large-corpus repeated benchmark
 
-When an optional relevance dataset is available, repeated runs can compare the same cases under controlled conditions. No minimum number of manually reviewed cases is required for Tier 0. The script repeats
+When an optional relevance dataset is available, repeated runs can compare the same cases under controlled conditions. This retrieval-only experiment does not replace the separate 500-case Human Gold Dataset or its answer-level human adjudication. The script repeats
 each mode to capture end-to-end Evaluation API wall time, p50/p95 across runs,
 and average Recall@K, Precision@K, MRR, and nDCG@K:
 
