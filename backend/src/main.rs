@@ -5649,10 +5649,8 @@ async fn verify_knowledge_answer_semantics(
                             {
                                 verdict = "insufficient_evidence".to_string();
                             }
-                            if matches!(verdict.as_str(), "supported" | "contradicted")
-                                && evidence_ids.is_empty()
-                            {
-                                verdict = "insufficient_evidence".to_string();
+                            if evidence_ids.is_empty() && verdict != "not_reviewed" {
+                                verdict = "not_reviewed".to_string();
                             }
                             if !matches!(
                                 verdict.as_str(),
@@ -5736,6 +5734,9 @@ async fn verify_knowledge_answer_semantics(
         }
     };
 
+    audit["reviewer_role"] = json!("independent_citation_reviewer");
+    audit["review_policy_version"] = json!("cr-knowledge-review/1.0.0");
+    audit["review_method"] = json!("model_entailment_with_durable_evidence_id_constraints");
     if !audit.get("independent_from_primary").is_some() {
         audit["independent_from_primary"] = json!(false);
     }
