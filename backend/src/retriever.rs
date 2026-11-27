@@ -2,6 +2,7 @@ use crate::{
     bm25::SearchResult, disk_bm25::DiskBm25Index, embedding::EmbeddingProvider,
     vector_search::reciprocal_rank_fusion,
 };
+use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -20,6 +21,22 @@ pub struct RetrievedChunk {
     pub score: f64,
     pub generation_id: Option<String>,
     pub source_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RetrievalChannelHit {
+    pub query_index: usize,
+    pub channel: String,
+    pub chunk_id: String,
+    pub rank: usize,
+    pub score: Option<f64>,
+    pub distance: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RetrievalRunTrace {
+    pub channel_hits: Vec<RetrievalChannelHit>,
+    pub fallback_reasons: Vec<String>,
 }
 
 pub struct Retriever {
@@ -377,73 +394,145 @@ impl Retriever {
         queries: &[String],
         top_k: usize,
     ) -> Vec<RetrievedChunk> {
+        self.search_hybrid_queries_with_trace(queries, top_k).await.0
+    }
+
+    /// Executes the same multi-query hybrid RRF path while retaining the
+    /// channel-local ranks and native score semantics for audit purposes.
+    pub async fn search_hybrid_queries_with_trace(
+        &self,
+        queries: &[String],
+        top_k: usize,
+    ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
+        let mut trace = RetrievalRunTrace {
+            channel_hits: Vec::new(),
+            fallback_reasons: Vec::new(),
+        };
         if top_k == 0 || queries.is_empty() {
-            return Vec::new();
+            return (Vec::new(), trace);
         }
 
-        let candidate_k = top_k.saturating_mul(4).max(top_k);
-        let vector_provider = if self.vector_index_usable() {
+        let query_top_k = top_k.saturating_mul(4).max(top_k);
+        let channel_top_k = query_top_k.saturating_mul(4).max(query_top_k);
+        let vector_usable = self.vector_index_usable();
+        let vector_provider = if vector_usable {
             self.embedding_provider.as_ref()
         } else {
+            trace.fallback_reasons.push(format!(
+                "ANN channel unavailable: {}",
+                self.vector_index_error().unwrap_or_else(|| self.vector_index_state())
+            ));
             None
         };
-        let ranked_lists = if let Some(provider) = vector_provider {
+
+        let query_vectors = if let Some(provider) = vector_provider {
             match provider.embed(queries).await {
-                Ok(vectors) if vectors.len() == queries.len() => queries
-                    .iter()
-                    .zip(vectors.iter())
-                    .map(|(query, vector)| {
-                        self.search_with_embedding(query, candidate_k, Some(vector))
-                            .into_iter()
-                            .map(|chunk| chunk.chunk_id)
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>(),
-                Ok(_) => {
-                    eprintln!("Query embedding batch count mismatch; falling back to BM25.");
-                    queries
-                        .iter()
-                        .map(|query| {
-                            self.search(query, candidate_k)
-                                .into_iter()
-                                .map(|chunk| chunk.chunk_id)
-                                .collect()
-                        })
-                        .collect()
+                Ok(vectors) if vectors.len() == queries.len() => Some(vectors),
+                Ok(vectors) => {
+                    trace.fallback_reasons.push(format!(
+                        "Query embedding batch count mismatch: expected {}, received {}",
+                        queries.len(),
+                        vectors.len()
+                    ));
+                    None
                 }
                 Err(error) => {
-                    eprintln!("Query embedding batch failed; falling back to BM25: {error}");
-                    queries
-                        .iter()
-                        .map(|query| {
-                            self.search(query, candidate_k)
-                                .into_iter()
-                                .map(|chunk| chunk.chunk_id)
-                                .collect()
-                        })
-                        .collect()
+                    trace.fallback_reasons.push(format!("Query embedding failed: {error}"));
+                    None
                 }
             }
         } else {
-            queries
-                .iter()
-                .map(|query| {
-                    self.search(query, candidate_k)
-                        .into_iter()
-                        .map(|chunk| chunk.chunk_id)
-                        .collect()
-                })
-                .collect()
+            None
         };
 
-        reciprocal_rank_fusion(&ranked_lists, top_k, 60)
+        let mut ranked_lists = Vec::with_capacity(queries.len());
+        for (query_index, query) in queries.iter().enumerate() {
+            let bm25_results: Vec<SearchResult> = self
+                .index
+                .as_ref()
+                .map(|index| index.search(query, channel_top_k))
+                .unwrap_or_default();
+            let bm25_ids = bm25_results
+                .iter()
+                .map(|result| result.document_id.clone())
+                .collect::<Vec<_>>();
+            for (rank, result) in bm25_results.iter().take(query_top_k).enumerate() {
+                trace.channel_hits.push(RetrievalChannelHit {
+                    query_index,
+                    channel: "bm25".to_string(),
+                    chunk_id: result.document_id.clone(),
+                    rank: rank + 1,
+                    score: Some(result.score),
+                    distance: None,
+                });
+            }
+
+            let mut ann_ids = Vec::new();
+            if let (Some(vectors), Some(artifact), Some(generation), Some(model)) = (
+                query_vectors.as_ref(),
+                self.ann_artifact_path.as_ref(),
+                self.ann_generation_id.as_deref(),
+                self.ann_model_id.as_deref(),
+            ) {
+                if let Some(vector) = vectors.get(query_index) {
+                    match crate::ann_hnsw::search_batch_from_validated_artifact(
+                        artifact,
+                        generation,
+                        model,
+                        &[vector.clone()],
+                        channel_top_k,
+                    ) {
+                        Ok(mut batches) => {
+                            let mut seen = HashSet::new();
+                            let hits = batches.pop().unwrap_or_default();
+                            for hit in hits {
+                                if !seen.insert(hit.chunk_id.clone())
+                                    || !self.index.as_ref().is_some_and(|index| index.contains_chunk_id(&hit.chunk_id))
+                                {
+                                    continue;
+                                }
+                                let rank = ann_ids.len() + 1;
+                                if rank <= query_top_k {
+                                    trace.channel_hits.push(RetrievalChannelHit {
+                                        query_index,
+                                        channel: "ann_hnsw".to_string(),
+                                        chunk_id: hit.chunk_id.clone(),
+                                        rank,
+                                        score: None,
+                                        distance: Some(hit.distance as f64),
+                                    });
+                                }
+                                ann_ids.push(hit.chunk_id);
+                            }
+                        }
+                        Err(error) => trace.fallback_reasons.push(format!(
+                            "ANN search failed for query {query_index}: {error}"
+                        )),
+                    }
+                }
+            }
+
+            let fused_ids = if ann_ids.is_empty() {
+                bm25_ids.into_iter().take(query_top_k).collect::<Vec<_>>()
+            } else {
+                reciprocal_rank_fusion(&[bm25_ids, ann_ids], channel_top_k, 60)
+                    .into_iter()
+                    .take(query_top_k)
+                    .map(|result| result.document_id)
+                    .collect::<Vec<_>>()
+            };
+            ranked_lists.push(fused_ids);
+        }
+
+        let results = reciprocal_rank_fusion(&ranked_lists, top_k, 60)
             .into_iter()
             .filter_map(|result| {
                 let mut chunk = self.load_chunk(&result.document_id)?;
                 chunk.score = result.score as f64;
                 Some(chunk)
             })
-            .collect()
+            .collect();
+        (results, trace)
     }
 
     /// Searches only the vector index and distinguishes retrieval failures

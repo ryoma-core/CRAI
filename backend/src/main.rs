@@ -6373,15 +6373,10 @@ async fn chat(
 
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
-        let chunks = retriever
-            .search_hybrid_queries(&queries, retrieval_top_k)
+        let (chunks, retrieval_trace) = retriever
+            .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
             .await;
         let vector_usable = retriever.vector_index_usable();
-        let vector_fallback_reason = if vector_usable {
-            Value::Null
-        } else {
-            json!(retriever.vector_index_error().unwrap_or_else(|| retriever.vector_index_state()))
-        };
         retrieval_run_metadata = Some(json!({
             "schema": "cr-retrieval-run/1.0.0",
             "strategy": "multi_query_hybrid_rrf",
@@ -6393,22 +6388,22 @@ async fn chat(
             "generation_id": retriever.generation_id(),
             "top_k": retrieval_top_k,
             "channels": {
-                "bm25": { "enabled": true, "rank_data": "not_exposed_by_current_retriever" },
+                "bm25": { "enabled": true, "score_semantics": "BM25 score" },
                 "ann": {
                     "enabled": vector_usable,
                     "model_id": retriever.ann_model_id(),
                     "index_state": retriever.vector_index_state(),
-                    "fallback_reason": vector_fallback_reason,
-                    "rank_data": "not_exposed_by_current_retriever"
+                    "score_semantics": "HNSW distance; lower is nearer"
                 }
             },
+            "channel_hits": retrieval_trace.channel_hits,
+            "fallback_reasons": retrieval_trace.fallback_reasons,
             "returned_candidates": chunks.iter().enumerate().map(|(index, chunk)| json!({
                 "chunk_id": chunk.chunk_id,
                 "document_id": chunk.document_id,
                 "final_rank": index + 1,
                 "fusion_score": chunk.score
-            })).collect::<Vec<_>>(),
-            "channel_rank_limitation": "Per-channel BM25/ANN ranks and raw scores are not currently surfaced by Retriever; only fused result rank and score are recorded."
+            })).collect::<Vec<_>>()
         }));
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
