@@ -6721,6 +6721,14 @@ async fn chat(
                 (source.id.clone(), source.provenance.provenance_id.clone())
             })
             .collect::<std::collections::BTreeMap<_, _>>();
+        let claims = body
+            .pointer("/crai_grounding/claims")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let claim_extraction = body
+            .pointer("/crai_grounding/claim_extraction")
+            .cloned()
+            .unwrap_or(Value::Null);
         body["crai_evidence_flow"] = json!({
             "schema": "cr-evidence-flow/1.0.0",
             "query_execution_id": query_execution_id,
@@ -6728,8 +6736,8 @@ async fn chat(
             "status": if citation_sources.is_empty() { "no_local_evidence" } else { "evidence_linked" },
             "citation_to_evidence": citation_map,
             "evidence_ids": evidence_ids,
-            "claims": body.pointer("/crai_grounding/claims").cloned().unwrap_or_else(|| json!([])),
-            "claim_extraction": body.pointer("/crai_grounding/claim_extraction").cloned().unwrap_or(Value::Null),
+            "claims": claims,
+            "claim_extraction": claim_extraction,
             "semantic_entailment": "not_evaluated"
         });
     }
