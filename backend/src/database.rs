@@ -1758,6 +1758,13 @@ mod tests {
         )
         .await
         .expect("persist QueryExecution");
+        let normalized_query: String = sqlx::query_scalar(
+            "SELECT normalized_query FROM query_executions WHERE id='qe-1'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .unwrap();
+        assert_eq!(normalized_query, "Explain Rust ownership");
 
         let metadata = serde_json::json!({
             "schema": "cr-retrieval-run/1.0.0",
