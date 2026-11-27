@@ -5274,8 +5274,9 @@ async fn verify_knowledge_answer_semantics(
     citations: &[context_builder::CitationSource],
     request_payload: &Value,
     primary_runtime_url: &str,
+    knowledge_retrieval_attempted: bool,
 ) {
-    if citations.is_empty() {
+    if !knowledge_retrieval_attempted {
         return;
     }
     let answer = response
@@ -5863,7 +5864,12 @@ async fn enforce_answer_gate(
     question: &str,
     effective_tokens: u64,
 ) {
-    let gate_applicable = project_evidence.is_some() || !citations.is_empty();
+    let knowledge_gap_detected = response
+        .pointer("/crai_knowledge_gap/detected")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let gate_applicable =
+        project_evidence.is_some() || !citations.is_empty() || knowledge_gap_detected;
     if !gate_applicable {
         return;
     }
@@ -6017,7 +6023,7 @@ async fn enforce_answer_gate(
                 missing_knowledge_claims.push(initial_claim);
             }
         }
-        if !citations.is_empty() && !missing_knowledge_claims.is_empty() {
+        if !missing_knowledge_claims.is_empty() {
             let mut gap = response.get("crai_knowledge_gap").cloned()
                 .unwrap_or_else(|| json!({"detected":true,"local_retrieval_count":citations.len()}));
             gap["detected"] = json!(true);
@@ -7064,6 +7070,7 @@ async fn chat(
         &citation_sources,
         &payload,
         &chat_runtime_url,
+        query_execution_id.is_some(),
     )
     .await;
     enforce_answer_gate(
