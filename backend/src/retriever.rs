@@ -832,6 +832,39 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn ann_disabled_policy_does_not_build_or_load_artifacts() {
+        let root = std::env::temp_dir().join(format!("crai-ann-opt-out-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let embeddings_path = root.join("embeddings.jsonl");
+        std::fs::write(
+            &chunks_path,
+            r#"{"chunk_id":"chunk-a","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"alpha lexical evidence"}"#.to_string() + "\n",
+        ).unwrap();
+        let mut store = EmbeddingStore::new("test-model").unwrap();
+        store.upsert([EmbeddingRecord {
+            chunk_id: "chunk-a".into(),
+            model_id: "test-model".into(),
+            dimensions: 2,
+            embedding: vec![1.0, 0.0],
+        }]).unwrap();
+        store.save(&embeddings_path).unwrap();
+        let provider: Arc<dyn EmbeddingProvider> = Arc::new(FixedEmbeddingProvider);
+
+        let retriever = Retriever::load_generation_with_ann_policy(
+            &chunks_path, &embeddings_path, Some(provider), false,
+        ).unwrap();
+
+        assert_eq!(retriever.vector_index_state(), "ann_opted_out");
+        assert!(!retriever.has_vector_index());
+        assert!(!root.join("ANNArtifacts").exists());
+        assert_eq!(retriever.search("alpha", 1).first().map(|chunk| chunk.chunk_id.as_str()), Some("chunk-a"));
+
+        drop(retriever);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn partial_embedding_coverage_keeps_ann_available() {
         let root = std::env::temp_dir().join(format!("crai-partial-ann-{}", uuid::Uuid::new_v4()));
