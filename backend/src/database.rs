@@ -1653,6 +1653,45 @@ pub async fn persist_retrieval_run(
     Ok(())
 }
 
+
+pub async fn link_execution_records_to_message(
+    connection: &mut sqlx::SqliteConnection,
+    message_id: &str,
+    query_execution_id: &str,
+    retrieval_run_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let query_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM query_executions WHERE id = ?",
+    )
+    .bind(query_execution_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    let retrieval_matches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM retrieval_runs WHERE id = ? AND query_execution_id = ?",
+    )
+    .bind(retrieval_run_id)
+    .bind(query_execution_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    if query_exists != 1 || retrieval_matches != 1 {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE query_executions SET message_id = ? WHERE id = ?")
+        .bind(message_id)
+        .bind(query_execution_id)
+        .execute(&mut *connection)
+        .await?;
+    let linked = sqlx::query(
+        "UPDATE retrieval_runs SET message_id = ? WHERE id = ? AND query_execution_id = ?",
+    )
+    .bind(message_id)
+    .bind(retrieval_run_id)
+    .bind(query_execution_id)
+    .execute(&mut *connection)
+    .await?;
+    Ok(linked.rows_affected() == 1)
+}
+
 pub async fn complete_query_execution(
     pool: &SqlitePool,
     id: &str,
@@ -1742,24 +1781,49 @@ mod tests {
         .await
         .expect("persist RetrievalRun");
 
+        let query_status: String = sqlx::query_scalar(
+            "SELECT status FROM query_executions WHERE id='qe-1'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .unwrap();
+        assert_eq!(query_status, "retrieved");
+        complete_query_execution(
+            &databases.user,
+            "qe-1",
+            &serde_json::json!({ "answer_gate": "accepted" }),
+        )
+        .await
+        .unwrap();
+        let completed_status: String = sqlx::query_scalar(
+            "SELECT status FROM query_executions WHERE id='qe-1'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .unwrap();
+        assert_eq!(completed_status, "answered");
+
         sqlx::query("INSERT INTO conversations(id,title) VALUES('conversation-1','Test')")
             .execute(&databases.user)
             .await
             .unwrap();
+        let mut tx = databases.user.begin().await.unwrap();
         sqlx::query(
             "INSERT INTO messages(id,conversation_id,role,content) VALUES('message-1','conversation-1','assistant','answer')",
         )
-        .execute(&databases.user)
+        .execute(&mut *tx)
         .await
         .unwrap();
-        sqlx::query("UPDATE query_executions SET message_id='message-1' WHERE id='qe-1'")
-            .execute(&databases.user)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE retrieval_runs SET message_id='message-1' WHERE id='rr-1'")
-            .execute(&databases.user)
-            .await
-            .unwrap();
+        let linked = link_execution_records_to_message(
+            &mut *tx,
+            "message-1",
+            "qe-1",
+            "rr-1",
+        )
+        .await
+        .unwrap();
+        assert!(linked, "both execution records should link to the assistant message");
+        tx.commit().await.unwrap();
 
         let qe_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE id='qe-1'")
             .fetch_one(&databases.user).await.unwrap();

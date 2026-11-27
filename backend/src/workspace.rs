@@ -1980,40 +1980,20 @@ pub async fn save_conversation(
                 .and_then(Value::as_str);
             match (query_execution_id, retrieval_run_id) {
                 (Some(query_id), Some(retrieval_id)) if message.role == "assistant" => {
-                    let query_exists: i64 = sqlx::query_scalar(
-                        "SELECT COUNT(*) FROM query_executions WHERE id = ?",
+                    let linked = crate::database::link_execution_records_to_message(
+                        &mut *tx,
+                        &message_id,
+                        query_id,
+                        retrieval_id,
                     )
-                    .bind(query_id)
-                    .fetch_one(&mut *tx)
                     .await
                     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                    let retrieval_matches: i64 = sqlx::query_scalar(
-                        "SELECT COUNT(*) FROM retrieval_runs WHERE id = ? AND query_execution_id = ?",
-                    )
-                    .bind(retrieval_id)
-                    .bind(query_id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                    if query_exists != 1 || retrieval_matches != 1 {
+                    if !linked {
                         return Err(api_error(
                             StatusCode::CONFLICT,
                             "Evidence Envelope references an unknown or mismatched QueryExecution/RetrievalRun",
                         ));
                     }
-                    sqlx::query("UPDATE query_executions SET message_id = ? WHERE id = ?")
-                        .bind(&message_id)
-                        .bind(query_id)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                    sqlx::query("UPDATE retrieval_runs SET message_id = ? WHERE id = ? AND query_execution_id = ?")
-                        .bind(&message_id)
-                        .bind(retrieval_id)
-                        .bind(query_id)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
                 }
                 (None, None) => {}
                 _ => {
