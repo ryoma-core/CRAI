@@ -194,9 +194,11 @@ pub async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
     };
     let Some(provider) = provider else {
         return Json(
-            json!({"ready":false,"generation_id":generation_id,"error":"Embedding provider is not configured"}),
+            json!({"ready":false,"generation_id":generation_id,"error":"Embedding provider is not configured","ann_opt_in":true,"ann_enabled":false}),
         );
     };
+    let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
     // A status poll must not parse/hash a multi-gigabyte embedding JSONL.
     // Full provenance validation is deferred to explicit build/benchmark actions.
     let chunk_bytes = fs::metadata(&chunks_path).map(|m| m.len()).unwrap_or(0);
@@ -216,7 +218,9 @@ pub async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "ready":true,"generation_id":generation_id,"embedding_model_id":provider.model_id(),
         "chunk_source_bytes":chunk_bytes,"embedding_source_bytes":embedding_bytes,
         "artifact_count":artifact_count,"active_artifact_available":active_artifact_available,
-        "default_retrieval":"exact_hybrid_or_bm25","ann_is_opt_in":true,
+        "default_retrieval":if ann_enabled {"hybrid_if_prebuilt_artifact_valid_else_bm25"} else {"bm25"},
+        "ann_is_opt_in":true,"ann_enabled":ann_enabled,
+        "ann_build_policy":"explicit_endpoint_only_no_automatic_build_during_retriever_load",
         "status_scope":"file_presence_only_full_fingerprint_validation_runs_on_explicit_build_or_benchmark"
     }))
 }
