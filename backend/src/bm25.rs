@@ -324,11 +324,9 @@ pub fn tokenize(text: &str) -> Vec<String> {
         let token = buffer.to_ascii_lowercase();
         if token.len() >= 2 {
             output.push(token);
-            let full_token = output.last().expect("full token was just pushed");
-
             for part in split_identifier(buffer) {
                 let normalized = part.to_ascii_lowercase();
-                if normalized.len() >= 2 && normalized != *full_token {
+                if normalized.len() >= 2 && !normalized.eq_ignore_ascii_case(buffer) {
                     output.push(normalized);
                 }
             }
@@ -344,14 +342,12 @@ pub fn tokenize(text: &str) -> Vec<String> {
 
         let word = buffer.to_lowercase();
         if word.chars().count() >= 2 {
-            output.push(word);
-            let normalized_word = output.last().expect("full token was just pushed");
+            output.push(word.clone());
 
-            // Avoid allocating a temporary Vec<char> for each Unicode token.
-            // Bigrams are emitted in the same order as the previous windows(2)
-            // implementation.
-            if normalized_word.chars().any(is_hangul) {
-                let mut chars = normalized_word.chars();
+            // Iterate Unicode scalar values directly instead of allocating a
+            // temporary Vec<char> for each token.
+            if word.chars().any(is_hangul) {
+                let mut chars = word.chars();
                 if let Some(mut previous) = chars.next() {
                     for current in chars {
                         let mut pair = String::with_capacity(previous.len_utf8() + current.len_utf8());
