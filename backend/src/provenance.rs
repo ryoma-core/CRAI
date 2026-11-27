@@ -25,6 +25,7 @@ pub enum ProvenanceCompleteness {
 }
 
 impl KnowledgeProvenance {
+    #[cfg(test)]
     pub fn from_retrieved_chunk(
         document_id: &str,
         source_path: &str,
