@@ -102,6 +102,54 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
             }
         }
     }
+
+    // Reviewer output is nested below semantic_verification. Validate every
+    // evidence/citation reference there as well, including atomic claims and
+    // reviewed-claim summaries, rather than trusting nested model output.
+    if let Some(review) = envelope.get("semantic_verification") {
+        validate_nested_references(review, &evidence_ids, &aliases)?;
+    }
+    Ok(())
+}
+
+fn validate_nested_references(
+    value: &Value,
+    evidence_ids: &HashSet<String>,
+    aliases: &HashMap<&str, String>,
+) -> Result<(), String> {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                validate_nested_references(item, evidence_ids, aliases)?;
+            }
+        }
+        Value::Object(object) => {
+            for key in ["evidence_ids", "cited_evidence_ids"] {
+                if let Some(ids) = object.get(key) {
+                    let ids = ids.as_array().ok_or_else(|| format!("Reviewer {key} must be an array"))?;
+                    for id in ids {
+                        let id = id.as_str().ok_or_else(|| format!("Reviewer {key} must contain strings"))?;
+                        if !evidence_ids.contains(&id.to_ascii_lowercase()) {
+                            return Err(format!("Reviewer output references unknown evidence in {key}"));
+                        }
+                    }
+                }
+            }
+            if let Some(ids) = object.get("citation_ids") {
+                let ids = ids.as_array().ok_or("Reviewer citation_ids must be an array")?;
+                for id in ids {
+                    let alias = id.as_str().ok_or("Reviewer citation_ids must contain strings")?;
+                    if !aliases.contains_key(alias) {
+                        return Err(format!("Reviewer output references unknown citation {alias}"));
+                    }
+                }
+            }
+            for child in object.values() {
+                validate_nested_references(child, evidence_ids, aliases)?;
+            }
+        }
+        _ => {}
+    }
     Ok(())
 }
 
@@ -152,6 +200,22 @@ mod tests {
     fn rejects_duplicate_evidence_ids() {
         let mut value = valid_envelope();
         value["evidence_ids"] = json!(["a".repeat(64), "a".repeat(64)]);
+        assert!(validate_envelope(&value).is_err());
+    }
+
+    #[test]
+    fn rejects_dangling_reviewer_atomic_claim_references() {
+        let mut value = valid_envelope();
+        value["semantic_verification"] = json!({
+            "status": "all_claims_supported",
+            "atomic_decomposition": {
+                "claims": [{
+                    "claim_id": "claim-1.a1",
+                    "citation_ids": ["K1"],
+                    "evidence_ids": ["b".repeat(64)]
+                }]
+            }
+        });
         assert!(validate_envelope(&value).is_err());
     }
 }
