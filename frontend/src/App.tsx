@@ -39,6 +39,7 @@ type Message = {
     semantic_grounding?: string
     weak_evidence_claims?: { claim: string; citation_ids: string[]; lexical_overlap: number; status: string }[]
   }
+  evidenceEnvelope?: unknown
 }
 
 type WorkspaceView = 'general' | 'archives' | 'projects' | 'assets' | 'knowledge' | 'evaluation' | 'intelligence'
@@ -74,6 +75,7 @@ type ConversationApiResponse = {
     id: string
     role: 'user' | 'assistant' | 'system'
     content: string
+    evidence_envelope?: unknown | null
     created_at: string
   }[]
 }
@@ -813,6 +815,7 @@ function App() {
     projectEvidence?: Message['projectEvidence'],
     projectGrounding?: Message['projectGrounding'],
     grounding?: Message['grounding'],
+    evidenceEnvelope?: Message['evidenceEnvelope'],
   ): Message => ({
     id: ++messageIdRef.current,
     role,
@@ -821,6 +824,7 @@ function App() {
     projectEvidence,
     projectGrounding,
     grounding,
+    evidenceEnvelope,
     time: new Date().toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
@@ -911,6 +915,7 @@ ${fileContext}`
         crai_project_evidence?: Message['projectEvidence']
         crai_project_grounding?: Message['projectGrounding']
         crai_grounding?: Message['grounding']
+        crai_evidence_flow?: unknown
         choices?: { message?: { content?: string }; finish_reason?: string }[]
       }>(`${API_BASE}/chat`, {
         method: 'POST',
@@ -961,6 +966,7 @@ ${fileContext}`
         data.crai_project_evidence,
         data.crai_project_grounding,
         data.crai_grounding,
+        data.crai_evidence_flow,
       )
       const updatedMessages = [...messages, userMessage, assistantMessage]
 
@@ -1025,6 +1031,7 @@ ${fileContext}`
         messages: conversationMessages.map((message) => ({
           role: message.role,
           content: message.content,
+          evidence_envelope: message.evidenceEnvelope,
         })),
       }),
     })
@@ -1107,6 +1114,7 @@ ${fileContext}`
             id: ++messageIdRef.current,
             role: message.role,
             content: message.content,
+            evidenceEnvelope: message.evidence_envelope ?? undefined,
             time: new Date(message.created_at).toLocaleTimeString([], {
               hour: '2-digit',
               minute: '2-digit',

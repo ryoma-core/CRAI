@@ -787,6 +787,8 @@ pub struct SaveMessage {
     pub id: Option<String>,
     pub role: String,
     pub content: String,
+    #[serde(default)]
+    pub evidence_envelope: Option<Value>,
 }
 
 fn project_conversation_is_archived(project_id: Option<&str>, requested: Option<bool>) -> bool {
@@ -1957,13 +1959,14 @@ pub async fn save_conversation(
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
         sqlx::query(
-            "INSERT INTO messages (id, conversation_id, role, content)
-             VALUES (?, ?, ?, ?)",
+            "INSERT INTO messages (id, conversation_id, role, content, evidence_envelope_json)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(message_id)
         .bind(&id)
         .bind(&message.role)
         .bind(&message.content)
+        .bind(message.evidence_envelope.as_ref().map(Value::to_string))
         .execute(&mut *tx)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2037,7 +2040,7 @@ pub async fn get_conversation(
     });
 
     let messages = sqlx::query(
-        "SELECT id, role, content, created_at
+        "SELECT id, role, content, evidence_envelope_json, created_at
          FROM messages WHERE conversation_id = ? ORDER BY rowid ASC",
     )
     .bind(&id)
@@ -2048,10 +2051,14 @@ pub async fn get_conversation(
     let message_items: Vec<Value> = messages
         .into_iter()
         .map(|row| {
+            let evidence_envelope = row
+                .get::<Option<String>, _>("evidence_envelope_json")
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
             json!({
                 "id": row.get::<String, _>("id"),
                 "role": row.get::<String, _>("role"),
                 "content": row.get::<String, _>("content"),
+                "evidence_envelope": evidence_envelope,
                 "created_at": row.get::<String, _>("created_at")
             })
         })

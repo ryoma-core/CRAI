@@ -5180,7 +5180,7 @@ async fn verify_knowledge_answer_semantics(
             .trim()
             .to_string();
         let citation_ids = answer_sentence_citation_ids(sentence);
-        if claim.is_empty() || (claim.chars().count() < 36 && citation_ids.is_empty()) {
+        if claim.is_empty() || citation_ids.is_empty() {
             continue;
         }
         let mut evidence = Vec::new();
@@ -5188,7 +5188,8 @@ async fn verify_knowledge_answer_semantics(
             if let Some(source) = citations.iter().find(|source| source.id == *id) {
                 if !source.evidence_content.trim().is_empty() {
                     evidence.push(json!({
-                        "id":source.id,
+                        "id":source.provenance.provenance_id,
+                        "citation_id":source.id,
                         "source_path":source.source_path,
                         "chunk_id":source.chunk_id,
                         "text":source.evidence_content.chars().take(1200).collect::<String>()
@@ -5197,7 +5198,7 @@ async fn verify_knowledge_answer_semantics(
             }
         }
         extracted.push(json!({
-            "claim_id":format!("knowledge-claim-{}", extracted.len() + 1),
+            "claim_id":format!("claim-{}", extracted.len() + 1),
             "claim":claim,
             "citation_ids":citation_ids,
             "cited_evidence":evidence
@@ -5321,9 +5322,9 @@ async fn verify_knowledge_answer_semantics(
             "claims":extracted,
             "required_schema":{
                 "verdicts":[{
-                    "claim_id":"knowledge-claim-1",
+                    "claim_id":"claim-1",
                     "verdict":"supported|partially_supported|unsupported|contradicted|insufficient_evidence|unverifiable",
-                    "evidence_ids":["K1"],
+                    "evidence_ids":["<durable evidence_id>"],
                     "rationale":"short explanation grounded in supplied source text"
                 }],
                 "cross_claim_contradictions":[{
@@ -5586,6 +5587,7 @@ async fn verify_knowledge_answer_semantics(
                                 "claim_id":id,
                                 "claim":item.get("claim"),
                                 "citation_ids":item.get("citation_ids"),
+                                "evidence_ids":item.get("cited_evidence").and_then(Value::as_array).map(|items| items.iter().filter_map(|source| source.get("id").cloned()).collect::<Vec<_>>()).unwrap_or_default(),
                                 "verdict":verdict,
                                 "evidence_ids":evidence_ids,
                                 "rationale":review.and_then(|value| value.get("rationale")).cloned().unwrap_or(Value::Null)
@@ -6256,6 +6258,7 @@ async fn chat(
     // Knowledge lookup. K# remains a response-local citation alias.
     let mut query_execution_id: Option<String> = None;
     let mut retrieval_run_id: Option<String> = None;
+    let mut retrieval_run_metadata: Option<Value> = None;
 
     if let Some(query) = user_query.as_deref() {
         query_execution_id = Some(Uuid::new_v4().to_string());
@@ -6274,6 +6277,40 @@ async fn chat(
         let chunks = retriever
             .search_hybrid_queries(&queries, retrieval_top_k)
             .await;
+        let vector_usable = retriever.vector_index_usable();
+        let vector_fallback_reason = if vector_usable {
+            Value::Null
+        } else {
+            json!(retriever.vector_index_error().unwrap_or_else(|| retriever.vector_index_state()))
+        };
+        retrieval_run_metadata = Some(json!({
+            "schema": "cr-retrieval-run/1.0.0",
+            "strategy": "multi_query_hybrid_rrf",
+            "query_plan": {
+                "decomposed": query_plan.decomposed,
+                "queries": queries,
+                "query_count": query_count
+            },
+            "generation_id": retriever.generation_id(),
+            "top_k": retrieval_top_k,
+            "channels": {
+                "bm25": { "enabled": true, "rank_data": "not_exposed_by_current_retriever" },
+                "ann": {
+                    "enabled": vector_usable,
+                    "model_id": retriever.ann_model_id(),
+                    "index_state": retriever.vector_index_state(),
+                    "fallback_reason": vector_fallback_reason,
+                    "rank_data": "not_exposed_by_current_retriever"
+                }
+            },
+            "returned_candidates": chunks.iter().enumerate().map(|(index, chunk)| json!({
+                "chunk_id": chunk.chunk_id,
+                "document_id": chunk.document_id,
+                "final_rank": index + 1,
+                "fusion_score": chunk.score
+            })).collect::<Vec<_>>(),
+            "channel_rank_limitation": "Per-channel BM25/ANN ranks and raw scores are not currently surfaced by Retriever; only fused result rank and score are recorded."
+        }));
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {
@@ -6738,6 +6775,7 @@ async fn chat(
             "evidence_ids": evidence_ids,
             "claims": claims,
             "claim_extraction": claim_extraction,
+            "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
             "semantic_entailment": "not_evaluated"
         });
     }

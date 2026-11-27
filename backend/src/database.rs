@@ -39,6 +39,7 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             conversation_id TEXT NOT NULL,
             role TEXT NOT NULL,
             content TEXT NOT NULL,
+            evidence_envelope_json TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
         );
@@ -63,6 +64,23 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    // Additive migration: preserve all existing Conversation Messages while
+    // adding an optional Evidence Envelope column for newly saved assistant turns.
+    let message_columns = sqlx::query("PRAGMA table_info(messages)")
+        .fetch_all(pool)
+        .await?;
+    let has_evidence_envelope = message_columns.iter().any(|row| {
+        row.get::<String, _>("name").eq_ignore_ascii_case("evidence_envelope_json")
+    });
+    if !has_evidence_envelope {
+        sqlx::query("ALTER TABLE messages ADD COLUMN evidence_envelope_json TEXT")
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(2)")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

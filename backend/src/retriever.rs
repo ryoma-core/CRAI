@@ -296,6 +296,10 @@ impl Retriever {
         self.source_path.as_deref()
     }
 
+    pub fn generation_id(&self) -> Option<&str> {
+        self.generation_id.as_deref()
+    }
+
     pub fn load(&mut self, path: &Path) -> Result<usize, String> {
         // The SQLite index stores Posting lists and source byte ranges. Chunk
         // metadata and bodies are not duplicated in process memory.
