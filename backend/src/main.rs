@@ -6473,7 +6473,6 @@ async fn chat(
             retrieval_top_k,
             retrieval_run_metadata.as_ref().expect("RetrievalRun metadata was initialized"),
             &state.backend_instance_id,
-            &state.backend_instance_id,
             query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id(),
             query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token(),
         )
@@ -6937,6 +6936,7 @@ async fn chat(
             "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
         )
         .bind(execution_id)
+        .bind(&state.backend_instance_id)
         .bind(guard.owner_instance_id())
         .bind(guard.fencing_token())
         .execute(&state.user_db)
@@ -7001,6 +7001,7 @@ async fn chat(
                 "semantic_verification": body.pointer("/crai_grounding/semantic_verification"),
                 "evidence_status": body.pointer("/crai_evidence_flow/status")
             }),
+            &state.backend_instance_id,
             query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id(),
             query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token(),
         )
