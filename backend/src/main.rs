@@ -6888,23 +6888,21 @@ async fn chat(
             project_evidence::validate_response_citations(&mut body, evidence);
         }
         completeness_validator::validate_response(&mut body, &question);
-        if let Some(execution_id) = query_execution_id.as_deref() {
-        if let Some(guard) = query_execution_guard.as_ref() {
-            if let Err(error) = sqlx::query(
-                "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-            )
-            .bind(execution_id)
-            .bind(guard.owner_instance_id())
-            .bind(guard.fencing_token())
-            .execute(&state.user_db)
-            .await {
-                eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
-            }
+    if let Some(evidence) = project_evidence_metadata.as_ref() {
+            verify_project_claim_semantics(&state, &mut body, evidence, &payload).await;
         }
     }
 
-    if let Some(evidence) = project_evidence_metadata.as_ref() {
-            verify_project_claim_semantics(&state, &mut body, evidence, &payload).await;
+    if let (Some(execution_id), Some(guard)) = (query_execution_id.as_deref(), query_execution_guard.as_ref()) {
+        if let Err(error) = sqlx::query(
+            "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+        )
+        .bind(execution_id)
+        .bind(guard.owner_instance_id())
+        .bind(guard.fencing_token())
+        .execute(&state.user_db)
+        .await {
+            eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
         }
     }
 
