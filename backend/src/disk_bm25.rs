@@ -883,7 +883,7 @@ mod tests {
                 .iter()
                 .map(|(id, content)| Bm25Document {
                     id: id.clone(),
-                    content: content.clone(),
+                    content: content.clone().into(),
                 })
                 .collect(),
         );
