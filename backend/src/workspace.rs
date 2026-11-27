@@ -1962,7 +1962,7 @@ pub async fn save_conversation(
             "INSERT INTO messages (id, conversation_id, role, content, evidence_envelope_json)
              VALUES (?, ?, ?, ?, ?)",
         )
-        .bind(message_id)
+        .bind(&message_id)
         .bind(&id)
         .bind(&message.role)
         .bind(&message.content)
@@ -1970,6 +1970,60 @@ pub async fn save_conversation(
         .execute(&mut *tx)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        if let Some(envelope) = message.evidence_envelope.as_ref() {
+            let query_execution_id = envelope
+                .get("query_execution_id")
+                .and_then(Value::as_str);
+            let retrieval_run_id = envelope
+                .get("retrieval_run_id")
+                .and_then(Value::as_str);
+            match (query_execution_id, retrieval_run_id) {
+                (Some(query_id), Some(retrieval_id)) if message.role == "assistant" => {
+                    let query_exists: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM query_executions WHERE id = ?",
+                    )
+                    .bind(query_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                    let retrieval_matches: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM retrieval_runs WHERE id = ? AND query_execution_id = ?",
+                    )
+                    .bind(retrieval_id)
+                    .bind(query_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                    if query_exists != 1 || retrieval_matches != 1 {
+                        return Err(api_error(
+                            StatusCode::CONFLICT,
+                            "Evidence Envelope references an unknown or mismatched QueryExecution/RetrievalRun",
+                        ));
+                    }
+                    sqlx::query("UPDATE query_executions SET message_id = ? WHERE id = ?")
+                        .bind(&message_id)
+                        .bind(query_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                    sqlx::query("UPDATE retrieval_runs SET message_id = ? WHERE id = ? AND query_execution_id = ?")
+                        .bind(&message_id)
+                        .bind(retrieval_id)
+                        .bind(query_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(api_error(
+                        StatusCode::BAD_REQUEST,
+                        "Evidence Envelope must link both execution IDs on an assistant message",
+                    ));
+                }
+            }
+        }
     }
 
     tx.commit()
