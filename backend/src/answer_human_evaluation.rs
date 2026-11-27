@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::Digest;
 use std::{collections::{BTreeMap, HashSet}, fs::{self, OpenOptions}, io::Write, path::Path, time::{SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
 
@@ -45,6 +46,7 @@ pub struct HumanAnswerEvaluationReport {
     pub format: &'static str,
     pub run_id: String,
     pub dataset_fingerprint: String,
+    pub dataset_version: String,
     pub created_at_unix: u64,
     pub total_answers: usize,
     pub adjudicated_answers: usize,
@@ -110,6 +112,18 @@ pub fn evaluate_submission(
     let report = benchmark.get("report").ok_or("Persisted benchmark has no report object")?;
     let run_id = report.get("run_id").and_then(Value::as_str).ok_or("Persisted benchmark report has no run_id")?;
     let fingerprint = report.get("dataset_fingerprint").and_then(Value::as_str).ok_or("Persisted benchmark report has no dataset fingerprint")?;
+    let dataset_value = benchmark.get("dataset").cloned()
+        .ok_or("Persisted benchmark does not retain its source Answer Evaluation Dataset")?;
+    let dataset: crate::answer_evaluation::AnswerEvaluationDataset =
+        serde_json::from_value(dataset_value)
+            .map_err(|error| format!("Persisted answer dataset is invalid: {error}"))?;
+    crate::answer_evaluation::validate_dataset(&dataset)?;
+    let dataset_bytes = serde_json::to_vec(&dataset)
+        .map_err(|error| format!("Persisted answer dataset could not be fingerprinted: {error}"))?;
+    let actual_fingerprint = hex::encode(sha2::Sha256::digest(&dataset_bytes));
+    if actual_fingerprint != fingerprint {
+        return Err("Persisted answer dataset content does not match its report fingerprint".into());
+    }
     if run_id != submission.run_id { return Err("Submitted run_id does not match the persisted benchmark".into()); }
     if fingerprint != submission.dataset_fingerprint { return Err("Submitted dataset fingerprint does not match the persisted benchmark".into()); }
 
@@ -126,6 +140,16 @@ pub fn evaluate_submission(
             return Err("Persisted benchmark contains duplicate case/model responses".into());
         }
         *model_totals.entry(model_id.to_string()).or_default() += 1;
+    }
+    if expected.len() != dataset.cases.len().saturating_mul(model_totals.len()) {
+        return Err("Benchmark response matrix is incomplete for the persisted dataset and selected models".into());
+    }
+    for model_id in model_totals.keys() {
+        for case in &dataset.cases {
+            if !expected.contains(&(case.id.clone(), model_id.clone())) {
+                return Err(format!("Benchmark is missing response for model {model_id} and case {}", case.id));
+            }
+        }
     }
     if submission.reviews.len() != expected.len() {
         return Err(format!("Human adjudication must contain exactly {} reviews, received {}", expected.len(), submission.reviews.len()));
@@ -162,7 +186,9 @@ pub fn evaluate_submission(
         .map_err(|e| format!("System clock is before UNIX epoch: {e}"))?.as_secs();
     Ok(HumanAnswerEvaluationReport {
         format: "crai-human-answer-evaluation-v1", run_id: submission.run_id,
-        dataset_fingerprint: submission.dataset_fingerprint, created_at_unix,
+        dataset_fingerprint: submission.dataset_fingerprint,
+        dataset_version: dataset.version,
+        created_at_unix,
         total_answers: aggregate.total, adjudicated_answers: aggregate.adjudicated(),
         ungradable_answers: aggregate.ungradable, correct_answers: aggregate.correct,
         partially_correct_answers: aggregate.partial, incorrect_answers: aggregate.incorrect,
@@ -216,9 +242,18 @@ mod tests {
 
     fn fixture() -> (Value, HumanAnswerReviewSubmission) {
         let run_id = Uuid::new_v4().to_string();
-        let fingerprint = "a".repeat(64);
+        let dataset: crate::answer_evaluation::AnswerEvaluationDataset = serde_json::from_value(json!({
+            "version":"human-gold-v1",
+            "cases":[
+                {"id":"cpp-001","question":"Explain the C++ rule.","expected_claims":[{"id":"c1","text":"A required fact.","required_sources":["cpp.md"]}],"evidence":[{"id":"E1","source_path":"cpp.md","text":"The C++ source fact."}]},
+                {"id":"rust-001","question":"Explain the Rust rule.","expected_claims":[{"id":"c1","text":"A required fact.","required_sources":["rust.md"]}],"evidence":[{"id":"E1","source_path":"rust.md","text":"The Rust source fact."}]},
+                {"id":"linux-001","question":"Explain the Linux rule.","expected_claims":[{"id":"c1","text":"A required fact.","required_sources":["linux.md"]}],"evidence":[{"id":"E1","source_path":"linux.md","text":"The Linux source fact."}]}
+            ]
+        })).unwrap();
+        let fingerprint = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&dataset).unwrap()));
         let benchmark = json!({
             "report": {"run_id": run_id, "dataset_fingerprint": fingerprint},
+            "dataset": dataset,
             "responses": [
                 {"case_id":"cpp-001","model_id":"model-a"},
                 {"case_id":"rust-001","model_id":"model-a"},

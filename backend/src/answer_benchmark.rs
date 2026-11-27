@@ -77,6 +77,7 @@ pub struct RepeatedBenchmarkOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct AnswerBenchmarkOutput {
     pub report: AnswerEvaluationReport,
+    pub dataset: AnswerEvaluationDataset,
     pub model_runs: Vec<BenchmarkModelRun>,
     pub responses: Vec<AnswerResponse>,
     pub execution_scope: &'static str,
@@ -499,9 +500,10 @@ pub async fn run(
         });
     }
 
-    let report = answer_evaluation::evaluate(dataset, responses.clone())?;
+    let report = answer_evaluation::evaluate(dataset.clone(), responses.clone())?;
     Ok(AnswerBenchmarkOutput {
         report,
+        dataset,
         model_runs,
         responses,
         execution_scope:
