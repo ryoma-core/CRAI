@@ -1986,7 +1986,10 @@ pub async fn save_conversation(
                 role=excluded.role,
                 content=excluded.content,
                 evidence_envelope_json=excluded.evidence_envelope_json
-             WHERE messages.conversation_id = excluded.conversation_id",
+             WHERE messages.conversation_id = excluded.conversation_id
+               AND (messages.role IS NOT excluded.role
+                 OR messages.content IS NOT excluded.content
+                 OR messages.evidence_envelope_json IS NOT excluded.evidence_envelope_json)",
         )
         .bind(&message_id)
         .bind(&id)
@@ -1996,11 +1999,23 @@ pub async fn save_conversation(
         .execute(&mut *tx)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        if persisted.rows_affected() != 1 {
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "Message ID is already owned by another conversation",
-            ));
+        if persisted.rows_affected() == 0 {
+            // Zero rows means either the stable row was unchanged or its ID belongs
+            // to another conversation. Distinguish these cases without rewriting it.
+            let same_conversation: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?"
+            )
+            .bind(&message_id)
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            if same_conversation != 1 {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "Message ID is already owned by another conversation",
+                ));
+            }
         }
 
         if let Some(envelope) = message.evidence_envelope.as_ref() {
