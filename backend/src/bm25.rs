@@ -77,9 +77,11 @@ impl Bm25Index {
             return;
         }
 
-        let mut term_frequencies = HashMap::new();
+        // Borrow token strings while counting. Cloning every token into the
+        // frequency map caused one heap allocation per token occurrence.
+        let mut term_frequencies = HashMap::<&str, usize>::new();
         for token in &tokens {
-            *term_frequencies.entry(token.clone()).or_insert(0) += 1;
+            *term_frequencies.entry(token.as_str()).or_insert(0) += 1;
         }
 
         let document_length = tokens.len();
@@ -91,7 +93,7 @@ impl Bm25Index {
         // therefore the document frequency; keep only one owned term key.
         for (term, frequency) in term_frequencies {
             self.inverted_index
-                .entry(term)
+                .entry(term.to_owned())
                 .or_default()
                 .push(Posting {
                     document_index,

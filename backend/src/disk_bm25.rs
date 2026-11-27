@@ -284,9 +284,11 @@ impl DiskBm25Index {
             if tokens.is_empty() {
                 continue;
             }
-            let mut frequencies = HashMap::<String, usize>::new();
-            for token in tokens.iter() {
-                *frequencies.entry(token.clone()).or_default() += 1;
+            // Token storage remains alive for this document, so the frequency
+            // map can borrow its keys and avoid cloning every token occurrence.
+            let mut frequencies = HashMap::<&str, usize>::new();
+            for token in &tokens {
+                *frequencies.entry(token.as_str()).or_default() += 1;
             }
             let length = tokens.len();
             insert_document
