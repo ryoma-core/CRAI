@@ -500,6 +500,7 @@ pub struct CitationSource {
     pub source_path: String,
     pub chunk_index: usize,
     pub score: f64,
+    pub provenance: crate::provenance::KnowledgeProvenance,
     #[serde(skip)]
     pub evidence_content: String,
 }
@@ -598,6 +599,18 @@ pub fn apply_knowledge_context(
 
         total_chars += content.chars().count();
 
+        let provenance = crate::provenance::KnowledgeProvenance::from_retrieved_chunk(
+            &chunk.document_id,
+            &chunk.source_path,
+            &chunk.chunk_id,
+            chunk.chunk_index,
+            &chunk.content,
+        );
+        context.push_str(&format!(
+            "Provenance ID: {}\\nProvenance Completeness: chunk_locator_only\\n",
+            provenance.provenance_id
+        ));
+
         citations.push(CitationSource {
             id,
             chunk_id: chunk.chunk_id.clone(),
@@ -605,6 +618,7 @@ pub fn apply_knowledge_context(
             source_path: chunk.source_path.clone(),
             chunk_index: chunk.chunk_index,
             score: chunk.score,
+            provenance,
             evidence_content: content.clone(),
         });
     }

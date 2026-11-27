@@ -34,6 +34,7 @@ mod knowledge_extraction;
 mod knowledge_search;
 mod patch_engine;
 mod pipeline;
+mod provenance;
 mod project_evidence;
 mod query_planner;
 mod response_planner;

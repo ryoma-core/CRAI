@@ -325,14 +325,22 @@ Maintain human-labeled gold examples for claims, contradictions, and answer corr
 
 ## 9. Initial Implementation Backlog
 
-Start with **Knowledge Provenance** as the first vertical slice:
+Start with **Knowledge Provenance** as the first vertical slice.
 
-1. Trace the current ChunkRecord, DocumentManifest, generation manifest, retriever result, context assembly, and answer/evaluation data flow.
-2. Define a backward-compatible provenance/lineage schema using existing document IDs, source paths, source hashes, artifact hashes, chunk IDs, and generation IDs where available.
-3. Preserve stable source locators through retrieval and context construction.
-4. Add tests for source-to-chunk-to-retrieved-evidence lineage, legacy manifest compatibility, and generation isolation.
-5. Only then connect claim-level evidence references to answer generation.
-6. Measure the overhead on incremental sync and retrieval.
+**Current implementation status: Partial (retrieval/citation locator only).**
+
+- Retrieval-time provenance captures document ID, source path, chunk ID/index, and a SHA-256 digest of the retrieved chunk content.
+- A deterministic provenance ID is attached to each context citation record and emitted alongside its K# evidence block.
+- Generation ID and original source SHA-256 are explicitly absent at this boundary. This is not yet a complete source-version or generation-level provenance chain.
+- Focused unit tests cover stable IDs, content-change sensitivity, and explicit missing metadata. They are added but must be executed in the target build environment before the feature is marked Implemented.
+
+Remaining work:
+
+1. Carry the active Generation ID into retrieval results without breaking legacy index loading.
+2. Resolve source SHA-256 from the matching immutable Generation manifest and validate document identity.
+3. Preserve provenance through answer evaluation and persist claim-to-evidence links beyond the in-memory K# citation registry.
+4. Add integration tests for source-to-chunk-to-retrieved-evidence lineage, legacy manifest compatibility, and generation isolation.
+5. Measure overhead on incremental sync and retrieval.
 
 Do not add speculative line/byte offsets until extraction and chunking can preserve them accurately. Do not label a chunk as fully provenance-verified when only its path is known.
 
