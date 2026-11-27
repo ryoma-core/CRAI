@@ -687,13 +687,58 @@ A domain check is either `passed`, `failed`, `timeout`, or `unavailable`. Unavai
 
 ### Optional legacy Reviewer calibration fixtures
 
-The answer-evaluation schema retains optional `reviewer_gold_claims` support for isolated calibration experiments and compatibility with existing fixtures. CRAI development does not require creating, maintaining, or expanding human-authored Reviewer gold labels. Do not add a Tier 0 task or release gate that depends on these records.
+The answer-evaluation schema retains optional `reviewer_gold_claims` support for isolated Reviewer-calibration experiments and compatibility with existing fixtures. These labels evaluate the Reviewer classifier, not the correctness of the generated answer. Do not repurpose this field as an answer-level gold label or use it as an automatic release gate.
 
-For ordinary operation, AI Reviewer findings are attached to the specific evaluation run as advisory output. They can flag unsupported claims, citation mismatches, uncertainty, or omissions, but they are not compared against a manufactured human answer key and are never promoted to ground truth automatically. A user correction or approval is recorded only through an explicit user action in the feedback workflow.
+For ordinary operation, AI Reviewer findings remain advisory evaluation output. They can flag unsupported claims, citation mismatches, uncertainty, or omissions, but they are not human ground truth. A user correction or approval is recorded only through an explicit user action in the feedback workflow.
 
-Legacy calibration reports, if run, remain diagnostics scoped to their supplied labels. Their Brier/ECE or classification metrics must not silently change live Answer Gate policy or override user feedback.
+Legacy Reviewer-calibration reports remain diagnostics scoped to their supplied labels. Their Brier/ECE or classification metrics must not silently change live Answer Gate policy or override user feedback. Human adjudication of complete generated answers is a separate workflow described below.
 
 
+
+
+### Human Gold Label adjudication for end-to-end answer accuracy
+
+The live answer benchmark accepts **1 to 500 cases** per run. Its deterministic claim-coverage metrics and independent LLM Reviewer verdicts are diagnostics; neither is the end-to-end correctness label.
+
+After a benchmark run is persisted, a human must adjudicate every generated `(case_id, model_id)` response. Submit the complete review matrix to:
+
+`POST /api/evaluation/answers/benchmark/human-reviews`
+
+Example request (one item per generated response):
+
+~~~json
+{
+  "run_id": "the-UUID-returned-by-the-benchmark-report",
+  "dataset_fingerprint": "the-64-character-report-dataset-fingerprint",
+  "reviews": [
+    {
+      "case_id": "rust-001",
+      "model_id": "qwen3-8b",
+      "verdict": "correct",
+      "reviewer_id": "reviewer-alias",
+      "rationale": "All required facts are correct and no material error is present."
+    },
+    {
+      "case_id": "rust-002",
+      "model_id": "qwen3-8b",
+      "verdict": "partially_correct",
+      "reviewer_id": "reviewer-alias",
+      "rationale": "The main mechanism is correct, but an important caveat is missing."
+    }
+  ]
+}
+~~~
+
+Allowed verdicts are `correct`, `partially_correct`, `incorrect`, and `ungradable`. Every review requires a reviewer alias and a non-empty rationale. The API verifies the run ID and dataset fingerprint against the persisted benchmark, rejects unknown/duplicate/missing response pairs, and stores an immutable `human_review_<run_id>.json` sidecar. A second submission for the same run is rejected rather than silently overwriting it.
+
+- `strict_exact_accuracy` = correct / (correct + partially_correct + incorrect).
+- `partial_credit_accuracy` = (correct + 0.5 × partially_correct) / adjudicated answers.
+- `adjudication_coverage` = adjudicated answers / all generated answers.
+- `ungradable` answers are reported separately and excluded from the accuracy denominator.
+
+The report includes aggregate and per-model metrics. A null accuracy means there are no gradable human labels. The supplied `reviewer_id` is an annotation attribution string, not an authenticated identity. No LLM Reviewer verdict is converted into a human label. Do not report an accuracy score without its dataset fingerprint, adjudication coverage, and gradable sample count.
+
+This endpoint currently accepts complete adjudication for a single-run benchmark. Repeated-run aggregation and a review UI are follow-up work; do not treat repeated generations as independent human-reviewed cases until their review policy is defined.
 
 ### Repeated model benchmark
 

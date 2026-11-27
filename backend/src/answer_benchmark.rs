@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 
-const MAX_CASES: usize = 100;
+const MAX_CASES: usize = 500;
 const MAX_EVIDENCE_PER_CASE: usize = 64;
 const MAX_EVIDENCE_BYTES: usize = 12_000;
 const MAX_CLAIMS_PER_RESPONSE: usize = 64;

@@ -8,6 +8,7 @@ mod ann_hnsw;
 mod answer_benchmark;
 mod answer_domain_verifier;
 mod answer_evaluation;
+mod answer_human_evaluation;
 mod answer_statistics;
 mod archive_ingest;
 mod asset;
@@ -388,11 +389,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/evaluation/answers/benchmark",
-            post(run_answer_benchmark).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+            post(run_answer_benchmark).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
         .route(
             "/api/evaluation/answers/benchmark/repeated",
-            post(run_answer_benchmark_repeated).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+            post(run_answer_benchmark_repeated).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route(
+            "/api/evaluation/answers/benchmark/human-reviews",
+            post(submit_answer_human_reviews).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route(
             "/api/evaluation/intent-top-k/run",
@@ -3680,6 +3685,25 @@ async fn run_answer_benchmark(
         "report_file": result.0,
         "report_path": result.1
     })))
+}
+
+async fn submit_answer_human_reviews(
+    Json(request): Json<answer_human_evaluation::HumanAnswerReviewSubmission>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let reports_dir = evaluation_root_dir().join("AnswerReports");
+    let result = tokio::task::spawn_blocking(move || {
+        answer_human_evaluation::persist_submission(&reports_dir, request)
+    })
+    .await
+    .map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Human answer evaluation task failed", "details": error.to_string() })),
+    ))?
+    .map_err(|error| (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": "Human answer evaluation rejected", "details": error })),
+    ))?;
+    Ok(Json(json!({ "success": true, "human_evaluation": result })))
 }
 
 #[derive(Deserialize)]
