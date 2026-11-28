@@ -12372,6 +12372,11 @@ mod tests {
 
     #[test]
     fn reviewer_tester_findings_must_reference_tool_feedback() {
+        let legacy_path_line=parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-0","topic":"legacy citation","severity":"low","claim":"Legacy path-line citation.","evidence_refs":["src/lib.rs:42"]}]}</crai_findings>"#,
+            "Reviewer",
+        );
+        assert_eq!(legacy_path_line["status"],"invalid");
         let parsed = parse_specialist_findings(
             r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"null dereference","severity":"high","claim":"Potential null dereference exists.","evidence_refs":[{"kind":"file","locator":"backend/src/agent.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Reviewer",
