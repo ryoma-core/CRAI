@@ -685,6 +685,24 @@ async fn validate_observability_context(pool:&SqlitePool,project_id:&str,run_id:
     Ok(())
 }
 
+pub async fn record_agent_runtime_event(
+    pool:&SqlitePool,project_id:&str,run_id:&str,task_id:Option<&str>,role:&str,
+    event_type:&str,severity:&str,duration_ms:Option<i64>,details:Value
+)->Result<(),String>{
+    validate_observability_context(pool,project_id,Some(run_id),task_id).await?;
+    if !matches!(role,"Architect"|"Developer"|"Reviewer"|"Tester"|"AssetAgent")
+        ||!matches!(event_type,"request_started"|"request_completed"|"request_failed")
+        ||!matches!(severity,"info"|"warning"|"error")
+        ||duration_ms.is_some_and(|value|value<0)||details.to_string().len()>16*1024{
+        return Err("Invalid internal Agent runtime observability event".into());
+    }
+    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id).bind(task_id)
+        .bind(format!("agent_runtime.{role}")).bind(event_type).bind(severity).bind(duration_ms)
+        .bind(details.to_string()).bind(now_unix()).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(())
+}
+
 pub async fn record_engineering_event(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<EngineeringEventInput>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
     if !bounded_text(&p.component,64)||!bounded_text(&p.event_type,128)||!matches!(p.severity.as_str(),"debug"|"info"|"warning"|"error"|"critical")
