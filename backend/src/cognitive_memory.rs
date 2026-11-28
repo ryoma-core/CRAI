@@ -1,7 +1,7 @@
-use crate::AppState;
+use crate::{agent_control, AppState};
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use serde::Deserialize;
@@ -268,22 +268,40 @@ pub async fn list_experiences(
 pub async fn delete_experience(
     State(state): State<Arc<AppState>>,
     Path(experience_id): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
     if experience_id.trim().is_empty() || experience_id.len() > 128 {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
     }
-    let deleted = sqlx::query("DELETE FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id)
-        .execute(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if deleted.rows_affected() == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
+    let mut tx=state.agent_db.begin().await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let row=sqlx::query("SELECT category FROM cognitive_experiences WHERE id=?")
+        .bind(&experience_id).fetch_optional(&mut *tx).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
+    let category:String=row.get("category");
+    let lifecycle_event_count:i64=sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cognitive_experience_lifecycle_events WHERE experience_id=?"
+    ).bind(&experience_id).fetch_one(&mut *tx).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let deleted=sqlx::query("DELETE FROM cognitive_experiences WHERE id=?")
+        .bind(&experience_id).execute(&mut *tx).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if deleted.rows_affected()!=1{
+        return Err(err(StatusCode::CONFLICT,"Cognitive experience changed during deletion"));
     }
+    agent_control::record_event_in_transaction(
+        &mut *tx,"local","cognitive_experience.deleted",Some(&experience_id),
+        json!({"category":category,"lifecycle_event_count":lifecycle_event_count,
+            "explicit_operator_deletion":true})
+    ).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     Ok(Json(json!({
         "id":experience_id,
         "deleted":true,
-        "policy":"Explicit per-record deletion. No automatic deletion or silent preference inference."
+        "lifecycle_events_deleted":lifecycle_event_count,
+        "policy":"Explicit authenticated deletion only; every deletion is retained in the execution audit."
     })))
 }
 
