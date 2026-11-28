@@ -15,20 +15,23 @@ fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) 
 fn now_unix() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
+fn control_token_matches(expected: &str, supplied: &str) -> bool {
+    expected.len() == supplied.len()
+        && (32..=256).contains(&expected.len())
+        && expected
+            .bytes()
+            .zip(supplied.bytes())
+            .fold(0u8, |diff, (left, right)| diff | (left ^ right))
+            == 0
+}
+
 fn authorize_resource_collector(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
     let expected = std::env::var("CRAI_CONTROL_TOKEN").unwrap_or_default();
     let supplied = headers
         .get("x-crai-control-token")
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let matches = expected.len() == supplied.len()
-        && (32..=256).contains(&expected.len())
-        && expected
-            .bytes()
-            .zip(supplied.bytes())
-            .fold(0u8, |diff, (left, right)| diff | (left ^ right))
-            == 0;
-    if !matches {
+    if !control_token_matches(&expected, supplied) {
         return Err(err(
             StatusCode::UNAUTHORIZED,
             "Valid CRAI_CONTROL_TOKEN required for resource telemetry",
@@ -639,6 +642,16 @@ pub async fn plan_fault_injection(State(state):State<Arc<AppState>>,Path(project
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn resource_collector_token_requires_a_bounded_exact_constant_time_match() {
+        let valid = "c".repeat(48);
+        assert!(control_token_matches(&valid, &valid));
+        assert!(!control_token_matches(&valid, &"d".repeat(48)));
+        assert!(!control_token_matches(&valid, &valid[..47]));
+        assert!(!control_token_matches("short", "short"));
+        assert!(!control_token_matches(&"x".repeat(257), &"x".repeat(257)));
+    }
     #[test]fn resource_scheduler_throttles_under_pressure_and_ignores_stale_samples(){
         let sample=Some((92.0,60.0,4096,None,2));
         let (capacity,reason)=resource_capacity(4,4,sample,(85.0,85.0,90.0,1024),1000,Some(990));
