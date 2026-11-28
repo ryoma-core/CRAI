@@ -493,6 +493,15 @@ fn is_applied_patch_result(item:&Value)->bool{
                 batches.iter().any(|batch|matches!(batch.get("status").and_then(Value::as_str),Some("applied"|"completed")))))
 }
 
+fn controlled_verification_reports_failure(verification:Option<&Value>)->bool{
+    verification.is_some_and(|value|
+        value.get("status").and_then(Value::as_str)==Some("failed")
+            ||value.get("passed").and_then(Value::as_bool)==Some(false)
+            ||value.get("exit_code").and_then(Value::as_i64).is_some_and(|code|code!=0)
+            ||value.get("timed_out").and_then(Value::as_bool)==Some(true)
+            ||value.get("output_limited").and_then(Value::as_bool)==Some(true))
+}
+
 async fn controlled_verification_is_acceptable(
     tx:&mut Transaction<'_,Sqlite>,project_id:&str,run_id:&str,verification:Option<&Value>
 )->Result<bool,sqlx::Error>{
@@ -572,7 +581,8 @@ pub async fn record_completion_judgement_in_transaction(
     let review_ok=review_after_latest_patch&&independent_review_is_acceptable(review);
     let verification=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("controlled_verification"));
     let verification_ok=controlled_verification_is_acceptable(tx,project_id,run_id,verification).await?;
-    let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed");
+    let verification_failed=controlled_verification_reports_failure(verification);
+    let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed")||verification_failed;
     let all_links_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
     let (verdict,rationale)=if any_failed || verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)) {
         ("reject","At least one mapped acceptance test or executable verification failed.")
@@ -589,6 +599,7 @@ pub async fn record_completion_judgement_in_transaction(
         "latest_applied_patch_at_unix":latest_applied_patch_at_unix,
         "independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
         "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
+        "controlled_verification_failed":verification_failed,
         "agent_run_status":run_status});
     let input=json!({"run_id":run_id,"results":results,"evidence":evidence}).to_string();
     let input_sha256=hex::encode(sha2::Sha256::digest(input.as_bytes()));
@@ -1100,10 +1111,20 @@ mod tests{
             &mut tx,"p","r","awaiting_user_verification",&fresh_review
         ).await.unwrap();
         assert_eq!(approved["verdict"],"approve");
+        let failed_verification=json!([
+            {"type":"patch_lifecycle","status":"applied"},
+            results[0].clone(),
+            {"type":"controlled_verification","check_id":"check-1","status":"failed",
+             "passed":true,"exit_code":1,"timed_out":false,"output_limited":false}
+        ]);
+        let rejected=record_completion_judgement_in_transaction(
+            &mut tx,"p","r","awaiting_user_verification",&failed_verification
+        ).await.unwrap();
+        assert_eq!(rejected["verdict"],"reject");
         let judge_events:i64=sqlx::query_scalar(
             "SELECT COUNT(*) FROM engineering_observability_events WHERE component='completion_judge'"
         ).fetch_one(&mut *tx).await.unwrap();
-        assert_eq!(judge_events,3);
+        assert_eq!(judge_events,4);
         tx.commit().await.unwrap();
     }
 
