@@ -986,6 +986,65 @@ fn run_bounded_command(
     })
 }
 
+async fn auto_attach_acceptance_evidence(
+    tx:&mut sqlx::Transaction<'_,sqlx::Sqlite>,
+    project_id:&str,
+    check_id:&str,
+    command_display:&str,
+    is_test:bool,
+    output:&ExecutionOutput,
+    started_at_unix:i64,
+    finished_at_unix:i64,
+)->Result<usize,sqlx::Error>{
+    let rows=sqlx::query(
+        "SELECT id,task_id,test_kind FROM acceptance_test_links
+         WHERE project_id=? AND test_ref=?
+           AND ((?=1 AND test_kind IN ('cargo_test','integration_test'))
+             OR (?=0 AND test_kind='compiler_check'))
+         ORDER BY task_id,criterion_id,id"
+    ).bind(project_id).bind(command_display).bind(if is_test{1_i64}else{0_i64})
+     .bind(if is_test{1_i64}else{0_i64}).fetch_all(&mut **tx).await?;
+    let mut attached=0usize;
+    for row in rows{
+        let link_id:String=row.get("id");
+        let task_id:String=row.get("task_id");
+        let test_kind:String=row.get("test_kind");
+        let latest_patch_at:Option<i64>=sqlx::query_scalar(
+            "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER))
+             FROM project_patch_batches
+             WHERE project_id=? AND task_id=? AND status='applied'"
+        ).bind(project_id).bind(&task_id).fetch_one(&mut **tx).await?;
+        let fresh=latest_patch_at.is_none_or(|patched_at|started_at_unix>patched_at);
+        let succeeded=output.status=="succeeded"&&output.exit_code==Some(0)
+            &&!output.timed_out&&!output.output_limited;
+        let evidence_status=if !fresh{"stale"}else if succeeded{"passed"}else{"failed"};
+        let evidence=json!({
+            "check_id":check_id,"execution_kind":test_kind,"command":command_display,
+            "status":output.status,"exit_code":output.exit_code,
+            "timed_out":output.timed_out,"output_limited":output.output_limited,
+            "started_at_unix":started_at_unix,"finished_at_unix":finished_at_unix,
+            "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":fresh,
+            "automatic_attachment":true
+        });
+        let updated=sqlx::query(
+            "UPDATE acceptance_test_links
+             SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND task_id=? AND test_kind=? AND test_ref=?"
+        ).bind(evidence_status).bind(check_id).bind(evidence.to_string()).bind(finished_at_unix)
+         .bind(&link_id).bind(project_id).bind(&task_id).bind(&test_kind).bind(command_display)
+         .execute(&mut **tx).await?;
+        if updated.rows_affected()==1{
+            attached+=1;
+            agent_control::record_event_in_transaction(
+                &mut **tx,project_id,"acceptance.evidence_auto_attached",Some(&link_id),
+                json!({"task_id":task_id,"check_id":check_id,"status":evidence_status,
+                    "fresh_after_latest_patch":fresh,"automatic":true})
+            ).await.map_err(|error|sqlx::Error::Protocol(error.to_string()))?;
+        }
+    }
+    Ok(attached)
+}
+
 async fn persist_check_result(
     pool: &SqlitePool,
     project_id: &str,
@@ -1025,6 +1084,13 @@ async fn persist_check_result(
     .execute(&mut *tx)
     .await?;
 
+    // Every matching task mapping receives the same immutable, server-created check record.
+    // Freshness is evaluated independently for each task so an old check cannot pass a
+    // mapping whose Patch Batch was applied later.
+    let auto_attached_count=auto_attach_acceptance_evidence(
+        &mut tx,project_id,check_id,command_display,is_test,output,started_at_unix,finished_at_unix
+    ).await?;
+
     append_audit_in_transaction(
         &mut tx,
         project_id,
@@ -1038,7 +1104,8 @@ async fn persist_check_result(
             "output_limited": output.output_limited,
             "malformed_json_lines": parsed.malformed_json_lines,
             "duration_ms": duration_ms,
-            "error_code": output.error_code
+            "error_code": output.error_code,
+            "acceptance_evidence_auto_attached": auto_attached_count
         }),
     )
     .await?;
