@@ -1455,6 +1455,16 @@ mod tests {
                 event_hash TEXT NOT NULL,
                 created_at_unix INTEGER NOT NULL
             );
+            CREATE TABLE acceptance_test_links(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                criterion_id TEXT NOT NULL,test_kind TEXT NOT NULL,test_ref TEXT NOT NULL,
+                status TEXT NOT NULL,compiler_check_id TEXT,evidence_json TEXT NOT NULL,
+                updated_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE project_patch_batches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                status TEXT NOT NULL,updated_at TEXT NOT NULL,created_at TEXT NOT NULL
+            );
             INSERT INTO projects (id, name, root_path) VALUES ('test-project', 'Test Project', '.');
             "#,
         )
