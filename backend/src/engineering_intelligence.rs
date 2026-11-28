@@ -273,10 +273,16 @@ pub async fn list_acceptance_links(State(state):State<Arc<AppState>>,Path((proje
 #[derive(Deserialize)]pub struct AcceptanceEvidenceInput{check_id:String}
 pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((project_id,task_id,link_id)):Path<(String,String,String)>,Json(p):Json<AcceptanceEvidenceInput>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    // Acquire SQLite's write lock before reading patch freshness. A concurrent patch
+    // apply will either finish first (and be observed) or invalidate this evidence later.
+    let locked=sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=?")
+        .bind(&link_id).bind(&project_id).bind(&task_id).execute(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if locked.rows_affected()!=1{return Err(err(StatusCode::NOT_FOUND,"Acceptance-test mapping not found"));}
     let link=sqlx::query("SELECT test_kind,test_ref FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=?")
-        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Acceptance-test mapping not found"))?;
+        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let test_kind:String=link.get("test_kind");
     let test_ref:String=link.get("test_ref");
     let expected_command=match test_kind.as_str(){
@@ -288,7 +294,8 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
         return Err(err(StatusCode::CONFLICT,"Acceptance mapping does not match its allowlisted test command"));
     }
     let check=sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM compiler_checks WHERE id=? AND project_id=?")
-        .bind(&p.check_id).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .bind(&p.check_id).bind(&project_id).fetch_optional(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler or Cargo Test execution not found"))?;
     let command:String=check.get("command");
     if command!=expected_command{
@@ -299,25 +306,18 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
     let latest_patch_at:Option<i64>=sqlx::query_scalar(
         "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
          WHERE project_id=? AND task_id=? AND status='applied'"
-    ).bind(&project_id).bind(&task_id).fetch_one(&state.agent_db).await
+    ).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let evidence_is_fresh=acceptance_evidence_is_fresh(started_at,latest_patch_at);
     let passed=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0&&evidence_is_fresh;
     let evidence=json!({"check_id":p.check_id,"execution_kind":test_kind,"command":command,"status":status,"exit_code":exit,
         "timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":started_at,
         "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":evidence_is_fresh});
-    let updated=sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind=?")
+    sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind=?")
         .bind(if passed{"passed"}else{"failed"}).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id).bind(&test_kind)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"Acceptance mapping changed while evidence was being attached"));}
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"link_id":link_id,"execution_kind":test_kind,"status":if passed{"passed"}else if !evidence_is_fresh{"stale"}else{"failed"},"evidence":evidence})))
-}
-
-#[derive(Deserialize)]
-pub struct ManualAcceptanceEvidenceInput {
-    passed: bool,
-    operator_note: String,
-    evidence_reference: String,
 }
 
 pub async fn attach_manual_acceptance_evidence(
@@ -331,15 +331,19 @@ pub async fn attach_manual_acceptance_evidence(
     if !bounded_text(&p.operator_note,4096)||!bounded_text(&p.evidence_reference,2048) {
         return Err(err(StatusCode::BAD_REQUEST,"Manual attestation requires a bounded note and evidence reference"));
     }
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let locked=sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
+        .bind(&link_id).bind(&project_id).bind(&task_id).execute(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if locked.rows_affected()!=1{return Err(err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"));}
     let link=sqlx::query("SELECT criterion_id FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
-        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"))?;
+        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let criterion_id:String=link.get("criterion_id");
     let latest_patch_at:Option<i64>=sqlx::query_scalar(
         "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
          WHERE project_id=? AND task_id=? AND status='applied'"
-    ).bind(&project_id).bind(&task_id).fetch_one(&state.agent_db).await
+    ).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let now=now_unix();
     if latest_patch_at.is_some_and(|patched_at|now<=patched_at) {
@@ -355,16 +359,12 @@ pub async fn attach_manual_acceptance_evidence(
         "latest_applied_patch_at_unix":latest_patch_at,
         "fresh_after_latest_patch":true
     });
-    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let updated=sqlx::query(
+    sqlx::query(
         "UPDATE acceptance_test_links SET status=?,compiler_check_id=NULL,evidence_json=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'"
     ).bind(if p.passed{"passed"}else{"failed"}).bind(evidence.to_string()).bind(now)
      .bind(&link_id).bind(&project_id).bind(&task_id)
      .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if updated.rows_affected()!=1 {
-        return Err(err(StatusCode::CONFLICT,"Manual acceptance mapping changed during attestation"));
-    }
     agent_control::record_event_in_transaction(
         &mut *tx,&project_id,"acceptance.manual_evidence_attached",Some(&link_id),
         json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,
