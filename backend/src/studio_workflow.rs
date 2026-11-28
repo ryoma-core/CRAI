@@ -1066,6 +1066,10 @@ async fn claim_ready_tasks_impl(
         .unwrap_or_default()
         .as_secs() as i64;
     let expires = now.saturating_add(2 * 60 * 60);
+    let (resource_parallelism, resource_decision) =
+        crate::engineering_intelligence::effective_parallelism(
+            &state.agent_db, &project_id, requested, now
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let mut tx = state
         .agent_db
         .begin()
@@ -1214,7 +1218,8 @@ async fn claim_ready_tasks_impl(
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
     let available_capacity =
         scheduler_available_capacity(PROJECT_MAX_PARALLEL_AGENT_TASKS, active_count);
-    let effective_parallelism = scheduler_available_capacity(requested, active_count);
+    let effective_parallelism =
+        scheduler_available_capacity(requested.min(resource_parallelism), active_count);
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM project_tasks
          WHERE project_id=?
@@ -1474,6 +1479,8 @@ async fn claim_ready_tasks_impl(
         "scheduler":"durable_dag_parallel_agent_v1",
         "scheduler_enabled":true,
         "requested_parallelism":requested,
+        "resource_parallelism":resource_parallelism,
+        "resource_decision":resource_decision,
         "max_parallelism":PROJECT_MAX_PARALLEL_AGENT_TASKS,
         "active_count_before_claim":active_count,
         "available_capacity":available_capacity,

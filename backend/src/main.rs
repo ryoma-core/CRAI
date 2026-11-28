@@ -28,6 +28,7 @@ mod database;
 mod disk_bm25;
 mod domain_intelligence;
 mod execution_risk;
+mod engineering_intelligence;
 mod embedding;
 mod embedding_pipeline;
 mod evaluation;
@@ -239,6 +240,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(&legacy_database_path),
     )
     .await?;
+    engineering_intelligence::initialize(&databases.agent).await?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
@@ -352,6 +354,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{project_id}/agent-task-scheduler/stop",
             post(studio_workflow::stop_dag_scheduler),
+        )
+        .route(
+            "/api/projects/{project_id}/resource-policy",
+            get(engineering_intelligence::get_resource_policy).put(engineering_intelligence::update_resource_policy),
+        )
+        .route(
+            "/api/projects/{project_id}/resource-samples",
+            post(engineering_intelligence::record_resource_sample),
+        )
+        .route(
+            "/api/projects/{project_id}/resource-status",
+            get(engineering_intelligence::get_resource_status),
+        )
+        .route(
+            "/api/projects/{project_id}/tasks/{task_id}/acceptance-links",
+            get(engineering_intelligence::list_acceptance_links).post(engineering_intelligence::create_acceptance_link),
+        )
+        .route(
+            "/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/evidence",
+            post(engineering_intelligence::attach_acceptance_evidence),
+        )
+        .route(
+            "/api/projects/{project_id}/agent-runs/{run_id}/completion-judgement",
+            post(engineering_intelligence::record_completion_judgement),
+        )
+        .route(
+            "/api/cognitive/experiences/{experience_id}/lifecycle",
+            get(engineering_intelligence::memory_lifecycle_status).put(engineering_intelligence::update_memory_lifecycle),
+        )
+        .route(
+            "/api/projects/{project_id}/engineering-events",
+            get(engineering_intelligence::list_engineering_events).post(engineering_intelligence::record_engineering_event),
+        )
+        .route(
+            "/api/projects/{project_id}/fault-injection/plans",
+            post(engineering_intelligence::plan_fault_injection),
         )
         .route("/health", get(health))
         .route("/ready", get(knowledge_ready))
