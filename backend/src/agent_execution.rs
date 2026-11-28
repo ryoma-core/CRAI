@@ -14,7 +14,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     io::Read,
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -808,7 +808,7 @@ async fn verify_inter_agent_evidence_refs(
     let take_count=items.len().min(16).min(*remaining_refs);
     let mut verified=Vec::with_capacity(take_count);
     for item in items.iter().take(take_count){
-        *remaining_refs=remaining_refs.saturating_sub(1);
+        *remaining_refs=(*remaining_refs).saturating_sub(1);
         let mut enriched=item.clone();
         let kind=item.get("kind").and_then(Value::as_str).unwrap_or("");
         let locator=item.get("locator").and_then(Value::as_str).unwrap_or("");
@@ -832,7 +832,7 @@ async fn verify_inter_agent_evidence_refs(
                                                 let mut bytes=Vec::new();
                                                 match reader.read_to_end(&mut bytes).await{
                                                     Ok(_) if bytes.len() as u64<=MAX_READ_BYTES&&bytes.len() as u64<=*remaining_bytes=>{
-                                                        *remaining_bytes=remaining_bytes.saturating_sub(bytes.len() as u64);
+                                                        *remaining_bytes=(*remaining_bytes).saturating_sub(bytes.len() as u64);
                                                         let actual=hex::encode(Sha256::digest(&bytes));
                                                         let expected=item.get("sha256").and_then(Value::as_str);
                                                         let status=match expected{

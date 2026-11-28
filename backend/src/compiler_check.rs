@@ -1039,7 +1039,7 @@ async fn auto_attach_acceptance_evidence(
                 &mut **tx,project_id,"acceptance.evidence_auto_attached",Some(&link_id),
                 json!({"task_id":task_id,"check_id":check_id,"status":evidence_status,
                     "fresh_after_latest_patch":fresh,"automatic":true})
-            ).await.map_err(|error|sqlx::Error::Protocol(error.to_string()))?;
+            ).await?;
         }
     }
     Ok(attached)
