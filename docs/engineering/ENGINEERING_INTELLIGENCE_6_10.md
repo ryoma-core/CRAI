@@ -117,7 +117,9 @@ Supported scenarios:
 - \`stale_evidence_after_patch\`
 - \`memory_verification_mismatch\`
 
-Execution is disabled unless \`CRAI_FAULT_INJECTION_ENABLED=1\` is set. The runner uses isolated in-memory fixtures; it does not kill production workers, rewrite project leases, or mutate project files.
+Execution is disabled unless `CRAI_FAULT_INJECTION_ENABLED=1` is set. The runtime runner uses isolated in-memory fixtures; it does not kill production workers, rewrite project leases, or mutate project files.
+
+A separate test-only process-crash regression test launches a child test process, terminates it while a temporary SQLite transaction is uncommitted, reopens the database in the parent process, and asserts that the uncommitted row is absent. It only uses a uniquely named temporary database.
 
 ## Local verification checklist
 
