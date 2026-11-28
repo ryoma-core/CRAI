@@ -63,12 +63,13 @@ Task acceptance criteria can now be linked to explicit test references. Compiler
 - \`cargo_test\` and \`integration_test\` evidence is produced by the bounded, allowlisted \`cargo test --locked --all-targets --no-fail-fast\` runner. The integration mapping verifies the full test suite, not an individual test binary.
 - Both runners require a one-time, project-scoped \`process.execute\` grant and enforce process-tree termination, timeout, output caps, and audit persistence.
 - A run only passes when its terminal status is \`succeeded\`, exit code is zero, it was neither timed out nor output-limited, and it started after the latest applied patch.
-- Manual references remain pending until an explicit human-attestation adapter is implemented. A command string alone is never accepted as proof.
+- Manual mappings can be attested through a separate endpoint protected by `CRAI_CONTROL_TOKEN`; the attestation records the operator note, evidence reference, server timestamp, and pass/fail result. Manual evidence must be recorded after the latest applied patch.
 
 Endpoints:
 - POST/GET \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links\`
 - POST \`/api/projects/{project_id}/checks\` with no command (Cargo check) or the exact \`cargo test --locked --all-targets --no-fail-fast\` command
 - POST \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/evidence\` with the resulting \`check_id\`
+- POST \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/manual-evidence\` with \`CRAI_CONTROL_TOKEN\` and an explicit manual pass/fail attestation
 
 ## 8. Independent Completion Judge
 
