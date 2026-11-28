@@ -1847,3 +1847,57 @@ mod tests {
         assert_ne!(output.status, "unavailable");
     }
 }
+
+
+#[cfg(test)]
+mod acceptance_auto_link_tests {
+    use super::{auto_attach_acceptance_evidence,ExecutionOutput};
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn completed_checks_auto_attach_per_task_and_preserve_stale_state() {
+        let pool=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE acceptance_test_links(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                criterion_id TEXT NOT NULL,test_kind TEXT NOT NULL,test_ref TEXT NOT NULL,
+                status TEXT NOT NULL,compiler_check_id TEXT,evidence_json TEXT NOT NULL,updated_at_unix INTEGER NOT NULL);
+             CREATE TABLE project_patch_batches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                status TEXT NOT NULL,updated_at TEXT NOT NULL);
+             CREATE TABLE project_execution_audit(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,event_type TEXT NOT NULL,resource_id TEXT,
+                actor TEXT NOT NULL,details_json TEXT NOT NULL,previous_hash TEXT,event_hash TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL);"
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO acceptance_test_links VALUES
+             ('l1','p','t1','c1','cargo_test','cargo test --locked --all-targets --no-fail-fast','pending',NULL,'{}',0),
+             ('l2','p','t2','c2','integration_test','cargo test --locked --all-targets --no-fail-fast','pending',NULL,'{}',0),
+             ('l3','p','t3','c3','manual','operator attestation','pending',NULL,'{}',0)"
+        ).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO project_patch_batches VALUES('b2','p','t2','applied','1970-01-01 00:05:50')")
+            .execute(&pool).await.unwrap();
+
+        let output=ExecutionOutput{
+            status:"succeeded".into(),exit_code:Some(0),timed_out:false,output_limited:false,
+            stdout:String::new(),stderr:String::new(),error_code:None
+        };
+        let mut tx=pool.begin().await.unwrap();
+        let attached=auto_attach_acceptance_evidence(
+            &mut tx,"p","check-1","cargo test --locked --all-targets --no-fail-fast",
+            true,&output,300,400
+        ).await.unwrap();
+        assert_eq!(attached,2);
+        tx.commit().await.unwrap();
+
+        let statuses:Vec<(String,Option<String>)>=sqlx::query_as(
+            "SELECT status,compiler_check_id FROM acceptance_test_links ORDER BY id"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(statuses[0],("passed".into(),Some("check-1".into())));
+        assert_eq!(statuses[1],("stale".into(),Some("check-1".into())));
+        assert_eq!(statuses[2],("pending".into(),None));
+        pool.close().await;
+    }
+}
