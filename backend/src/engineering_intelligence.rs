@@ -249,7 +249,7 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
          WHERE project_id=? AND task_id=? AND status='applied'"
     ).bind(&project_id).bind(&task_id).fetch_one(&state.agent_db).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let evidence_is_fresh=latest_patch_at.is_none_or(|patched_at|started_at>=patched_at);
+    let evidence_is_fresh=acceptance_evidence_is_fresh(started_at,latest_patch_at);
     let passed=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0&&evidence_is_fresh;
     let evidence=json!({"check_id":p.check_id,"command":check.get::<String,_>("command"),"status":status,"exit_code":exit,
         "timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":started_at,
@@ -259,6 +259,10 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if updated.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Compiler-check acceptance link not found"));}
     Ok(Json(json!({"link_id":link_id,"status":if passed{"passed"}else if !evidence_is_fresh{"stale"}else{"failed"},"evidence":evidence})))
+}
+
+fn acceptance_evidence_is_fresh(started_at_unix:i64, latest_patch_at_unix:Option<i64>)->bool {
+    latest_patch_at_unix.is_none_or(|patched_at|started_at_unix>patched_at)
 }
 
 fn independent_review_is_acceptable(review: Option<&Value>) -> bool {
@@ -514,6 +518,12 @@ mod tests{
     #[test]fn critical_resource_pressure_serializes_agent_dispatch(){
         let (capacity,reason)=resource_capacity(4,4,Some((99.0,98.0,128,Some(99.0),4)),(85.0,85.0,90.0,1024),1000,Some(999));
         assert_eq!(capacity,1);assert_eq!(reason,"critical_resource_pressure");
+    }
+    #[test]fn acceptance_evidence_must_start_strictly_after_latest_patch(){
+        assert!(acceptance_evidence_is_fresh(101,Some(100)));
+        assert!(!acceptance_evidence_is_fresh(100,Some(100)));
+        assert!(!acceptance_evidence_is_fresh(99,Some(100)));
+        assert!(acceptance_evidence_is_fresh(99,None));
     }
     #[test]fn completion_judge_rejects_sequential_or_unfenced_review(){
         let sequential=json!({"status":"evidence_consistent","independent_runtime_consultation":false,"write_actions_allowed":false});
