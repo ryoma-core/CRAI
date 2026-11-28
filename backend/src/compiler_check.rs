@@ -1922,7 +1922,7 @@ mod acceptance_auto_link_tests {
                 status TEXT NOT NULL,compiler_check_id TEXT,evidence_json TEXT NOT NULL,updated_at_unix INTEGER NOT NULL);
              CREATE TABLE project_patch_batches(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
-                status TEXT NOT NULL,updated_at TEXT NOT NULL);
+                status TEXT NOT NULL,updated_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
              CREATE TABLE project_execution_audit(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,event_type TEXT NOT NULL,resource_id TEXT,
                 actor TEXT NOT NULL,details_json TEXT NOT NULL,previous_hash TEXT,event_hash TEXT NOT NULL,
@@ -1949,7 +1949,7 @@ mod acceptance_auto_link_tests {
              ('l2','p','t2','c2','integration_test','cargo test --locked --all-targets --no-fail-fast','pending',NULL,'{}',0),
              ('l3','p','t3','c3','manual','operator attestation','pending',NULL,'{}',0)"
         ).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO project_patch_batches VALUES('b2','p','t2','applied','1970-01-01 00:05:50')")
+        sqlx::query("INSERT INTO project_patch_batches(id,project_id,task_id,status,updated_at) VALUES('b2','p','t2','applied','1970-01-01 00:05:50')")
             .execute(&pool).await.unwrap();
 
         let output=ExecutionOutput{
