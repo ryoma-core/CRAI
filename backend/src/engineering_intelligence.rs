@@ -372,7 +372,7 @@ pub async fn record_scheduler_observation(pool:&SqlitePool,project_id:&str,reque
     let id=Uuid::new_v4().to_string();
     let severity=if decision=="critical_resource_pressure"{"warning"}else{"info"};
     let details=json!({"requested_parallelism":requested,"effective_parallelism":effective,"resource_decision":decision,"claimed_count":claimed});
-    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES(?,?,'resource_scheduler','dispatch_capacity_decided',?,?,?,?)")
+    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES(?,?,'resource_scheduler','dispatch_capacity_decided',?,?,?)")
         .bind(id).bind(project_id).bind(severity).bind(details.to_string()).bind(now).execute(pool).await?;
     Ok(())
 }

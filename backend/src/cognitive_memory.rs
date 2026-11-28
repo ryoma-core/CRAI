@@ -170,6 +170,11 @@ pub async fn list_experiences(
                 MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
          FROM cognitive_experiences
          WHERE (? IS NULL OR category=?)
+           AND COALESCE((
+             SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
+             WHERE lifecycle.experience_id=cognitive_experiences.id
+             ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1
+           ),'active')='active'
          ORDER BY created_at DESC,id LIMIT 500",
     )
     .bind(q.category.as_deref())
@@ -498,7 +503,13 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                     source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
                     verified_at_unix,verification_status,
                     MAX(0.0, julianday('now') - julianday(created_at)) AS age_days
-             FROM cognitive_experiences ORDER BY created_at DESC, id LIMIT 500"
+             FROM cognitive_experiences
+             WHERE COALESCE((
+               SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
+               WHERE lifecycle.experience_id=cognitive_experiences.id
+               ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1
+             ),'active')='active'
+             ORDER BY created_at DESC, id LIMIT 500"
         ).fetch_all(pool).await {
             let mut ranked = Vec::<(f64, String, String)>::new();
             for row in rows {
