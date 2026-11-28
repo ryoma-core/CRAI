@@ -287,6 +287,32 @@ pub async fn delete_experience(
     })))
 }
 
+pub(crate) fn experience_provenance_is_valid(
+    source_run_id: Option<&str>,
+    verification_run_id: Option<&str>,
+    artifact_path: Option<&str>,
+    artifact_sha256: &str,
+    verifier_identity: &str,
+    verified_at_unix: Option<i64>,
+    verification_status: &str,
+) -> bool {
+    let safe_artifact_path = artifact_path.is_some_and(|value| {
+        let path = FsPath::new(value);
+        !path.as_os_str().is_empty()
+            && !path.is_absolute()
+            && path.components().all(|component| matches!(component, Component::Normal(_)))
+    });
+    verification_status == "verified"
+        && source_run_id.is_some_and(|value| !value.trim().is_empty())
+        && verification_run_id.is_some_and(|value| !value.trim().is_empty())
+        && source_run_id != verification_run_id
+        && safe_artifact_path
+        && artifact_sha256.len() == 64
+        && artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !verifier_identity.trim().is_empty()
+        && verified_at_unix.is_some_and(|value| value > 0)
+}
+
 pub(crate) fn experience_outcome_class_with_provenance(
     outcome: &str,
     source_run_id: Option<&str>,
@@ -297,23 +323,10 @@ pub(crate) fn experience_outcome_class_with_provenance(
     verified_at_unix: Option<i64>,
     verification_status: &str,
 ) -> &'static str {
-    let safe_artifact_path = artifact_path.is_some_and(|value| {
-        let path = FsPath::new(value);
-        !path.as_os_str().is_empty()
-            && !path.is_absolute()
-            && path
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
-    });
-    let valid_provenance = verification_status == "verified"
-        && source_run_id.is_some_and(|value| !value.trim().is_empty())
-        && verification_run_id.is_some_and(|value| !value.trim().is_empty())
-        && source_run_id != verification_run_id
-        && safe_artifact_path
-        && artifact_sha256.len() == 64
-        && artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && !verifier_identity.trim().is_empty()
-        && verified_at_unix.is_some_and(|value| value > 0);
+    let valid_provenance = experience_provenance_is_valid(
+        source_run_id, verification_run_id, artifact_path, artifact_sha256,
+        verifier_identity, verified_at_unix, verification_status,
+    );
     if valid_provenance && experience_outcome_class(outcome) == "reported_success_unverified" {
         "verified_success"
     } else {
