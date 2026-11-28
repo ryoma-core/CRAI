@@ -880,6 +880,46 @@ async fn verify_inter_agent_evidence_refs(
     Value::Array(verified)
 }
 
+async fn verify_specialist_findings_evidence(
+    pool:&sqlx::SqlitePool,project_id:&str,findings:Value
+)->Value{
+    if findings.get("status").and_then(Value::as_str)!=Some("validated"){return findings}
+    let root_row=sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(project_id).fetch_optional(pool).await.ok().flatten();
+    let root=root_row.and_then(|row|row.try_get::<Option<String>,_>("root_path").ok().flatten());
+    let canonical_root=match root{Some(path)=>tokio::fs::canonicalize(path).await.ok(),None=>None};
+    let mut remaining_bytes=4*1024*1024u64;
+    let mut remaining_refs=32usize;
+    let mut output=findings;
+    let Some(items)=output.get_mut("findings").and_then(Value::as_array_mut) else{return output};
+    let mut all_verified=true;
+    let mut total_refs=0usize;
+    for finding in items.iter_mut(){
+        let references=finding.get("evidence_refs").cloned().unwrap_or(json!([]));
+        total_refs+=references.as_array().map_or(0,Vec::len);
+        let resolved=verify_inter_agent_evidence_refs(
+            canonical_root.as_deref(),references,&mut remaining_bytes,&mut remaining_refs
+        ).await;
+        let refs_verified=resolved.as_array().is_some_and(|refs|!refs.is_empty()
+            &&refs.iter().all(|reference|reference.pointer("/verification/status").and_then(Value::as_str)==Some("verified")));
+        all_verified&=refs_verified;
+        if let Some(object)=finding.as_object_mut(){
+            object.insert("evidence_refs".into(),resolved);
+            object.insert("evidence_verified".into(),json!(refs_verified));
+        }
+    }
+    all_verified&=remaining_refs>0||total_refs<=32;
+    if let Some(object)=output.as_object_mut(){
+        object.insert("status".into(),json!(if all_verified{"validated"}else{"evidence_unverified"}));
+        object.insert("evidence_verification".into(),json!({
+            "all_references_verified":all_verified,
+            "reference_count":total_refs,
+            "remaining_read_budget_bytes":remaining_bytes
+        }));
+    }
+    output
+}
+
 async fn build_agent_message_bus_context(pool:&sqlx::SqlitePool,project_id:&str,run_id:&str,
     task_id:Option<&str>,role:AgentRole)->String{
     let Some(task_id)=task_id else{return String::new()};
@@ -5139,8 +5179,12 @@ async fn run_additional_action_cycles(
                 format!("Tester post-change review unavailable: {error}")
             }
         };
-        let reviewer_findings = parse_specialist_findings(&reviewer_feedback, "Reviewer");
-        let tester_findings = parse_specialist_findings(&tester_feedback, "Tester");
+        let reviewer_findings = verify_specialist_findings_evidence(
+            &state.agent_db,project_id,parse_specialist_findings(&reviewer_feedback,"Reviewer")
+        ).await;
+        let tester_findings = verify_specialist_findings_evidence(
+            &state.agent_db,project_id,parse_specialist_findings(&tester_feedback,"Tester")
+        ).await;
         let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
         consensus["independent_runtime_consultation"] = json!(parallel_final_review);
         let verdict = if parallel_final_review {
