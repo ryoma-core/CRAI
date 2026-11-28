@@ -1,0 +1,344 @@
+use crate::{agent_control, AppState};
+use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use uuid::Uuid;
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({"error": message.to_string()})))
+}
+fn now_unix() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
+}
+fn bounded_text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max
+}
+
+/// Idempotent schema initialization for the five engineering-intelligence subsystems.
+pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS engineering_resource_policies (
+            project_id TEXT PRIMARY KEY,
+            max_parallelism INTEGER NOT NULL DEFAULT 4 CHECK(max_parallelism BETWEEN 1 AND 4),
+            cpu_threshold_percent REAL NOT NULL DEFAULT 85 CHECK(cpu_threshold_percent BETWEEN 1 AND 100),
+            memory_threshold_percent REAL NOT NULL DEFAULT 85 CHECK(memory_threshold_percent BETWEEN 1 AND 100),
+            gpu_memory_threshold_percent REAL NOT NULL DEFAULT 90 CHECK(gpu_memory_threshold_percent BETWEEN 1 AND 100),
+            min_free_memory_mb INTEGER NOT NULL DEFAULT 1024 CHECK(min_free_memory_mb >= 128),
+            updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS engineering_resource_samples (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+            cpu_percent REAL NOT NULL CHECK(cpu_percent BETWEEN 0 AND 100),
+            memory_percent REAL NOT NULL CHECK(memory_percent BETWEEN 0 AND 100),
+            free_memory_mb INTEGER NOT NULL CHECK(free_memory_mb >= 0),
+            gpu_memory_percent REAL CHECK(gpu_memory_percent BETWEEN 0 AND 100),
+            active_jobs INTEGER NOT NULL DEFAULT 0 CHECK(active_jobs >= 0),
+            source TEXT NOT NULL, observed_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_engineering_resource_samples_latest
+            ON engineering_resource_samples(project_id, observed_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS acceptance_test_links (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+            criterion_id TEXT NOT NULL, criterion_text TEXT NOT NULL,
+            test_kind TEXT NOT NULL CHECK(test_kind IN ('cargo_test','compiler_check','integration_test','manual')),
+            test_ref TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending','passed','failed','stale')),
+            compiler_check_id TEXT, evidence_json TEXT NOT NULL DEFAULT '{}',
+            created_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+            UNIQUE(project_id,task_id,criterion_id,test_ref),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_acceptance_test_links_task
+            ON acceptance_test_links(project_id,task_id,status);
+        CREATE TABLE IF NOT EXISTS independent_completion_judgements (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
+            judge_identity TEXT NOT NULL, verdict TEXT NOT NULL
+                CHECK(verdict IN ('approve','reject','defer')),
+            rationale TEXT NOT NULL, evidence_json TEXT NOT NULL,
+            input_sha256 TEXT NOT NULL, created_at_unix INTEGER NOT NULL,
+            UNIQUE(project_id,run_id,judge_identity,input_sha256),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_completion_judgements_run
+            ON independent_completion_judgements(project_id,run_id,created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS cognitive_experience_lifecycle_events (
+            id TEXT PRIMARY KEY, experience_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('active','quarantined','archived')),
+            reason TEXT NOT NULL, evidence_json TEXT NOT NULL,
+            evaluated_by TEXT NOT NULL, created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(experience_id) REFERENCES cognitive_experiences(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_experience_lifecycle_latest
+            ON cognitive_experience_lifecycle_events(experience_id,created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS engineering_observability_events (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT, task_id TEXT,
+            component TEXT NOT NULL, event_type TEXT NOT NULL,
+            severity TEXT NOT NULL CHECK(severity IN ('debug','info','warning','error','critical')),
+            duration_ms INTEGER, details_json TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_engineering_events_project_time
+            ON engineering_observability_events(project_id,created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS engineering_fault_injection_runs (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, scenario TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('planned','running','passed','failed','cancelled')),
+            plan_json TEXT NOT NULL, result_json TEXT NOT NULL DEFAULT '{}',
+            created_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_fault_injection_project
+            ON engineering_fault_injection_runs(project_id,created_at_unix DESC);
+        "#
+    ).execute(pool).await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct ResourcePolicyInput {
+    max_parallelism: usize,
+    cpu_threshold_percent: f64,
+    memory_threshold_percent: f64,
+    gpu_memory_threshold_percent: f64,
+    min_free_memory_mb: i64,
+}
+pub async fn get_resource_policy(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let row=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix FROM engineering_resource_policies WHERE project_id=?")
+        .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if let Some(row)=row {
+        Ok(Json(json!({"project_id":project_id,"configured":true,
+            "max_parallelism":row.get::<i64,_>("max_parallelism"),
+            "cpu_threshold_percent":row.get::<f64,_>("cpu_threshold_percent"),
+            "memory_threshold_percent":row.get::<f64,_>("memory_threshold_percent"),
+            "gpu_memory_threshold_percent":row.get::<f64,_>("gpu_memory_threshold_percent"),
+            "min_free_memory_mb":row.get::<i64,_>("min_free_memory_mb"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix")})))
+    } else {
+        Ok(Json(json!({"project_id":project_id,"configured":false,"max_parallelism":4,
+            "cpu_threshold_percent":85,"memory_threshold_percent":85,
+            "gpu_memory_threshold_percent":90,"min_free_memory_mb":1024})))
+    }
+}
+pub async fn update_resource_policy(State(state): State<Arc<AppState>>, Path(project_id): Path<String>, Json(p): Json<ResourcePolicyInput>) -> ApiResult {
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !(1..=4).contains(&p.max_parallelism) || !p.cpu_threshold_percent.is_finite()
+        || !(1.0..=100.0).contains(&p.cpu_threshold_percent) || !p.memory_threshold_percent.is_finite()
+        || !(1.0..=100.0).contains(&p.memory_threshold_percent) || !p.gpu_memory_threshold_percent.is_finite()
+        || !(1.0..=100.0).contains(&p.gpu_memory_threshold_percent) || !(128..=1_048_576).contains(&p.min_free_memory_mb) {
+        return Err(err(StatusCode::BAD_REQUEST,"Resource policy values are outside supported bounds"));
+    }
+    let now=now_unix();
+    sqlx::query("INSERT INTO engineering_resource_policies(project_id,max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET max_parallelism=excluded.max_parallelism,cpu_threshold_percent=excluded.cpu_threshold_percent,memory_threshold_percent=excluded.memory_threshold_percent,gpu_memory_threshold_percent=excluded.gpu_memory_threshold_percent,min_free_memory_mb=excluded.min_free_memory_mb,updated_at_unix=excluded.updated_at_unix")
+        .bind(&project_id).bind(p.max_parallelism as i64).bind(p.cpu_threshold_percent).bind(p.memory_threshold_percent)
+        .bind(p.gpu_memory_threshold_percent).bind(p.min_free_memory_mb).bind(now).execute(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"project_id":project_id,"saved":true,"updated_at_unix":now})))
+}
+
+#[derive(Deserialize)]
+pub struct ResourceSampleInput {
+    cpu_percent: f64, memory_percent: f64, free_memory_mb: i64,
+    gpu_memory_percent: Option<f64>, active_jobs: Option<i64>, source: String,
+}
+pub async fn record_resource_sample(State(state): State<Arc<AppState>>, Path(project_id): Path<String>, Json(p): Json<ResourceSampleInput>) -> ApiResult {
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !p.cpu_percent.is_finite() || !(0.0..=100.0).contains(&p.cpu_percent)
+        || !p.memory_percent.is_finite() || !(0.0..=100.0).contains(&p.memory_percent)
+        || p.free_memory_mb<0 || p.gpu_memory_percent.is_some_and(|v|!v.is_finite()||!(0.0..=100.0).contains(&v))
+        || p.active_jobs.unwrap_or(0)<0 || !bounded_text(&p.source,64) {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid resource telemetry sample"));
+    }
+    let id=Uuid::new_v4().to_string(); let now=now_unix();
+    sqlx::query("INSERT INTO engineering_resource_samples(id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,source,observed_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(p.cpu_percent).bind(p.memory_percent).bind(p.free_memory_mb)
+        .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0)).bind(p.source.trim()).bind(now)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"recorded":true,"observed_at_unix":now})))
+}
+fn resource_capacity(requested: usize, policy_max: usize, sample: Option<(f64,f64,i64,Option<f64>,i64)>, thresholds:(f64,f64,f64,i64), now:i64, sample_time:Option<i64>) -> (usize,&'static str) {
+    let base=requested.min(policy_max).min(4);
+    let Some(sample)=sample else { return (base,"no_telemetry_policy_cap_only"); };
+    if sample_time.is_none_or(|t| now.saturating_sub(t)>120 || t>now+30) { return (base,"telemetry_stale_policy_cap_only"); }
+    let (cpu,memory,free,gpu,_active)=sample;
+    let (cpu_limit,memory_limit,gpu_limit,min_free)=thresholds;
+    let critical=cpu>=95.0 || memory>=97.0 || free<min_free/2 || gpu.is_some_and(|v|v>=98.0);
+    let pressure=cpu>=cpu_limit || memory>=memory_limit || free<min_free || gpu.is_some_and(|v|v>=gpu_limit);
+    if critical { (1,"critical_resource_pressure") }
+    else if pressure { (base.min(((base+1)/2).max(1)),"resource_pressure_throttled") }
+    else { (base,"resources_within_policy") }
+}
+pub async fn effective_parallelism(pool:&SqlitePool,project_id:&str,requested:usize,now:i64)->Result<(usize,&'static str),sqlx::Error>{
+    let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb FROM engineering_resource_policies WHERE project_id=?")
+        .bind(project_id).fetch_optional(pool).await?;
+    let Some(policy)=policy else { return Ok((requested.min(4),"resource_policy_not_configured")); };
+    let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+        .bind(project_id).fetch_optional(pool).await?;
+    let sample=latest.as_ref().map(|r|(r.get("cpu_percent"),r.get("memory_percent"),r.get("free_memory_mb"),r.get("gpu_memory_percent"),r.get("active_jobs")));
+    let sample_time=latest.as_ref().map(|r|r.get("observed_at_unix"));
+    Ok(resource_capacity(requested,policy.get::<i64,_>("max_parallelism").max(1) as usize,sample,
+        (policy.get("cpu_threshold_percent"),policy.get("memory_threshold_percent"),policy.get("gpu_memory_threshold_percent"),policy.get("min_free_memory_mb")),now,sample_time))
+}
+pub async fn get_resource_status(State(state):State<Arc<AppState>>,Path(project_id):Path<String>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,source,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+        .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let (capacity,reason)=effective_parallelism(&state.agent_db,&project_id,4,now_unix()).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let sample=latest.map(|r|json!({"cpu_percent":r.get::<f64,_>("cpu_percent"),"memory_percent":r.get::<f64,_>("memory_percent"),
+        "free_memory_mb":r.get::<i64,_>("free_memory_mb"),"gpu_memory_percent":r.get::<Option<f64>,_>("gpu_memory_percent"),
+        "active_jobs":r.get::<i64,_>("active_jobs"),"source":r.get::<String,_>("source"),"observed_at_unix":r.get::<i64,_>("observed_at_unix")}));
+    Ok(Json(json!({"project_id":project_id,"latest_sample":sample,"recommended_parallelism":capacity,"decision":reason,
+        "telemetry_note":"Samples are supplied by the local runtime/worker. Missing or stale telemetry never claims measured resource availability."})))
+}
+
+#[derive(Deserialize)]
+pub struct AcceptanceLinkInput { criterion_id:String, criterion_text:String, test_kind:String, test_ref:String }
+pub async fn create_acceptance_link(State(state):State<Arc<AppState>>,Path((project_id,task_id)):Path<(String,String)>,Json(p):Json<AcceptanceLinkInput>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !bounded_text(&p.criterion_id,128)||!bounded_text(&p.criterion_text,2048)||!bounded_text(&p.test_ref,512)
+        || !matches!(p.test_kind.as_str(),"cargo_test"|"compiler_check"|"integration_test"|"manual") {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid acceptance criterion or test mapping"));
+    }
+    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM project_tasks WHERE id=? AND project_id=?").bind(&task_id).bind(&project_id)
+        .fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
+    let id=Uuid::new_v4().to_string();let now=now_unix();
+    let result=sqlx::query("INSERT INTO acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,?,'pending',?,?)")
+        .bind(&id).bind(&project_id).bind(&task_id).bind(p.criterion_id.trim()).bind(p.criterion_text.trim()).bind(p.test_kind).bind(p.test_ref.trim()).bind(now).bind(now)
+        .execute(&state.agent_db).await;
+    if let Err(e)=result { return Err(err(StatusCode::CONFLICT,e)); }
+    Ok(Json(json!({"id":id,"task_id":task_id,"status":"pending","traceability":"criterion_linked_to_test"})))
+}
+pub async fn list_acceptance_links(State(state):State<Arc<AppState>>,Path((project_id,task_id)):Path<(String,String)>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let rows=sqlx::query("SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,evidence_json,created_at_unix,updated_at_unix FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY created_at_unix,id")
+        .bind(&project_id).bind(&task_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"criterion_id":r.get::<String,_>("criterion_id"),
+        "criterion_text":r.get::<String,_>("criterion_text"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
+        "status":r.get::<String,_>("status"),"compiler_check_id":r.get::<Option<String>,_>("compiler_check_id"),
+        "evidence":serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({})),
+        "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
+    Ok(Json(json!({"project_id":project_id,"task_id":task_id,"items":items,"total":items.len()})))
+}
+#[derive(Deserialize)]pub struct AcceptanceEvidenceInput{check_id:String}
+pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((project_id,task_id,link_id)):Path<(String,String,String)>,Json(p):Json<AcceptanceEvidenceInput>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let check=sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM compiler_checks WHERE id=? AND project_id=?")
+        .bind(&p.check_id).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler Check not found"))?;
+    let status:String=check.get("status");let exit:Option<i64>=check.get("exit_code");let timed:i64=check.get("timed_out");let limited:i64=check.get("output_limited");
+    let passed=status=="completed"&&exit==Some(0)&&timed==0&&limited==0;
+    let evidence=json!({"check_id":p.check_id,"command":check.get::<String,_>("command"),"status":status,"exit_code":exit,"timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":check.get::<i64,_>("started_at_unix")});
+    let updated=sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind='compiler_check'")
+        .bind(if passed{"passed"}else{"failed"}).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if updated.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Compiler-check acceptance link not found"));}
+    Ok(Json(json!({"link_id":link_id,"status":if passed{"passed"}else{"failed"},"evidence":evidence})))
+}
+
+#[derive(Deserialize)]pub struct CompletionJudgeInput{judge_identity:String,verdict:String,rationale:String,evidence:Value,input_sha256:String}
+pub async fn record_completion_judgement(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>,Json(p):Json<CompletionJudgeInput>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !bounded_text(&p.judge_identity,256)||!bounded_text(&p.rationale,4096)||!matches!(p.verdict.as_str(),"approve"|"reject"|"defer")
+        || p.evidence.to_string().len()>16*1024 || p.input_sha256.len()!=64 || !p.input_sha256.bytes().all(|b|b.is_ascii_hexdigit()) {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid independent completion judgement"));
+    }
+    let run=sqlx::query("SELECT status FROM agent_runs WHERE id=? AND project_id=?").bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+    let run_status:String=run.get("status");if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Completion judgement requires a stopped Agent Run"));}
+    let id=Uuid::new_v4().to_string();let now=now_unix();
+    let result=sqlx::query("INSERT INTO independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(&run_id).bind(p.judge_identity.trim()).bind(&p.verdict).bind(p.rationale.trim()).bind(p.evidence.to_string()).bind(&p.input_sha256).bind(now)
+        .execute(&state.agent_db).await;
+    if let Err(e)=result{return Err(err(StatusCode::CONFLICT,e));}
+    Ok(Json(json!({"id":id,"run_id":run_id,"run_status":run_status,"verdict":p.verdict,
+        "recorded":true,"enforcement":"record_only_until_independent_judge_runtime_and_evidence_provenance_are_verified"})))
+}
+
+#[derive(Deserialize)]pub struct MemoryLifecycleInput{state:String,reason:String,evidence:Value,evaluated_by:String}
+pub async fn update_memory_lifecycle(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,Json(p):Json<MemoryLifecycleInput>)->ApiResult{
+    if !matches!(p.state.as_str(),"active"|"quarantined"|"archived")||!bounded_text(&p.reason,2048)||!bounded_text(&p.evaluated_by,256)||p.evidence.to_string().len()>8192{
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid experience lifecycle transition"));
+    }
+    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences WHERE id=?").bind(&experience_id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
+    let id=Uuid::new_v4().to_string();let now=now_unix();
+    sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,?,?)")
+        .bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim()).bind(p.evidence.to_string()).bind(p.evaluated_by.trim()).bind(now)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})))
+}
+pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>)->ApiResult{
+    let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
+        .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(match row{Some(r)=>json!({"experience_id":experience_id,"state":r.get::<String,_>("state"),"reason":r.get::<String,_>("reason"),
+        "evidence":serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({})),"evaluated_by":r.get::<String,_>("evaluated_by"),"updated_at_unix":r.get::<i64,_>("created_at_unix")}),
+        None=>json!({"experience_id":experience_id,"state":"active","lifecycle_recorded":false})}))
+}
+
+#[derive(Deserialize)]pub struct EngineeringEventInput{run_id:Option<String>,task_id:Option<String>,component:String,event_type:String,severity:String,duration_ms:Option<i64>,details:Value}
+pub async fn record_engineering_event(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<EngineeringEventInput>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !bounded_text(&p.component,64)||!bounded_text(&p.event_type,128)||!matches!(p.severity.as_str(),"debug"|"info"|"warning"|"error"|"critical")
+        ||p.duration_ms.is_some_and(|v|v<0)||p.details.to_string().len()>16*1024{
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid observability event"));
+    }
+    let id=Uuid::new_v4().to_string();let now=now_unix();
+    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(p.run_id).bind(p.task_id).bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity).bind(p.duration_ms).bind(p.details.to_string()).bind(now)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now})))
+}
+#[derive(Deserialize)]pub struct EventQuery{limit:Option<usize>,severity:Option<String>}
+pub async fn list_engineering_events(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Query(q):Query<EventQuery>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    if q.severity.as_deref().is_some_and(|s|!matches!(s,"debug"|"info"|"warning"|"error"|"critical")){return Err(err(StatusCode::BAD_REQUEST,"Invalid severity filter"));}
+    let limit=q.limit.unwrap_or(100).clamp(1,500) as i64;
+    let rows=sqlx::query("SELECT id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix FROM engineering_observability_events WHERE project_id=? AND (? IS NULL OR severity=?) ORDER BY created_at_unix DESC,id DESC LIMIT ?")
+        .bind(&project_id).bind(q.severity.as_deref()).bind(q.severity.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"run_id":r.get::<Option<String>,_>("run_id"),"task_id":r.get::<Option<String>,_>("task_id"),
+        "component":r.get::<String,_>("component"),"event_type":r.get::<String,_>("event_type"),"severity":r.get::<String,_>("severity"),
+        "duration_ms":r.get::<Option<i64>,_>("duration_ms"),"details":serde_json::from_str::<Value>(&r.get::<String,_>("details_json")).unwrap_or(json!({})),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
+    Ok(Json(json!({"project_id":project_id,"items":items,"limit":limit})))
+}
+
+#[derive(Deserialize)]pub struct FaultPlanInput{scenario:String,parameters:Value}
+const FAULT_SCENARIOS:&[&str]=&["worker_crash_before_commit","lease_expiry_during_execution","duplicate_message_delivery","stale_evidence_after_patch","memory_verification_mismatch"];
+pub async fn plan_fault_injection(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<FaultPlanInput>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !FAULT_SCENARIOS.contains(&p.scenario.as_str())||p.parameters.to_string().len()>8192{return Err(err(StatusCode::BAD_REQUEST,"Unsupported fault scenario or oversized parameters"));}
+    let id=Uuid::new_v4().to_string();let now=now_unix();
+    let plan=json!({"scenario":p.scenario,"parameters":p.parameters,"execution_mode":"plan_only","requires_explicit_local_harness_enablement":true});
+    sqlx::query("INSERT INTO engineering_fault_injection_runs(id,project_id,scenario,status,plan_json,result_json,created_at_unix,updated_at_unix) VALUES(?,?,?,'planned',?,'{}',?,?)")
+        .bind(&id).bind(&project_id).bind(&p.scenario).bind(plan.to_string()).bind(now).bind(now).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"status":"planned","plan":plan,"warning":"This endpoint records a test plan only. It does not kill workers, alter leases, or mutate production execution."})))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn resource_scheduler_throttles_under_pressure_and_ignores_stale_samples(){
+        let sample=Some((92.0,60.0,4096,None,2));
+        let (capacity,reason)=resource_capacity(4,4,sample,(85.0,85.0,90.0,1024),1000,Some(990));
+        assert_eq!(capacity,2);assert_eq!(reason,"resource_pressure_throttled");
+        let (capacity,reason)=resource_capacity(4,4,sample,(85.0,85.0,90.0,1024),1200,Some(990));
+        assert_eq!(capacity,4);assert_eq!(reason,"telemetry_stale_policy_cap_only");
+    }
+    #[test]fn critical_resource_pressure_serializes_agent_dispatch(){
+        let (capacity,reason)=resource_capacity(4,4,Some((99.0,98.0,128,Some(99.0),4)),(85.0,85.0,90.0,1024),1000,Some(999));
+        assert_eq!(capacity,1);assert_eq!(reason,"critical_resource_pressure");
+    }
+    #[test]fn fault_injection_catalog_is_allowlisted(){
+        assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));
+        assert!(!FAULT_SCENARIOS.contains(&"arbitrary_shell_command"));
+    }
+}
