@@ -584,6 +584,13 @@ pub async fn record_completion_judgement_in_transaction(
     sqlx::query("INSERT INTO independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES(?,?,?,'crai-deterministic-evidence-judge/1',?,?,?,?,?) ON CONFLICT(project_id,run_id,judge_identity,input_sha256) DO NOTHING")
         .bind(&id).bind(project_id).bind(run_id).bind(verdict).bind(rationale).bind(evidence.to_string()).bind(&input_sha256).bind(now)
         .execute(&mut **tx).await?;
+    record_internal_engineering_event_in_transaction(
+        tx,project_id,Some(run_id),None,"completion_judge","judgement_recorded",
+        if verdict=="reject"{"warning"}else{"info"},None,
+        json!({"verdict":verdict,"acceptance_link_count":links.len(),
+            "dispatched_task_count":task_ids.len(),"review_acceptable":review_ok,
+            "review_after_latest_patch":review_after_latest_patch,"controlled_verification_passed":verification_ok})
+    ).await?;
     Ok(json!({"run_id":run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,
         "input_sha256":input_sha256,"judge_identity":"crai-deterministic-evidence-judge/1",
         "independent_of_agent_model":true,"recorded":true,
@@ -1031,7 +1038,11 @@ mod tests{
              CREATE TABLE agent_run_verification_checks(
                 check_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT NOT NULL,attached_at_unix INTEGER NOT NULL);
              CREATE TABLE project_patch_batches(
-                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL);"
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL);
+              CREATE TABLE engineering_observability_events(
+                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT,task_id TEXT,
+                 component TEXT NOT NULL,event_type TEXT NOT NULL,severity TEXT NOT NULL,
+                 duration_ms INTEGER,details_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL);"
         ).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO agent_task_dispatches VALUES('d1','p','r','t1',1),('d2','p','r','t2',2)")
             .execute(&pool).await.unwrap();
@@ -1077,6 +1088,10 @@ mod tests{
             &mut tx,"p","r","awaiting_user_verification",&fresh_review
         ).await.unwrap();
         assert_eq!(approved["verdict"],"approve");
+        let judge_events:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM engineering_observability_events WHERE component='completion_judge'"
+        ).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(judge_events,3);
         tx.commit().await.unwrap();
     }
 
