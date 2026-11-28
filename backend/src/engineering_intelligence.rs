@@ -749,6 +749,31 @@ async fn validate_observability_context(pool:&SqlitePool,project_id:&str,run_id:
     Ok(())
 }
 
+pub async fn record_internal_engineering_event_in_transaction(
+    tx:&mut Transaction<'_,Sqlite>,
+    project_id:&str,
+    run_id:Option<&str>,
+    task_id:Option<&str>,
+    component:&str,
+    event_type:&str,
+    severity:&str,
+    duration_ms:Option<i64>,
+    details:Value,
+)->Result<(),sqlx::Error>{
+    if !bounded_text(component,64)||!bounded_text(event_type,128)
+        ||!matches!(severity,"debug"|"info"|"warning"|"error"|"critical")
+        ||duration_ms.is_some_and(|value|value<0)||details.to_string().len()>16*1024{
+        return Err(sqlx::Error::Protocol("Invalid internal engineering observability event".into()));
+    }
+    sqlx::query("INSERT INTO engineering_observability_events
+        (id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix)
+        VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id).bind(task_id)
+        .bind(component).bind(event_type).bind(severity).bind(duration_ms)
+        .bind(details.to_string()).bind(now_unix()).execute(&mut **tx).await?;
+    Ok(())
+}
+
 pub async fn record_agent_runtime_event(
     pool:&SqlitePool,project_id:&str,run_id:&str,task_id:Option<&str>,role:&str,
     event_type:&str,severity:&str,duration_ms:Option<i64>,details:Value
