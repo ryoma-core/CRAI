@@ -470,6 +470,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON agent_inter_messages(project_id,run_id,task_id,sequence);
         CREATE INDEX IF NOT EXISTS idx_agent_inter_messages_recipient
             ON agent_inter_messages(project_id,run_id,recipient_role,created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS agent_inter_message_cursors (
+            run_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            last_sequence INTEGER NOT NULL CHECK(last_sequence >= 0),
+            PRIMARY KEY(run_id,task_id),
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE
+        );
 
         CREATE TABLE IF NOT EXISTS agent_run_execution_state (
             run_id TEXT PRIMARY KEY,

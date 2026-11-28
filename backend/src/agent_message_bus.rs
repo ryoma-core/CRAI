@@ -143,7 +143,11 @@ pub async fn send_message(
         return Err(err(StatusCode::CONFLICT, "Dispatch lease expired or was reassigned; stale message rejected"));
     }
     let sequence: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(sequence),0)+1 FROM agent_inter_messages WHERE run_id=? AND task_id=?"
+        "INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
+         VALUES(?,?,1)
+         ON CONFLICT(run_id,task_id) DO UPDATE
+         SET last_sequence=last_sequence+1
+         RETURNING last_sequence"
     ).bind(&run_id).bind(&input.task_id)
      .fetch_one(&mut *tx).await
      .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
