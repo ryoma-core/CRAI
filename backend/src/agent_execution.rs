@@ -13289,6 +13289,14 @@ mod inter_agent_evidence_resolution_tests {
         assert_eq!(result[2]["verification"]["status"],"rejected");
         assert_eq!(result[3]["verification"]["status"],"unverified");
 
+        let mut tiny_budget=1u64;
+        let mut one_ref=1usize;
+        let budget_result=verify_inter_agent_evidence_refs(
+            Some(&canonical_root),json!([{"kind":"file","locator":"src/lib.rs","sha256":digest}]),
+            &mut tiny_budget,&mut one_ref
+        ).await;
+        assert_eq!(budget_result[0]["verification"]["status"],"skipped_budget");
+
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }
