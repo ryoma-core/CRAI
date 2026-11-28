@@ -554,6 +554,65 @@ fn independent_consultation_succeeded(
     independent_runtimes_configured && reviewer_succeeded && tester_succeeded
 }
 
+fn arbitration_covers_specialist_findings(
+    arbitration: &Value,
+    reviewer: &Value,
+    tester: &Value,
+) -> bool {
+    if arbitration.get("status").and_then(Value::as_str) != Some("validated")
+        || reviewer.get("status").and_then(Value::as_str) != Some("validated")
+        || tester.get("status").and_then(Value::as_str) != Some("validated")
+    { return false; }
+    let Some(verdicts) = arbitration.get("verdicts").and_then(Value::as_array) else { return false; };
+    let mut expected = BTreeMap::<String, String>::new();
+    for source in [reviewer, tester] {
+        for finding in source.get("findings").and_then(Value::as_array).into_iter().flatten() {
+            let (Some(id), Some(topic)) = (
+                finding.get("id").and_then(Value::as_str),
+                finding.get("topic").and_then(Value::as_str),
+            ) else { return false; };
+            if expected.insert(id.to_string(), topic.to_string()).is_some() { return false; }
+        }
+    }
+    if expected.is_empty() || verdicts.len() != expected.len() { return false; }
+    let mut decisions = BTreeMap::<String, String>::new();
+    for verdict in verdicts {
+        let (Some(id), Some(decision)) = (
+            verdict.get("finding_id").and_then(Value::as_str),
+            verdict.get("decision").and_then(Value::as_str),
+        ) else { return false; };
+        if !expected.contains_key(id)
+            || !matches!(decision, "accept" | "reject")
+            || decisions.insert(id.to_string(), decision.to_string()).is_some()
+        { return false; }
+    }
+    if decisions.len() != expected.len() { return false; }
+    let consensus = build_conflict_consensus(reviewer, tester);
+    for topic in consensus.get("topics").and_then(Value::as_array).into_iter().flatten() {
+        if topic.get("status").and_then(Value::as_str) != Some("conflict") { continue; }
+        let ids = topic.get("findings").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|finding| finding.get("id").and_then(Value::as_str));
+        let mut accepted = 0usize;
+        let mut rejected = 0usize;
+        for id in ids {
+            match decisions.get(id).map(String::as_str) {
+                Some("accept") => accepted += 1,
+                Some("reject") => rejected += 1,
+                _ => return false,
+            }
+        }
+        if accepted == 0 || rejected == 0 { return false; }
+    }
+    true
+}
+
+fn extract_marked_section<'a>(content: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let start_index = content.find(start)? + start.len();
+    let tail = &content[start_index..];
+    let end_index = tail.find(end)?;
+    Some(tail[..end_index].trim())
+}
+
 fn independent_review_verdict(
     reviewer: &Value,
     tester: &Value,
@@ -4551,7 +4610,7 @@ async fn run_tool_followup_inner(
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
         .ok_or_else(|| "Tool feedback completion has no assistant content".to_string())?;
-    let (content, next_actions, deferred) = match parse_action_envelope(generated) {
+    let (content, mut next_actions, mut deferred) = match parse_action_envelope(generated) {
         Ok(Some((envelope, clean))) if allow_one_more_action_round => {
             (clean, envelope.actions, false)
         }
@@ -4569,16 +4628,35 @@ async fn run_tool_followup_inner(
         ),
         Err(_) => (generated.to_string(), Vec::new(), false),
     };
-    let arbitration = if role == AgentRole::Developer
+    let mut arbitration = if role == AgentRole::Developer
         && previous_answer.contains("[Independent Reviewer findings]")
     {
         let parsed = parse_agent_arbitration(&content);
         let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
         let evidence_context = format!("{}\n{}", previous_answer, result_evidence);
         validate_arbitration_evidence(parsed, &evidence_context)
-    } else {
-        Value::Null
-    };
+    } else { Value::Null };
+    if role == AgentRole::Developer
+        && previous_answer.contains("[Independent Reviewer findings]")
+    {
+        let reviewer_text = extract_marked_section(previous_answer,
+            "[Independent Reviewer findings]", "[Independent Tester findings]").unwrap_or_default();
+        let tester_text = extract_marked_section(previous_answer,
+            "[Independent Tester findings]", "[Structured cross-role consensus]").unwrap_or_default();
+        let reviewer = parse_specialist_findings(reviewer_text, "Reviewer");
+        let tester = parse_specialist_findings(tester_text, "Tester");
+        let arbitration_complete = arbitration_covers_specialist_findings(&arbitration, &reviewer, &tester);
+        if !arbitration_complete {
+            if !next_actions.is_empty() { deferred = true; }
+            next_actions.clear();
+            if let Some(object) = arbitration.as_object_mut() {
+                object.insert("automatic_actions_blocked".into(), json!(true));
+                object.insert("gate_reason".into(), json!("Every specialist finding must receive an evidence-backed accept/reject decision; unresolved conflicts or deferred findings block automatic follow-up actions."));
+            }
+        } else if let Some(object) = arbitration.as_object_mut() {
+            object.insert("automatic_actions_blocked".into(), json!(false));
+        }
+    }
     let specialist_findings = match role {
         AgentRole::Reviewer | AgentRole::Tester => {
             let role_name = if role == AgentRole::Reviewer {
@@ -12719,6 +12797,38 @@ mod tests {
         assert!(!independent_consultation_succeeded(true, true, false));
         assert!(!independent_consultation_succeeded(true, false, false));
         assert!(!independent_consultation_succeeded(false, true, true));
+    }
+
+    #[test]
+    fn arbitration_must_cover_all_findings_and_resolve_each_conflict() {
+        let reviewer = json!({"status":"validated","role":"Reviewer","findings":[
+            {"id":"R-1","topic":"lease fencing","severity":"high","claim":"Old workers are fenced."}
+        ]});
+        let tester = json!({"status":"validated","role":"Tester","findings":[
+            {"id":"T-1","topic":"lease fencing","severity":"high","claim":"Old workers can still finalize."}
+        ]});
+        let resolved = json!({"status":"validated","verdicts":[
+            {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"reject"}
+        ]});
+        assert!(arbitration_covers_specialist_findings(&resolved,&reviewer,&tester));
+        let unresolved = json!({"status":"validated","verdicts":[
+            {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"accept"}
+        ]});
+        assert!(!arbitration_covers_specialist_findings(&unresolved,&reviewer,&tester));
+        let omitted = json!({"status":"validated","verdicts":[{"finding_id":"R-1","decision":"accept"}]});
+        assert!(!arbitration_covers_specialist_findings(&omitted,&reviewer,&tester));
+        let deferred = json!({"status":"validated","verdicts":[
+            {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"defer"}
+        ]});
+        assert!(!arbitration_covers_specialist_findings(&deferred,&reviewer,&tester));
+    }
+
+    #[test]
+    fn arbitration_section_extraction_is_bounded_by_exact_markers() {
+        let content = "[Independent Reviewer findings] reviewer [Independent Tester findings] tester [Structured cross-role consensus] {}";
+        assert_eq!(extract_marked_section(content,"[Independent Reviewer findings]","[Independent Tester findings]"),Some("reviewer"));
+        assert_eq!(extract_marked_section(content,"[Independent Tester findings]","[Structured cross-role consensus]"),Some("tester"));
+        assert_eq!(extract_marked_section(content,"missing","[Structured cross-role consensus]"),None);
     }
 
     #[test]
