@@ -1035,6 +1035,12 @@ async fn auto_attach_acceptance_evidence(
          .execute(&mut **tx).await?;
         if updated.rows_affected()==1{
             attached+=1;
+            crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
+                tx,project_id,None,Some(&task_id),"acceptance","evidence_auto_attached",
+                if evidence_status=="passed"{"info"}else{"warning"},None,
+                json!({"link_id":link_id.clone(),"check_id":check_id,"test_kind":test_kind.clone(),
+                    "status":evidence_status,"fresh_after_latest_patch":fresh})
+            ).await?;
             agent_control::record_event_in_transaction(
                 &mut **tx,project_id,"acceptance.evidence_auto_attached",Some(&link_id),
                 json!({"task_id":task_id.clone(),"check_id":check_id,"status":evidence_status,
@@ -1920,7 +1926,22 @@ mod acceptance_auto_link_tests {
              CREATE TABLE project_execution_audit(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,event_type TEXT NOT NULL,resource_id TEXT,
                 actor TEXT NOT NULL,details_json TEXT NOT NULL,previous_hash TEXT,event_hash TEXT NOT NULL,
-                created_at_unix INTEGER NOT NULL);"
+                created_at_unix INTEGER NOT NULL);
+             CREATE TABLE engineering_observability_events(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT,task_id TEXT,
+                component TEXT NOT NULL,event_type TEXT NOT NULL,severity TEXT NOT NULL,
+                duration_ms INTEGER,details_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE semantic_repair_lineage_cursors(
+                project_id TEXT NOT NULL,repair_id TEXT NOT NULL,last_sequence INTEGER NOT NULL,
+                PRIMARY KEY(project_id,repair_id)
+             );
+             CREATE TABLE semantic_repair_lineage(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT,patch_batch_id TEXT NOT NULL,
+                repair_id TEXT NOT NULL,parent_event_id TEXT,sequence INTEGER NOT NULL,event_type TEXT NOT NULL,
+                summary TEXT NOT NULL,metadata_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
+                UNIQUE(project_id,repair_id,sequence)
+             );"
         ).execute(&pool).await.unwrap();
         sqlx::query(
             "INSERT INTO acceptance_test_links VALUES
@@ -1949,6 +1970,14 @@ mod acceptance_auto_link_tests {
         assert_eq!(statuses[0],("passed".into(),Some("check-1".into())));
         assert_eq!(statuses[1],("stale".into(),Some("check-1".into())));
         assert_eq!(statuses[2],("pending".into(),None));
+        let event_count:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM engineering_observability_events WHERE component='acceptance' AND event_type='evidence_auto_attached'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(event_count,2);
+        let lineage_count:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM semantic_repair_lineage WHERE event_type='verification_attached'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(lineage_count,1);
         pool.close().await;
     }
 }
