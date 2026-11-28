@@ -13117,8 +13117,6 @@ mod inter_agent_dispatch_fence_tests {
         assert_eq!(state_table_exists, 0);
     }
 }
-    }
-}
 
 #[cfg(test)]
 mod dynamic_recipient_tests {
