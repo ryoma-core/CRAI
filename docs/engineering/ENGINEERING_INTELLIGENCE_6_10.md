@@ -31,7 +31,7 @@ $env:CRAI_CONTROL_TOKEN = "<32-256-character-control-token>"
 Linux:
 
 ```bash
-export CRAI_CONTROL_TOKEN="<project-authorized-token>"
+export CRAI_CONTROL_TOKEN="<32-256-character-control-token>"
 chmod +x scripts/collect-crai-resource-telemetry.sh
 ./scripts/collect-crai-resource-telemetry.sh --project-id "<project-id>" --interval-seconds 15
 ```
@@ -150,7 +150,7 @@ Windows PowerShell: `scripts/Collect-CRAIResourceTelemetry.ps1 -ProjectId <id> -
 
 Linux: `scripts/collect-crai-resource-telemetry.sh --project-id <id> --api-base-url http://127.0.0.1:8080`.
 
-Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. Each request authenticates with the server's `CRAI_CONTROL_TOKEN`; the project must also have a reusable `workspace.write` grant because one-time grants are consumed by the first sample. The collector endpoint requires the `x-crai-control-token` header matching the server's `CRAI_CONTROL_TOKEN`, plus a reusable (not one-time) project-scoped `workspace.write` permission grant. The control token is a shared secret: keep it out of source control and process logs, and keep the CRAI API bound to a trusted interface.
+Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. Each request must include the `x-crai-control-token` header matching the server's `CRAI_CONTROL_TOKEN`. The project must also have a reusable (not one-time) project-scoped `workspace.write` grant. The control token is a shared secret: keep it out of source control and process logs, and keep the CRAI API bound to a trusted interface.
 
 ## Explicit limitations before declaring complete
 
