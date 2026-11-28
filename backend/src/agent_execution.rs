@@ -13215,3 +13215,45 @@ mod dynamic_recipient_tests {
         assert!(terminal_role_recipients(AgentRole::Developer,Some(&wrong_shape)).is_err());
     }
 }
+
+
+#[cfg(test)]
+mod inter_agent_evidence_resolution_tests {
+    use super::verify_inter_agent_evidence_refs;
+    use serde_json::json;
+    use sha2::{Digest,Sha256};
+    use sqlx::sqlite::SqlitePoolOptions;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn file_evidence_is_root_confined_and_sha256_checked() {
+        let root=std::env::temp_dir().join(format!("crai-evidence-{}",Uuid::new_v4()));
+        tokio::fs::create_dir_all(root.join("src")).await.unwrap();
+        let content=b"pub fn verified_evidence() -> bool { true }";
+        tokio::fs::write(root.join("src/lib.rs"),content).await.unwrap();
+
+        let pool=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY,root_path TEXT)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,root_path) VALUES('p',?)")
+            .bind(root.to_string_lossy().to_string()).execute(&pool).await.unwrap();
+
+        let digest=hex::encode(Sha256::digest(content));
+        let result=verify_inter_agent_evidence_refs(&pool,"p",json!([
+            {"kind":"file","locator":"src/lib.rs","sha256":digest},
+            {"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)},
+            {"kind":"file","locator":"../outside.txt"},
+            {"kind":"symbol","locator":"verified_evidence"}
+        ])).await;
+
+        assert_eq!(result[0]["verification"]["status"],"verified");
+        assert_eq!(result[0]["verification"]["byte_length"],content.len());
+        assert_eq!(result[1]["verification"]["status"],"hash_mismatch");
+        assert_eq!(result[2]["verification"]["status"],"rejected");
+        assert_eq!(result[3]["verification"]["status"],"unverified");
+
+        pool.close().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+}
