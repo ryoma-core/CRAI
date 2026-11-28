@@ -509,14 +509,15 @@ fn parse_specialist_findings(content: &str, role: &str) -> Value {
         let Some(evidence) = finding.get("evidence_refs").and_then(Value::as_array) else {
             return json!({"status":"invalid","role":role,"reason":"Finding evidence_refs must be an array","findings":[]});
         };
-        if evidence.is_empty()
-            || evidence.len() > 8
-            || evidence.iter().any(|item| {
-                item.as_str()
-                    .is_none_or(|value| value.trim().is_empty() || value.len() > 256)
-            })
-        {
-            return json!({"status":"invalid","role":role,"reason":"Each finding requires 1 to 8 bounded evidence references","findings":[]});
+        let evidence_value=Value::Array(evidence.clone());
+        if evidence.is_empty()||evidence.len()>8
+            ||crate::agent_message_bus::validate_evidence_refs(&evidence_value).is_err()
+            ||evidence.iter().any(|item|{
+                !matches!(item.get("kind").and_then(Value::as_str),Some("file"|"artifact"))
+                    ||item.get("sha256").and_then(Value::as_str).is_none()
+            }){
+            return json!({"status":"invalid","role":role,
+                "reason":"Each finding requires 1 to 8 project file/artifact references with a SHA-256 digest","findings":[]});
         }
         normalized.push(json!({
             "id":id,"topic":topic.to_ascii_lowercase(),
@@ -4168,7 +4169,7 @@ async fn run_tool_followup_inner(
     followup_instruction.push_str(&format!("\n\n{role_instruction}"));
     if matches!(role, AgentRole::Reviewer | AgentRole::Tester) {
         followup_instruction.push_str(
-            "\nReturn one structured evidence record in <crai_findings>{...}</crai_findings>. Schema: {\"version\":1,\"findings\":[{\"id\":\"R-1\",\"topic\":\"stable-short-topic\",\"severity\":\"critical|high|medium|low|info\",\"claim\":\"one precise finding\",\"evidence_refs\":[\"path:line or tool-result reference\"]}]}. Use 0 to 16 findings; each finding must cite 1 to 8 concrete evidence references. Do not invent evidence. An empty findings array is valid when no supported issue exists. Keep explanatory prose outside the block."
+            "\nReturn one structured evidence record in <crai_findings>{...}</crai_findings>. Schema: {\"version\":1,\"findings\":[{\"id\":\"R-1\",\"topic\":\"stable-short-topic\",\"severity\":\"critical|high|medium|low|info\",\"claim\":\"one precise finding\",\"evidence_refs\":[{\"kind\":\"file\",\"locator\":\"project-relative/path\",\"sha256\":\"64-hex digest from inspect_project_file\"}]}]}. Use 0 to 16 findings; each finding must cite 1 to 8 concrete file/artifact references with the exact SHA-256 from tool output. Do not use path:line strings, invent hashes, or cite unresolved evidence. An empty findings array is valid when no supported issue exists. Keep explanatory prose outside the block."
         );
     }
     let task_intent = request_payload
