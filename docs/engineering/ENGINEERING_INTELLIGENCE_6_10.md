@@ -137,7 +137,7 @@ Then verify the new runtime flows against a disposable project:
 3. Create a task acceptance mapping, attach a successful and failed compiler check, and inspect the link status.
 4. Run the completion judge on a stopped Agent Run with complete, failed, and incomplete evidence.
 5. Evaluate an experience and verify that quarantined/archived memories no longer appear in list/context retrieval.
-6. Create and run each allowlisted fault-injection scenario with the local-only environment flag enabled.
+6. Create and run each allowlisted fault-injection scenario with the local-only environment flag enabled. The `backend/tests/fault_recovery.rs` integration test separately verifies real process termination and SQLite recovery.
 
 ## Local resource collectors
 
@@ -151,5 +151,5 @@ Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory sam
 
 - Integration/manual acceptance mappings still need trusted test-run artifact adapters. Those mappings remain pending and cannot approve completion.
 - Lifecycle evaluation is a bounded policy baseline, not a learned quality model.
-- Fault-injection scenarios currently validate isolated invariants, not full process-level crash/restart behavior.
+- Fault-injection API scenarios validate isolated invariants. The backend integration suite additionally kills a separate worker process while a SQLite transaction is open, then reopens the database and verifies rollback.
 - Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and end-to-end runtime checks are required before these features can be marked verified.
