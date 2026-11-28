@@ -122,6 +122,7 @@ Supported scenarios:
 - \`duplicate_message_delivery\`
 - \`stale_evidence_after_patch\`
 - \`memory_verification_mismatch\`
+- \`repair_lineage_delete_rejected\`
 
 Execution is disabled unless `CRAI_FAULT_INJECTION_ENABLED=1` is set. The runtime runner uses isolated in-memory SQLite fixtures for transactional rollback, lease fencing, duplicate delivery, stale verification, and memory-provenance checks; it does not kill production workers, rewrite project leases, or mutate project files.
 
