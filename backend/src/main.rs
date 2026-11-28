@@ -4155,9 +4155,18 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let citation_url =
         configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &reviewer_url);
     let primary_runtime = state.runtime_url.trim_end_matches('/');
+    let primary_runtime_identity =
+        agent_execution::canonical_runtime_identity(&state.runtime_url);
     let primary_text_model = std::env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
     let fallback_model_for_url = |url: &str| {
-        if url.trim_end_matches('/') == primary_runtime {
+        let same_as_primary = match (
+            &primary_runtime_identity,
+            agent_execution::canonical_runtime_identity(url),
+        ) {
+            (Some(primary), Some(candidate)) => primary == &candidate,
+            _ => false,
+        };
+        if same_as_primary {
             primary_text_model.as_str()
         } else {
             ""
@@ -4220,7 +4229,8 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let identities_verified = reviewer.get("identity_verified").and_then(Value::as_bool)
         == Some(true)
         && tester.get("identity_verified").and_then(Value::as_bool) == Some(true);
-    let primary_hash = std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256")
+    let primary_hash = std::env::var("CRAI_PRIMARY_MODEL_SHA256")
+        .or_else(|_| std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256"))
         .or_else(|_| std::env::var("CRAI_MODEL_SHA256"))
         .unwrap_or_default();
     let reviewer_hash = std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default();
