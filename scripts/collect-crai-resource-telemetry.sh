@@ -36,7 +36,9 @@ sample_once() {
   fi
   local body
   body=$(printf '{"cpu_percent":%s,"memory_percent":%s,"free_memory_mb":%s,"gpu_memory_percent":%s,"source":"linux-local-collector"}' "$cpu" "$memory" "$free_mb" "$gpu_json")
-  curl --fail --silent --show-error --max-time 10 -X POST "${API_BASE_URL%/}/api/projects/${PROJECT_ID}/resource-samples" -H "Content-Type: application/json" --data "$body" >/dev/null
+  if ! curl --fail --silent --show-error --max-time 10 -X POST "${API_BASE_URL%/}/api/projects/${PROJECT_ID}/resource-samples" -H "Content-Type: application/json" --data "$body" >/dev/null; then
+    return 1
+  fi
   printf '[%s] CPU=%s%% RAM=%s%% Free=%sMB GPU=%s submitted\n' "$(date --iso-8601=seconds)" "$cpu" "$memory" "$free_mb" "$gpu_json"
 }
 while true; do
