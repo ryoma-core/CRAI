@@ -6080,6 +6080,10 @@ async fn claim_repair_attempt(
     Ok(true)
 }
 
+fn completion_judge_required_for_run(dispatched_task_count:i64,acceptance_link_count:i64)->bool{
+    dispatched_task_count>0||acceptance_link_count>0
+}
+
 async fn finalize_agent_run(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -6173,7 +6177,9 @@ async fn finalize_agent_run(
             .map_err(|error|format!("Could not inspect completion acceptance mappings: {error}"))?;
         // New task-dispatch runs must fail closed even when a mapping is missing.
         // Only genuinely legacy runs with no dispatch records remain advisory.
-        let completion_judge_required=dispatched_task_count>0 || mapped_acceptance_count>0;
+        let completion_judge_required=completion_judge_required_for_run(
+            dispatched_task_count,mapped_acceptance_count
+        );
         let candidate_results=Value::Array(compact_action_results(results));
         match crate::engineering_intelligence::record_completion_judgement_in_transaction(
             &mut tx,project_id,run_id,"completed",&candidate_results
@@ -13298,5 +13304,19 @@ mod inter_agent_evidence_resolution_tests {
         assert_eq!(budget_result[0]["verification"]["status"],"skipped_budget");
 
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod completion_judge_dispatch_policy_tests {
+    use super::completion_judge_required_for_run;
+
+    #[test]
+    fn unmapped_dispatched_runs_still_require_the_judge() {
+        assert!(!completion_judge_required_for_run(0,0));
+        assert!(completion_judge_required_for_run(1,0));
+        assert!(completion_judge_required_for_run(3,0));
+        assert!(completion_judge_required_for_run(0,1));
     }
 }
