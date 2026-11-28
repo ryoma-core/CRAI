@@ -77,7 +77,11 @@ async fn killing_worker_process_rolls_back_uncommitted_sqlite_state() {
         }
         thread::sleep(Duration::from_millis(25));
     }
-    assert!(marker.exists(), "child did not reach the uncommitted transaction");
+    if !marker.exists() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("child did not reach the uncommitted transaction");
+    }
 
     child.kill().expect("terminate child while transaction is uncommitted");
     let _ = child.wait();
