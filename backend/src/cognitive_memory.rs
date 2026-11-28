@@ -146,6 +146,8 @@ pub async fn list_experiences(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ExperienceQuery>,
 ) -> ApiResult {
+    crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db,128).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
     let needle = q.q.as_deref().unwrap_or("").trim();
     if needle.len() > 512 {
@@ -174,7 +176,7 @@ pub async fn list_experiences(
              SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
              WHERE lifecycle.experience_id=cognitive_experiences.id
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1
-           ),'active')='active'
+           ),'quarantined')='active'
          ORDER BY created_at DESC,id LIMIT 500",
     )
     .bind(q.category.as_deref())
@@ -285,7 +287,7 @@ pub async fn delete_experience(
     })))
 }
 
-fn experience_outcome_class_with_provenance(
+pub(crate) fn experience_outcome_class_with_provenance(
     outcome: &str,
     source_run_id: Option<&str>,
     verification_run_id: Option<&str>,
@@ -461,6 +463,7 @@ mod verification_weight_tests {
 
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
 pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
+    let _ = crate::engineering_intelligence::evaluate_pending_experiences(pool,128).await;
     let mut sections = Vec::<String>::new();
     if let Ok(Some(row)) = sqlx::query(
         "SELECT personality_json, philosophy_json, communication_json, boundaries_json
@@ -508,7 +511,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
                WHERE lifecycle.experience_id=cognitive_experiences.id
                ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1
-             ),'active')='active'
+             ),'quarantined')='active'
              ORDER BY created_at DESC, id LIMIT 500"
         ).fetch_all(pool).await {
             let mut ranked = Vec::<(f64, String, String)>::new();
