@@ -42,6 +42,6 @@ sample_once() {
 }
 while true; do
   if ! sample_once; then echo "Resource telemetry submission failed" >&2; fi
-  ((ONCE == 1)) && break
+  if (( ONCE == 1 )); then break; fi
   sleep "$INTERVAL_SECONDS"
 done
