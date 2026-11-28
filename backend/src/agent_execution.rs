@@ -893,8 +893,9 @@ async fn verify_specialist_findings_evidence(
     let mut remaining_bytes=4*1024*1024u64;
     let mut remaining_refs=32usize;
     let mut output=findings;
-    let Some(items)=output.get_mut("findings").and_then(Value::as_array_mut) else{return output};
-    if items.is_empty(){
+    let has_findings=output.get("findings").and_then(Value::as_array)
+        .is_some_and(|items|!items.is_empty());
+    if !has_findings{
         if let Some(object)=output.as_object_mut(){
             object.insert("status".into(),json!("evidence_unverified"));
             object.insert("evidence_verification".into(),json!({
@@ -905,6 +906,7 @@ async fn verify_specialist_findings_evidence(
         }
         return output;
     }
+    let Some(items)=output.get_mut("findings").and_then(Value::as_array_mut) else{return output};
     let mut all_verified=true;
     let mut total_refs=0usize;
     for finding in items.iter_mut(){
