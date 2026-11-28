@@ -613,6 +613,7 @@ pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((projec
          .bind(now).bind(now).bind(&run_id).bind(&project_id).execute(&mut *tx).await
          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         if updated.rows_affected()!=1{
+            tx.rollback().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             return Err(err(StatusCode::CONFLICT,"Agent Run status changed during completion judgement"));
         }
         let task_status=if verdict=="approve"{"completed"}else{"failed"};
