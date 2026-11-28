@@ -309,15 +309,16 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
     ).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let evidence_is_fresh=acceptance_evidence_is_fresh(started_at,latest_patch_at);
-    let passed=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0&&evidence_is_fresh;
+    let check_succeeded=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0;
+    let evidence_status=acceptance_evidence_status(check_succeeded,evidence_is_fresh);
     let evidence=json!({"check_id":p.check_id,"execution_kind":test_kind,"command":command,"status":status,"exit_code":exit,
         "timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":started_at,
         "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":evidence_is_fresh});
     sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind=?")
-        .bind(if passed{"passed"}else{"failed"}).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id).bind(&test_kind)
+        .bind(evidence_status).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id).bind(&test_kind)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"link_id":link_id,"execution_kind":test_kind,"status":if passed{"passed"}else if !evidence_is_fresh{"stale"}else{"failed"},"evidence":evidence})))
+    Ok(Json(json!({"link_id":link_id,"execution_kind":test_kind,"status":evidence_status,"evidence":evidence})))
 }
 
 pub async fn attach_manual_acceptance_evidence(
@@ -373,6 +374,10 @@ pub async fn attach_manual_acceptance_evidence(
     tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"link_id":link_id,"status":if p.passed{"passed"}else{"failed"},
         "evidence":evidence,"attestation_required_control_token":true})))
+}
+
+fn acceptance_evidence_status(check_succeeded:bool,evidence_is_fresh:bool)->&'static str{
+    if !evidence_is_fresh{"stale"}else if check_succeeded{"passed"}else{"failed"}
 }
 
 fn acceptance_evidence_is_fresh(started_at_unix:i64, latest_patch_at_unix:Option<i64>)->bool {
@@ -701,6 +706,11 @@ mod tests{
         assert_eq!(reason,"resource_policy_not_configured");
     }
 
+    #[test]fn stale_acceptance_evidence_is_not_misclassified_as_a_test_failure(){
+        assert_eq!(acceptance_evidence_status(true,false),"stale");
+        assert_eq!(acceptance_evidence_status(false,true),"failed");
+        assert_eq!(acceptance_evidence_status(true,true),"passed");
+    }
     #[test]fn acceptance_evidence_must_start_strictly_after_latest_patch(){
         assert!(acceptance_evidence_is_fresh(101,Some(100)));
         assert!(!acceptance_evidence_is_fresh(100,Some(100)));
