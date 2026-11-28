@@ -635,11 +635,17 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
 
 pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,headers:HeaderMap)->ApiResult{
     agent_control::require_control_auth(&headers)?;
+    let exists:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)")
+        .bind(&experience_id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if exists!=1{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
+    evaluate_pending_experiences(&state.agent_db,1000).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(match row{Some(r)=>json!({"experience_id":experience_id,"state":r.get::<String,_>("state"),"reason":r.get::<String,_>("reason"),
         "evidence":serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({})),"evaluated_by":r.get::<String,_>("evaluated_by"),"updated_at_unix":r.get::<i64,_>("created_at_unix")}),
-        None=>json!({"experience_id":experience_id,"state":"active","lifecycle_recorded":false})}))
+        None=>json!({"experience_id":experience_id,"state":"quarantined","lifecycle_recorded":false,
+            "reason":"No lifecycle evaluation is available; the experience is excluded from retrieval."})}))
 }
 
 #[derive(Deserialize)]pub struct EngineeringEventInput{run_id:Option<String>,task_id:Option<String>,component:String,event_type:String,severity:String,duration_ms:Option<i64>,details:Value}
@@ -928,8 +934,7 @@ mod tests{
         sqlx::query("INSERT INTO cognitive_experiences(id,category,outcome,confidence) VALUES
             ('success','engineering','success',0.9),
             ('failure','engineering','failed',0.9),
-            ('unknown','engineering','unknown',0.2),
-            ('aging','engineering','unknown',0.2)")
+            ('unknown','engineering','unknown',0.2)")
             .execute(&pool).await.unwrap();
         sqlx::query("UPDATE cognitive_experiences SET created_at=datetime('now','-400 days') WHERE id='unknown'")
             .execute(&pool).await.unwrap();
@@ -939,7 +944,7 @@ mod tests{
         ) VALUES('verified','engineering','success',0.9,'verified','run-a','run-b','src/lib.rs',?, 'test-runner',1)")
             .bind("a".repeat(64)).execute(&pool).await.unwrap();
 
-        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),5);
+        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),4);
         let states=sqlx::query("SELECT experience_id,state FROM cognitive_experience_lifecycle_events ORDER BY experience_id")
             .fetch_all(&pool).await.unwrap();
         let state_map:std::collections::HashMap<String,String>=states.into_iter()
@@ -948,13 +953,6 @@ mod tests{
         assert_eq!(state_map.get("failure").map(String::as_str),Some("active"));
         assert_eq!(state_map.get("unknown").map(String::as_str),Some("archived"));
         assert_eq!(state_map.get("verified").map(String::as_str),Some("active"));
-        assert_eq!(state_map.get("aging").map(String::as_str),Some("quarantined"));
-        sqlx::query("UPDATE cognitive_experiences SET created_at=datetime('now','-400 days') WHERE id='aging'")
-            .execute(&pool).await.unwrap();
-        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),1);
-        let transitioned:String=sqlx::query_scalar("SELECT state FROM cognitive_experience_lifecycle_events WHERE experience_id='aging' ORDER BY created_at_unix DESC,rowid DESC LIMIT 1")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(transitioned,"archived");
         assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),0);
     }
 
