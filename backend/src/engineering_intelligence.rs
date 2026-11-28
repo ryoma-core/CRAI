@@ -1104,3 +1104,44 @@ mod observability_provenance_tests {
         assert!(validate_observability_context(&pool,"p1",Some("r1"),Some("t1")).await.is_ok());
     }
 }
+
+
+#[cfg(test)]
+mod agent_runtime_observability_tests {
+    use super::record_agent_runtime_event;
+    use serde_json::json;
+    use sqlx::{Row,sqlite::SqlitePoolOptions};
+
+    #[tokio::test]
+    async fn role_runtime_events_are_linked_to_the_dispatched_task() {
+        let pool=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_runs(id TEXT,project_id TEXT);
+             CREATE TABLE project_tasks(id TEXT,project_id TEXT);
+             CREATE TABLE agent_task_dispatches(project_id TEXT,agent_run_id TEXT,task_id TEXT);
+             CREATE TABLE engineering_observability_events(
+                id TEXT PRIMARY KEY,project_id TEXT,run_id TEXT,task_id TEXT,component TEXT,
+                event_type TEXT,severity TEXT,duration_ms INTEGER,details_json TEXT,created_at_unix INTEGER);
+             INSERT INTO agent_runs VALUES('run-1','p1');
+             INSERT INTO project_tasks VALUES('task-1','p1');
+             INSERT INTO agent_task_dispatches VALUES('p1','run-1','task-1');"
+        ).execute(&pool).await.unwrap();
+
+        record_agent_runtime_event(&pool,"p1","run-1",Some("task-1"),"Reviewer",
+            "request_started","info",None,json!({"model":"reviewer-model"})).await.unwrap();
+        record_agent_runtime_event(&pool,"p1","run-1",Some("task-1"),"Reviewer",
+            "request_completed","info",Some(1250),json!({"http_status":200})).await.unwrap();
+
+        let rows=sqlx::query("SELECT component,event_type,duration_ms FROM engineering_observability_events ORDER BY created_at_unix,rowid")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0].get::<String,_>("component"),"agent_runtime.Reviewer");
+        assert_eq!(rows[0].get::<String,_>("event_type"),"request_started");
+        assert_eq!(rows[1].get::<String,_>("event_type"),"request_completed");
+        assert_eq!(rows[1].get::<Option<i64>,_>("duration_ms"),Some(1250));
+
+        assert!(record_agent_runtime_event(&pool,"p1","run-1",Some("task-foreign"),"Reviewer",
+            "request_completed","info",Some(1),json!({})).await.is_err());
+    }
+}
