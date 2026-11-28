@@ -469,10 +469,10 @@ fn outcome_has_marker(outcome:&str,markers:&[&str])->bool{
 fn classify_memory_lifecycle(provenance:bool,confidence:f64,age_days:f64,outcome:&str)->(&'static str,&'static str){
     let is_failure=outcome_has_marker(outcome,&["failed","failure","error"]);
     let is_success=outcome_has_marker(outcome,&["success","passed","completed"]);
-    if provenance&&is_success&&confidence>=0.65{
-        ("active","Verified success has independent provenance and sufficient confidence.")
-    }else if is_failure{
+    if is_failure{
         ("active","Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.")
+    }else if provenance&&is_success&&confidence>=0.65{
+        ("active","Verified success has independent provenance and sufficient confidence.")
     }else if age_days>365.0&&confidence<0.35{
         ("archived","Low-confidence experience is older than the retention review horizon.")
     }else if is_success{
@@ -755,6 +755,7 @@ mod tests{
         assert_eq!(classify_memory_lifecycle(true,0.95,1.0,"failed").1,
             "Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.");
         assert_eq!(classify_memory_lifecycle(true,0.95,1.0,"unknown").0,"quarantined");
+        assert!(classify_memory_lifecycle(true,0.95,1.0,"success but failed").1.contains("anti-pattern"));
     }
     #[test]fn fault_injection_catalog_is_allowlisted(){
         assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));
