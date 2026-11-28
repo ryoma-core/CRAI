@@ -110,7 +110,7 @@ No automatic deletion is performed. Both experience listing and memory-context c
 Structured project events can be recorded and queried:
 - POST/GET \`/api/projects/{project_id}/engineering-events\`
 
-The DAG dispatch path emits resource-capacity decisions automatically. Agent model calls emit role-scoped `request_started`, `request_completed`, and `request_failed` events with run/task provenance, runtime identity, HTTP status, and elapsed time where available. These internal events are best-effort so telemetry write failures do not stop agent execution.
+The DAG dispatch path emits resource-capacity decisions automatically. Agent runtime requests record start/completion/failure events; Multi-Agent handoffs, automatic Acceptance Evidence attachment, and deterministic Completion Judge decisions are also recorded transactionally in the project observability stream.
 
 Fault injection is allowlisted and isolated:
 - POST \`/api/projects/{project_id}/fault-injection/plans\` creates a plan.
