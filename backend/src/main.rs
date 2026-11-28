@@ -391,6 +391,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/projects/{project_id}/fault-injection/plans",
             post(engineering_intelligence::plan_fault_injection),
         )
+        .route(
+            "/api/projects/{project_id}/fault-injection/plans/{plan_id}/run",
+            post(engineering_intelligence::run_fault_injection_plan),
+        )
         .route("/health", get(health))
         .route("/ready", get(knowledge_ready))
         .route("/api/knowledge/index/status", get(knowledge_index_status))

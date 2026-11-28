@@ -3,6 +3,7 @@ use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
+use sha2::Digest;
 use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
 
@@ -236,7 +237,7 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
         .bind(&p.check_id).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler Check not found"))?;
     let status:String=check.get("status");let exit:Option<i64>=check.get("exit_code");let timed:i64=check.get("timed_out");let limited:i64=check.get("output_limited");
-    let passed=status=="completed"&&exit==Some(0)&&timed==0&&limited==0;
+    let passed=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0;
     let evidence=json!({"check_id":p.check_id,"command":check.get::<String,_>("command"),"status":status,"exit_code":exit,"timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":check.get::<i64,_>("started_at_unix")});
     let updated=sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind='compiler_check'")
         .bind(if passed{"passed"}else{"failed"}).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id)
@@ -427,7 +428,6 @@ async fn execute_fault_scenario(scenario:&str)->Result<Value,String>{
         _=>Err("Unsupported fault scenario".into())
     }
 }
-#[derive(Deserialize)]pub struct FaultRunPath{ }
 pub async fn run_fault_injection_plan(State(state):State<Arc<AppState>>,Path((project_id,plan_id)):Path<(String,String)>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
     let enabled=std::env::var("CRAI_FAULT_INJECTION_ENABLED").ok().is_some_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"on"));

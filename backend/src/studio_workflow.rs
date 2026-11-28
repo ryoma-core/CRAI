@@ -1343,6 +1343,12 @@ async fn claim_ready_tasks_impl(
     // own Agent Run, role-state history, action checkpoints and approval gates.
     // The scheduler only starts work after the explicit claim API call.
     let launched_count = claimed.len();
+    if let Err(error) = crate::engineering_intelligence::record_scheduler_observation(
+        &state.agent_db, &project_id, requested, resource_parallelism,
+        resource_decision, launched_count, now
+    ).await {
+        eprintln!("Engineering scheduler telemetry could not be persisted for {project_id}: {error}");
+    }
     for claim in claimed.iter().cloned() {
         let task_id = claim["task_id"].as_str().unwrap_or_default().to_string();
         let dispatch_id = claim["dispatch_id"]
