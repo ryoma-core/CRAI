@@ -44,6 +44,9 @@ fn valid_role(role: &str) -> bool {
 fn validate_evidence_refs(value: &Value) -> Result<(), &'static str> {
     let refs = value.as_array().ok_or("evidence_refs must be an array")?;
     if refs.len() > 16 { return Err("At most 16 evidence references are allowed"); }
+    if value.to_string().len() > 16 * 1024 {
+        return Err("Serialized evidence_refs must not exceed 16384 bytes");
+    }
     for item in refs {
         let object = item.as_object().ok_or("Each evidence reference must be an object")?;
         let kind = object.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -159,7 +162,7 @@ pub async fn send_message(
     .execute(&mut *tx).await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     crate::agent_control::record_event_in_transaction(
-        &mut tx, &project_id, "agent.message_published", Some(&id),
+        &mut *tx, &project_id, "agent.message_published", Some(&id),
         json!({"run_id":run_id,"task_id":input.task_id,"sequence":sequence,
             "sender_role":input.sender_role,"recipient_role":input.recipient_role,
             "message_type":input.message_type,"dispatch_id":input.dispatch_id,
@@ -207,7 +210,7 @@ pub async fn list_messages(
              FROM agent_inter_messages WHERE project_id=? AND run_id=? AND sequence>?
              ORDER BY created_at_unix ASC,task_id ASC,sequence ASC LIMIT ?"
         ).bind(&project_id).bind(&run_id)
-         .bind(query.after_sequence.unwrap_or(0).max(0)).bind(limit)
+         .bind(0i64).bind(limit)
          .fetch_all(&state.agent_db).await
     }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let messages: Vec<Value> = rows.into_iter().map(|row| {
@@ -238,7 +241,9 @@ mod tests {
     #[test]
     fn evidence_reference_validation_rejects_unknown_or_unbounded_refs() {
         assert!(validate_evidence_refs(&json!([{"kind":"secret","locator":"x"}])).is_err());
-        assert!(validate_evidence_refs(&json!(vec![{"kind":"file","locator":"x"};17])).is_err());
+        let too_many = std::iter::repeat(json!({"kind":"file","locator":"x"}))
+            .take(17).collect::<Vec<_>>();
+        assert!(validate_evidence_refs(&json!(too_many)).is_err());
     }
 
     #[test]
