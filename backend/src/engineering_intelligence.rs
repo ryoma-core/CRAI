@@ -973,7 +973,8 @@ mod tests{
         sqlx::query("INSERT INTO cognitive_experiences(id,category,outcome,confidence) VALUES
             ('success','engineering','success',0.9),
             ('failure','engineering','failed',0.9),
-            ('unknown','engineering','unknown',0.2)")
+            ('unknown','engineering','unknown',0.2),
+            ('aging','engineering','unknown',0.2)")
             .execute(&pool).await.unwrap();
         sqlx::query("UPDATE cognitive_experiences SET created_at=datetime('now','-400 days') WHERE id='unknown'")
             .execute(&pool).await.unwrap();
@@ -983,7 +984,7 @@ mod tests{
         ) VALUES('verified','engineering','success',0.9,'verified','run-a','run-b','src/lib.rs',?, 'test-runner',1)")
             .bind("a".repeat(64)).execute(&pool).await.unwrap();
 
-        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),4);
+        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),5);
         let states=sqlx::query("SELECT experience_id,state FROM cognitive_experience_lifecycle_events ORDER BY experience_id")
             .fetch_all(&pool).await.unwrap();
         let state_map:std::collections::HashMap<String,String>=states.into_iter()
@@ -992,6 +993,15 @@ mod tests{
         assert_eq!(state_map.get("failure").map(String::as_str),Some("active"));
         assert_eq!(state_map.get("unknown").map(String::as_str),Some("archived"));
         assert_eq!(state_map.get("verified").map(String::as_str),Some("active"));
+        assert_eq!(state_map.get("aging").map(String::as_str),Some("quarantined"));
+        sqlx::query("UPDATE cognitive_experiences SET created_at=datetime('now','-400 days') WHERE id='aging'")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE cognitive_experience_evaluation_cursors SET last_evaluated_at_unix=0 WHERE experience_id='aging'")
+            .execute(&pool).await.unwrap();
+        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),1);
+        let transitioned:String=sqlx::query_scalar("SELECT state FROM cognitive_experience_lifecycle_events WHERE experience_id='aging' ORDER BY created_at_unix DESC,rowid DESC LIMIT 1")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(transitioned,"archived");
         assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),0);
     }
 
