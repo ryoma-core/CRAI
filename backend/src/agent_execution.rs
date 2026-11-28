@@ -6139,7 +6139,7 @@ async fn finalize_agent_run(
         *error_text = Some("Agent Run cancelled by user".to_string());
         *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
     }
-    if status=="completed" {
+    if !cancelled && requested_status=="completed" {
         let dispatched_task_count:i64=sqlx::query_scalar(
             "SELECT COUNT(DISTINCT task_id) FROM agent_task_dispatches
              WHERE project_id=? AND agent_run_id=?"
