@@ -4788,6 +4788,21 @@ pub(crate) fn is_sha256_fingerprint(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn canonical_runtime_identity(value: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(value.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let normalized = url.as_str().trim_end_matches('/').to_string();
+    Some(normalized)
+}
+
 fn parallel_specialist_consultation_enabled(
     request_payload: &Value,
     fallback_runtime_url: &str,
@@ -4823,9 +4838,13 @@ fn parallel_specialist_consultation_enabled_with_fingerprints(
         AgentRole::Tester.runtime_url_for_request(request_payload, fallback_runtime_url);
     let reviewer_model = AgentRole::Reviewer.model_for_request(request_payload, fallback_model);
     let tester_model = AgentRole::Tester.model_for_request(request_payload, fallback_model);
-    let primary_runtime = fallback_runtime_url.trim_end_matches('/');
-    let reviewer_runtime = reviewer_url.trim_end_matches('/');
-    let tester_runtime = tester_url.trim_end_matches('/');
+    let (Some(primary_runtime), Some(reviewer_runtime), Some(tester_runtime)) = (
+        canonical_runtime_identity(fallback_runtime_url),
+        canonical_runtime_identity(&reviewer_url),
+        canonical_runtime_identity(&tester_url),
+    ) else {
+        return false;
+    };
     reviewer_runtime != primary_runtime
         && tester_runtime != primary_runtime
         && reviewer_runtime != tester_runtime
@@ -11789,6 +11808,26 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn runtime_identity_normalizes_equivalent_urls_and_rejects_ambiguous_endpoints() {
+        assert_eq!(
+            canonical_runtime_identity("HTTP://Example.COM:80/"),
+            canonical_runtime_identity("http://example.com")
+        );
+        assert_eq!(
+            canonical_runtime_identity("https://example.com:443/v1/"),
+            canonical_runtime_identity("https://EXAMPLE.com/v1")
+        );
+        assert_ne!(
+            canonical_runtime_identity("http://example.com:8081"),
+            canonical_runtime_identity("http://example.com:8082")
+        );
+        assert!(canonical_runtime_identity("file:///tmp/runtime").is_none());
+        assert!(canonical_runtime_identity("http://user:secret@example.com").is_none());
+        assert!(canonical_runtime_identity("http://example.com/v1?tenant=a").is_none());
+        assert!(canonical_runtime_identity("not-a-url").is_none());
     }
 
     #[test]
