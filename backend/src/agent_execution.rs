@@ -13066,7 +13066,12 @@ mod inter_agent_delivery_tests {
         let pool = SqlitePoolOptions::new().max_connections(1)
             .connect("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
-            "CREATE TABLE agent_inter_message_deliveries(
+            "CREATE TABLE project_tasks(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, details_json TEXT
+            );
+            INSERT INTO project_tasks(id,project_id,details_json)
+                VALUES('task-1','project-1',NULL);
+            CREATE TABLE agent_inter_message_deliveries(
                 id TEXT PRIMARY KEY, run_id TEXT NOT NULL, task_id TEXT NOT NULL,
                 dispatch_id TEXT NOT NULL, sender_role TEXT NOT NULL, stage TEXT NOT NULL,
                 cycle INTEGER NOT NULL, status TEXT NOT NULL, message_id TEXT,
