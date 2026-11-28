@@ -4982,11 +4982,6 @@ async fn run_additional_action_cycles(
                     text
                 }
                 Err(error) => {
-                    persist_agent_role_state(
-                        &state.agent_db,project_id,run_id,AgentRole::Reviewer,
-                        "tool_feedback",all_actions.len(),"warning",
-                        &json!({"error":truncate_text(&error,1200),"task_id":request_payload.get("crai_active_task_id")})
-                    ).await?;
                     results.push(
                         json!({"type":"agent_role_step","status":"warning","result":{
                             "role":"Reviewer","stage":"parallel_consultation","cycle":cycle+1,
@@ -5011,11 +5006,6 @@ async fn run_additional_action_cycles(
                     text
                 }
                 Err(error) => {
-                    persist_agent_role_state(
-                        &state.agent_db,project_id,run_id,AgentRole::Tester,
-                        "tool_feedback",all_actions.len(),"warning",
-                        &json!({"error":truncate_text(&error,1200),"task_id":request_payload.get("crai_active_task_id")})
-                    ).await?;
                     results.push(
                         json!({"type":"agent_role_step","status":"warning","result":{
                             "role":"Tester","stage":"parallel_consultation","cycle":cycle+1,
@@ -5231,7 +5221,7 @@ async fn run_additional_action_cycles(
                     AgentRole::Reviewer,
                     "post_change_review",
                     all_actions.len(),
-                    "warning",
+                    "failed",
                     &json!({"error":truncate_text(&error,1200)}),
                 )
                 .await?;
@@ -5260,7 +5250,7 @@ async fn run_additional_action_cycles(
                     AgentRole::Tester,
                     "post_change_verification_review",
                     all_actions.len(),
-                    "warning",
+                    "failed",
                     &json!({"error":truncate_text(&error,1200)}),
                 )
                 .await?;
