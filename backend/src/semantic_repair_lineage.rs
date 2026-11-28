@@ -24,17 +24,27 @@ pub async fn record_in_transaction(
     if summary.trim().is_empty()||summary.len()>1200||metadata.to_string().len()>16*1024{
         return Err("Repair lineage summary or metadata exceeds its bound".into());
     }
+    let effective_task_id:Option<String>=if let Some(task_id)=task_id {
+        Some(task_id.to_string())
+    } else {
+        sqlx::query_scalar("SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?")
+            .bind(batch_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?
+            .flatten()
+    };
+    // Task-scoped lineage connects successive Patch Batches for the same repair task.
+    // Batches without a task remain independent repair lineages.
+    let repair_id=effective_task_id.as_deref().unwrap_or(batch_id);
     let parent:Option<String>=sqlx::query_scalar(
         "SELECT id FROM semantic_repair_lineage WHERE project_id=? AND repair_id=? ORDER BY sequence DESC LIMIT 1"
-    ).bind(project_id).bind(batch_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    ).bind(project_id).bind(repair_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     let sequence:i64=sqlx::query_scalar(
         "SELECT COALESCE(MAX(sequence),0)+1 FROM semantic_repair_lineage WHERE project_id=? AND repair_id=?"
-    ).bind(project_id).bind(batch_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    ).bind(project_id).bind(repair_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     let id=Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO semantic_repair_lineage
         (id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,event_type,summary,metadata_json,created_at_unix)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(project_id).bind(task_id).bind(batch_id).bind(batch_id).bind(parent)
+        .bind(&id).bind(project_id).bind(&effective_task_id).bind(batch_id).bind(repair_id).bind(parent)
         .bind(sequence).bind(event_type).bind(summary).bind(metadata.to_string()).bind(now_unix())
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     crate::agent_control::record_event_in_transaction(&mut *tx,project_id,
