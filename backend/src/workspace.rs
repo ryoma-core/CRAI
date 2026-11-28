@@ -3535,6 +3535,10 @@ pub async fn create_patch_batch(
         .bind(total_bytes as i64).bind(impact_analysis.to_string()).bind(&batch_id).bind(&project_id)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    crate::semantic_repair_lineage::record_in_transaction(
+        &mut *tx,&project_id,payload.task_id.as_deref(),&batch_id,"proposed",
+        "Patch Batch proposal created",json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes})
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Repair lineage proposal recording failed: {error}")))?;
     agent_control::record_event_in_transaction(
         &mut tx,
         &project_id,
@@ -3893,6 +3897,13 @@ pub async fn rollback_patch_batch(
         }
     }
     if db_error.is_none() {
+        if let Err(error)=crate::semantic_repair_lineage::record_in_transaction(
+            &mut *tx,&project_id,None,&batch_id,"rolled_back",
+            "Applied Patch Batch was rolled back after hash-checked restoration",
+            json!({"file_count":files.len(),"paths":files.iter().map(|item|item.path.clone()).collect::<Vec<_>>()})
+        ).await { db_error=Some(format!("Repair lineage rollback recording failed: {error}")); }
+    }
+    if db_error.is_none() {
         if let Err(error)=agent_control::record_event_in_transaction(&mut tx,&project_id,"patch_batch.rolled_back",Some(&batch_id),
             json!({"file_count":files.len(),"paths":files.iter().map(|item|item.path.clone()).collect::<Vec<_>>()})).await {
             db_error=Some(format!("Patch batch rollback audit recording failed: {error}"));
@@ -4012,6 +4023,10 @@ pub async fn approve_patch_batch(
             "Patch batch changed before approval could be committed",
         ));
     }
+    crate::semantic_repair_lineage::record_in_transaction(
+        &mut *tx,&project_id,None,&batch_id,"approved",
+        "Patch Batch explicitly approved for supervised application",json!({"file_count":expected_count})
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Repair lineage approval recording failed: {error}")))?;
     agent_control::record_event_in_transaction(
         &mut *tx,
         &project_id,
@@ -4321,6 +4336,13 @@ pub async fn apply_patch_batch(
         if let Err(error) = update_linked_runs {
             db_error = Some(error.to_string());
         }
+    }
+    if db_error.is_none() {
+        if let Err(error)=crate::semantic_repair_lineage::record_in_transaction(
+            &mut *tx,&project_id,None,&batch_id,"applied",
+            "Patch Batch applied and every file passed independent post-write hash verification",
+            json!({"file_count":prepared.len(),"paths":prepared.iter().map(|patch|patch.path.clone()).collect::<Vec<_>>()})
+        ).await { db_error=Some(format!("Repair lineage apply recording failed: {error}")); }
     }
     if db_error.is_none() {
         if let Err(error) = agent_control::record_event_in_transaction(

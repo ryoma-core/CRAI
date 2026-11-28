@@ -18,6 +18,7 @@ mod cognitive_core;
 mod cognitive_memory;
 mod capability_router;
 mod agent_message_bus;
+mod semantic_repair_lineage;
 mod compiler_check;
 mod completeness_validator;
 mod config;
@@ -566,6 +567,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{project_id}/agent-runs/{run_id}/messages",
             get(agent_message_bus::list_messages).post(agent_message_bus::send_message),
+        )
+        .route(
+            "/api/projects/{project_id}/repair-lineage",
+            get(semantic_repair_lineage::list_lineage),
         )
         .route(
             "/api/projects/{project_id}/agent-runs/{run_id}",

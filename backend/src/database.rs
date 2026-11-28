@@ -786,6 +786,29 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(batch_id) REFERENCES project_patch_batches(id) ON DELETE CASCADE,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS semantic_repair_lineage (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT,
+            patch_batch_id TEXT NOT NULL, repair_id TEXT NOT NULL, parent_event_id TEXT,
+            sequence INTEGER NOT NULL CHECK(sequence >= 1),
+            event_type TEXT NOT NULL CHECK(event_type IN ('proposed','approved','applied','rolled_back','verification_attached')),
+            summary TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_at_unix INTEGER NOT NULL,
+            UNIQUE(project_id,repair_id,sequence),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE SET NULL,
+            FOREIGN KEY(patch_batch_id) REFERENCES project_patch_batches(id) ON DELETE CASCADE,
+            FOREIGN KEY(parent_event_id) REFERENCES semantic_repair_lineage(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_semantic_repair_lineage_project
+            ON semantic_repair_lineage(project_id,repair_id,sequence);
+        CREATE TRIGGER IF NOT EXISTS trg_semantic_repair_lineage_no_update
+        BEFORE UPDATE ON semantic_repair_lineage BEGIN
+            SELECT RAISE(ABORT,'semantic repair lineage is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_semantic_repair_lineage_no_delete
+        BEFORE DELETE ON semantic_repair_lineage BEGIN
+            SELECT RAISE(ABORT,'semantic repair lineage is append-only');
+        END;
         CREATE TABLE IF NOT EXISTS project_patch_batch_items (
             batch_id TEXT NOT NULL,
             proposal_id TEXT NOT NULL UNIQUE,
