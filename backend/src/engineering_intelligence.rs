@@ -171,9 +171,12 @@ pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<us
             "INSERT INTO cognitive_experience_lifecycle_events
              (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
              SELECT ?,?,?,?,?, 'crai-memory-lifecycle-policy/1',?
-             WHERE NOT EXISTS(SELECT 1 FROM cognitive_experience_lifecycle_events WHERE experience_id=?)"
+             WHERE COALESCE((
+                 SELECT state FROM cognitive_experience_lifecycle_events
+                 WHERE experience_id=? ORDER BY created_at_unix DESC,rowid DESC LIMIT 1
+             ),'')<>?"
         ).bind(id).bind(&experience_id).bind(next_state).bind(reason).bind(evidence.to_string())
-         .bind(now_unix()).bind(&experience_id).execute(&mut *tx).await?;
+         .bind(now).bind(&experience_id).bind(next_state).execute(&mut *tx).await?;
         evaluated+=result.rows_affected() as usize;
     }
     tx.commit().await?;
