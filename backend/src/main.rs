@@ -16,6 +16,7 @@ mod asset;
 mod bm25;
 mod cognitive_core;
 mod cognitive_memory;
+mod capability_router;
 mod compiler_check;
 mod completeness_validator;
 mod config;

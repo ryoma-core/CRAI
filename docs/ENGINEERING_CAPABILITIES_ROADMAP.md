@@ -450,3 +450,13 @@ Implementation is incremental. A capability is not considered complete until its
 - Replanning does not dispatch work. The existing verified-task transition and lease-backed DAG scheduler remain authoritative.
 - API: `POST /api/projects/{project_id}/replan`; history: `GET /api/projects/{project_id}/replan`.
 - Unit tests cover valid DAGs, cycles, missing dependencies, and duplicate dependencies. Runtime/build verification remains required.
+
+
+### 3. Capability-Aware Agent Router — initial policy integration
+
+- Added a deterministic role-to-capability policy for Architect, Developer, Reviewer, Tester, and the paired-workstation Asset Agent.
+- Task intent can add secondary requirements (for example, implementation plus verification) without silently changing the assigned role.
+- Reviewer and Tester are marked isolation-required; an explicitly configured specialist endpoint resolving to the shared primary runtime is rejected rather than treated as independent.
+- Asset Agent is explicitly excluded from model-runtime routing.
+- The policy is integrated into Agent Run follow-up invocation. This is a policy foundation, not yet health/capacity-based multi-endpoint selection; runtime health scoring and bounded capacity selection remain follow-up work.
+- Unit tests cover role mapping, secondary capabilities, specialist isolation, Asset Agent routing, and unknown-role rejection. Execution remains pending.

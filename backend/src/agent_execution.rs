@@ -3839,7 +3839,23 @@ async fn run_tool_followup_inner(
     if remaining <= 0 {
         return Err(format!("Agent Run {stage} stage budget exhausted"));
     }
+    let route_intent = request_payload
+        .get("crai_cognitive_intent")
+        .and_then(Value::as_str)
+        .or_else(|| request_payload.get("crai_task_intent").and_then(Value::as_str))
+        .unwrap_or("");
+    let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
     let runtime_url = role.runtime_url_for_request(request_payload, &state.runtime_url);
+    if route_plan.isolation_required
+        && route_plan.runtime_key.is_some()
+        && runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/')
+        && role.runtime_env_key().and_then(|key| std::env::var(key).ok()).is_some()
+    {
+        return Err(format!(
+            "{} capability route is configured as isolated but resolved to the shared runtime",
+            role.as_str()
+        ));
+    }
     let runtime_lease =
         if runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
             Some(
