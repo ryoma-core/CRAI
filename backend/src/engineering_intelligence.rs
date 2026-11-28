@@ -215,6 +215,14 @@ pub async fn create_acceptance_link(State(state):State<Arc<AppState>>,Path((proj
         || !matches!(p.test_kind.as_str(),"cargo_test"|"compiler_check"|"integration_test"|"manual") {
         return Err(err(StatusCode::BAD_REQUEST,"Invalid acceptance criterion or test mapping"));
     }
+    let required_test_ref=match p.test_kind.as_str(){
+        "compiler_check"=>Some("cargo check --locked --message-format=json"),
+        "cargo_test"=>Some("cargo test --locked --all-targets"),
+        _=>None,
+    };
+    if required_test_ref.is_some_and(|expected|p.test_ref.trim()!=expected){
+        return Err(err(StatusCode::BAD_REQUEST,"Compiler and Cargo test mappings must use their exact allowlisted command as test_ref"));
+    }
     let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM project_tasks WHERE id=? AND project_id=?").bind(&task_id).bind(&project_id)
         .fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if exists==0{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
@@ -239,9 +247,27 @@ pub async fn list_acceptance_links(State(state):State<Arc<AppState>>,Path((proje
 #[derive(Deserialize)]pub struct AcceptanceEvidenceInput{check_id:String}
 pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((project_id,task_id,link_id)):Path<(String,String,String)>,Json(p):Json<AcceptanceEvidenceInput>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let link=sqlx::query("SELECT test_kind,test_ref FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=?")
+        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Acceptance-test mapping not found"))?;
+    let test_kind:String=link.get("test_kind");
+    let test_ref:String=link.get("test_ref");
+    let expected_command=match test_kind.as_str(){
+        "compiler_check"=>"cargo check --locked --message-format=json",
+        "cargo_test"=>"cargo test --locked --all-targets",
+        _=>return Err(err(StatusCode::NOT_IMPLEMENTED,"This acceptance mapping requires a dedicated trusted evidence adapter")),
+    };
+    if test_ref!=expected_command{
+        return Err(err(StatusCode::CONFLICT,"Acceptance mapping does not match its allowlisted test command"));
+    }
     let check=sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM compiler_checks WHERE id=? AND project_id=?")
         .bind(&p.check_id).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler Check not found"))?;
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler or Cargo Test execution not found"))?;
+    let command:String=check.get("command");
+    if command!=expected_command{
+        return Err(err(StatusCode::BAD_REQUEST,"Execution command does not match this acceptance mapping"));
+    }
     let status:String=check.get("status");let exit:Option<i64>=check.get("exit_code");let timed:i64=check.get("timed_out");let limited:i64=check.get("output_limited");
     let started_at:i64=check.get("started_at_unix");
     let latest_patch_at:Option<i64>=sqlx::query_scalar(
@@ -251,14 +277,14 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let evidence_is_fresh=acceptance_evidence_is_fresh(started_at,latest_patch_at);
     let passed=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0&&evidence_is_fresh;
-    let evidence=json!({"check_id":p.check_id,"command":check.get::<String,_>("command"),"status":status,"exit_code":exit,
+    let evidence=json!({"check_id":p.check_id,"execution_kind":test_kind,"command":command,"status":status,"exit_code":exit,
         "timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":started_at,
         "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":evidence_is_fresh});
-    let updated=sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind='compiler_check'")
-        .bind(if passed{"passed"}else{"failed"}).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id)
+    let updated=sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind=?")
+        .bind(if passed{"passed"}else{"failed"}).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id).bind(&test_kind)
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if updated.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Compiler-check acceptance link not found"));}
-    Ok(Json(json!({"link_id":link_id,"status":if passed{"passed"}else if !evidence_is_fresh{"stale"}else{"failed"},"evidence":evidence})))
+    if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"Acceptance mapping changed while evidence was being attached"));}
+    Ok(Json(json!({"link_id":link_id,"execution_kind":test_kind,"status":if passed{"passed"}else if !evidence_is_fresh{"stale"}else{"failed"},"evidence":evidence})))
 }
 
 fn acceptance_evidence_is_fresh(started_at_unix:i64, latest_patch_at_unix:Option<i64>)->bool {
