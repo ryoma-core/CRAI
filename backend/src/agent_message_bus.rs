@@ -41,7 +41,7 @@ fn valid_role(role: &str) -> bool {
     matches!(role, "Architect" | "Developer" | "Reviewer" | "Tester")
 }
 
-fn validate_evidence_refs(value: &Value) -> Result<(), &'static str> {
+pub(crate) fn validate_evidence_refs(value: &Value) -> Result<(), &'static str> {
     let refs = value.as_array().ok_or("evidence_refs must be an array")?;
     if refs.len() > 16 { return Err("At most 16 evidence references are allowed"); }
     if value.to_string().len() > 16 * 1024 {

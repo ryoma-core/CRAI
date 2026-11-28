@@ -741,6 +741,8 @@ async fn publish_terminal_role_message(
     let refs:Vec<Value>=output.get("evidence_refs").and_then(Value::as_array).into_iter().flatten().take(16)
         .filter_map(|v|if let Some(s)=v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=2048){
             Some(json!({"kind":"artifact","locator":s}))}else if v.is_object(){Some(v.clone())}else{None}).collect();
+    crate::agent_message_bus::validate_evidence_refs(&Value::Array(refs.clone()))
+        .map_err(|error|format!("Automatic inter-agent evidence references are invalid: {error}"))?;
     let mut primary_message_id:Option<String>=None;
     for recipient in recipients {
         let sequence:i64=sqlx::query_scalar("INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
