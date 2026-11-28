@@ -566,7 +566,7 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
 
 pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,headers:HeaderMap)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
+    let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,rowid DESC LIMIT 1")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(match row{Some(r)=>json!({"experience_id":experience_id,"state":r.get::<String,_>("state"),"reason":r.get::<String,_>("reason"),
         "evidence":serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({})),"evaluated_by":r.get::<String,_>("evaluated_by"),"updated_at_unix":r.get::<i64,_>("created_at_unix")}),

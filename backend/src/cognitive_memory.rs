@@ -175,7 +175,7 @@ pub async fn list_experiences(
            AND COALESCE((
              SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
              WHERE lifecycle.experience_id=cognitive_experiences.id
-             ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1
+             ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
            ),'quarantined')='active'
          ORDER BY created_at DESC,id LIMIT 500",
     )
@@ -523,7 +523,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
              WHERE COALESCE((
                SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
                WHERE lifecycle.experience_id=cognitive_experiences.id
-               ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1
+               ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
              ),'quarantined')='active'
              ORDER BY created_at DESC, id LIMIT 500"
         ).fetch_all(pool).await {
