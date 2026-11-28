@@ -13143,6 +13143,22 @@ mod inter_agent_delivery_tests {
         ).await;
         assert!(reviewer_context.contains("Implementation completed"));
         assert!(tester_context.contains("Implementation completed"));
+
+        // A task-level recipient override must control the actual persisted fan-out,
+        // not merely the pure routing helper.
+        sqlx::query("UPDATE project_tasks SET details_json=? WHERE id='task-1' AND project_id='project-1'")
+            .bind(json!({"recipient_roles":["Architect","Tester","Architect"]}).to_string())
+            .execute(&pool).await.unwrap();
+        let mut tx=pool.begin().await.unwrap();
+        publish_terminal_role_message(
+            &mut tx,"project-1","run-1","task-1","dispatch-2",
+            4,AgentRole::Developer,"implementation",1,"completed",&output
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+        let configured_recipients:Vec<String>=sqlx::query_scalar(
+            "SELECT recipient_role FROM agent_inter_messages WHERE dispatch_id='dispatch-2' ORDER BY sequence"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(configured_recipients,vec!["Architect".to_string(),"Tester".to_string()]);
     }
 }
 
