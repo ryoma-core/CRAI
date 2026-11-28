@@ -291,12 +291,14 @@ pub async fn delete_experience(
     if deleted.rows_affected()!=1{
         return Err(err(StatusCode::CONFLICT,"Cognitive experience changed during deletion"));
     }
+    let deleted_at_unix=std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     sqlx::query(
         "INSERT INTO cognitive_experience_deletion_audit
          (id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix)
          VALUES(?,?,?,?, 'control_operator',?)"
     ).bind(Uuid::new_v4().to_string()).bind(&experience_id).bind(&category)
-     .bind(lifecycle_event_count).bind(now_unix()).execute(&mut *tx).await
+     .bind(lifecycle_event_count).bind(deleted_at_unix).execute(&mut *tx).await
      .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     Ok(Json(json!({
