@@ -578,13 +578,13 @@ pub async fn record_completion_judgement_in_transaction(
 
 pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let run=sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
-        .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .bind(&run_id).bind(&project_id).fetch_optional(&mut *tx).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
     let run_status:String=run.get("status");
     if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Independent completion judgement requires a stopped Agent Run"));}
     let results:Value=serde_json::from_str(&run.get::<String,_>("result_json")).unwrap_or(json!([]));
-    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let mut judgement=record_completion_judgement_in_transaction(&mut tx,&project_id,&run_id,&run_status,&results)
         .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let verdict=judgement.get("verdict").and_then(Value::as_str).unwrap_or("defer");
