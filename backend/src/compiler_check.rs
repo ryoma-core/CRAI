@@ -498,7 +498,7 @@ async fn authorize_and_record_start(
     append_audit_in_transaction(
         &mut tx,
         project_id,
-        "compiler_check.started",
+        if command_display==CARGO_TEST_DISPLAY { "cargo_test.started" } else { "compiler_check.started" },
         Some(check_id),
         json!({
             "command": command_display,
