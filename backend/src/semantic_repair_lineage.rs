@@ -119,6 +119,10 @@ mod tests {
              CREATE TRIGGER trg_semantic_repair_lineage_no_update
              BEFORE UPDATE ON semantic_repair_lineage BEGIN
                  SELECT RAISE(ABORT,'semantic repair lineage is append-only');
+             END;
+             CREATE TRIGGER trg_semantic_repair_lineage_no_delete
+             BEFORE DELETE ON semantic_repair_lineage BEGIN
+                 SELECT RAISE(ABORT,'semantic repair lineage retention is immutable');
              END;"
         ).execute(&pool).await.expect("create lineage test schema");
         sqlx::query("INSERT INTO projects(id) VALUES('project-1')")
@@ -158,6 +162,9 @@ mod tests {
         let mutation=sqlx::query("UPDATE semantic_repair_lineage SET summary='tampered' WHERE id=?")
             .bind(&first_id).execute(&pool).await;
         assert!(mutation.is_err(),"append-only lineage must reject UPDATE");
+        let deletion=sqlx::query("DELETE FROM semantic_repair_lineage WHERE id=?")
+            .bind(&first_id).execute(&pool).await;
+        assert!(deletion.is_err(),"retained lineage must reject DELETE");
 
         let audit: String = sqlx::query_scalar(
             "SELECT details_json FROM project_execution_audit
