@@ -12843,3 +12843,50 @@ mod tests {
         db.close().await;
     }
 }
+
+
+#[cfg(test)]
+mod inter_agent_context_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn message_context_is_task_and_recipient_scoped_and_bounded() {
+        let pool = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_inter_messages(
+                project_id TEXT, run_id TEXT, task_id TEXT, recipient_role TEXT,
+                sequence INTEGER, sender_role TEXT, message_type TEXT, body TEXT,
+                evidence_refs_json TEXT, created_at_unix INTEGER
+            )"
+        ).execute(&pool).await.unwrap();
+        for sequence in 1..=22_i64 {
+            sqlx::query(
+                "INSERT INTO agent_inter_messages
+                 (project_id,run_id,task_id,recipient_role,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix)
+                 VALUES('project-1','run-1','task-1','Reviewer',?,'Developer','handoff',?,'[]',?)"
+            ).bind(sequence).bind(format!("task-message-{sequence}")).bind(sequence)
+                .execute(&pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO agent_inter_messages
+             (project_id,run_id,task_id,recipient_role,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix)
+             VALUES('project-1','run-1','task-2','Reviewer',1,'Developer','handoff','wrong-task','[]',1),
+                   ('project-1','run-1','task-1','Tester',99,'Developer','handoff','wrong-recipient','[]',99)"
+        ).execute(&pool).await.unwrap();
+
+        let context = build_agent_message_bus_context(
+            &pool, "project-1", "run-1", Some("task-1"), AgentRole::Reviewer
+        ).await;
+        assert!(context.contains("task-message-3"));
+        assert!(context.contains("task-message-22"));
+        assert!(!context.contains("task-message-2"));
+        assert!(!context.contains("wrong-task"));
+        assert!(!context.contains("wrong-recipient"));
+        assert!(context.find("task-message-3").unwrap() < context.find("task-message-22").unwrap());
+        assert!(build_agent_message_bus_context(
+            &pool, "project-1", "run-1", None, AgentRole::Reviewer
+        ).await.is_empty());
+    }
+}

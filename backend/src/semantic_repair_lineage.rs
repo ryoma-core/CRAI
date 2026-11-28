@@ -82,3 +82,81 @@ pub async fn list_lineage(
     Ok(Json(json!({"project_id":project_id,"events":events,"count":events.len(),
         "append_only":true,"deletion_semantics":"Lineage rows are immutable to UPDATE; deleting a project or Patch Batch cascades its lineage rows.","lineage_model":"patch_batch_repair"})))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn repair_lineage_connects_batches_and_records_actual_repair_id() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("create in-memory database");
+        sqlx::raw_sql(
+            "CREATE TABLE projects(id TEXT PRIMARY KEY);
+             CREATE TABLE project_tasks(id TEXT PRIMARY KEY);
+             CREATE TABLE project_patch_batches(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT);
+             CREATE TABLE project_execution_audit(
+                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                 resource_id TEXT, actor TEXT NOT NULL, details_json TEXT NOT NULL,
+                 previous_hash TEXT, event_hash TEXT NOT NULL, created_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE semantic_repair_lineage_cursors(
+                 project_id TEXT NOT NULL, repair_id TEXT NOT NULL, last_sequence INTEGER NOT NULL,
+                 PRIMARY KEY(project_id,repair_id)
+             );
+             CREATE TABLE semantic_repair_lineage(
+                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT,
+                 patch_batch_id TEXT NOT NULL, repair_id TEXT NOT NULL, parent_event_id TEXT,
+                 sequence INTEGER NOT NULL, event_type TEXT NOT NULL, summary TEXT NOT NULL,
+                 metadata_json TEXT NOT NULL, created_at_unix INTEGER NOT NULL,
+                 UNIQUE(project_id,repair_id,sequence)
+             );"
+        ).execute(&pool).await.expect("create lineage test schema");
+        sqlx::query("INSERT INTO projects(id) VALUES('project-1')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO project_tasks(id) VALUES('task-1')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO project_patch_batches(id,project_id,task_id) VALUES('batch-1','project-1','task-1'),('batch-2','project-1','task-1')")
+            .execute(&pool).await.unwrap();
+
+        let mut first_tx = pool.begin().await.unwrap();
+        let first_id = record_in_transaction(
+            &mut *first_tx, "project-1", None, "batch-1", "proposed",
+            "first proposal", json!({"title":"first"})
+        ).await.unwrap();
+        first_tx.commit().await.unwrap();
+
+        let mut second_tx = pool.begin().await.unwrap();
+        let second_id = record_in_transaction(
+            &mut *second_tx, "project-1", None, "batch-2", "approved",
+            "second batch approval", json!({"approved":true})
+        ).await.unwrap();
+        second_tx.commit().await.unwrap();
+
+        let rows = sqlx::query(
+            "SELECT id,repair_id,parent_event_id,sequence FROM semantic_repair_lineage
+             WHERE project_id='project-1' ORDER BY sequence"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get::<String,_>("id"), first_id);
+        assert_eq!(rows[0].get::<String,_>("repair_id"), "task-1");
+        assert_eq!(rows[0].get::<i64,_>("sequence"), 1);
+        assert_eq!(rows[1].get::<String,_>("id"), second_id);
+        assert_eq!(rows[1].get::<String,_>("repair_id"), "task-1");
+        assert_eq!(rows[1].get::<Option<String>,_>("parent_event_id").as_deref(), Some(first_id.as_str()));
+        assert_eq!(rows[1].get::<i64,_>("sequence"), 2);
+
+        let audit: String = sqlx::query_scalar(
+            "SELECT details_json FROM project_execution_audit
+             WHERE event_type='semantic_repair.lineage_recorded' ORDER BY rowid DESC LIMIT 1"
+        ).fetch_one(&pool).await.unwrap();
+        let details: Value = serde_json::from_str(&audit).unwrap();
+        assert_eq!(details["repair_id"], "task-1");
+        assert_eq!(details["patch_batch_id"], "batch-2");
+    }
+}
