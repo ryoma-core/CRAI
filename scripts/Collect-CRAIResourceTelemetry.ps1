@@ -6,6 +6,10 @@ param(
     [switch]$Once
 )
 $ErrorActionPreference = "Stop"
+$controlToken = $env:CRAI_CONTROL_TOKEN
+if ([string]::IsNullOrWhiteSpace($controlToken) -or $controlToken.Length -lt 32 -or $controlToken.Length -gt 256) {
+    throw "CRAI_CONTROL_TOKEN must be set to a 32-256 character token."
+}
 function Get-ResourceSample {
     # CIM avoids localized Performance Counter path names on non-English Windows.
     $cpuSample = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'"
@@ -33,7 +37,7 @@ do {
     try {
         $sample = Get-ResourceSample
         $body = $sample | ConvertTo-Json -Compress
-        $request = @{ Method="Post"; Uri=$uri; ContentType="application/json"; Body=$body; TimeoutSec=10 }
+        $request = @{ Method="Post"; Uri=$uri; ContentType="application/json"; Headers=@{"x-crai-control-token"=$controlToken}; Body=$body; TimeoutSec=10 }
         $result = Invoke-RestMethod @request
         Write-Host ("[{0}] CPU={1}% RAM={2}% Free={3}MB GPU={4} Result={5}" -f (Get-Date -Format o), $sample.cpu_percent, $sample.memory_percent, $sample.free_memory_mb, $sample.gpu_memory_percent, $result.recorded)
     } catch { Write-Warning "Resource telemetry submission failed: $($_.Exception.Message)" }

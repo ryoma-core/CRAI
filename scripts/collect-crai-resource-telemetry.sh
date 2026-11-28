@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJECT_ID=""
+: "${CRAI_CONTROL_TOKEN:?Set CRAI_CONTROL_TOKEN to a 32-256 character token}"
+if ((${#CRAI_CONTROL_TOKEN} < 32 || ${#CRAI_CONTROL_TOKEN} > 256)); then echo "CRAI_CONTROL_TOKEN must be 32-256 characters" >&2; exit 2; fi
 API_BASE_URL="${CRAI_API_BASE_URL:-http://127.0.0.1:8080}"
 INTERVAL_SECONDS="${CRAI_RESOURCE_INTERVAL_SECONDS:-15}"
 ONCE=0
@@ -36,7 +38,7 @@ sample_once() {
   fi
   local body
   body=$(printf '{"cpu_percent":%s,"memory_percent":%s,"free_memory_mb":%s,"gpu_memory_percent":%s,"source":"linux-local-collector"}' "$cpu" "$memory" "$free_mb" "$gpu_json")
-  if ! curl --fail --silent --show-error --max-time 10 -X POST "${API_BASE_URL%/}/api/projects/${PROJECT_ID}/resource-samples" -H "Content-Type: application/json" --data "$body" >/dev/null; then
+  if ! curl --fail --silent --show-error --max-time 10 -X POST "${API_BASE_URL%/}/api/projects/${PROJECT_ID}/resource-samples" -H "Content-Type: application/json" -H "x-crai-control-token: ${CRAI_CONTROL_TOKEN}" --data "$body" >/dev/null; then
     return 1
   fi
   printf '[%s] CPU=%s%% RAM=%s%% Free=%sMB GPU=%s submitted\n' "$(date --iso-8601=seconds)" "$cpu" "$memory" "$free_mb" "$gpu_json"

@@ -19,19 +19,19 @@ Endpoints:
 - POST \`/api/projects/{project_id}/resource-samples\`
 - GET \`/api/projects/{project_id}/resource-status\`
 
-A local collector is included for Windows and Linux. It reads host CPU and RAM telemetry, optionally reads NVIDIA GPU memory through `nvidia-smi`, and submits samples using a project-authorized `CRAI_API_TOKEN`. It does not store the token on disk.
+A local collector is included for Windows and Linux. It reads host CPU and RAM telemetry, optionally reads NVIDIA GPU memory through `nvidia-smi`, and submits samples using a project-authorized `CRAI_CONTROL_TOKEN`. It does not store the token on disk.
 
 Windows PowerShell:
 
 ```powershell
-$env:CRAI_API_TOKEN = "<project-authorized-token>"
+$env:CRAI_CONTROL_TOKEN = "<32-256-character-control-token>"
 .\scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId "<project-id>" -IntervalSeconds 15
 ```
 
 Linux:
 
 ```bash
-export CRAI_API_TOKEN="<project-authorized-token>"
+export CRAI_CONTROL_TOKEN="<project-authorized-token>"
 chmod +x scripts/collect-crai-resource-telemetry.sh
 ./scripts/collect-crai-resource-telemetry.sh --project-id "<project-id>" --interval-seconds 15
 ```
@@ -150,12 +150,11 @@ Windows PowerShell: `scripts/Collect-CRAIResourceTelemetry.ps1 -ProjectId <id> -
 
 Linux: `scripts/collect-crai-resource-telemetry.sh --project-id <id> --api-base-url http://127.0.0.1:8080`.
 
-Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. The API enforces the project's `workspace.write` capability grant. Keep the CRAI API bound to a trusted interface; the collectors do not provide a separate bearer-token authentication layer.
+Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. Each request authenticates with the server's `CRAI_CONTROL_TOKEN`; the project must also have a reusable `workspace.write` grant because one-time grants are consumed by the first sample. The collector endpoint requires the `x-crai-control-token` header matching the server's `CRAI_CONTROL_TOKEN`, plus a reusable (not one-time) project-scoped `workspace.write` permission grant. The control token is a shared secret: keep it out of source control and process logs, and keep the CRAI API bound to a trusted interface.
 
-## Remaining verification and scope boundaries
+## Explicit limitations before declaring complete
 
-- The \`integration_test\` mapping currently represents the complete \`cargo test --all-targets\` suite; per-integration-binary selection is not yet available.
-- Manual evidence is an explicit, control-token-gated operator attestation. It is audited and freshness-checked, but it is not machine-verifiable test output.
-- Experience lifecycle evaluation is a deterministic, explainable policy baseline, not a learned quality model.
-- API fault-injection scenarios use isolated fixtures. The process-level regression test verifies SQLite rollback after abrupt worker termination, but scheduler lease recovery and full CRAI worker restart still require end-to-end verification.
-- Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and runtime integration checks are still required before declaring the implementation verified.
+- Integration/manual acceptance mappings still need trusted test-run artifact adapters. Those mappings remain pending and cannot approve completion.
+- Lifecycle evaluation is a bounded policy baseline, not a learned quality model.
+- Fault-injection API scenarios validate isolated invariants. The backend integration suite additionally kills a separate worker process while a SQLite transaction is open, then reopens the database and verifies rollback.
+- Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and end-to-end runtime checks are required before these features can be marked verified.
