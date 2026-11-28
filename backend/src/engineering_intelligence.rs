@@ -1,5 +1,5 @@
 use crate::{agent_control, AppState};
-use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
+use axum::{extract::{Path, Query, State}, http::{HeaderMap, StatusCode}, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
@@ -285,6 +285,68 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"Acceptance mapping changed while evidence was being attached"));}
     Ok(Json(json!({"link_id":link_id,"execution_kind":test_kind,"status":if passed{"passed"}else if !evidence_is_fresh{"stale"}else{"failed"},"evidence":evidence})))
+}
+
+#[derive(Deserialize)]
+pub struct ManualAcceptanceEvidenceInput {
+    passed: bool,
+    operator_note: String,
+    evidence_reference: String,
+}
+
+pub async fn attach_manual_acceptance_evidence(
+    State(state):State<Arc<AppState>>,
+    Path((project_id,task_id,link_id)):Path<(String,String,String)>,
+    headers:HeaderMap,
+    Json(p):Json<ManualAcceptanceEvidenceInput>,
+)->ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !bounded_text(&p.operator_note,4096)||!bounded_text(&p.evidence_reference,2048) {
+        return Err(err(StatusCode::BAD_REQUEST,"Manual attestation requires a bounded note and evidence reference"));
+    }
+    let link=sqlx::query("SELECT criterion_id FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
+        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"))?;
+    let criterion_id:String=link.get("criterion_id");
+    let latest_patch_at:Option<i64>=sqlx::query_scalar(
+        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
+         WHERE project_id=? AND task_id=? AND status='applied'"
+    ).bind(&project_id).bind(&task_id).fetch_one(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let now=now_unix();
+    if latest_patch_at.is_some_and(|patched_at|now<=patched_at) {
+        return Err(err(StatusCode::CONFLICT,"Manual attestation must occur after the latest applied patch"));
+    }
+    let evidence=json!({
+        "kind":"manual_attestation",
+        "passed":p.passed,
+        "operator":"control_operator",
+        "operator_note":p.operator_note.trim(),
+        "evidence_reference":p.evidence_reference.trim(),
+        "attested_at_unix":now,
+        "latest_applied_patch_at_unix":latest_patch_at,
+        "fresh_after_latest_patch":true
+    });
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let updated=sqlx::query(
+        "UPDATE acceptance_test_links SET status=?,compiler_check_id=NULL,evidence_json=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'"
+    ).bind(if p.passed{"passed"}else{"failed"}).bind(evidence.to_string()).bind(now)
+     .bind(&link_id).bind(&project_id).bind(&task_id)
+     .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if updated.rows_affected()!=1 {
+        return Err(err(StatusCode::CONFLICT,"Manual acceptance mapping changed during attestation"));
+    }
+    agent_control::record_event_in_transaction(
+        &mut *tx,&project_id,"acceptance.manual_evidence_attached",Some(&link_id),
+        json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,
+            "operator":"control_operator","evidence_reference":p.evidence_reference.trim()})
+    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"link_id":link_id,"status":if p.passed{"passed"}else{"failed"},
+        "evidence":evidence,"attestation_required_control_token":true})))
 }
 
 fn acceptance_evidence_is_fresh(started_at_unix:i64, latest_patch_at_unix:Option<i64>)->bool {

@@ -376,6 +376,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(engineering_intelligence::attach_acceptance_evidence),
         )
         .route(
+            "/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/manual-evidence",
+            post(engineering_intelligence::attach_manual_acceptance_evidence),
+        )
+        .route(
             "/api/projects/{project_id}/agent-runs/{run_id}/completion-judgement",
             post(engineering_intelligence::run_completion_judge),
         )

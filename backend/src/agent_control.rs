@@ -36,7 +36,7 @@ fn control_token_matches(expected: &str, supplied: &str) -> bool {
         == 0
 }
 
-fn require_control_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
+pub(crate) fn require_control_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
     let expected = std::env::var("CRAI_CONTROL_TOKEN").unwrap_or_default();
     if !(32..=256).contains(&expected.len()) {
         return Err(err(
