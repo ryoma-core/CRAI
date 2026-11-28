@@ -963,7 +963,9 @@ mod tests{
                 verifier_identity TEXT,verified_at_unix INTEGER);
              CREATE TABLE cognitive_experience_lifecycle_events(
                 id TEXT PRIMARY KEY,experience_id TEXT NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,
-                evidence_json TEXT NOT NULL,evaluated_by TEXT NOT NULL,created_at_unix INTEGER NOT NULL);"
+                evidence_json TEXT NOT NULL,evaluated_by TEXT NOT NULL,created_at_unix INTEGER NOT NULL);
+             CREATE TABLE cognitive_experience_evaluation_cursors(
+                experience_id TEXT PRIMARY KEY,last_evaluated_at_unix INTEGER NOT NULL);"
         ).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO cognitive_experiences(id,category,outcome,confidence) VALUES
             ('success','engineering','success',0.9),
