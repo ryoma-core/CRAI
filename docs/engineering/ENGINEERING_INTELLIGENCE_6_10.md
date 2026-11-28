@@ -19,7 +19,7 @@ Endpoints:
 - POST \`/api/projects/{project_id}/resource-samples\`
 - GET \`/api/projects/{project_id}/resource-status\`
 
-A local collector is included for Windows and Linux. It reads host CPU and RAM telemetry, optionally reads NVIDIA GPU memory through `nvidia-smi`, and submits samples using a project-authorized `CRAI_CONTROL_TOKEN`. It does not store the token on disk.
+A local collector is included for Windows and Linux. It reads host CPU and RAM telemetry, optionally reads NVIDIA GPU memory through `nvidia-smi`, and authenticates each submission with the server's shared `CRAI_CONTROL_TOKEN` while relying on a reusable project-scoped `workspace.write` grant for project authorization. It does not store the token on disk.
 
 Windows PowerShell:
 
