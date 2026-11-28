@@ -807,6 +807,43 @@ mod tests{
         assert_eq!(classify_memory_lifecycle("unknown",0.9,1.0).0,"quarantined");
         assert!(classify_memory_lifecycle("failure_or_unresolved",0.95,1.0).1.contains("anti-pattern"));
     }
+    #[tokio::test]
+    async fn pending_memory_scan_quarantines_unverified_success_and_preserves_failures(){
+        let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE cognitive_experiences(
+                id TEXT PRIMARY KEY,category TEXT NOT NULL,outcome TEXT NOT NULL,confidence REAL NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,verification_status TEXT NOT NULL DEFAULT 'unverified',
+                source_run_id TEXT,verification_run_id TEXT,artifact_path TEXT,artifact_sha256 TEXT,
+                verifier_identity TEXT,verified_at_unix INTEGER);
+             CREATE TABLE cognitive_experience_lifecycle_events(
+                id TEXT PRIMARY KEY,experience_id TEXT NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,
+                evidence_json TEXT NOT NULL,evaluated_by TEXT NOT NULL,created_at_unix INTEGER NOT NULL);"
+        ).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO cognitive_experiences(id,category,outcome,confidence) VALUES
+            ('success','engineering','success',0.9),
+            ('failure','engineering','failed',0.9),
+            ('unknown','engineering','unknown',0.2)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO cognitive_experiences(
+            id,category,outcome,confidence,verification_status,source_run_id,verification_run_id,
+            artifact_path,artifact_sha256,verifier_identity,verified_at_unix
+        ) VALUES('verified','engineering','success',0.9,'verified','run-a','run-b','src/lib.rs',?, 'test-runner',1)")
+            .bind("a".repeat(64)).execute(&pool).await.unwrap();
+
+        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),4);
+        let states=sqlx::query("SELECT experience_id,state FROM cognitive_experience_lifecycle_events ORDER BY experience_id")
+            .fetch_all(&pool).await.unwrap();
+        let state_map:std::collections::HashMap<String,String>=states.into_iter()
+            .map(|row|(row.get("experience_id"),row.get("state"))).collect();
+        assert_eq!(state_map.get("success").map(String::as_str),Some("quarantined"));
+        assert_eq!(state_map.get("failure").map(String::as_str),Some("active"));
+        assert_eq!(state_map.get("unknown").map(String::as_str),Some("archived"));
+        assert_eq!(state_map.get("verified").map(String::as_str),Some("active"));
+        assert_eq!(evaluate_pending_experiences(&pool,100).await.unwrap(),0);
+    }
+
     #[test]fn fault_injection_catalog_is_allowlisted(){
         assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));
         assert!(!FAULT_SCENARIOS.contains(&"arbitrary_shell_command"));
