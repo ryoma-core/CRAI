@@ -12442,10 +12442,9 @@ mod tests {
         assert!(evidence_contains_exact_token("finding R-1 confirmed", "R-1"));
         assert!(!evidence_contains_exact_token("finding R-10 confirmed", "R-1"));
         assert!(!evidence_contains_exact_token("prefixsrc/lib.rs suffix", "src/lib.rs"));
-        assert!(!evidence_contains_exact_token(
-            "sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        ).then_some(false).unwrap_or(true));
+        let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert!(evidence_contains_exact_token(&format!("sha256 {digest}"), digest));
+        assert!(!evidence_contains_exact_token(&format!("x{digest}y"), digest));
     }
 
     #[test]
