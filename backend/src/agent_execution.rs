@@ -650,7 +650,13 @@ async fn persist_agent_role_state(
     output: &Value,
 ) -> Result<(), String> {
     let role_name = role.as_str();
-    let persisted_stage = format!("task:{task_id}:{stage}");
+    let task_id = output
+        .get("task_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let persisted_stage = task_id
+        .map(|id| format!("task:{id}:{stage}"))
+        .unwrap_or_else(|| stage.to_string());
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
@@ -681,7 +687,7 @@ async fn persist_agent_role_state(
             "Refused to overwrite {role_name} state because the run/project identity did not match"
         ));
     }
-    {
+    if let Some(task_id) = task_id {
         let task_result = sqlx::query(
             "INSERT INTO agent_task_role_states
              (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
@@ -837,13 +843,7 @@ async fn persist_agent_role_state_fenced(
         );
     }
     let role_name = role.as_str();
-    let task_id = output
-        .get("task_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty());
-    let persisted_stage = task_id
-        .map(|id| format!("task:{id}:{stage}"))
-        .unwrap_or_else(|| stage.to_string());
+    let persisted_stage = format!("task:{task_id}:{stage}");
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
@@ -874,7 +874,7 @@ async fn persist_agent_role_state_fenced(
             "Refused to overwrite {role_name} state because the run/project identity did not match"
         ));
     }
-    if let Some(task_id) = task_id {
+    {
         let task_result = sqlx::query(
             "INSERT INTO agent_task_role_states
              (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
