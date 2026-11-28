@@ -785,6 +785,13 @@ async fn publish_terminal_role_message(
             .bind(&body).bind(Value::Array(refs.clone()).to_string()).bind(now_unix())
             .execute(&mut **tx).await.map_err(|e|e.to_string())?;
         if primary_message_id.is_none(){primary_message_id=Some(id.clone());}
+        crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
+            tx,project_id,Some(run_id),Some(task_id),"multi_agent","handoff_published",
+            if status=="failed"{"warning"}else{"info"},None,
+            json!({"message_id":id,"sender_role":role.as_str(),"recipient_role":recipient,
+                "stage":stage,"cycle":cycle,"status":status,"delivery_id":delivery_id,
+                "fanout_count":fanout_count,"evidence_ref_count":refs.len()})
+        ).await.map_err(|e|e.to_string())?;
         crate::agent_control::record_event_in_transaction(&mut **tx,project_id,"agent.message_published",Some(&id),
             json!({"run_id":run_id,"task_id":task_id,"sequence":sequence,"sender_role":role.as_str(),
             "recipient_role":recipient,"stage":stage,"cycle":cycle,"status":status,"automatic":true,
@@ -13149,6 +13156,11 @@ mod inter_agent_delivery_tests {
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, event_type TEXT NOT NULL,
                 resource_id TEXT, actor TEXT NOT NULL, details_json TEXT NOT NULL,
                 previous_hash TEXT, event_hash TEXT NOT NULL, created_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE engineering_observability_events(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT,task_id TEXT,
+                component TEXT NOT NULL,event_type TEXT NOT NULL,severity TEXT NOT NULL,
+                duration_ms INTEGER,details_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL
             );"
         ).execute(&pool).await.unwrap();
 
@@ -13182,6 +13194,10 @@ mod inter_agent_delivery_tests {
         assert_eq!(message_count, 2);
         assert_eq!(delivery_count, 1);
         assert_eq!(audit_count, 2);
+        let observability_count:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM engineering_observability_events WHERE component='multi_agent' AND event_type='handoff_published'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(observability_count,2);
         let recipients:Vec<String>=sqlx::query_scalar(
             "SELECT recipient_role FROM agent_inter_messages ORDER BY sequence"
         ).fetch_all(&pool).await.unwrap();
