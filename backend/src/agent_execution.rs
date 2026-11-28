@@ -4333,6 +4333,11 @@ async fn run_tool_followup_inner(
         request_payload,
     )
     .await?;
+    let observability_task_id=request_payload.get("crai_active_task_id").and_then(Value::as_str);
+    if let Err(error)=crate::engineering_intelligence::record_agent_runtime_event(
+        &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
+        "request_started","info",None,json!({"runtime_identity":runtime_identity.clone(),"stage":stage})
+    ).await{eprintln!("Agent runtime observability start event failed: {error}");}
     if matches!(role, AgentRole::Reviewer | AgentRole::Tester)
         && runtime_identity
             .get("identity_verified")
@@ -4392,14 +4397,23 @@ async fn run_tool_followup_inner(
             .map_err(|error| format!("Tool feedback completion response failed: {error}"))?;
         Ok::<(reqwest::StatusCode, Value), String>((status, body))
     };
-    let (status, body) = await_agent_run_request(
+    let (status, body) = match await_agent_run_request(
         &state.agent_db,
         project_id,
         run_id,
         Duration::from_secs(timeout_seconds),
         request,
-    )
-    .await?;
+    ).await {
+        Ok(result)=>result,
+        Err(error)=>{
+            let elapsed=runtime_request_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+            if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
+                &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
+                "request_failed","error",Some(elapsed),json!({"error":truncate_text(&error,1200),"stage":stage})
+            ).await{eprintln!("Agent runtime observability failure event failed: {record_error}");}
+            return Err(error);
+        }
+    };
     let request_finished_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -4412,11 +4426,19 @@ async fn run_tool_followup_inner(
     budget["runtime_identity"] = runtime_identity.clone();
     require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
     if !status.is_success() {
-        return Err(format!(
-            "Tool feedback completion returned HTTP {}",
-            status.as_u16()
-        ));
+        let error=format!("Tool feedback completion returned HTTP {}",status.as_u16());
+        let elapsed=runtime_request_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
+            &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
+            "request_failed","error",Some(elapsed),json!({"error":error,"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()})
+        ).await{eprintln!("Agent runtime observability HTTP failure event failed: {record_error}");}
+        return Err(error);
     }
+    let elapsed=runtime_request_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    if let Err(error)=crate::engineering_intelligence::record_agent_runtime_event(
+        &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
+        "request_completed","info",Some(elapsed),json!({"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()})
+    ).await{eprintln!("Agent runtime observability completion event failed: {error}");}
     if let Some(actual_model) = body.get("model").and_then(Value::as_str) {
         runtime_identity["response_model"] = json!(actual_model);
         let requested_matches = runtime_identity
