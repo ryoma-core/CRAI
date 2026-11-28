@@ -729,17 +729,39 @@ async fn execute_fault_scenario(scenario:&str)->Result<Value,String>{
             Ok(json!({"invariant":"idempotency_key_prevents_duplicate_delivery","observed_rows":count,"passed":count==1}))
         },
         "lease_expiry_during_execution"=>{
-            let now=1000_i64;let lease_expiry=now-1;let expected_epoch=8_i64;let actual_epoch=7_i64;
-            let accepted=lease_expiry>=now&&actual_epoch==expected_epoch;
-            Ok(json!({"invariant":"expired_or_stale_lease_is_rejected","accepted":accepted,"passed":!accepted}))
+            let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+                .connect("sqlite::memory:").await.map_err(|e|e.to_string())?;
+            sqlx::query("CREATE TABLE agent_task_dispatches(id TEXT PRIMARY KEY,project_id TEXT,status TEXT,lease_owner TEXT,lease_epoch INTEGER,lease_expires_at_unix INTEGER)")
+                .execute(&pool).await.map_err(|e|e.to_string())?;
+            sqlx::query("INSERT INTO agent_task_dispatches VALUES('d1','p','running','old-worker',7,999)")
+                .execute(&pool).await.map_err(|e|e.to_string())?;
+            let accepted=sqlx::query("UPDATE agent_task_dispatches SET status='completed' WHERE id='d1' AND project_id='p' AND status='running' AND lease_owner='old-worker' AND lease_epoch=7 AND lease_expires_at_unix>=1000")
+                .execute(&pool).await.map_err(|e|e.to_string())?.rows_affected()==1;
+            let epoch:i64=sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
+                .fetch_one(&pool).await.map_err(|e|e.to_string())?;
+            Ok(json!({"invariant":"expired_or_stale_lease_is_rejected","stale_worker_update_accepted":accepted,"lease_epoch":epoch,"passed":!accepted&&epoch==7}))
         },
         "stale_evidence_after_patch"=>{
-            let latest_patch_updated_at=200_i64;let verification_started_at=199_i64;
-            let accepted=verification_started_at>=latest_patch_updated_at;
-            Ok(json!({"invariant":"verification_must_postdate_latest_patch","accepted":accepted,"passed":!accepted}))
+            let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+                .connect("sqlite::memory:").await.map_err(|e|e.to_string())?;
+            sqlx::raw_sql("CREATE TABLE compiler_checks(id TEXT,project_id TEXT,status TEXT,exit_code INTEGER,timed_out INTEGER,output_limited INTEGER,started_at_unix INTEGER);
+                CREATE TABLE agent_run_verification_checks(check_id TEXT,project_id TEXT,run_id TEXT,attached_at_unix INTEGER);
+                CREATE TABLE project_patch_batches(id TEXT,project_id TEXT,task_id TEXT,status TEXT,updated_at TEXT);
+                CREATE TABLE agent_task_dispatches(project_id TEXT,agent_run_id TEXT,task_id TEXT);
+                INSERT INTO compiler_checks VALUES('c1','p','succeeded',0,0,0,199);
+                INSERT INTO agent_run_verification_checks VALUES('c1','p','r',201);
+                INSERT INTO project_patch_batches VALUES('b1','p','t','applied','1970-01-01 00:03:20');
+                INSERT INTO agent_task_dispatches VALUES('p','r','t');")
+                .execute(&pool).await.map_err(|e|e.to_string())?;
+            let claim=json!({"status":"succeeded","passed":true,"exit_code":0,"timed_out":false,"output_limited":false,"check_id":"c1"});
+            let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+            let accepted=controlled_verification_is_acceptable(&mut tx,"p","r",Some(&claim)).await.map_err(|e|e.to_string())?;
+            tx.rollback().await.map_err(|e|e.to_string())?;
+            Ok(json!({"invariant":"verification_must_postdate_latest_patch","stale_verification_accepted":accepted,"passed":!accepted}))
         },
         "memory_verification_mismatch"=>{
-            let source_run="run-a";let verification_run="run-a";let provenance_valid=source_run!=verification_run;
+            let provenance_valid=crate::cognitive_memory::experience_provenance_is_valid(
+                Some("run-a"),Some("run-a"),Some("src/lib.rs"),&"a".repeat(64),"test-runner",Some(100),"verified");
             Ok(json!({"invariant":"memory_verifier_must_be_independent_from_source_run","provenance_valid":provenance_valid,"passed":!provenance_valid}))
         },
         _=>Err("Unsupported fault scenario".into())
