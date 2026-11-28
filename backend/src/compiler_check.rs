@@ -27,7 +27,10 @@ use crate::{agent_control, AppState};
 
 const COMMAND_DISPLAY: &str = "cargo check --locked --message-format=json";
 const COMMAND_ARGS: [&str; 3] = ["check", "--locked", "--message-format=json"];
+const CARGO_TEST_DISPLAY: &str = "cargo test --locked --all-targets";
+const CARGO_TEST_ARGS: [&str; 3] = ["test", "--locked", "--all-targets"];
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
+const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 const STDOUT_LIMIT: usize = 1024 * 1024;
 const STDERR_LIMIT: usize = 256 * 1024;
 const CODE_EXECUTION_WARNING: &str =
@@ -114,8 +117,16 @@ pub struct CreateCheckRequest {
     pub command: Option<String>,
 }
 
+fn requested_command_spec(command: Option<&str>) -> Option<(&'static str, &'static [&'static str], bool)> {
+    match command {
+        None | Some(COMMAND_DISPLAY) => Some((COMMAND_DISPLAY, &COMMAND_ARGS, false)),
+        Some(CARGO_TEST_DISPLAY) => Some((CARGO_TEST_DISPLAY, &CARGO_TEST_ARGS, true)),
+        _ => None,
+    }
+}
+
 fn requested_command_is_allowed(command: Option<&str>) -> bool {
-    command.is_none() || command == Some(COMMAND_DISPLAY)
+    requested_command_spec(command).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +268,7 @@ async fn authorize_and_record_start(
     state: &AppState,
     project_id: &str,
     check_id: &str,
+    command_display: &str,
 ) -> Result<PathBuf, ApiError> {
     let mut tx = state.agent_db.begin().await.map_err(|_| {
         api_error(
@@ -277,7 +289,7 @@ async fn authorize_and_record_start(
             project_id,
             "compiler_check.denied",
             Some(check_id),
-            json!({ "reason": "project_not_found", "command": COMMAND_DISPLAY }),
+            json!({ "reason": "project_not_found", "command": command_display }),
         )
         .await
         .map_err(|_| {
@@ -302,7 +314,7 @@ async fn authorize_and_record_start(
             project_id,
             "compiler_check.denied",
             Some(check_id),
-            json!({ "reason": "project_root_missing", "command": COMMAND_DISPLAY }),
+            json!({ "reason": "project_root_missing", "command": command_display }),
         )
         .await
         .map_err(|_| {
@@ -331,7 +343,7 @@ async fn authorize_and_record_start(
                 project_id,
                 "compiler_check.denied",
                 Some(check_id),
-                json!({ "reason": "project_root_unavailable", "command": COMMAND_DISPLAY }),
+                json!({ "reason": "project_root_unavailable", "command": command_display }),
             )
             .await
             .map_err(|_| {
@@ -359,7 +371,7 @@ async fn authorize_and_record_start(
             project_id,
             "compiler_check.denied",
             Some(check_id),
-            json!({ "reason": "project_root_not_directory", "command": COMMAND_DISPLAY }),
+            json!({ "reason": "project_root_not_directory", "command": command_display }),
         )
         .await
         .map_err(|_| {
@@ -416,7 +428,7 @@ async fn authorize_and_record_start(
                     "reason": reason.as_str(),
                     "required_capability": "process.execute",
                     "required_scope": "project",
-                    "command": COMMAND_DISPLAY
+                    "command": command_display
                 }),
             )
             .await
@@ -466,7 +478,7 @@ async fn authorize_and_record_start(
                 project_id,
                 "compiler_check.denied",
                 Some(check_id),
-                json!({ "reason": "permission_changed_during_authorization", "command": COMMAND_DISPLAY }),
+                json!({ "reason": "permission_changed_during_authorization", "command": command_display }),
             )
             .await
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
@@ -489,7 +501,7 @@ async fn authorize_and_record_start(
         "compiler_check.started",
         Some(check_id),
         json!({
-            "command": COMMAND_DISPLAY,
+            "command": command_display,
             "working_directory": canonical_root.to_string_lossy(),
             "grant_id": grant.id,
             "warning": CODE_EXECUTION_WARNING
@@ -634,10 +646,10 @@ fn sanitized_environment() -> Vec<(OsString, OsString)> {
         .collect()
 }
 
-fn build_cargo_command(project_root: &Path) -> Command {
+fn build_cargo_command(project_root: &Path, command_args: &[&str]) -> Command {
     let mut command = Command::new("cargo");
     command
-        .args(COMMAND_ARGS)
+        .args(command_args)
         .current_dir(project_root)
         .env_clear()
         .envs(sanitized_environment())
@@ -977,6 +989,8 @@ async fn persist_check_result(
     pool: &SqlitePool,
     project_id: &str,
     check_id: &str,
+    command_display: &str,
+    is_test: bool,
     output: &ExecutionOutput,
     parsed: &ParsedDiagnostics,
     started_at_unix: i64,
@@ -994,7 +1008,7 @@ async fn persist_check_result(
     )
     .bind(check_id)
     .bind(project_id)
-    .bind(COMMAND_DISPLAY)
+    .bind(command_display)
     .bind(&output.status)
     .bind(output.exit_code)
     .bind(if output.timed_out { 1_i64 } else { 0_i64 })
@@ -1013,9 +1027,10 @@ async fn persist_check_result(
     append_audit_in_transaction(
         &mut tx,
         project_id,
-        "compiler_check.completed",
+        if is_test { "cargo_test.completed" } else { "compiler_check.completed" },
         Some(check_id),
         json!({
+            "command": command_display,
             "status": output.status,
             "exit_code": output.exit_code,
             "timed_out": output.timed_out,
@@ -1060,17 +1075,17 @@ pub async fn create_check(
     })?;
 
     let requested_command = payload.as_ref().and_then(|value| value.command.as_deref());
-    if !requested_command_is_allowed(requested_command) {
+    let Some((command_display, command_args, is_test)) = requested_command_spec(requested_command) else {
         return Err(reject_with_audit(
             &state,
             &project_id,
             "command_not_allowed",
             StatusCode::BAD_REQUEST,
-            "Only cargo check --locked --message-format=json is allowed",
+            "Only the fixed cargo check or cargo test command is allowed",
             json!({ "requested_command": requested_command }),
         )
         .await);
-    }
+    };
 
     let permit: OwnedSemaphorePermit = match check_semaphore().try_acquire_owned() {
         Ok(permit) => permit,
@@ -1103,13 +1118,14 @@ pub async fn create_check(
     };
 
     let check_id = Uuid::new_v4().to_string();
-    let project_root = authorize_and_record_start(&state, &project_id, &check_id).await?;
+    let project_root = authorize_and_record_start(&state, &project_id, &check_id, command_display).await?;
     let started_at_unix = now_unix();
     let started = Instant::now();
 
-    let command = build_cargo_command(&project_root);
+    let command = build_cargo_command(&project_root, command_args);
+    let timeout = if is_test { TEST_TIMEOUT } else { CHECK_TIMEOUT };
     let process_result = tokio::task::spawn_blocking(move || {
-        run_bounded_command(command, CHECK_TIMEOUT, STDOUT_LIMIT, STDERR_LIMIT)
+        run_bounded_command(command, timeout, STDOUT_LIMIT, STDERR_LIMIT)
     })
     .await;
 
@@ -1144,7 +1160,11 @@ pub async fn create_check(
         },
     };
 
-    let parsed = parse_cargo_json_lines(&output.stdout);
+    let parsed = if is_test {
+        ParsedDiagnostics { diagnostics: Vec::new(), malformed_json_lines: 0 }
+    } else {
+        parse_cargo_json_lines(&output.stdout)
+    };
     let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
     let finished_at_unix = now_unix();
 
@@ -1152,6 +1172,8 @@ pub async fn create_check(
         &state.agent_db,
         &project_id,
         &check_id,
+        command_display,
+        is_test,
         &output,
         &parsed,
         started_at_unix,
@@ -1176,7 +1198,8 @@ pub async fn create_check(
     let response = json!({
         "check_id": check_id,
         "project_id": project_id,
-        "command": COMMAND_DISPLAY,
+        "command": command_display,
+        "execution_kind": if is_test { "cargo_test" } else { "compiler_check" },
         "status": output.status,
         "exit_code": output.exit_code,
         "timed_out": output.timed_out,
@@ -1384,12 +1407,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_every_command_except_the_fixed_cargo_check() {
+    fn only_fixed_cargo_check_and_test_commands_are_allowed() {
         assert!(requested_command_is_allowed(None));
         assert!(requested_command_is_allowed(Some(COMMAND_DISPLAY)));
+        assert!(requested_command_is_allowed(Some(CARGO_TEST_DISPLAY)));
         assert!(!requested_command_is_allowed(Some("cargo test")));
+        assert!(!requested_command_is_allowed(Some("cargo test --all")));
         assert!(!requested_command_is_allowed(Some("cargo check")));
         assert!(!requested_command_is_allowed(Some("sh -c cargo check")));
+        assert_eq!(requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,true);
     }
 
     #[test]
