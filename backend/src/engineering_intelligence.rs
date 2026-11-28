@@ -384,13 +384,17 @@ pub async fn record_completion_judgement_in_transaction(
     run_status: &str,
     results: &Value,
 ) -> Result<Value, sqlx::Error> {
-    let task_id:Option<String>=sqlx::query_scalar(
-        "SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? ORDER BY updated_at_unix DESC,id DESC LIMIT 1"
-    ).bind(project_id).bind(run_id).fetch_optional(&mut **tx).await?;
-    let links=if let Some(task)=task_id.as_deref(){
-        sqlx::query("SELECT id,criterion_id,status,test_kind,test_ref,compiler_check_id FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY criterion_id,id")
-            .bind(project_id).bind(task).fetch_all(&mut **tx).await?
-    }else{Vec::new()};
+    let task_ids:Vec<String>=sqlx::query_scalar(
+        "SELECT DISTINCT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? ORDER BY task_id"
+    ).bind(project_id).bind(run_id).fetch_all(&mut **tx).await?;
+    let mut links=Vec::new();
+    for task_id in &task_ids {
+        let mut task_links=sqlx::query(
+            "SELECT id,criterion_id,status,test_kind,test_ref,compiler_check_id
+             FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY criterion_id,id"
+        ).bind(project_id).bind(task_id).fetch_all(&mut **tx).await?;
+        links.append(&mut task_links);
+    }
     let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),"criterion_id":r.get::<String,_>("criterion_id"),
         "status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
         "compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
@@ -408,7 +412,7 @@ pub async fn record_completion_judgement_in_transaction(
     }else{
         ("defer","Required acceptance mappings, fresh executable verification, or independent-runtime review evidence are missing or incomplete.")
     };
-    let evidence=json!({"task_id":task_id,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
+    let evidence=json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
         "all_acceptance_links_passed":all_links_passed,"independent_review_present":review.is_some(),
         "independent_review_acceptable":review_ok,
         "independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
