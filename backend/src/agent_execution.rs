@@ -771,6 +771,7 @@ async fn publish_terminal_role_message(
     crate::agent_message_bus::validate_evidence_refs(&Value::Array(refs.clone()))
         .map_err(|error|format!("Automatic inter-agent evidence references are invalid: {error}"))?;
     let mut primary_message_id:Option<String>=None;
+    let fanout_count=recipients.len();
     for recipient in recipients {
         let sequence:i64=sqlx::query_scalar("INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
             VALUES(?,?,1) ON CONFLICT(run_id,task_id) DO UPDATE SET last_sequence=last_sequence+1 RETURNING last_sequence")
@@ -787,7 +788,7 @@ async fn publish_terminal_role_message(
         crate::agent_control::record_event_in_transaction(&mut **tx,project_id,"agent.message_published",Some(&id),
             json!({"run_id":run_id,"task_id":task_id,"sequence":sequence,"sender_role":role.as_str(),
             "recipient_role":recipient,"stage":stage,"cycle":cycle,"status":status,"automatic":true,
-            "delivery_id":delivery_id.clone(),"fanout_count":recipients.len()}))
+            "delivery_id":delivery_id.clone(),"fanout_count":fanout_count}))
             .await.map_err(|e|e.to_string())?;
     }
     if let Some(primary_id)=primary_message_id{
