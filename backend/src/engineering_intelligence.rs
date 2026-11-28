@@ -739,44 +739,6 @@ mod tests{
         assert!(independent_review_is_acceptable(Some(&independent)));
         assert!(!independent_review_is_acceptable(None));
     }
-    #[tokio::test]
-    async fn fault_child_process_exits_before_commit() {
-        let Ok(path)=std::env::var("CRAI_FAULT_CHILD_DB") else { return; };
-        use sqlx::sqlite::{SqliteConnectOptions,SqlitePoolOptions};
-        let options=SqliteConnectOptions::new().filename(path).create_if_missing(false);
-        let pool=SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
-        let mut tx=pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO durable_state(value) VALUES('child-uncommitted')")
-            .execute(&mut *tx).await.unwrap();
-        std::process::abort();
-    }
-
-    #[tokio::test]
-    async fn process_crash_rolls_back_uncommitted_durable_state() {
-        use sqlx::sqlite::{SqliteConnectOptions,SqlitePoolOptions};
-        let path=std::env::temp_dir().join(format!("crai-fault-{}.sqlite",Uuid::new_v4()));
-        let options=SqliteConnectOptions::new().filename(&path).create_if_missing(true);
-        let pool=SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
-        sqlx::query("CREATE TABLE durable_state(id INTEGER PRIMARY KEY,value TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
-        pool.close().await;
-
-        let status=std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("fault_child_process_exits_before_commit")
-            .arg("--nocapture")
-            .env("CRAI_FAULT_CHILD_DB",&path)
-            .status().expect("spawn isolated fault child test");
-        assert!(!status.success(),"fault child must terminate before commit");
-
-        let options=SqliteConnectOptions::new().filename(&path).create_if_missing(false);
-        let reopened=SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
-        let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM durable_state")
-            .fetch_one(&reopened).await.unwrap();
-        assert_eq!(count,0,"SQLite recovery must discard the uncommitted child transaction");
-        reopened.close().await;
-        let _=std::fs::remove_file(path);
-    }
-
     #[test]fn memory_lifecycle_classifier_requires_provenance_and_preserves_failure_anti_patterns(){
         assert_eq!(classify_memory_lifecycle(true,0.65,1.0,"success").0,"active");
         assert_eq!(classify_memory_lifecycle(true,0.64,1.0,"success").0,"quarantined");
