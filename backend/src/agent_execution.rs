@@ -894,15 +894,28 @@ async fn verify_specialist_findings_evidence(
     let mut remaining_refs=32usize;
     let mut output=findings;
     let Some(items)=output.get_mut("findings").and_then(Value::as_array_mut) else{return output};
+    if items.is_empty(){
+        if let Some(object)=output.as_object_mut(){
+            object.insert("status".into(),json!("evidence_unverified"));
+            object.insert("evidence_verification".into(),json!({
+                "all_references_verified":false,
+                "reference_count":0,
+                "reason":"no_specialist_findings"
+            }));
+        }
+        return output;
+    }
     let mut all_verified=true;
     let mut total_refs=0usize;
     for finding in items.iter_mut(){
         let references=finding.get("evidence_refs").cloned().unwrap_or(json!([]));
-        total_refs+=references.as_array().map_or(0,Vec::len);
+        let expected_ref_count=references.as_array().map_or(usize::MAX,Vec::len);
+        total_refs=total_refs.saturating_add(expected_ref_count.min(usize::MAX-total_refs));
         let resolved=verify_inter_agent_evidence_refs(
             canonical_root.as_deref(),references,&mut remaining_bytes,&mut remaining_refs
         ).await;
-        let refs_verified=resolved.as_array().is_some_and(|refs|!refs.is_empty()
+        let refs_verified=resolved.as_array().is_some_and(|refs|expected_ref_count>0
+            &&refs.len()==expected_ref_count
             &&refs.iter().all(|reference|reference.pointer("/verification/status").and_then(Value::as_str)==Some("verified")));
         all_verified&=refs_verified;
         if let Some(object)=finding.as_object_mut(){
@@ -13430,6 +13443,22 @@ mod inter_agent_evidence_resolution_tests {
         let rejected=verify_specialist_findings_evidence(&pool,"p",forged).await;
         assert_eq!(rejected["status"],"evidence_unverified");
         assert_eq!(rejected["findings"][0]["evidence_verified"],false);
+
+        let excessive_refs=(0..17).map(|_|json!({
+            "kind":"file","locator":"src/lib.rs","sha256":digest.clone()
+        })).collect::<Vec<_>>();
+        let excessive=json!({"status":"validated","role":"Reviewer","findings":[{
+            "id":"R-3","evidence_refs":excessive_refs
+        }]});
+        let truncated=verify_specialist_findings_evidence(&pool,"p",excessive).await;
+        assert_eq!(truncated["status"],"evidence_unverified");
+        assert_eq!(truncated["findings"][0]["evidence_refs"].as_array().unwrap().len(),16);
+        assert_eq!(truncated["findings"][0]["evidence_verified"],false);
+
+        let empty=json!({"status":"validated","role":"Reviewer","findings":[]});
+        let empty_result=verify_specialist_findings_evidence(&pool,"p",empty).await;
+        assert_eq!(empty_result["status"],"evidence_unverified");
+        assert_eq!(empty_result["evidence_verification"]["reason"],"no_specialist_findings");
         pool.close().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
