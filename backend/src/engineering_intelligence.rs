@@ -529,6 +529,44 @@ mod tests{
         let (capacity,reason)=resource_capacity(4,4,Some((99.0,98.0,128,Some(99.0),4)),(85.0,85.0,90.0,1024),1000,Some(999));
         assert_eq!(capacity,1);assert_eq!(reason,"critical_resource_pressure");
     }
+    #[tokio::test]
+    async fn effective_parallelism_uses_latest_persisted_policy_and_telemetry(){
+        let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE engineering_resource_policies(
+            project_id TEXT PRIMARY KEY,max_parallelism INTEGER NOT NULL,
+            cpu_threshold_percent REAL NOT NULL,memory_threshold_percent REAL NOT NULL,
+            gpu_memory_threshold_percent REAL NOT NULL,min_free_memory_mb INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE engineering_resource_samples(
+            id TEXT PRIMARY KEY,project_id TEXT NOT NULL,cpu_percent REAL NOT NULL,
+            memory_percent REAL NOT NULL,free_memory_mb INTEGER NOT NULL,
+            gpu_memory_percent REAL,active_jobs INTEGER NOT NULL,source TEXT NOT NULL,
+            observed_at_unix INTEGER NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO engineering_resource_policies VALUES('p',4,85,85,90,1024,1)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO engineering_resource_samples VALUES('old','p',99,99,128,99,4,'test',900)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO engineering_resource_samples VALUES('latest','p',40,60,8192,NULL,1,'test',990)")
+            .execute(&pool).await.unwrap();
+        let (capacity,reason)=effective_parallelism(&pool,"p",4,1000).await.unwrap();
+        assert_eq!(capacity,4);
+        assert_eq!(reason,"resources_within_policy");
+        sqlx::query("INSERT INTO engineering_resource_samples VALUES('critical','p',99,60,8192,NULL,1,'test',1001)")
+            .execute(&pool).await.unwrap();
+        let (capacity,reason)=effective_parallelism(&pool,"p",4,1001).await.unwrap();
+        assert_eq!(capacity,1);
+        assert_eq!(reason,"critical_resource_pressure");
+        let (capacity,reason)=effective_parallelism(&pool,"p",4,1202).await.unwrap();
+        assert_eq!(capacity,4);
+        assert_eq!(reason,"telemetry_stale_policy_cap_only");
+        let (capacity,reason)=effective_parallelism(&pool,"missing",8,1001).await.unwrap();
+        assert_eq!(capacity,4);
+        assert_eq!(reason,"resource_policy_not_configured");
+    }
+
     #[test]fn acceptance_evidence_must_start_strictly_after_latest_patch(){
         assert!(acceptance_evidence_is_fresh(101,Some(100)));
         assert!(!acceptance_evidence_is_fresh(100,Some(100)));
