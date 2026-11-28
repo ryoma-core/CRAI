@@ -1731,6 +1731,8 @@ mod tests {
             &pool,
             "test-project",
             "check-atomic",
+            COMMAND_DISPLAY,
+            false,
             &output,
             &parsed,
             1,
@@ -1768,7 +1770,7 @@ mod tests {
     fn real_cargo_check_is_opt_in_only() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let output = run_bounded_command(
-            build_cargo_command(root),
+            build_cargo_command(root, COMMAND_ARGS),
             CHECK_TIMEOUT,
             STDOUT_LIMIT,
             STDERR_LIMIT,
