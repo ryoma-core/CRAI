@@ -377,11 +377,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/projects/{project_id}/agent-runs/{run_id}/completion-judgement",
-            post(engineering_intelligence::record_completion_judgement),
+            post(engineering_intelligence::run_completion_judge),
         )
         .route(
             "/api/cognitive/experiences/{experience_id}/lifecycle",
-            get(engineering_intelligence::memory_lifecycle_status).put(engineering_intelligence::update_memory_lifecycle),
+            get(engineering_intelligence::memory_lifecycle_status).put(engineering_intelligence::update_memory_lifecycle).post(engineering_intelligence::evaluate_memory_lifecycle),
         )
         .route(
             "/api/projects/{project_id}/engineering-events",

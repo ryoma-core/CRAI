@@ -326,11 +326,11 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
         .fetch_one(&state.agent_db).await.unwrap_or(0.0);
     let (next_state,reason)=if provenance&&confidence>=0.65{
         ("active","Success has independent verification provenance and sufficient confidence.")
-    }else if outcome.to_ascii_lowercase().contains("failed")||outcome.to_ascii_lowercase().contains("failure")||outcome.to_ascii_lowercase().contains(вч("){
+    }else if outcome.to_ascii_lowercase().contains("failed")||outcome.to_ascii_lowercase().contains("failure")||outcome.to_ascii_lowercase().contains(("){
         ("active","Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.")
     }else if age_days>365.0&&confidence<0.35{
         ("archived","Low-confidence experience is older than the retention review horizon.")
-    }else if outcome.to_ascii_lowercase().contains("success")||outcome.to_ascii_lowercase().contains("passed")||outcome.contains(гЅх"){
+    }else if outcome.to_ascii_lowercase().contains("success")||outcome.to_ascii_lowercase().contains("passed")||outcome.contains("){
         ("quarantined","Success is reported without sufficient independent verification provenance.")
     }else{
         ("quarantined","Outcome or provenance is insufficient for automatic promotion.")
@@ -366,6 +366,16 @@ pub async fn record_engineering_event(State(state):State<Arc<AppState>>,Path(pro
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now})))
 }
+
+pub async fn record_scheduler_observation(pool:&SqlitePool,project_id:&str,requested:usize,effective:usize,decision:&str,claimed:usize,now:i64)->Result<(),sqlx::Error>{
+    let id=Uuid::new_v4().to_string();
+    let severity=if decision=="critical_resource_pressure"{"warning"}else{"info"};
+    let details=json!({"requested_parallelism":requested,"effective_parallelism":effective,"resource_decision":decision,"claimed_count":claimed});
+    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES(?,?,'resource_scheduler','dispatch_capacity_decided',?,?,?,?)")
+        .bind(id).bind(project_id).bind(severity).bind(details.to_string()).bind(now).execute(pool).await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]pub struct EventQuery{limit:Option<usize>,severity:Option<String>}
 pub async fn list_engineering_events(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Query(q):Query<EventQuery>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
