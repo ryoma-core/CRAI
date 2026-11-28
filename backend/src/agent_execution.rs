@@ -650,13 +650,7 @@ async fn persist_agent_role_state(
     output: &Value,
 ) -> Result<(), String> {
     let role_name = role.as_str();
-    let task_id = output
-        .get("task_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty());
-    let persisted_stage = task_id
-        .map(|id| format!("task:{id}:{stage}"))
-        .unwrap_or_else(|| stage.to_string());
+    let persisted_stage = format!("task:{task_id}:{stage}");
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
@@ -687,7 +681,7 @@ async fn persist_agent_role_state(
             "Refused to overwrite {role_name} state because the run/project identity did not match"
         ));
     }
-    if let Some(task_id) = task_id {
+    {
         let task_result = sqlx::query(
             "INSERT INTO agent_task_role_states
              (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
@@ -804,6 +798,13 @@ async fn persist_agent_role_state_fenced(
         )
         .await;
     };
+    let task_id = request_payload
+        .get("crai_task_id")
+        .or_else(|| request_payload.get("crai_active_task_id"))
+        .or_else(|| output.get("task_id"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Task-scoped role checkpoint has no task identity".to_string())?;
     let lease_owner = request_payload
         .get("crai_task_lease_owner")
         .and_then(Value::as_str)
@@ -817,11 +818,12 @@ async fn persist_agent_role_state_fenced(
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let lease = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
-         WHERE id=? AND project_id=? AND status='running' AND lease_owner=?
+         WHERE id=? AND project_id=? AND task_id=? AND status='running' AND lease_owner=?
            AND lease_epoch=? AND lease_expires_at_unix>=?",
     )
     .bind(dispatch_id)
     .bind(project_id)
+    .bind(task_id)
     .bind(lease_owner)
     .bind(lease_epoch)
     .bind(now_unix())
@@ -892,11 +894,8 @@ async fn persist_agent_role_state_fenced(
             ));
         }
     }
-    if let Some(task_id)=request_payload.get("crai_active_task_id").or_else(||request_payload.get("crai_task_id"))
-        .and_then(Value::as_str).or(task_id){
-        publish_terminal_role_message(&mut tx,project_id,run_id,task_id,dispatch_id,lease_epoch,
-            role,stage,cycle,status,output).await?;
-    }
+    publish_terminal_role_message(&mut tx,project_id,run_id,task_id,dispatch_id,lease_epoch,
+        role,stage,cycle,status,output).await?;
     tx.commit().await.map_err(|error|error.to_string())?;
     Ok(())
 }
@@ -12964,5 +12963,48 @@ mod inter_agent_delivery_tests {
         assert_eq!(message.get::<String,_>("message_type"), "handoff");
         let refs: Value = serde_json::from_str(&message.get::<String,_>("evidence_refs_json")).unwrap();
         assert_eq!(refs[0]["locator"], "src/lib.rs");
+    }
+}
+
+
+#[cfg(test)]
+mod inter_agent_dispatch_fence_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn role_checkpoint_rejects_dispatch_bound_to_another_task() {
+        let pool = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                status TEXT NOT NULL, lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL
+            )"
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches
+             (id,project_id,task_id,status,lease_owner,lease_epoch,lease_expires_at_unix,updated_at_unix)
+             VALUES('dispatch-1','project-1','task-expected','running','worker-1',7,4102444800,1)"
+        ).execute(&pool).await.unwrap();
+
+        let request = json!({
+            "crai_task_dispatch_id":"dispatch-1",
+            "crai_task_id":"task-attacker",
+            "crai_task_lease_owner":"worker-1",
+            "crai_task_lease_epoch":7
+        });
+        let error = persist_agent_role_state_fenced(
+            &pool, "project-1", "run-1", AgentRole::Developer,
+            "implementation", 0, "completed",
+            &json!({"summary":"must not persist","task_id":"task-attacker"}),
+            &request
+        ).await.unwrap_err();
+        assert!(error.contains("lease expired or was reassigned"));
+        let state_table_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_role_states'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(state_table_exists, 0);
     }
 }
