@@ -1015,6 +1015,8 @@ mod tests{
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO agent_run_verification_checks VALUES('check-1','p','r',301)")
             .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO project_patch_batches VALUES('patch-1','p','t1','applied','1970-01-01 00:03:20')")
+            .execute(&pool).await.unwrap();
         let results=json!([
             {"type":"independent_post_change_review","status":"evidence_consistent",
              "independent_runtime_consultation":true,"write_actions_allowed":false},
@@ -1030,8 +1032,23 @@ mod tests{
         assert_eq!(judgement["evidence"]["task_ids"].as_array().unwrap().len(),2);
         sqlx::query("UPDATE acceptance_test_links SET status='passed' WHERE id='l2'")
             .execute(&mut *tx).await.unwrap();
+        let stale_review=json!([
+            results[0].clone(),
+            {"type":"patch_lifecycle","status":"applied"},
+            results[1].clone()
+        ]);
+        let deferred=record_completion_judgement_in_transaction(
+            &mut tx,"p","r","awaiting_user_verification",&stale_review
+        ).await.unwrap();
+        assert_eq!(deferred["verdict"],"defer");
+        assert_eq!(deferred["evidence"]["independent_review_after_latest_patch"],false);
+        let fresh_review=json!([
+            {"type":"patch_lifecycle","status":"applied"},
+            results[0].clone(),
+            results[1].clone()
+        ]);
         let approved=record_completion_judgement_in_transaction(
-            &mut tx,"p","r","awaiting_user_verification",&results
+            &mut tx,"p","r","awaiting_user_verification",&fresh_review
         ).await.unwrap();
         assert_eq!(approved["verdict"],"approve");
         tx.commit().await.unwrap();
