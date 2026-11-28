@@ -501,7 +501,7 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
     let age_days:f64=sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))").bind(row.get::<String,_>("created_at"))
         .fetch_one(&state.agent_db).await.unwrap_or(0.0);
     let (next_state,reason)=classify_memory_lifecycle(provenance,confidence,age_days,&outcome);
-    let evidence=json!({"category":category,"outcome_class":if provenance&&outcome_has_marker(&outcome,&["success","passed","completed"]){"verified_success"}else if outcome_has_marker(&outcome,&["failed","failure","error"]){"failure_anti_pattern"}else if outcome_has_marker(&outcome,&["success","passed","completed"]){"unverified_success"}else{"unknown"},
+    let evidence=json!({"category":category,"outcome_class":if outcome_has_marker(&outcome,&["failed","failure","error"]){"failure_anti_pattern"}else if provenance&&outcome_has_marker(&outcome,&["success","passed","completed"]){"verified_success"}else if outcome_has_marker(&outcome,&["success","passed","completed"]){"unverified_success"}else{"unknown"},
         "confidence":confidence,"verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days});
     let id=Uuid::new_v4().to_string();let now=now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,'crai-memory-lifecycle-policy/1',?)")
