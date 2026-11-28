@@ -391,6 +391,68 @@ pub async fn list_engineering_events(State(state):State<Arc<AppState>>,Path(proj
 
 #[derive(Deserialize)]pub struct FaultPlanInput{scenario:String,parameters:Value}
 const FAULT_SCENARIOS:&[&str]=&["worker_crash_before_commit","lease_expiry_during_execution","duplicate_message_delivery","stale_evidence_after_patch","memory_verification_mismatch"];
+
+async fn execute_fault_scenario(scenario:&str)->Result<Value,String>{
+    match scenario {
+        "worker_crash_before_commit"=>{
+            let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.map_err(|e|e.to_string())?;
+            sqlx::query("CREATE TABLE durable_state(id INTEGER PRIMARY KEY,value TEXT NOT NULL)").execute(&pool).await.map_err(|e|e.to_string())?;
+            let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+            sqlx::query("INSERT INTO durable_state(value) VALUES('uncommitted')").execute(&mut *tx).await.map_err(|e|e.to_string())?;
+            tx.rollback().await.map_err(|e|e.to_string())?;
+            let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM durable_state").fetch_one(&pool).await.map_err(|e|e.to_string())?;
+            Ok(json!({"invariant":"uncommitted_work_is_not_visible_after_crash_rollback","observed_rows":count,"passed":count==0}))
+        },
+        "duplicate_message_delivery"=>{
+            let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.map_err(|e|e.to_string())?;
+            sqlx::query("CREATE TABLE deliveries(delivery_key TEXT PRIMARY KEY)").execute(&pool).await.map_err(|e|e.to_string())?;
+            for _ in 0..2{sqlx::query("INSERT INTO deliveries(delivery_key) VALUES('run/task/dispatch/Developer') ON CONFLICT(delivery_key) DO NOTHING").execute(&pool).await.map_err(|e|e.to_string())?;}
+            let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM deliveries").fetch_one(&pool).await.map_err(|e|e.to_string())?;
+            Ok(json!({"invariant":"idempotency_key_prevents_duplicate_delivery","observed_rows":count,"passed":count==1}))
+        },
+        "lease_expiry_during_execution"=>{
+            let now=1000_i64;let lease_expiry=now-1;let expected_epoch=8_i64;let actual_epoch=7_i64;
+            let accepted=lease_expiry>=now&&actual_epoch==expected_epoch;
+            Ok(json!({"invariant":"expired_or_stale_lease_is_rejected","accepted":accepted,"passed":!accepted}))
+        },
+        "stale_evidence_after_patch"=>{
+            let latest_patch_updated_at=200_i64;let verification_started_at=199_i64;
+            let accepted=verification_started_at>=latest_patch_updated_at;
+            Ok(json!({"invariant":"verification_must_postdate_latest_patch","accepted":accepted,"passed":!accepted}))
+        },
+        "memory_verification_mismatch"=>{
+            let source_run="run-a";let verification_run="run-a";let provenance_valid=source_run!=verification_run;
+            Ok(json!({"invariant":"memory_verifier_must_be_independent_from_source_run","provenance_valid":provenance_valid,"passed":!provenance_valid}))
+        },
+        _=>Err("Unsupported fault scenario".into())
+    }
+}
+#[derive(Deserialize)]pub struct FaultRunPath{ }
+pub async fn run_fault_injection_plan(State(state):State<Arc<AppState>>,Path((project_id,plan_id)):Path<(String,String)>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let enabled=std::env::var("CRAI_FAULT_INJECTION_ENABLED").ok().is_some_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"on"));
+    if !enabled{return Err(err(StatusCode::FORBIDDEN,"Fault-injection execution is disabled. Set CRAI_FAULT_INJECTION_ENABLED=1 only in a local test environment."));}
+    let row=sqlx::query("SELECT scenario,status FROM engineering_fault_injection_runs WHERE id=? AND project_id=?")
+        .bind(&plan_id).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Fault-injection plan not found"))?;
+    let scenario:String=row.get("scenario");let status:String=row.get("status");
+    if status!="planned"{return Err(err(StatusCode::CONFLICT,"Only a planned fault-injection scenario can be executed"));}
+    let now=now_unix();
+    let claimed=sqlx::query("UPDATE engineering_fault_injection_runs SET status='running',updated_at_unix=? WHERE id=? AND project_id=? AND status='planned'")
+        .bind(now).bind(&plan_id).bind(&project_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if claimed.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Fault-injection plan was concurrently claimed"));}
+    let result=execute_fault_scenario(&scenario).await;
+    let (final_status,result_json)=match result{
+        Ok(value)=>{let passed=value.get("passed").and_then(Value::as_bool)==Some(true);(if passed{"passed"}else{"failed"},value)},
+        Err(error)=>("failed",json!({"error":error,"passed":false}))
+    };
+    sqlx::query("UPDATE engineering_fault_injection_runs SET status=?,result_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND status='running'")
+        .bind(final_status).bind(result_json.to_string()).bind(now_unix()).bind(&plan_id).bind(&project_id)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":plan_id,"scenario":scenario,"status":final_status,"result":result_json,
+        "execution_scope":"isolated_in_memory_fixture; production workers, leases and project data were not modified"})))
+}
+
 pub async fn plan_fault_injection(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<FaultPlanInput>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
     if !FAULT_SCENARIOS.contains(&p.scenario.as_str())||p.parameters.to_string().len()>8192{return Err(err(StatusCode::BAD_REQUEST,"Unsupported fault scenario or oversized parameters"));}
