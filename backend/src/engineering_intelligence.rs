@@ -101,6 +101,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON engineering_fault_injection_runs(project_id,created_at_unix DESC);
         "#
     ).execute(pool).await?;
+    let _ = evaluate_pending_experiences(pool,1000).await?;
     Ok(())
 }
 
@@ -112,6 +113,60 @@ pub struct ResourcePolicyInput {
     gpu_memory_threshold_percent: f64,
     min_free_memory_mb: i64,
 }
+pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<usize,sqlx::Error>{
+    let mut tx=pool.begin().await?;
+    let rows=sqlx::query(
+        "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,e.verification_status,
+                e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,
+                e.verifier_identity,e.verified_at_unix,
+                MAX(0.0,julianday('now')-julianday(e.created_at)) AS age_days
+         FROM cognitive_experiences e
+         WHERE NOT EXISTS(
+             SELECT 1 FROM cognitive_experience_lifecycle_events lifecycle
+             WHERE lifecycle.experience_id=e.id
+         )
+         ORDER BY e.created_at DESC,e.id LIMIT ?"
+    ).bind(limit.clamp(1,1000)).fetch_all(&mut *tx).await?;
+    let mut evaluated=0usize;
+    for row in rows{
+        let experience_id:String=row.get("id");
+        let category:String=row.get("category");
+        let outcome:String=row.get("outcome");
+        let confidence:f64=row.get("confidence");
+        let verification_status:String=row.try_get("verification_status").unwrap_or_else(|_|"unverified".into());
+        let source_run:Option<String>=row.try_get("source_run_id").ok().flatten();
+        let verification_run:Option<String>=row.try_get("verification_run_id").ok().flatten();
+        let artifact_path:Option<String>=row.try_get("artifact_path").ok().flatten();
+        let artifact_hash:String=row.try_get("artifact_sha256").unwrap_or_default();
+        let verifier:String=row.try_get("verifier_identity").unwrap_or_default();
+        let verified_at:Option<i64>=row.try_get("verified_at_unix").ok().flatten();
+        let provenance=crate::cognitive_memory::experience_provenance_is_valid(
+            source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
+            &artifact_hash,&verifier,verified_at,&verification_status
+        );
+        let outcome_class=crate::cognitive_memory::experience_outcome_class_with_provenance(
+            &outcome,source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
+            &artifact_hash,&verifier,verified_at,&verification_status
+        );
+        let age_days:f64=row.try_get("age_days").unwrap_or(0.0);
+        let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
+        let evidence=json!({"category":category,"outcome_class":outcome_class,"confidence":confidence,
+            "verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days,
+            "evaluation_trigger":"automatic_pending_memory_scan"});
+        let id=Uuid::new_v4().to_string();
+        let result=sqlx::query(
+            "INSERT INTO cognitive_experience_lifecycle_events
+             (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
+             SELECT ?,?,?,?,?, 'crai-memory-lifecycle-policy/1',?
+             WHERE NOT EXISTS(SELECT 1 FROM cognitive_experience_lifecycle_events WHERE experience_id=?)"
+        ).bind(id).bind(&experience_id).bind(next_state).bind(reason).bind(evidence.to_string())
+         .bind(now_unix()).bind(&experience_id).execute(&mut *tx).await?;
+        evaluated+=result.rows_affected() as usize;
+    }
+    tx.commit().await?;
+    Ok(evaluated)
+}
+
 pub async fn get_resource_policy(State(state): State<Arc<AppState>>, Path(project_id): Path<String>) -> ApiResult {
     agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
     let row=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix FROM engineering_resource_policies WHERE project_id=?")
@@ -461,21 +516,14 @@ pub async fn update_memory_lifecycle(State(state):State<Arc<AppState>>,Path(expe
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})))
 }
-fn outcome_has_marker(outcome:&str,markers:&[&str])->bool{
-    outcome.to_ascii_lowercase().split(|ch:char|!ch.is_ascii_alphanumeric())
-        .any(|token|markers.contains(&token))
-}
-
-fn classify_memory_lifecycle(provenance:bool,confidence:f64,age_days:f64,outcome:&str)->(&'static str,&'static str){
-    let is_failure=outcome_has_marker(outcome,&["failed","failure","error"]);
-    let is_success=outcome_has_marker(outcome,&["success","passed","completed"]);
-    if is_failure{
+fn classify_memory_lifecycle(outcome_class:&str,confidence:f64,age_days:f64)->(&'static str,&'static str){
+    if outcome_class=="failure_or_unresolved"{
         ("active","Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.")
-    }else if provenance&&is_success&&confidence>=0.65{
+    }else if outcome_class=="verified_success"&&confidence>=0.65{
         ("active","Verified success has independent provenance and sufficient confidence.")
     }else if age_days>365.0&&confidence<0.35{
         ("archived","Low-confidence experience is older than the retention review horizon.")
-    }else if is_success{
+    }else if outcome_class=="reported_success_unverified"{
         ("quarantined","Success is reported without sufficient independent verification provenance.")
     }else{
         ("quarantined","Outcome or provenance is insufficient for automatic promotion.")
@@ -484,24 +532,29 @@ fn classify_memory_lifecycle(provenance:bool,confidence:f64,age_days:f64,outcome
 
 pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,headers:HeaderMap)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
+    let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
     let category:String=row.get("category");let outcome:String=row.get("outcome");let confidence:f64=row.get("confidence");
     let verification_status:String=row.try_get("verification_status").unwrap_or_else(|_|"unverified".into());
     let source_run:Option<String>=row.try_get("source_run_id").ok().flatten();
     let verification_run:Option<String>=row.try_get("verification_run_id").ok().flatten();
+    let artifact_path:Option<String>=row.try_get("artifact_path").ok().flatten();
     let artifact_hash:String=row.try_get("artifact_sha256").unwrap_or_default();
     let verifier:String=row.try_get("verifier_identity").unwrap_or_default();
     let verified_at:Option<i64>=row.try_get("verified_at_unix").ok().flatten();
-    let provenance=verification_status=="verified"&&source_run.as_deref().is_some_and(|v|!v.trim().is_empty())
-        &&verification_run.as_deref().is_some_and(|v|!v.trim().is_empty())&&source_run!=verification_run
-        &&artifact_hash.len()==64&&artifact_hash.bytes().all(|b|b.is_ascii_hexdigit())&&!verifier.trim().is_empty()
-        &&verified_at.is_some_and(|v|v>0);
+    let provenance=crate::cognitive_memory::experience_provenance_is_valid(
+        source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
+        &artifact_hash,&verifier,verified_at,&verification_status
+    );
+    let outcome_class=crate::cognitive_memory::experience_outcome_class_with_provenance(
+        &outcome,source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
+        &artifact_hash,&verifier,verified_at,&verification_status
+    );
     let age_days:f64=sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))").bind(row.get::<String,_>("created_at"))
         .fetch_one(&state.agent_db).await.unwrap_or(0.0);
-    let (next_state,reason)=classify_memory_lifecycle(provenance,confidence,age_days,&outcome);
-    let evidence=json!({"category":category,"outcome_class":if outcome_has_marker(&outcome,&["failed","failure","error"]){"failure_anti_pattern"}else if provenance&&outcome_has_marker(&outcome,&["success","passed","completed"]){"verified_success"}else if outcome_has_marker(&outcome,&["success","passed","completed"]){"unverified_success"}else{"unknown"},
+    let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
+    let evidence=json!({"category":category,"outcome_class":outcome_class,
         "confidence":confidence,"verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days});
     let id=Uuid::new_v4().to_string();let now=now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,'crai-memory-lifecycle-policy/1',?)")
@@ -746,16 +799,13 @@ mod tests{
         assert!(!independent_review_is_acceptable(None));
     }
     #[test]fn memory_lifecycle_classifier_requires_provenance_and_preserves_failure_anti_patterns(){
-        assert_eq!(classify_memory_lifecycle(true,0.65,1.0,"success").0,"active");
-        assert_eq!(classify_memory_lifecycle(true,0.64,1.0,"success").0,"quarantined");
-        assert_eq!(classify_memory_lifecycle(false,0.9,500.0,"task failed").0,"active");
-        assert_eq!(classify_memory_lifecycle(false,0.2,500.0,"unknown").0,"archived");
-        assert_eq!(classify_memory_lifecycle(false,0.9,1.0,"completed").0,"quarantined");
-        assert_eq!(classify_memory_lifecycle(false,0.9,1.0,"").0,"quarantined");
-        assert_eq!(classify_memory_lifecycle(true,0.95,1.0,"failed").1,
-            "Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.");
-        assert_eq!(classify_memory_lifecycle(true,0.95,1.0,"unknown").0,"quarantined");
-        assert!(classify_memory_lifecycle(true,0.95,1.0,"success but failed").1.contains("anti-pattern"));
+        assert_eq!(classify_memory_lifecycle("verified_success",0.65,1.0).0,"active");
+        assert_eq!(classify_memory_lifecycle("verified_success",0.64,1.0).0,"quarantined");
+        assert_eq!(classify_memory_lifecycle("failure_or_unresolved",0.9,500.0).0,"active");
+        assert_eq!(classify_memory_lifecycle("unknown",0.2,500.0).0,"archived");
+        assert_eq!(classify_memory_lifecycle("reported_success_unverified",0.9,1.0).0,"quarantined");
+        assert_eq!(classify_memory_lifecycle("unknown",0.9,1.0).0,"quarantined");
+        assert!(classify_memory_lifecycle("failure_or_unresolved",0.95,1.0).1.contains("anti-pattern"));
     }
     #[test]fn fault_injection_catalog_is_allowlisted(){
         assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));
