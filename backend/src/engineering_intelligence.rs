@@ -265,6 +265,16 @@ fn acceptance_evidence_is_fresh(started_at_unix:i64, latest_patch_at_unix:Option
     latest_patch_at_unix.is_none_or(|patched_at|started_at_unix>patched_at)
 }
 
+pub fn completion_judge_enforced_status(verdict:&str,acceptance_link_count:usize)->Option<&'static str>{
+    if acceptance_link_count==0||verdict=="approve"{
+        None
+    }else if verdict=="reject"{
+        Some("failed")
+    }else{
+        Some("awaiting_user_verification")
+    }
+}
+
 fn independent_review_is_acceptable(review: Option<&Value>) -> bool {
     review.is_some_and(|value| {
         value.get("status").and_then(Value::as_str)==Some("evidence_consistent")
@@ -572,6 +582,12 @@ mod tests{
         assert!(!acceptance_evidence_is_fresh(100,Some(100)));
         assert!(!acceptance_evidence_is_fresh(99,Some(100)));
         assert!(acceptance_evidence_is_fresh(99,None));
+    }
+    #[test]fn completion_judge_enforces_explicit_acceptance_mappings_without_breaking_unmapped_legacy_runs(){
+        assert_eq!(completion_judge_enforced_status("approve",2),None);
+        assert_eq!(completion_judge_enforced_status("reject",2),Some("failed"));
+        assert_eq!(completion_judge_enforced_status("defer",2),Some("awaiting_user_verification"));
+        assert_eq!(completion_judge_enforced_status("defer",0),None);
     }
     #[test]fn completion_judge_rejects_sequential_or_unfenced_review(){
         let sequential=json!({"status":"evidence_consistent","independent_runtime_consultation":false,"write_actions_allowed":false});
