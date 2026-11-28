@@ -14,7 +14,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path as FsPath, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -799,7 +799,7 @@ async fn publish_terminal_role_message(
 }
 
 async fn verify_inter_agent_evidence_refs(
-    canonical_root:Option<&Path>,
+    canonical_root:Option<&FsPath>,
     references:Value,
     remaining_bytes:&mut u64,
     remaining_refs:&mut usize,
