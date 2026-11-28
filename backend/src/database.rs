@@ -886,6 +886,24 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_tasks_project_updated
             ON project_tasks(project_id, updated_at DESC);
+
+        -- Immutable snapshots of accepted task-graph revisions. Task rows remain
+        -- authoritative for current lifecycle state; snapshots provide plan lineage.
+        CREATE TABLE IF NOT EXISTS agent_project_plan_revisions (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK(revision >= 1),
+            base_revision INTEGER NOT NULL CHECK(base_revision >= 0),
+            trigger_task_id TEXT,
+            reason TEXT NOT NULL,
+            plan_json TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(project_id, revision),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(trigger_task_id) REFERENCES project_tasks(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_project_plan_revisions_project
+            ON agent_project_plan_revisions(project_id, revision DESC);
         CREATE TABLE IF NOT EXISTS project_file_changes (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,

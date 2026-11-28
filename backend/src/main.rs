@@ -1,5 +1,6 @@
 mod agent_control;
 mod agent_execution;
+mod adaptive_replanning;
 mod ann_api;
 mod ann_artifact;
 mod ann_dataset;
@@ -802,6 +803,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{project_id}/execution-risk",
             get(execution_risk::assess_project),
+        )
+        .route(
+            "/api/projects/{project_id}/replan",
+            get(adaptive_replanning::list_revisions).post(adaptive_replanning::replan),
         )
         .route("/api/projects/{id}/diff", get(workspace_diff::diff_project))
         .route(

@@ -438,3 +438,15 @@ The following work extends existing CRAI capabilities rather than duplicating th
 10. **Engineering Observability and Fault-Injection Harness** — expose scheduler/agent metrics, trace IDs, lease churn, starvation, retry exhaustion, and reproducible crash/concurrency scenarios.
 
 Implementation is incremental. A capability is not considered complete until its unit/integration tests and the relevant local E2E or fault-injection checks pass. GitLab CI is intentionally skipped for this development stream; local verification must be recorded separately.
+
+
+### 2. Adaptive Replanning Engine — initial implementation
+
+- Added immutable, revisioned plan snapshots with a base-revision link and trigger/reason audit metadata.
+- Added optimistic concurrency through `expected_revision`.
+- Replanning is restricted to `planned` and `blocked` tasks; active dispatch leases and all other lifecycle states are protected.
+- Supports bounded updates to priority, dependencies, acceptance criteria, plan steps, test plan, and related files.
+- Validates the complete dependency graph before committing changes; missing, duplicate, self, and cyclic dependencies are rejected.
+- Replanning does not dispatch work. The existing verified-task transition and lease-backed DAG scheduler remain authoritative.
+- API: `POST /api/projects/{project_id}/replan`; history: `GET /api/projects/{project_id}/replan`.
+- Unit tests cover valid DAGs, cycles, missing dependencies, and duplicate dependencies. Runtime/build verification remains required.
