@@ -1182,6 +1182,22 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_created
             ON cognitive_experiences(created_at DESC, category);
+        CREATE TABLE IF NOT EXISTS cognitive_experience_deletion_audit (
+            id TEXT PRIMARY KEY,
+            experience_id TEXT NOT NULL,
+            category TEXT NOT NULL,
+            lifecycle_event_count INTEGER NOT NULL CHECK(lifecycle_event_count >= 0),
+            actor TEXT NOT NULL,
+            deleted_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cognitive_experience_deletion_audit_deleted
+            ON cognitive_experience_deletion_audit(deleted_at_unix DESC);
+        CREATE TRIGGER IF NOT EXISTS trg_cognitive_experience_deletion_audit_no_update
+        BEFORE UPDATE ON cognitive_experience_deletion_audit
+        BEGIN SELECT RAISE(ABORT,'cognitive experience deletion audit is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS trg_cognitive_experience_deletion_audit_no_delete
+        BEFORE DELETE ON cognitive_experience_deletion_audit
+        BEGIN SELECT RAISE(ABORT,'cognitive experience deletion audit is append-only'); END;
 
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
