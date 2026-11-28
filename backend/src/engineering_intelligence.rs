@@ -908,3 +908,43 @@ mod tests{
         }
     }
 }
+
+
+#[cfg(test)]
+mod controlled_verification_provenance_tests {
+    use super::controlled_verification_is_acceptable;
+    use serde_json::json;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn completion_verification_requires_a_check_attached_to_the_same_run() {
+        let pool=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE compiler_checks(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,exit_code INTEGER,
+                timed_out INTEGER NOT NULL,output_limited INTEGER NOT NULL,started_at_unix INTEGER NOT NULL);
+             CREATE TABLE agent_run_verification_checks(
+                check_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT NOT NULL,attached_at_unix INTEGER NOT NULL);
+             CREATE TABLE project_patch_batches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL);
+             CREATE TABLE agent_task_dispatches(
+                project_id TEXT NOT NULL,agent_run_id TEXT NOT NULL,task_id TEXT NOT NULL);"
+        ).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO compiler_checks VALUES('check-1','p','succeeded',0,0,0,300)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO agent_task_dispatches VALUES('p','run-1','task-1')")
+            .execute(&pool).await.unwrap();
+        let claim=json!({"type":"controlled_verification","check_id":"check-1","status":"succeeded",
+            "passed":true,"exit_code":0,"timed_out":false,"output_limited":false});
+        let mut tx=pool.begin().await.unwrap();
+        assert!(!controlled_verification_is_acceptable(&mut tx,"p","run-1",Some(&claim)).await.unwrap());
+        sqlx::query("INSERT INTO agent_run_verification_checks VALUES('check-1','p','another-run',301)")
+            .execute(&mut *tx).await.unwrap();
+        assert!(!controlled_verification_is_acceptable(&mut tx,"p","run-1",Some(&claim)).await.unwrap());
+        sqlx::query("UPDATE agent_run_verification_checks SET run_id='run-1' WHERE check_id='check-1'")
+            .execute(&mut *tx).await.unwrap();
+        assert!(controlled_verification_is_acceptable(&mut tx,"p","run-1",Some(&claim)).await.unwrap());
+        tx.commit().await.unwrap();
+    }
+}
