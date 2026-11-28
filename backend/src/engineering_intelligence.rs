@@ -548,7 +548,7 @@ pub async fn record_completion_judgement_in_transaction(
     let all_links_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
     let (verdict,rationale)=if any_failed || verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)) {
         ("reject","At least one mapped acceptance test or executable verification failed.")
-    }else if run_status=="completed"&&all_links_passed&&review_ok&&verification_ok {
+    }else if matches!(run_status,"completed"|"awaiting_user_verification")&&all_links_passed&&review_ok&&verification_ok {
         ("approve","All mapped acceptance tests passed, executable verification passed, and an independent-runtime post-change review is evidence-consistent.")
     }else{
         ("defer","Required acceptance mappings, fresh executable verification, or independent-runtime review evidence are missing or incomplete.")
@@ -580,9 +580,53 @@ pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((projec
     if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Independent completion judgement requires a stopped Agent Run"));}
     let results:Value=serde_json::from_str(&run.get::<String,_>("result_json")).unwrap_or(json!([]));
     let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let judgement=record_completion_judgement_in_transaction(&mut tx,&project_id,&run_id,&run_status,&results)
+    let mut judgement=record_completion_judgement_in_transaction(&mut tx,&project_id,&run_id,&run_status,&results)
         .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let verdict=judgement.get("verdict").and_then(Value::as_str).unwrap_or("defer");
+    let transition=if run_status=="awaiting_user_verification"&&matches!(verdict,"approve"|"reject"){
+        let next_status=if verdict=="approve"{"completed"}else{"failed"};
+        let rationale=judgement.get("rationale").and_then(Value::as_str).unwrap_or("Independent completion evidence rejected the run.");
+        let now=now_unix();
+        let updated=sqlx::query(
+            "UPDATE agent_runs SET status=?,error_text=?,updated_at_unix=?,finished_at_unix=?
+             WHERE id=? AND project_id=? AND status='awaiting_user_verification'"
+        ).bind(next_status).bind(if verdict=="approve"{None}else{Some(rationale)})
+         .bind(now).bind(now).bind(&run_id).bind(&project_id).execute(&mut *tx).await
+         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()!=1{
+            return Err(err(StatusCode::CONFLICT,"Agent Run status changed during completion judgement"));
+        }
+        let task_status=if verdict=="approve"{"completed"}else{"failed"};
+        sqlx::query(
+            "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
+             WHERE project_id=? AND status='implemented'
+               AND id IN (
+                   SELECT DISTINCT task_id FROM agent_task_dispatches
+                   WHERE project_id=? AND agent_run_id=? AND status='completed'
+               )
+               AND NOT EXISTS(
+                   SELECT 1 FROM agent_task_dispatches active
+                   WHERE active.project_id=project_tasks.project_id
+                     AND active.task_id=project_tasks.id AND active.status IN ('claimed','running')
+               )"
+        ).bind(task_status).bind(&project_id).bind(&project_id).bind(&run_id)
+         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        sqlx::query(
+            "UPDATE agent_run_execution_state SET current_stage=?,stage_budget_seconds=0,
+             stage_started_at_unix=?,deadline_at_unix=?,updated_at_unix=?,revision=revision+1
+             WHERE project_id=? AND run_id=?"
+        ).bind(next_status).bind(now).bind(now).bind(now).bind(&project_id).bind(&run_id)
+         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        agent_control::record_event_in_transaction(
+            &mut *tx,&project_id,"agent_run.completion_judge_transition",Some(&run_id),
+            json!({"from":"awaiting_user_verification","to":next_status,"verdict":verdict})
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        Some(next_status)
+    }else{None};
     tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if let Some(object)=judgement.as_object_mut(){
+        object.insert("run_status_transition".into(),transition.map(|value|json!(value)).unwrap_or(Value::Null));
+    }
     Ok(Json(judgement))
 }
 
