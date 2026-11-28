@@ -26,9 +26,9 @@ use uuid::Uuid;
 use crate::{agent_control, AppState};
 
 const COMMAND_DISPLAY: &str = "cargo check --locked --message-format=json";
-const COMMAND_ARGS: [&str; 3] = ["check", "--locked", "--message-format=json"];
+static COMMAND_ARGS: &[&str] = &["check", "--locked", "--message-format=json"];
 const CARGO_TEST_DISPLAY: &str = "cargo test --locked --all-targets --no-fail-fast";
-const CARGO_TEST_ARGS: [&str; 4] = ["test", "--locked", "--all-targets", "--no-fail-fast"];
+static CARGO_TEST_ARGS: &[&str] = &["test", "--locked", "--all-targets", "--no-fail-fast"];
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 const STDOUT_LIMIT: usize = 1024 * 1024;
@@ -119,8 +119,8 @@ pub struct CreateCheckRequest {
 
 fn requested_command_spec(command: Option<&str>) -> Option<(&'static str, &'static [&'static str], bool)> {
     match command {
-        None | Some(COMMAND_DISPLAY) => Some((COMMAND_DISPLAY, &COMMAND_ARGS, false)),
-        Some(CARGO_TEST_DISPLAY) => Some((CARGO_TEST_DISPLAY, &CARGO_TEST_ARGS, true)),
+        None | Some(COMMAND_DISPLAY) => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
+        Some(CARGO_TEST_DISPLAY) => Some((CARGO_TEST_DISPLAY, CARGO_TEST_ARGS, true)),
         _ => None,
     }
 }
