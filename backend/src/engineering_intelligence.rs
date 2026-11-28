@@ -461,15 +461,16 @@ pub async fn update_memory_lifecycle(State(state):State<Arc<AppState>>,Path(expe
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})))
 }
+fn outcome_has_marker(outcome:&str,markers:&[&str])->bool{
+    outcome.to_ascii_lowercase().split(|ch:char|!ch.is_ascii_alphanumeric())
+        .any(|token|markers.contains(&token))
+}
+
 fn classify_memory_lifecycle(provenance:bool,confidence:f64,age_days:f64,outcome:&str)->(&'static str,&'static str){
-    let tokens:Vec<String>=outcome.to_ascii_lowercase()
-        .split(|ch:char|!ch.is_ascii_alphanumeric())
-        .filter(|token|!token.is_empty())
-        .map(str::to_owned).collect();
-    let is_failure=tokens.iter().any(|token|matches!(token.as_str(),"failed"|"failure"|"error"));
-    let is_success=tokens.iter().any(|token|matches!(token.as_str(),"success"|"passed"|"completed"));
-    if provenance&&confidence>=0.65{
-        ("active","Success has independent verification provenance and sufficient confidence.")
+    let is_failure=outcome_has_marker(outcome,&["failed","failure","error"]);
+    let is_success=outcome_has_marker(outcome,&["success","passed","completed"]);
+    if provenance&&is_success&&confidence>=0.65{
+        ("active","Verified success has independent provenance and sufficient confidence.")
     }else if is_failure{
         ("active","Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.")
     }else if age_days>365.0&&confidence<0.35{
@@ -500,7 +501,7 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
     let age_days:f64=sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))").bind(row.get::<String,_>("created_at"))
         .fetch_one(&state.agent_db).await.unwrap_or(0.0);
     let (next_state,reason)=classify_memory_lifecycle(provenance,confidence,age_days,&outcome);
-    let evidence=json!({"category":category,"outcome_class":if provenance{"verified_success"}else{"unverified_or_unclassified"},
+    let evidence=json!({"category":category,"outcome_class":if provenance&&outcome_has_marker(&outcome,&["success","passed","completed"]){"verified_success"}else if outcome_has_marker(&outcome,&["failed","failure","error"]){"failure_anti_pattern"}else if outcome_has_marker(&outcome,&["success","passed","completed"]){"unverified_success"}else{"unknown"},
         "confidence":confidence,"verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days});
     let id=Uuid::new_v4().to_string();let now=now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,'crai-memory-lifecycle-policy/1',?)")
@@ -751,6 +752,9 @@ mod tests{
         assert_eq!(classify_memory_lifecycle(false,0.2,500.0,"unknown").0,"archived");
         assert_eq!(classify_memory_lifecycle(false,0.9,1.0,"completed").0,"quarantined");
         assert_eq!(classify_memory_lifecycle(false,0.9,1.0,"").0,"quarantined");
+        assert_eq!(classify_memory_lifecycle(true,0.95,1.0,"failed").1,
+            "Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.");
+        assert_eq!(classify_memory_lifecycle(true,0.95,1.0,"unknown").0,"quarantined");
     }
     #[test]fn fault_injection_catalog_is_allowlisted(){
         assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));
