@@ -9,6 +9,8 @@ The durable DAG claim path now consults a per-project resource policy before cal
 - Policy bounds: 1-4 concurrent Agent tasks, CPU/memory/GPU thresholds, and minimum free memory.
 - Samples are explicitly ingested from a local runtime/worker. The backend does not pretend to read host CPU/GPU telemetry by itself.
 - Samples older than 120 seconds (or more than 30 seconds in the future) are treated as stale.
+- Sample retention is bounded to seven days and 1,000 samples per project.
+- Scheduler observability records the actual dispatch capacity after accounting for already-active tasks.
 - Critical pressure serializes dispatch to one task. Ordinary threshold pressure halves the configured capacity, rounded up.
 - Missing/stale telemetry uses the configured policy cap and is reported in the decision metadata.
 
@@ -60,7 +62,7 @@ Verdicts:
 Endpoint:
 - POST \`/api/projects/{project_id}/agent-runs/{run_id}/completion-judgement\`
 
-Important: this release records an advisory judgement. The existing Agent Run completion gate remains authoritative. Do not treat the judge as a replacement for the existing gate until the judge is wired into finalization and has regression coverage.
+The deterministic judgement is now recorded in the Agent Run finalization transaction when a run reaches `completed`; the API can also recompute it for a stopped run. It remains advisory and does not override the existing completion gate. Approval additionally requires the review record to attest `independent_runtime_consultation=true` and `write_actions_allowed=false`.
 
 ## 9. Experience Memory Evaluation and Lifecycle
 
@@ -120,7 +122,10 @@ Then verify the new runtime flows against a disposable project:
 
 - Resource telemetry must be supplied by a trusted local collector; this backend does not yet ship a Windows/Linux host metrics collector.
 - Acceptance mappings for non-compiler tests need adapters that ingest actual test-run artifacts.
-- The deterministic completion judge is advisory until connected to the finalization transaction.
+- Resource telemetry still requires a trusted local collector; no native Windows/Linux host collector is bundled.
+- Acceptance mappings for non-compiler tests need adapters that ingest actual test-run artifacts. Such mappings remain pending and cannot be used to approve completion.
+- The lifecycle evaluator is a deterministic policy baseline, not a learned quality model.
+- Fault-injection scenarios currently validate isolated in-memory invariants, not full process-level crash/restart behavior.
 - Lifecycle evaluation is a bounded policy baseline, not a learned quality model.
 - Fault-injection scenarios currently validate isolated invariants, not full process-level crash/restart behavior.
 - Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and end-to-end runtime checks are required before these features can be marked verified.
