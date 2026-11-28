@@ -245,23 +245,53 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
     Ok(Json(json!({"link_id":link_id,"status":if passed{"passed"}else{"failed"},"evidence":evidence})))
 }
 
-#[derive(Deserialize)]pub struct CompletionJudgeInput{judge_identity:String,verdict:String,rationale:String,evidence:Value,input_sha256:String}
-pub async fn record_completion_judgement(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>,Json(p):Json<CompletionJudgeInput>)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    if !bounded_text(&p.judge_identity,256)||!bounded_text(&p.rationale,4096)||!matches!(p.verdict.as_str(),"approve"|"reject"|"defer")
-        || p.evidence.to_string().len()>16*1024 || p.input_sha256.len()!=64 || !p.input_sha256.bytes().all(|b|b.is_ascii_hexdigit()) {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid independent completion judgement"));
-    }
-    let run=sqlx::query("SELECT status FROM agent_runs WHERE id=? AND project_id=?").bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let run=sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
+        .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
-    let run_status:String=run.get("status");if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Completion judgement requires a stopped Agent Run"));}
+    let run_status:String=run.get("status");
+    if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Independent completion judgement requires a stopped Agent Run"));}
+    let raw:String=run.get("result_json");
+    let results:Value=serde_json::from_str(&raw).unwrap_or(json!([]));
+    let task_id:Option<String>=sqlx::query_scalar("SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? ORDER BY updated_at_unix DESC,id DESC LIMIT 1")
+        .bind(&project_id).bind(&run_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let links=if let Some(task)=task_id.as_deref(){
+        sqlx::query("SELECT id,criterion_id,status,test_kind,test_ref,compiler_check_id FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY criterion_id,id")
+            .bind(&project_id).bind(task).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }else{Vec::new()};
+    let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),"criterion_id":r.get::<String,_>("criterion_id"),
+        "status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
+        "compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
+    let items=results.as_array().cloned().unwrap_or_default();
+    let review=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
+    let review_ok=review.is_some_and(|v|v.get("status").and_then(Value::as_str)==Some("evidence_consistent"));
+    let verification=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("controlled_verification"));
+    let verification_ok=verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(true));
+    let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed");
+    let all_links_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
+    let (verdict,rationale)=if any_failed || verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)) {
+        ("reject","At least one mapped acceptance test or executable verification failed.")
+    }else if all_links_passed&&review_ok&&verification_ok {
+        ("approve","All mapped acceptance tests passed, executable verification passed, and the independent post-change review is evidence-consistent.")
+    }else{
+        ("defer","Required acceptance mappings, fresh executable verification, or independent post-change review evidence are missing or incomplete.")
+    };
+    let evidence=json!({"task_id":task_id,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
+        "all_acceptance_links_passed":all_links_passed,"independent_review_present":review.is_some(),
+        "independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
+        "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
+        "agent_run_status":run_status});
+    let input=json!({"run_id":run_id,"results":results,"evidence":evidence}).to_string();
+    let input_sha256=hex::encode(sha2::Sha256::digest(input.as_bytes()));
     let id=Uuid::new_v4().to_string();let now=now_unix();
-    let result=sqlx::query("INSERT INTO independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(&run_id).bind(p.judge_identity.trim()).bind(&p.verdict).bind(p.rationale.trim()).bind(p.evidence.to_string()).bind(&p.input_sha256).bind(now)
-        .execute(&state.agent_db).await;
-    if let Err(e)=result{return Err(err(StatusCode::CONFLICT,e));}
-    Ok(Json(json!({"id":id,"run_id":run_id,"run_status":run_status,"verdict":p.verdict,
-        "recorded":true,"enforcement":"record_only_until_independent_judge_runtime_and_evidence_provenance_are_verified"})))
+    sqlx::query("INSERT INTO independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES(?,?,?,'crai-deterministic-evidence-judge/1',?,?,?,?,?) ON CONFLICT(project_id,run_id,judge_identity,input_sha256) DO NOTHING")
+        .bind(&id).bind(&project_id).bind(&run_id).bind(verdict).bind(rationale).bind(evidence.to_string()).bind(&input_sha256).bind(now)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"run_id":run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,
+        "input_sha256":input_sha256,"judge_identity":"crai-deterministic-evidence-judge/1",
+        "independent_of_agent_model":true,"recorded":true,
+        "enforcement":"advisory_in_this_release; existing completion gate remains authoritative"})))
 }
 
 #[derive(Deserialize)]pub struct MemoryLifecycleInput{state:String,reason:String,evidence:Value,evaluated_by:String}
@@ -277,6 +307,44 @@ pub async fn update_memory_lifecycle(State(state):State<Arc<AppState>>,Path(expe
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})))
 }
+pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>)->ApiResult{
+    let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
+        .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
+    let category:String=row.get("category");let outcome:String=row.get("outcome");let confidence:f64=row.get("confidence");
+    let verification_status:String=row.try_get("verification_status").unwrap_or_else(|_|"unverified".into());
+    let source_run:Option<String>=row.try_get("source_run_id").ok().flatten();
+    let verification_run:Option<String>=row.try_get("verification_run_id").ok().flatten();
+    let artifact_hash:String=row.try_get("artifact_sha256").unwrap_or_default();
+    let verifier:String=row.try_get("verifier_identity").unwrap_or_default();
+    let verified_at:Option<i64>=row.try_get("verified_at_unix").ok().flatten();
+    let provenance=verification_status=="verified"&&source_run.as_deref().is_some_and(|v|!v.trim().is_empty())
+        &&verification_run.as_deref().is_some_and(|v|!v.trim().is_empty())&&source_run!=verification_run
+        &&artifact_hash.len()==64&&artifact_hash.bytes().all(|b|b.is_ascii_hexdigit())&&!verifier.trim().is_empty()
+        &&verified_at.is_some_and(|v|v>0);
+    let age_days:f64=sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))").bind(row.get::<String,_>("created_at"))
+        .fetch_one(&state.agent_db).await.unwrap_or(0.0);
+    let (next_state,reason)=if provenance&&confidence>=0.65{
+        ("active","Success has independent verification provenance and sufficient confidence.")
+    }else if outcome.to_ascii_lowercase().contains("failed")||outcome.to_ascii_lowercase().contains("failure")||outcome.to_ascii_lowercase().contains(вч("){
+        ("active","Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.")
+    }else if age_days>365.0&&confidence<0.35{
+        ("archived","Low-confidence experience is older than the retention review horizon.")
+    }else if outcome.to_ascii_lowercase().contains("success")||outcome.to_ascii_lowercase().contains("passed")||outcome.contains(гЅх"){
+        ("quarantined","Success is reported without sufficient independent verification provenance.")
+    }else{
+        ("quarantined","Outcome or provenance is insufficient for automatic promotion.")
+    };
+    let evidence=json!({"category":category,"outcome_class":if provenance{"verified_success"}else{"unverified_or_unclassified"},
+        "confidence":confidence,"verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days});
+    let id=Uuid::new_v4().to_string();let now=now_unix();
+    sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,'crai-memory-lifecycle-policy/1',?)")
+        .bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(evidence.to_string()).bind(now)
+        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"experience_id":experience_id,"state":next_state,"reason":reason,"evidence":evidence,"recorded":true,
+        "policy":"Evaluation never deletes memory. Quarantine and archive are reversible lifecycle states."})))
+}
+
 pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>)->ApiResult{
     let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
