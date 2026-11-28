@@ -4836,7 +4836,10 @@ fn parallel_specialist_consultation_enabled(
 ) -> bool {
     // Runtime fingerprints are deployment-owned configuration. Never accept
     // caller-provided hashes as proof that two model processes are independent.
-    let primary_hash = std::env::var("CRAI_AGENT_PRIMARY_MODEL_SHA256").unwrap_or_default();
+    let primary_hash = std::env::var("CRAI_PRIMARY_MODEL_SHA256")
+        .or_else(|_| std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256"))
+        .or_else(|_| std::env::var("CRAI_MODEL_SHA256"))
+        .unwrap_or_default();
     let reviewer_hash = std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default();
     let tester_hash = std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default();
     parallel_specialist_consultation_enabled_with_fingerprints(
