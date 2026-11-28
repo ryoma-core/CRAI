@@ -217,7 +217,7 @@ pub async fn create_acceptance_link(State(state):State<Arc<AppState>>,Path((proj
     }
     let required_test_ref=match p.test_kind.as_str(){
         "compiler_check"=>Some("cargo check --locked --message-format=json"),
-        "cargo_test"|"integration_test"=>Some("cargo test --locked --all-targets"),
+        "cargo_test"|"integration_test"=>Some("cargo test --locked --all-targets --no-fail-fast"),
         _=>None,
     };
     if required_test_ref.is_some_and(|expected|p.test_ref.trim()!=expected){
@@ -255,7 +255,7 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
     let test_ref:String=link.get("test_ref");
     let expected_command=match test_kind.as_str(){
         "compiler_check"=>"cargo check --locked --message-format=json",
-        "cargo_test"|"integration_test"=>"cargo test --locked --all-targets",
+        "cargo_test"|"integration_test"=>"cargo test --locked --all-targets --no-fail-fast",
         _=>return Err(err(StatusCode::NOT_IMPLEMENTED,"This acceptance mapping requires a dedicated trusted evidence adapter")),
     };
     if test_ref!=expected_command{

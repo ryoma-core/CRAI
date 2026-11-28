@@ -27,8 +27,8 @@ use crate::{agent_control, AppState};
 
 const COMMAND_DISPLAY: &str = "cargo check --locked --message-format=json";
 const COMMAND_ARGS: [&str; 3] = ["check", "--locked", "--message-format=json"];
-const CARGO_TEST_DISPLAY: &str = "cargo test --locked --all-targets";
-const CARGO_TEST_ARGS: [&str; 3] = ["test", "--locked", "--all-targets"];
+const CARGO_TEST_DISPLAY: &str = "cargo test --locked --all-targets --no-fail-fast";
+const CARGO_TEST_ARGS: [&str; 4] = ["test", "--locked", "--all-targets", "--no-fail-fast"];
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 const STDOUT_LIMIT: usize = 1024 * 1024;
