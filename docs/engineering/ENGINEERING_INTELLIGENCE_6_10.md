@@ -86,7 +86,7 @@ Verdicts:
 Endpoint:
 - POST \`/api/projects/{project_id}/agent-runs/{run_id}/completion-judgement\`
 
-The deterministic judgement is recorded in the Agent Run finalization transaction. For every run with one or more task-dispatch records, `approve` is required for completion: `reject` marks the run failed, while `defer` (including missing acceptance mappings) moves it to `awaiting_user_verification`. If a judgement cannot be produced for a dispatched run, finalization fails closed. Only runs with no task-dispatch records retain the advisory legacy path. The API can also recompute a judgement for a stopped run. Approval additionally requires the review record to attest `independent_runtime_consultation=true` and `write_actions_allowed=false.
+The deterministic judgement is recorded in the Agent Run finalization transaction. For every run with one or more task-dispatch records, `approve` is required for completion: `reject` marks the run failed, while `defer` (including missing acceptance mappings) moves it to `awaiting_user_verification`. If a judgement cannot be produced for a dispatched run, finalization fails closed. Only runs with no task-dispatch records retain the advisory legacy path. The API can also recompute a judgement for a stopped run. Approval additionally requires the review record to attest `independent_runtime_consultation=true` and `write_actions_allowed=false. Controlled verification is accepted only when its `check_id` resolves to a successful `compiler_checks` row attached to the same run through `agent_run_verification_checks`, and the check postdates the latest applied patch for the run's dispatched tasks; a JSON `passed=true` claim alone is insufficient.
 
 ## 9. Experience Memory Evaluation and Lifecycle
 
