@@ -1855,6 +1855,35 @@ mod tests {
         pool.close().await;
     }
 
+    #[tokio::test]
+    async fn successful_cargo_test_auto_attaches_fresh_acceptance_evidence(){
+        let (_temp,pool)=test_pool().await;
+        sqlx::query(
+            "INSERT INTO acceptance_test_links(
+                id,project_id,task_id,criterion_id,test_kind,test_ref,status,evidence_json,updated_at_unix
+             ) VALUES('link-1','test-project','task-1','criterion-1','cargo_test',?,'pending','{}',0)"
+        ).bind(CARGO_TEST_DISPLAY).execute(&pool).await.unwrap();
+        let output=ExecutionOutput{
+            status:"succeeded".into(),exit_code:Some(0),timed_out:false,output_limited:false,
+            stdout:"test result: ok".into(),stderr:String::new(),error_code:None
+        };
+        let parsed=ParsedDiagnostics{diagnostics:Vec::new(),malformed_json_lines:0};
+        persist_check_result(&pool,"test-project","cargo-test-1",CARGO_TEST_DISPLAY,true,
+            &output,&parsed,100,110,10).await.unwrap();
+        let row=sqlx::query("SELECT status,compiler_check_id,evidence_json FROM acceptance_test_links WHERE id='link-1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(row.get::<String,_>("status"),"passed");
+        assert_eq!(row.get::<String,_>("compiler_check_id"),"cargo-test-1");
+        let evidence:Value=serde_json::from_str(&row.get::<String,_>("evidence_json")).unwrap();
+        assert_eq!(evidence["execution_kind"],"cargo_test");
+        assert_eq!(evidence["fresh_after_latest_patch"],true);
+        let auto_events:i64=sqlx::query_scalar("SELECT COUNT(*) FROM project_execution_audit
+            WHERE event_type='acceptance.evidence_auto_attached' AND resource_id='link-1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(auto_events,1);
+        pool.close().await;
+    }
+
     #[test]
     #[ignore = "executes the real cargo check command in the backend project"]
     fn real_cargo_check_is_opt_in_only() {
