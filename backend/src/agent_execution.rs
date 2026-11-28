@@ -799,46 +799,57 @@ async fn publish_terminal_role_message(
 }
 
 async fn verify_inter_agent_evidence_refs(
-    pool:&sqlx::SqlitePool,project_id:&str,references:Value
+    canonical_root:Option<&Path>,
+    references:Value,
+    remaining_bytes:&mut u64,
+    remaining_refs:&mut usize,
 )->Value{
-    let root_row=sqlx::query("SELECT root_path FROM projects WHERE id=?")
-        .bind(project_id).fetch_optional(pool).await.ok().flatten();
-    let root=root_row.and_then(|row|row.try_get::<Option<String>,_>("root_path").ok().flatten());
-    let canonical_root=match root{
-        Some(path)=>tokio::fs::canonicalize(path).await.ok(),
-        None=>None,
-    };
     let Some(items)=references.as_array() else{return json!([])};
-    let mut verified=Vec::with_capacity(items.len().min(16));
-    for item in items.iter().take(16){
+    let take_count=items.len().min(16).min(*remaining_refs);
+    let mut verified=Vec::with_capacity(take_count);
+    for item in items.iter().take(take_count){
+        *remaining_refs=remaining_refs.saturating_sub(1);
         let mut enriched=item.clone();
         let kind=item.get("kind").and_then(Value::as_str).unwrap_or("");
         let locator=item.get("locator").and_then(Value::as_str).unwrap_or("");
         let result=if matches!(kind,"file"|"artifact"){
             if !valid_relative_path(locator)||sensitive_project_path(locator){
                 json!({"status":"rejected","reason":"invalid_or_sensitive_project_path"})
-            }else if let Some(root)=canonical_root.as_ref(){
+            }else if let Some(root)=canonical_root{
                 match tokio::fs::canonicalize(root.join(locator)).await{
                     Ok(path) if path.starts_with(root)=>{
                         if sensitive_project_path(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy()){
                             json!({"status":"rejected","reason":"resolved_target_is_sensitive"})
                         }else{
                             match tokio::fs::metadata(&path).await{
-                                Ok(metadata) if metadata.is_file()&&metadata.len()<=MAX_READ_BYTES as u64=>{
-                                    match tokio::fs::read(&path).await{
-                                        Ok(bytes)=>{
-                                            let actual=hex::encode(Sha256::digest(&bytes));
-                                            let expected=item.get("sha256").and_then(Value::as_str);
-                                            let status=match expected{
-                                                Some(value) if value.eq_ignore_ascii_case(&actual)=>"verified",
-                                                Some(_)=>"hash_mismatch",
-                                                None=>"resolved_unpinned",
-                                            };
-                                            let preview=std::str::from_utf8(&bytes).ok()
-                                                .map(|text|text.chars().take(2048).collect::<String>());
-                                            json!({"status":status,"sha256":actual,"byte_length":bytes.len(),"preview":preview})
-                                        },
-                                        Err(error)=>json!({"status":"unavailable","reason":error.to_string()}),
+                                Ok(metadata) if metadata.is_file()&&metadata.len()<=MAX_READ_BYTES=>{
+                                    if metadata.len()>*remaining_bytes{
+                                        json!({"status":"skipped_budget","reason":"recipient_evidence_byte_budget_exhausted"})
+                                    }else{
+                                        match tokio::fs::File::open(&path).await{
+                                            Ok(file)=>{
+                                                let mut reader=file.take(MAX_READ_BYTES+1);
+                                                let mut bytes=Vec::new();
+                                                match reader.read_to_end(&mut bytes).await{
+                                                    Ok(_) if bytes.len() as u64<=MAX_READ_BYTES&&bytes.len() as u64<=*remaining_bytes=>{
+                                                        *remaining_bytes=remaining_bytes.saturating_sub(bytes.len() as u64);
+                                                        let actual=hex::encode(Sha256::digest(&bytes));
+                                                        let expected=item.get("sha256").and_then(Value::as_str);
+                                                        let status=match expected{
+                                                            Some(value) if value.eq_ignore_ascii_case(&actual)=>"verified",
+                                                            Some(_)=>"hash_mismatch",
+                                                            None=>"resolved_unpinned",
+                                                        };
+                                                        let preview=std::str::from_utf8(&bytes).ok()
+                                                            .map(|text|text.chars().take(2048).collect::<String>());
+                                                        json!({"status":status,"sha256":actual,"byte_length":bytes.len(),"preview":preview})
+                                                    },
+                                                    Ok(_)=>json!({"status":"skipped_budget","reason":"file_grew_beyond_evidence_budget"}),
+                                                    Err(error)=>json!({"status":"unavailable","reason":error.to_string()}),
+                                                }
+                                            },
+                                            Err(error)=>json!({"status":"unavailable","reason":error.to_string()}),
+                                        }
                                     }
                                 },
                                 Ok(_)=>json!({"status":"rejected","reason":"not_a_regular_file_or_file_exceeds_1_mib"}),
@@ -869,11 +880,20 @@ async fn build_agent_message_bus_context(pool:&sqlx::SqlitePool,project_id:&str,
         ORDER BY sequence DESC LIMIT 20").bind(project_id).bind(run_id).bind(task_id).bind(role.as_str())
         .fetch_all(pool).await{Ok(v)=>v,Err(_)=>return String::new()};
     if rows.is_empty(){return String::new()}
+    let root_row=sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(project_id).fetch_optional(pool).await.ok().flatten();
+    let root=root_row.and_then(|row|row.try_get::<Option<String>,_>("root_path").ok().flatten());
+    let canonical_root=match root{Some(path)=>tokio::fs::canonicalize(path).await.ok(),None=>None};
+    // Bound all file reads across the complete recipient context, not per message.
+    let mut remaining_evidence_bytes=8*1024*1024u64;
+    let mut remaining_evidence_refs=64usize;
     let mut items=Vec::with_capacity(rows.len());
     for row in rows.into_iter().rev(){
         let encoded:String=row.get("evidence_refs_json");
         let references=serde_json::from_str::<Value>(&encoded).unwrap_or(json!([]));
-        let evidence_refs=verify_inter_agent_evidence_refs(pool,project_id,references).await;
+        let evidence_refs=verify_inter_agent_evidence_refs(
+            canonical_root.as_deref(),references,&mut remaining_evidence_bytes,&mut remaining_evidence_refs
+        ).await;
         items.push(json!({"sequence":row.get::<i64,_>("sequence"),"sender_role":row.get::<String,_>("sender_role"),
             "message_type":row.get::<String,_>("message_type"),"body":row.get::<String,_>("body"),
             "evidence_refs":evidence_refs,"created_at_unix":row.get::<i64,_>("created_at_unix")}));
@@ -13243,7 +13263,6 @@ mod inter_agent_evidence_resolution_tests {
     use super::verify_inter_agent_evidence_refs;
     use serde_json::json;
     use sha2::{Digest,Sha256};
-    use sqlx::sqlite::SqlitePoolOptions;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -13253,20 +13272,16 @@ mod inter_agent_evidence_resolution_tests {
         let content=b"pub fn verified_evidence() -> bool { true }";
         tokio::fs::write(root.join("src/lib.rs"),content).await.unwrap();
 
-        let pool=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY,root_path TEXT)")
-            .execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO projects(id,root_path) VALUES('p',?)")
-            .bind(root.to_string_lossy().to_string()).execute(&pool).await.unwrap();
-
+        let canonical_root=tokio::fs::canonicalize(&root).await.unwrap();
+        let mut byte_budget=1024*1024u64;
+        let mut ref_budget=16usize;
         let digest=hex::encode(Sha256::digest(content));
-        let result=verify_inter_agent_evidence_refs(&pool,"p",json!([
+        let result=verify_inter_agent_evidence_refs(Some(&canonical_root),json!([
             {"kind":"file","locator":"src/lib.rs","sha256":digest},
             {"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)},
             {"kind":"file","locator":"../outside.txt"},
             {"kind":"symbol","locator":"verified_evidence"}
-        ])).await;
+        ]),&mut byte_budget,&mut ref_budget).await;
 
         assert_eq!(result[0]["verification"]["status"],"verified");
         assert_eq!(result[0]["verification"]["byte_length"],content.len());
@@ -13274,7 +13289,6 @@ mod inter_agent_evidence_resolution_tests {
         assert_eq!(result[2]["verification"]["status"],"rejected");
         assert_eq!(result[3]["verification"]["status"],"unverified");
 
-        pool.close().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }
