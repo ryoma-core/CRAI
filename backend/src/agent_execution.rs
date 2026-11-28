@@ -4357,13 +4357,20 @@ async fn run_tool_followup_inner(
             request_payload,
         )
         .await?;
+        if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
+            &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
+            "request_failed","error",Some(0),json!({"error":error,"reason":"runtime_identity_unverified","runtime_identity":runtime_identity.clone()})
+        ).await{eprintln!("Agent runtime identity failure event failed: {record_error}");}
         return Err(error);
     }
     eprintln!("Agent follow-up context budget: {budget}");
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
-        return Err(format!(
-            "Agent follow-up prompt exceeds llama.cpp context budget: {budget}"
-        ));
+        let error=format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
+        if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
+            &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
+            "request_failed","warning",Some(0),json!({"error":truncate_text(&error,1200),"reason":"context_budget_exceeded"})
+        ).await{eprintln!("Agent runtime budget failure event failed: {record_error}");}
+        return Err(error);
     }
     let url = format!("{runtime_url}/v1/chat/completions");
     let configured_timeout_seconds = std::env::var("CRAI_AGENT_FOLLOWUP_TIMEOUT_SECS")
