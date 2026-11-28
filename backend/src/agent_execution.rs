@@ -546,7 +546,7 @@ fn parse_specialist_findings(content: &str, role: &str) -> Value {
     json!({"status":"validated","role":role,"schema_version":1,"findings":normalized})
 }
 
-fn independent_consultation_completed(
+fn independent_consultation_succeeded(
     independent_runtimes_configured: bool,
     reviewer_succeeded: bool,
     tester_succeeded: bool,
@@ -4962,7 +4962,7 @@ async fn run_additional_action_cycles(
                 .await;
                 (reviewer, tester)
             };
-            let independent_consultation_completed = independent_consultation_completed(
+            let independent_consultation_is_complete = independent_consultation_succeeded(
             parallel_consultation,
             reviewer_result.is_ok(),
             tester_result.is_ok(),
@@ -5029,7 +5029,7 @@ async fn run_additional_action_cycles(
             let tester_findings = parse_specialist_findings(&tester_feedback, "Tester");
             let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
             consensus["independent_runtime_consultation"] =
-                json!(independent_consultation_completed);
+                json!(independent_consultation_is_complete);
             let reviewer_label = if parallel_consultation {
                 "Independent Reviewer"
             } else {
@@ -5204,7 +5204,7 @@ async fn run_additional_action_cycles(
             .await;
             (reviewer, tester)
         };
-        let independent_final_review_completed = independent_consultation_completed(
+        let independent_final_review_is_complete = independent_consultation_succeeded(
             parallel_final_review,
             reviewer_result.is_ok(),
             tester_result.is_ok(),
@@ -5275,17 +5275,17 @@ async fn run_additional_action_cycles(
         ).await;
         let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
         consensus["independent_runtime_consultation"] =
-            json!(independent_final_review_completed);
+            json!(independent_final_review_is_complete);
         let verdict = independent_review_verdict(
             &reviewer_findings,
             &tester_findings,
             &consensus,
-            independent_final_review_completed,
+            independent_final_review_is_complete,
         );
         results.push(json!({
             "type":"independent_post_change_review",
             "status":verdict,
-            "independent_runtime_consultation":independent_final_review_completed,
+            "independent_runtime_consultation":independent_final_review_is_complete,
             "reviewer_findings":reviewer_findings,
             "tester_findings":tester_findings,
             "consensus":consensus.clone(),
@@ -5295,7 +5295,7 @@ async fn run_additional_action_cycles(
         }));
         feedback.push_str(&format!(
             "\n\n[Post-change review; independent runtimes: {}]\nReviewer: {}\nTester: {}\nConsensus: {}",
-            independent_final_review_completed,
+            independent_final_review_is_complete,
             truncate_text(&reviewer_feedback,6000),
             truncate_text(&tester_feedback,6000),
             consensus
@@ -12724,11 +12724,11 @@ mod tests {
 
     #[test]
     fn independent_consultation_requires_both_role_requests_to_succeed() {
-        assert!(independent_consultation_completed(true, true, true));
-        assert!(!independent_consultation_completed(true, false, true));
-        assert!(!independent_consultation_completed(true, true, false));
-        assert!(!independent_consultation_completed(true, false, false));
-        assert!(!independent_consultation_completed(false, true, true));
+        assert!(independent_consultation_succeeded(true, true, true));
+        assert!(!independent_consultation_succeeded(true, false, true));
+        assert!(!independent_consultation_succeeded(true, true, false));
+        assert!(!independent_consultation_succeeded(true, false, false));
+        assert!(!independent_consultation_succeeded(false, true, true));
     }
 
     #[test]
