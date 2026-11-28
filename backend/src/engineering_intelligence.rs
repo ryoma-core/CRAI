@@ -485,6 +485,14 @@ fn independent_review_is_acceptable(review: Option<&Value>) -> bool {
     })
 }
 
+fn is_applied_patch_result(item:&Value)->bool{
+    item.get("type").and_then(Value::as_str)==Some("patch_lifecycle")
+        && (matches!(item.get("status").and_then(Value::as_str),Some("applied"|"completed"))
+            ||item.pointer("/result/applied").and_then(Value::as_bool)==Some(true)
+            ||item.pointer("/result/batches").and_then(Value::as_array).is_some_and(|batches|
+                batches.iter().any(|batch|matches!(batch.get("status").and_then(Value::as_str),Some("applied"|"completed")))))
+}
+
 async fn controlled_verification_is_acceptable(
     tx:&mut Transaction<'_,Sqlite>,project_id:&str,run_id:&str,verification:Option<&Value>
 )->Result<bool,sqlx::Error>{
@@ -545,8 +553,13 @@ pub async fn record_completion_judgement_in_transaction(
         "status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
         "compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
     let items=results.as_array().cloned().unwrap_or_default();
-    let review=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
-    let review_ok=independent_review_is_acceptable(review);
+    let latest_applied_patch_index=items.iter().enumerate()
+        .filter_map(|(index,item)|is_applied_patch_result(item).then_some(index)).last();
+    let review_index=items.iter().rposition(|v|v.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
+    let review=review_index.map(|index|&items[index]);
+    let review_after_latest_patch=review_index.is_some_and(|index|
+        latest_applied_patch_index.is_none_or(|patch_index|index>patch_index));
+    let review_ok=review_after_latest_patch&&independent_review_is_acceptable(review);
     let verification=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("controlled_verification"));
     let verification_ok=controlled_verification_is_acceptable(tx,project_id,run_id,verification).await?;
     let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed");
@@ -561,6 +574,7 @@ pub async fn record_completion_judgement_in_transaction(
     let evidence=json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
         "all_acceptance_links_passed":all_links_passed,"independent_review_present":review.is_some(),
         "independent_review_acceptable":review_ok,
+        "independent_review_after_latest_patch":review_after_latest_patch,
         "independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
         "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
         "agent_run_status":run_status});
