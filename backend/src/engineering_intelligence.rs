@@ -481,4 +481,11 @@ mod tests{
         assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));
         assert!(!FAULT_SCENARIOS.contains(&"arbitrary_shell_command"));
     }
+    #[tokio::test]
+    async fn every_fault_scenario_preserves_its_expected_invariant(){
+        for scenario in FAULT_SCENARIOS {
+            let result=execute_fault_scenario(scenario).await.expect("scenario fixture should execute");
+            assert_eq!(result.get("passed").and_then(Value::as_bool),Some(true),"{scenario}: {result}");
+        }
+    }
 }
