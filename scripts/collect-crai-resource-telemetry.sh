@@ -19,6 +19,7 @@ while (($#)); do
 done
 [[ -n "$PROJECT_ID" ]] || { usage; exit 2; }
 : "${CRAI_CONTROL_TOKEN:?Set CRAI_CONTROL_TOKEN (32-256 characters) for the CRAI control-token header}"
+((${#CRAI_CONTROL_TOKEN} >= 32 && ${#CRAI_CONTROL_TOKEN} <= 256)) || { echo "CRAI_CONTROL_TOKEN must be 32-256 characters" >&2; exit 2; }
 [[ "$INTERVAL_SECONDS" =~ ^[0-9]+$ ]] && ((INTERVAL_SECONDS >= 5)) || { echo "Interval must be >= 5 seconds" >&2; exit 2; }
 read_cpu() { awk '/^cpu / { idle=$5+$6; total=0; for(i=2;i<=NF;i++) total+=$i; print total, idle; exit }' /proc/stat; }
 sample_once() {
