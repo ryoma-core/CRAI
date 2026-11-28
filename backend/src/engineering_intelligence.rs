@@ -434,6 +434,44 @@ fn independent_review_is_acceptable(review: Option<&Value>) -> bool {
     })
 }
 
+async fn controlled_verification_is_acceptable(
+    tx:&mut Transaction<'_,Sqlite>,project_id:&str,run_id:&str,verification:Option<&Value>
+)->Result<bool,sqlx::Error>{
+    let Some(value)=verification else{return Ok(false)};
+    if value.get("status").and_then(Value::as_str)!=Some("succeeded")
+        ||value.get("passed").and_then(Value::as_bool)!=Some(true)
+        ||value.get("exit_code").and_then(Value::as_i64)!=Some(0)
+        ||value.get("timed_out").and_then(Value::as_bool)!=Some(false)
+        ||value.get("output_limited").and_then(Value::as_bool)!=Some(false){
+        return Ok(false);
+    }
+    let Some(check_id)=value.get("check_id").and_then(Value::as_str).filter(|v|!v.trim().is_empty()) else{
+        return Ok(false);
+    };
+    let check=sqlx::query(
+        "SELECT c.status,c.exit_code,c.timed_out,c.output_limited,c.started_at_unix
+         FROM compiler_checks c
+         JOIN agent_run_verification_checks a ON a.check_id=c.id AND a.project_id=c.project_id
+         WHERE c.id=? AND c.project_id=? AND a.run_id=?"
+    ).bind(check_id).bind(project_id).bind(run_id).fetch_optional(&mut **tx).await?;
+    let Some(check)=check else{return Ok(false)};
+    let status:String=check.get("status");
+    let exit_code:Option<i64>=check.get("exit_code");
+    let timed_out:i64=check.get("timed_out");
+    let output_limited:i64=check.get("output_limited");
+    let started_at:i64=check.get("started_at_unix");
+    let latest_patch_at:Option<i64>=sqlx::query_scalar(
+        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER))
+         FROM project_patch_batches
+         WHERE project_id=? AND task_id IN (
+             SELECT DISTINCT task_id FROM agent_task_dispatches
+             WHERE project_id=? AND agent_run_id=?
+         ) AND status='applied'"
+    ).bind(project_id).bind(project_id).bind(run_id).fetch_one(&mut **tx).await?;
+    Ok(status=="succeeded"&&exit_code==Some(0)&&timed_out==0&&output_limited==0
+        &&latest_patch_at.is_none_or(|patched_at|started_at>patched_at))
+}
+
 pub async fn record_completion_judgement_in_transaction(
     tx: &mut Transaction<'_, Sqlite>,
     project_id: &str,
@@ -459,7 +497,7 @@ pub async fn record_completion_judgement_in_transaction(
     let review=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
     let review_ok=independent_review_is_acceptable(review);
     let verification=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("controlled_verification"));
-    let verification_ok=verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(true));
+    let verification_ok=controlled_verification_is_acceptable(tx,project_id,run_id,verification).await?;
     let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed");
     let all_links_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
     let (verdict,rationale)=if any_failed || verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)) {
@@ -566,10 +604,6 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
 
 pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,headers:HeaderMap)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).fetch_one(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
     let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(match row{Some(r)=>json!({"experience_id":experience_id,"state":r.get::<String,_>("state"),"reason":r.get::<String,_>("reason"),
@@ -772,16 +806,28 @@ mod tests{
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT NOT NULL,
                 judge_identity TEXT NOT NULL,verdict TEXT NOT NULL,rationale TEXT NOT NULL,
                 evidence_json TEXT NOT NULL,input_sha256 TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
-                UNIQUE(project_id,run_id,judge_identity,input_sha256));"
+                UNIQUE(project_id,run_id,judge_identity,input_sha256));
+             CREATE TABLE compiler_checks(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,exit_code INTEGER,
+                timed_out INTEGER NOT NULL,output_limited INTEGER NOT NULL,started_at_unix INTEGER NOT NULL);
+             CREATE TABLE agent_run_verification_checks(
+                check_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT NOT NULL,attached_at_unix INTEGER NOT NULL);
+             CREATE TABLE project_patch_batches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL);"
         ).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO agent_task_dispatches VALUES('d1','p','r','t1',1),('d2','p','r','t2',2)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO acceptance_test_links VALUES('l1','p','t1','c1','passed','cargo_test','cargo test --locked --all-targets --no-fail-fast',NULL),('l2','p','t2','c2','failed','manual','operator attestation',NULL)")
             .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO compiler_checks VALUES('check-1','p','succeeded',0,0,0,300)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO agent_run_verification_checks VALUES('check-1','p','r',301)")
+            .execute(&pool).await.unwrap();
         let results=json!([
             {"type":"independent_post_change_review","status":"evidence_consistent",
              "independent_runtime_consultation":true,"write_actions_allowed":false},
-            {"type":"controlled_verification","passed":true}
+            {"type":"controlled_verification","check_id":"check-1","status":"succeeded",
+             "passed":true,"exit_code":0,"timed_out":false,"output_limited":false}
         ]);
         let mut tx=pool.begin().await.unwrap();
         let judgement=record_completion_judgement_in_transaction(
