@@ -119,8 +119,9 @@ pub struct CreateCheckRequest {
 
 fn requested_command_spec(command: Option<&str>) -> Option<(&'static str, &'static [&'static str], bool)> {
     match command {
-        None | Some(COMMAND_DISPLAY) => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
-        Some(CARGO_TEST_DISPLAY) => Some((CARGO_TEST_DISPLAY, CARGO_TEST_ARGS, true)),
+        None => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
+        Some(value) if value == COMMAND_DISPLAY => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
+        Some(value) if value == CARGO_TEST_DISPLAY => Some((CARGO_TEST_DISPLAY, CARGO_TEST_ARGS, true)),
         _ => None,
     }
 }
