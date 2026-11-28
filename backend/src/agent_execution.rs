@@ -711,18 +711,45 @@ async fn persist_agent_role_state(
 }
 
 
+fn terminal_role_recipients(role:AgentRole, task_details:Option<&Value>)->Result<Vec<&'static str>,String>{
+    if let Some(configured)=task_details.and_then(|details|details.get("recipient_roles")){
+        let roles=configured.as_array().ok_or("Task recipient_roles must be an array")?;
+        if roles.len()>4{return Err("Task recipient_roles may contain at most four roles".into())}
+        let mut recipients=Vec::with_capacity(roles.len());
+        for value in roles{
+            let role_name=value.as_str().ok_or("Task recipient_roles entries must be strings")?;
+            let recipient=match role_name{
+                "Architect"=>"Architect","Developer"=>"Developer","Reviewer"=>"Reviewer","Tester"=>"Tester",
+                _=>return Err(format!("Unsupported task recipient role: {role_name}")),
+            };
+            if recipient==role.as_str(){
+                return Err(format!("Task recipient role {recipient} cannot receive its own handoff"));
+            }
+            if !recipients.contains(&recipient){recipients.push(recipient);}
+        }
+        return Ok(recipients);
+    }
+    Ok(match role{
+        AgentRole::Architect=>vec!["Developer"],
+        AgentRole::Developer=>vec!["Reviewer","Tester"],
+        AgentRole::Reviewer|AgentRole::Tester=>vec!["Developer"],
+        AgentRole::AssetAgent=>Vec::new(),
+    })
+}
+
 async fn publish_terminal_role_message(
     tx:&mut sqlx::Transaction<'_,sqlx::Sqlite>, project_id:&str, run_id:&str,
     task_id:&str, dispatch_id:&str, lease_epoch:i64, role:AgentRole,
     stage:&str, cycle:usize, status:&str, output:&Value
 )->Result<(),String>{
     if !matches!(status,"completed"|"warning"|"failed"){return Ok(())}
-    let recipients:&[&str]=match role{
-        AgentRole::Architect=>&["Developer"],
-        AgentRole::Developer=>&["Reviewer","Tester"],
-        AgentRole::Reviewer|AgentRole::Tester=>&["Developer"],
-        AgentRole::AssetAgent=>return Ok(()),
-    };
+    let task_details:Option<String>=sqlx::query_scalar(
+        "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
+    ).bind(task_id).bind(project_id).fetch_optional(&mut **tx).await.map_err(|e|e.to_string())?;
+    let parsed_details=task_details.as_deref().map(serde_json::from_str::<Value>).transpose()
+        .map_err(|e|format!("Task recipient configuration is invalid JSON: {e}"))?;
+    let recipients=terminal_role_recipients(role,parsed_details.as_ref())?;
+    if recipients.is_empty(){return Ok(())}
     let delivery_id=Uuid::new_v4().to_string();
     let inserted=sqlx::query("INSERT OR IGNORE INTO agent_inter_message_deliveries
         (id,run_id,task_id,dispatch_id,sender_role,stage,cycle,status,message_id,created_at_unix)
@@ -13088,5 +13115,39 @@ mod inter_agent_dispatch_fence_tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_role_states'"
         ).fetch_one(&pool).await.unwrap();
         assert_eq!(state_table_exists, 0);
+    }
+}
+    }
+}
+
+#[cfg(test)]
+mod dynamic_recipient_tests {
+    use super::{terminal_role_recipients,AgentRole};
+    use serde_json::json;
+
+    #[test]
+    fn default_recipient_policy_preserves_existing_fanout() {
+        assert_eq!(terminal_role_recipients(AgentRole::Developer,None).unwrap(),vec!["Reviewer","Tester"]);
+        assert_eq!(terminal_role_recipients(AgentRole::Architect,None).unwrap(),vec!["Developer"]);
+        assert_eq!(terminal_role_recipients(AgentRole::Reviewer,None).unwrap(),vec!["Developer"]);
+        assert!(terminal_role_recipients(AgentRole::AssetAgent,None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn task_configuration_can_select_and_deduplicate_recipients() {
+        let details=json!({"recipient_roles":["Tester","Reviewer","Tester"]});
+        assert_eq!(terminal_role_recipients(AgentRole::Developer,Some(&details)).unwrap(),vec!["Tester","Reviewer"]);
+        let no_recipients=json!({"recipient_roles":[]});
+        assert!(terminal_role_recipients(AgentRole::Developer,Some(&no_recipients)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn task_configuration_rejects_unknown_and_self_recipients() {
+        let unknown=json!({"recipient_roles":["Shell"]});
+        assert!(terminal_role_recipients(AgentRole::Developer,Some(&unknown)).is_err());
+        let self_target=json!({"recipient_roles":["Developer"]});
+        assert!(terminal_role_recipients(AgentRole::Developer,Some(&self_target)).is_err());
+        let wrong_shape=json!({"recipient_roles":"Reviewer"});
+        assert!(terminal_role_recipients(AgentRole::Developer,Some(&wrong_shape)).is_err());
     }
 }
