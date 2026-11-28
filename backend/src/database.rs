@@ -471,12 +471,22 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_inter_messages_recipient
             ON agent_inter_messages(project_id,run_id,recipient_role,created_at_unix DESC);
         CREATE TABLE IF NOT EXISTS agent_inter_message_cursors (
-            run_id TEXT NOT NULL,
-            task_id TEXT NOT NULL,
+            run_id TEXT NOT NULL, task_id TEXT NOT NULL,
             last_sequence INTEGER NOT NULL CHECK(last_sequence >= 0),
             PRIMARY KEY(run_id,task_id),
             FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
             FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS agent_inter_message_deliveries (
+            id TEXT PRIMARY KEY, run_id TEXT NOT NULL, task_id TEXT NOT NULL,
+            dispatch_id TEXT NOT NULL, sender_role TEXT NOT NULL, stage TEXT NOT NULL,
+            cycle INTEGER NOT NULL CHECK(cycle >= 0), status TEXT NOT NULL,
+            message_id TEXT, created_at_unix INTEGER NOT NULL,
+            UNIQUE(run_id,task_id,dispatch_id,sender_role,stage,cycle,status),
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY(dispatch_id) REFERENCES agent_task_dispatches(id) ON DELETE CASCADE,
+            FOREIGN KEY(message_id) REFERENCES agent_inter_messages(id) ON DELETE SET NULL
         );
 
         CREATE TABLE IF NOT EXISTS agent_run_execution_state (
