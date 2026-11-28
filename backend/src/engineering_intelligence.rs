@@ -80,6 +80,12 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_experience_lifecycle_latest
             ON cognitive_experience_lifecycle_events(experience_id,created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS cognitive_experience_evaluation_cursors (
+            experience_id TEXT PRIMARY KEY, last_evaluated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(experience_id) REFERENCES cognitive_experiences(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_experience_evaluation_due
+            ON cognitive_experience_evaluation_cursors(last_evaluated_at_unix);
         CREATE TABLE IF NOT EXISTS engineering_observability_events (
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT, task_id TEXT,
             component TEXT NOT NULL, event_type TEXT NOT NULL,
@@ -115,6 +121,7 @@ pub struct ResourcePolicyInput {
 }
 pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<usize,sqlx::Error>{
     let mut tx=pool.begin().await?;
+    let now=now_unix();
     let rows=sqlx::query(
         "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,e.verification_status,
                 e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,
@@ -124,8 +131,11 @@ pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<us
                  ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1) AS latest_state,
                 MAX(0.0,julianday('now')-julianday(e.created_at)) AS age_days
          FROM cognitive_experiences e
-         ORDER BY e.created_at DESC,e.id LIMIT ?"
-    ).bind(limit.clamp(1,1000)).fetch_all(&mut *tx).await?;
+         LEFT JOIN cognitive_experience_evaluation_cursors cursor ON cursor.experience_id=e.id
+         WHERE cursor.experience_id IS NULL OR cursor.last_evaluated_at_unix<=?
+         ORDER BY COALESCE(cursor.last_evaluated_at_unix,0),e.created_at ASC,e.id LIMIT ?"
+    ).bind(now.saturating_sub(24*60*60)).bind(limit.clamp(1,1000))
+     .fetch_all(&mut *tx).await?;
     let mut evaluated=0usize;
     for row in rows{
         let experience_id:String=row.get("id");
@@ -150,6 +160,8 @@ pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<us
         let age_days:f64=row.try_get("age_days").unwrap_or(0.0);
         let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
         let latest_state:Option<String>=row.try_get("latest_state").ok().flatten();
+        sqlx::query("INSERT INTO cognitive_experience_evaluation_cursors(experience_id,last_evaluated_at_unix) VALUES(?,?) ON CONFLICT(experience_id) DO UPDATE SET last_evaluated_at_unix=excluded.last_evaluated_at_unix")
+            .bind(&experience_id).bind(now).execute(&mut *tx).await?;
         if latest_state.as_deref()==Some(next_state){continue;}
         let evidence=json!({"category":category,"outcome_class":outcome_class,"confidence":confidence,
             "verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days,
