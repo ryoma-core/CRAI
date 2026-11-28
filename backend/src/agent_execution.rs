@@ -13359,9 +13359,10 @@ mod dynamic_recipient_tests {
 
 #[cfg(test)]
 mod inter_agent_evidence_resolution_tests {
-    use super::verify_inter_agent_evidence_refs;
+    use super::{verify_inter_agent_evidence_refs,verify_specialist_findings_evidence};
     use serde_json::json;
     use sha2::{Digest,Sha256};
+    use sqlx::sqlite::SqlitePoolOptions;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -13396,6 +13397,35 @@ mod inter_agent_evidence_resolution_tests {
         ).await;
         assert_eq!(budget_result[0]["verification"]["status"],"skipped_budget");
 
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn specialist_findings_are_verified_against_current_project_file_hashes() {
+        let root=std::env::temp_dir().join(format!("crai-specialist-evidence-{}",Uuid::new_v4()));
+        tokio::fs::create_dir_all(root.join("src")).await.unwrap();
+        let content=b"pub fn evidence() -> bool { true }";
+        tokio::fs::write(root.join("src/lib.rs"),content).await.unwrap();
+        let pool=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY,root_path TEXT)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,root_path) VALUES('p',?)")
+            .bind(root.to_string_lossy().to_string()).execute(&pool).await.unwrap();
+        let digest=hex::encode(Sha256::digest(content));
+        let findings=json!({"status":"validated","role":"Reviewer","findings":[{
+            "id":"R-1","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":digest.clone()}]
+        }]});
+        let verified=verify_specialist_findings_evidence(&pool,"p",findings).await;
+        assert_eq!(verified["status"],"validated");
+        assert_eq!(verified["findings"][0]["evidence_verified"],true);
+        let forged=json!({"status":"validated","role":"Reviewer","findings":[{
+            "id":"R-2","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)}]
+        }]});
+        let rejected=verify_specialist_findings_evidence(&pool,"p",forged).await;
+        assert_eq!(rejected["status"],"evidence_unverified");
+        assert_eq!(rejected["findings"][0]["evidence_verified"],false);
+        pool.close().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }
