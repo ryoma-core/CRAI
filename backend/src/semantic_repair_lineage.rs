@@ -80,7 +80,7 @@ pub async fn list_lineage(
             "created_at_unix":row.get::<i64,_>("created_at_unix")})
     }).collect();
     Ok(Json(json!({"project_id":project_id,"events":events,"count":events.len(),
-        "append_only":true,"deletion_semantics":"Lineage rows are immutable to UPDATE; deleting a project or Patch Batch cascades its lineage rows.","lineage_model":"patch_batch_repair"})))
+        "append_only":true,"deletion_semantics":"Lineage rows reject UPDATE and DELETE, including cascading deletion through their parent project or Patch Batch. Retention cleanup must use a future audited archival/export policy rather than physical deletion.","lineage_model":"patch_batch_repair"})))
 }
 
 
