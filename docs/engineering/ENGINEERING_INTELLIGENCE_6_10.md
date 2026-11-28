@@ -59,12 +59,16 @@ Task acceptance criteria can now be linked to explicit test references. Compiler
 
 - Every mapping is task- and project-scoped.
 - \`pending\`, \`passed\`, \`failed\`, and \`stale\` are explicit states.
-- A compiler check only passes when its terminal status is \`succeeded\`, exit code is zero, and it was neither timed out nor output-limited.
-- Generic Cargo/integration/manual test references remain pending until a supported evidence adapter is added. A string containing a test command is not treated as proof.
+- Compiler-check evidence is produced by the bounded \`cargo check --locked --message-format=json\` runner.
+- \`cargo_test\` and \`integration_test\` evidence is produced by the bounded, allowlisted \`cargo test --locked --all-targets\` runner. The integration mapping verifies the full test suite, not an individual test binary.
+- Both runners require a one-time, project-scoped \`process.execute\` grant and enforce process-tree termination, timeout, output caps, and audit persistence.
+- A run only passes when its terminal status is \`succeeded\`, exit code is zero, it was neither timed out nor output-limited, and it started after the latest applied patch.
+- Manual references remain pending until an explicit human-attestation adapter is implemented. A command string alone is never accepted as proof.
 
 Endpoints:
 - POST/GET \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links\`
-- POST \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/evidence\`
+- POST \`/api/projects/{project_id}/checks\` with no command (Cargo check) or the exact \`cargo test --locked --all-targets\` command
+- POST \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/evidence\` with the resulting \`check_id\`
 
 ## 8. Independent Completion Judge
 
