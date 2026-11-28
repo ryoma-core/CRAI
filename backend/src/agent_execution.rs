@@ -4788,8 +4788,8 @@ pub(crate) fn is_sha256_fingerprint(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn canonical_runtime_identity(value: &str) -> Option<String> {
-    let mut url = reqwest::Url::parse(value.trim()).ok()?;
+pub(crate) fn canonical_runtime_identity(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -4799,8 +4799,35 @@ fn canonical_runtime_identity(value: &str) -> Option<String> {
     {
         return None;
     }
-    let normalized = url.as_str().trim_end_matches('/').to_string();
-    Some(normalized)
+    Some(url.as_str().trim_end_matches('/').to_string())
+}
+
+pub(crate) fn runtime_identities_are_independent(
+    primary: &str,
+    reviewer: &str,
+    tester: &str,
+) -> bool {
+    let (Some(primary), Some(reviewer), Some(tester)) = (
+        canonical_runtime_identity(primary),
+        canonical_runtime_identity(reviewer),
+        canonical_runtime_identity(tester),
+    ) else {
+        return false;
+    };
+    primary != reviewer && primary != tester && reviewer != tester
+}
+
+pub(crate) fn model_fingerprints_are_independent(
+    primary: &str,
+    reviewer: &str,
+    tester: &str,
+) -> bool {
+    is_sha256_fingerprint(primary)
+        && is_sha256_fingerprint(reviewer)
+        && is_sha256_fingerprint(tester)
+        && !primary.eq_ignore_ascii_case(reviewer)
+        && !primary.eq_ignore_ascii_case(tester)
+        && !reviewer.eq_ignore_ascii_case(tester)
 }
 
 fn parallel_specialist_consultation_enabled(
@@ -4838,23 +4865,9 @@ fn parallel_specialist_consultation_enabled_with_fingerprints(
         AgentRole::Tester.runtime_url_for_request(request_payload, fallback_runtime_url);
     let reviewer_model = AgentRole::Reviewer.model_for_request(request_payload, fallback_model);
     let tester_model = AgentRole::Tester.model_for_request(request_payload, fallback_model);
-    let (Some(primary_runtime), Some(reviewer_runtime), Some(tester_runtime)) = (
-        canonical_runtime_identity(fallback_runtime_url),
-        canonical_runtime_identity(&reviewer_url),
-        canonical_runtime_identity(&tester_url),
-    ) else {
-        return false;
-    };
-    reviewer_runtime != primary_runtime
-        && tester_runtime != primary_runtime
-        && reviewer_runtime != tester_runtime
+    runtime_identities_are_independent(fallback_runtime_url, &reviewer_url, &tester_url)
         && reviewer_model != tester_model
-        && is_sha256_fingerprint(primary_hash)
-        && is_sha256_fingerprint(reviewer_hash)
-        && is_sha256_fingerprint(tester_hash)
-        && !reviewer_hash.eq_ignore_ascii_case(tester_hash)
-        && !reviewer_hash.eq_ignore_ascii_case(primary_hash)
-        && !tester_hash.eq_ignore_ascii_case(primary_hash)
+        && model_fingerprints_are_independent(primary_hash, reviewer_hash, tester_hash)
 }
 
 async fn run_additional_action_cycles(
@@ -11808,6 +11821,40 @@ mod tests {
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn shared_independence_helpers_fail_closed_and_normalize_fingerprints() {
+        assert!(runtime_identities_are_independent(
+            "HTTP://PRIMARY.example:80/",
+            "http://reviewer.example",
+            "http://tester.example:8083"
+        ));
+        assert!(!runtime_identities_are_independent(
+            "http://primary.example",
+            "HTTP://PRIMARY.example:80/",
+            "http://tester.example"
+        ));
+        assert!(!runtime_identities_are_independent(
+            "http://primary.example",
+            "http://reviewer.example?tenant=a",
+            "http://tester.example"
+        ));
+
+        let primary = "a".repeat(64);
+        let reviewer = "b".repeat(64);
+        let tester = "c".repeat(64);
+        assert!(model_fingerprints_are_independent(&primary, &reviewer, &tester));
+        assert!(!model_fingerprints_are_independent(
+            &primary,
+            &reviewer,
+            &"B".repeat(64)
+        ));
+        assert!(!model_fingerprints_are_independent(
+            "missing",
+            &reviewer,
+            &tester
+        ));
     }
 
     #[test]
