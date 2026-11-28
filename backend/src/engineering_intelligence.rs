@@ -618,6 +618,25 @@ pub async fn record_engineering_event(State(state):State<Arc<AppState>>,Path(pro
         ||p.duration_ms.is_some_and(|v|v<0)||p.details.to_string().len()>16*1024{
         return Err(err(StatusCode::BAD_REQUEST,"Invalid observability event"));
     }
+    if let Some(run_id)=p.run_id.as_deref(){
+        let exists:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)")
+            .bind(run_id).bind(&project_id).fetch_one(&state.agent_db).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if exists!=1{return Err(err(StatusCode::BAD_REQUEST,"Observability run_id does not belong to this project"));}
+    }
+    if let Some(task_id)=p.task_id.as_deref(){
+        let exists:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)")
+            .bind(task_id).bind(&project_id).fetch_one(&state.agent_db).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if exists!=1{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id does not belong to this project"));}
+    }
+    if let (Some(run_id),Some(task_id))=(p.run_id.as_deref(),p.task_id.as_deref()){
+        let linked:i64=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND task_id=?)"
+        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(&state.agent_db).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if linked!=1{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id is not dispatched by the supplied run_id"));}
+    }
     let id=Uuid::new_v4().to_string();let now=now_unix();
     sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(p.run_id).bind(p.task_id).bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity).bind(p.duration_ms).bind(p.details.to_string()).bind(now)
