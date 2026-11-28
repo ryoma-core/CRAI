@@ -367,6 +367,23 @@ fn parse_agent_arbitration(content: &str) -> Value {
     })
 }
 
+fn evidence_contains_exact_token(context: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    context.match_indices(needle).any(|(start, matched)| {
+        let end = start + matched.len();
+        let is_token_char = |value: Option<char>| {
+            value.is_some_and(|character| {
+                character.is_ascii_alphanumeric() || character == '_' || character == '-'
+            })
+        };
+        let before = context[..start].chars().next_back();
+        let after = context[end..].chars().next();
+        !is_token_char(before) && !is_token_char(after)
+    })
+}
+
 fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str) -> Value {
     if findings.get("status").and_then(Value::as_str) != Some("validated") {
         return findings;
@@ -387,7 +404,7 @@ fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str)
                 let locator=item.get("locator").and_then(Value::as_str).unwrap_or_default();
                 let digest=item.get("sha256").and_then(Value::as_str).unwrap_or_default();
                 !locator.is_empty()&&!digest.is_empty()
-                    &&evidence_context.contains(locator)&&evidence_context.contains(digest)
+                    &&evidence_contains_exact_token(evidence_context,locator)&&evidence_contains_exact_token(evidence_context,digest)
             });
         if !grounded {
             return json!({
@@ -417,7 +434,7 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             .get("finding_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if finding_id.is_empty() || !evidence_context.contains(finding_id) {
+        if finding_id.is_empty() || !evidence_contains_exact_token(evidence_context,finding_id) {
             return json!({
                 "status":"invalid",
                 "reason":"Verdict references a finding ID that is absent from the supplied specialist evidence",
@@ -435,7 +452,7 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
         let grounded = !refs.is_empty()
             && refs.iter().all(|item| {
                 item.as_str()
-                    .is_some_and(|reference| evidence_context.contains(reference))
+                    .is_some_and(|reference| evidence_contains_exact_token(evidence_context,reference))
             });
         if !grounded {
             return json!({
@@ -12418,6 +12435,17 @@ mod tests {
             "invalid",
             "one real citation must not legitimize additional fabricated references"
         );
+    }
+
+    #[test]
+    fn evidence_matching_rejects_substring_collisions() {
+        assert!(evidence_contains_exact_token("finding R-1 confirmed", "R-1"));
+        assert!(!evidence_contains_exact_token("finding R-10 confirmed", "R-1"));
+        assert!(!evidence_contains_exact_token("prefixsrc/lib.rs suffix", "src/lib.rs"));
+        assert!(!evidence_contains_exact_token(
+            "sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ).then_some(false).unwrap_or(true));
     }
 
     #[test]
