@@ -15,7 +15,6 @@ while (($#)); do
     *) usage; exit 2 ;;
   esac
 done
-: "${CRAI_API_TOKEN:?Set CRAI_API_TOKEN to a project-authorized API token}"
 [[ -n "$PROJECT_ID" ]] || { usage; exit 2; }
 [[ "$INTERVAL_SECONDS" =~ ^[0-9]+$ ]] && ((INTERVAL_SECONDS >= 5)) || { echo "Interval must be >= 5 seconds" >&2; exit 2; }
 read_cpu() { awk '/^cpu / { idle=$5+$6; total=0; for(i=2;i<=NF;i++) total+=$i; print total, idle; exit }' /proc/stat; }
@@ -37,7 +36,7 @@ sample_once() {
   fi
   local body
   body=$(printf '{"cpu_percent":%s,"memory_percent":%s,"free_memory_mb":%s,"gpu_memory_percent":%s,"source":"linux-local-collector"}' "$cpu" "$memory" "$free_mb" "$gpu_json")
-  curl --fail --silent --show-error --max-time 10 -X POST "${API_BASE_URL%/}/api/projects/${PROJECT_ID}/resource-samples" -H "Authorization: Bearer ${CRAI_API_TOKEN}" -H "Content-Type: application/json" --data "$body" >/dev/null
+  curl --fail --silent --show-error --max-time 10 -X POST "${API_BASE_URL%/}/api/projects/${PROJECT_ID}/resource-samples" -H "Content-Type: application/json" --data "$body" >/dev/null
   printf '[%s] CPU=%s%% RAM=%s%% Free=%sMB GPU=%s submitted\n' "$(date --iso-8601=seconds)" "$cpu" "$memory" "$free_mb" "$gpu_json"
 }
 while true; do
