@@ -751,14 +751,14 @@ async fn publish_terminal_role_message(
             (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(&id).bind(project_id).bind(run_id).bind(task_id).bind(dispatch_id).bind(lease_epoch)
-            .bind(sequence).bind(role.as_str()).bind(recipient).bind(if status=="failed"{"finding"}else{"handoff"})
+            .bind(sequence).bind(role.as_str()).bind(*recipient).bind(if status=="failed"{"finding"}else{"handoff"})
             .bind(&body).bind(Value::Array(refs.clone()).to_string()).bind(now_unix())
             .execute(&mut **tx).await.map_err(|e|e.to_string())?;
         if primary_message_id.is_none(){primary_message_id=Some(id.clone());}
         crate::agent_control::record_event_in_transaction(&mut **tx,project_id,"agent.message_published",Some(&id),
             json!({"run_id":run_id,"task_id":task_id,"sequence":sequence,"sender_role":role.as_str(),
             "recipient_role":recipient,"stage":stage,"cycle":cycle,"status":status,"automatic":true,
-            "delivery_id":delivery_id,"fanout_count":recipients.len()}))
+            "delivery_id":delivery_id.clone(),"fanout_count":recipients.len()}))
             .await.map_err(|e|e.to_string())?;
     }
     if let Some(primary_id)=primary_message_id{
@@ -13026,6 +13026,14 @@ mod inter_agent_delivery_tests {
         assert_eq!(message.get::<String,_>("message_type"), "handoff");
         let refs: Value = serde_json::from_str(&message.get::<String,_>("evidence_refs_json")).unwrap();
         assert_eq!(refs[0]["locator"], "src/lib.rs");
+        let reviewer_context=build_agent_message_bus_context(
+            &pool,"project-1","run-1",Some("task-1"),AgentRole::Reviewer
+        ).await;
+        let tester_context=build_agent_message_bus_context(
+            &pool,"project-1","run-1",Some("task-1"),AgentRole::Tester
+        ).await;
+        assert!(reviewer_context.contains("Implementation completed"));
+        assert!(tester_context.contains("Implementation completed"));
     }
 }
 
