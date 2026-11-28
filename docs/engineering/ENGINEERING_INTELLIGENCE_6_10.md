@@ -137,14 +137,18 @@ Then verify the new runtime flows against a disposable project:
 5. Evaluate an experience and verify that quarantined/archived memories no longer appear in list/context retrieval.
 6. Create and run each allowlisted fault-injection scenario with the local-only environment flag enabled.
 
+## Local resource collectors
+
+Windows PowerShell: `scripts/Collect-CRAIResourceTelemetry.ps1 -ProjectId <id> -ApiBaseUrl http://127.0.0.1:8080`.
+
+Linux: `scripts/collect-crai-resource-telemetry.sh --project-id <id> --api-base-url http://127.0.0.1:8080`.
+
+Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. The API enforces the project's `workspace.write` capability grant. Keep the CRAI API bound to a trusted interface; the collectors do not provide a separate bearer-token authentication layer.
+
 ## Explicit limitations before declaring complete
 
-- Resource telemetry must be supplied by a trusted local collector; this backend does not yet ship a Windows/Linux host metrics collector.
 - Acceptance mappings for non-compiler tests need adapters that ingest actual test-run artifacts.
-- Resource telemetry still requires a trusted local collector; no native Windows/Linux host collector is bundled.
 - Acceptance mappings for non-compiler tests need adapters that ingest actual test-run artifacts. Such mappings remain pending and cannot be used to approve completion.
-- The lifecycle evaluator is a deterministic policy baseline, not a learned quality model.
-- Fault-injection scenarios currently validate isolated in-memory invariants, not full process-level crash/restart behavior.
 - Lifecycle evaluation is a bounded policy baseline, not a learned quality model.
 - Fault-injection scenarios currently validate isolated invariants, not full process-level crash/restart behavior.
 - Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and end-to-end runtime checks are required before these features can be marked verified.

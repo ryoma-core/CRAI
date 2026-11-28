@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJECT_ID=""
-API_BASE_URL="\${CRAI_API_BASE_URL:-http://127.0.0.1:8080}"
-INTERVAL_SECONDS="\${CRAI_RESOURCE_INTERVAL_SECONDS:-15}"
+API_BASE_URL="${CRAI_API_BASE_URL:-http://127.0.0.1:8080}"
+INTERVAL_SECONDS="${CRAI_RESOURCE_INTERVAL_SECONDS:-15}"
 ONCE=0
 usage() { echo "Usage: $0 --project-id ID [--api-base-url URL] [--interval-seconds N] [--once]" >&2; }
 while (($#)); do
@@ -15,7 +15,7 @@ while (($#)); do
     *) usage; exit 2 ;;
   esac
 done
-: "\${CRAI_API_TOKEN:?Set CRAI_API_TOKEN to a project-authorized API token}"
+: "${CRAI_API_TOKEN:?Set CRAI_API_TOKEN to a project-authorized API token}"
 [[ -n "$PROJECT_ID" ]] || { usage; exit 2; }
 [[ "$INTERVAL_SECONDS" =~ ^[0-9]+$ ]] && ((INTERVAL_SECONDS >= 5)) || { echo "Interval must be >= 5 seconds" >&2; exit 2; }
 read_cpu() { awk '/^cpu / { idle=$5+$6; total=0; for(i=2;i<=NF;i++) total+=$i; print total, idle; exit }' /proc/stat; }
@@ -31,13 +31,13 @@ sample_once() {
     local gpu_line used total_gpu
     gpu_line=$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 || true)
     if [[ "$gpu_line" =~ ^[[:space:]]*([0-9]+)[[:space:]]*,[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
-      used="\${BASH_REMATCH[1]}"; total_gpu="\${BASH_REMATCH[2]}"
+      used="${BASH_REMATCH[1]}"; total_gpu="${BASH_REMATCH[2]}"
       if ((total_gpu > 0)); then gpu_json=$(awk -v u="$used" -v t="$total_gpu" 'BEGIN { printf "%.2f", u*100/t }'); fi
     fi
   fi
   local body
   body=$(printf '{"cpu_percent":%s,"memory_percent":%s,"free_memory_mb":%s,"gpu_memory_percent":%s,"source":"linux-local-collector"}' "$cpu" "$memory" "$free_mb" "$gpu_json")
-  curl --fail --silent --show-error --max-time 10 -X POST "\${API_BASE_URL%/}/api/projects/\${PROJECT_ID}/resource-samples" -H "Authorization: Bearer \${CRAI_API_TOKEN}" -H "Content-Type: application/json" --data "$body" >/dev/null
+  curl --fail --silent --show-error --max-time 10 -X POST "${API_BASE_URL%/}/api/projects/${PROJECT_ID}/resource-samples" -H "Authorization: Bearer ${CRAI_API_TOKEN}" -H "Content-Type: application/json" --data "$body" >/dev/null
   printf '[%s] CPU=%s%% RAM=%s%% Free=%sMB GPU=%s submitted\n' "$(date --iso-8601=seconds)" "$cpu" "$memory" "$free_mb" "$gpu_json"
 }
 while true; do
