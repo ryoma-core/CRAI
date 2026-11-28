@@ -1,0 +1,126 @@
+# Engineering Intelligence Expansion: Features 6-10
+
+Status: implementation foundation committed; local compilation and runtime verification are still required.
+
+## 6. Resource-Aware Runtime Scheduler
+
+The durable DAG claim path now consults a per-project resource policy before calculating dispatch capacity.
+
+- Policy bounds: 1-4 concurrent Agent tasks, CPU/memory/GPU thresholds, and minimum free memory.
+- Samples are explicitly ingested from a local runtime/worker. The backend does not pretend to read host CPU/GPU telemetry by itself.
+- Samples older than 120 seconds (or more than 30 seconds in the future) are treated as stale.
+- Critical pressure serializes dispatch to one task. Ordinary threshold pressure halves the configured capacity, rounded up.
+- Missing/stale telemetry uses the configured policy cap and is reported in the decision metadata.
+
+Endpoints:
+- GET/PUT \`/api/projects/{project_id}/resource-policy\`
+- POST \`/api/projects/{project_id}/resource-samples\`
+- GET \`/api/projects/{project_id}/resource-status\`
+
+Sample payload:
+
+\`\`\`json
+{
+  "cpu_percent": 42.5,
+  "memory_percent": 68.0,
+  "free_memory_mb": 12288,
+  "gpu_memory_percent": 71.0,
+  "active_jobs": 1,
+  "source": "local-runtime"
+}
+\`\`\`
+
+The scheduler response includes \`resource_parallelism\` and \`resource_decision\`. The scheduler also emits a structured observability event for each dispatch-capacity decision.
+
+## 7. Acceptance-to-Test Traceability
+
+Task acceptance criteria can now be linked to explicit test references. Compiler-check evidence can be attached to compiler-check mappings.
+
+- Every mapping is task- and project-scoped.
+- \`pending\`, \`passed\`, \`failed\`, and \`stale\` are explicit states.
+- A compiler check only passes when its terminal status is \`succeeded\`, exit code is zero, and it was neither timed out nor output-limited.
+- Generic Cargo/integration/manual test references remain pending until a supported evidence adapter is added. A string containing a test command is not treated as proof.
+
+Endpoints:
+- POST/GET \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links\`
+- POST \`/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/evidence\`
+
+## 8. Independent Completion Judge
+
+The first judge is deterministic and model-independent. It evaluates the stopped Agent Run against:
+- mapped acceptance-test statuses,
+- an evidence-consistent independent post-change review,
+- successful controlled executable verification.
+
+Verdicts:
+- \`approve\`: all three evidence groups are present and pass.
+- \`reject\`: a mapped acceptance test or controlled verification failed.
+- \`defer\`: evidence is missing, incomplete, or not sufficiently fresh.
+
+Endpoint:
+- POST \`/api/projects/{project_id}/agent-runs/{run_id}/completion-judgement\`
+
+Important: this release records an advisory judgement. The existing Agent Run completion gate remains authoritative. Do not treat the judge as a replacement for the existing gate until the judge is wired into finalization and has regression coverage.
+
+## 9. Experience Memory Evaluation and Lifecycle
+
+Lifecycle transitions are append-only events:
+- \`active\`: eligible for memory retrieval.
+- \`quarantined\`: retained but excluded from retrieval.
+- \`archived\`: retained but excluded from retrieval.
+
+The deterministic evaluator promotes only independently verified success with sufficient confidence. Failure experiences remain active as anti-patterns. Unverified success claims are quarantined. Old, low-confidence, unknown outcomes may be archived.
+
+Endpoints:
+- POST \`/api/cognitive/experiences/{experience_id}/lifecycle\` evaluates and records a policy decision.
+- GET \`/api/cognitive/experiences/{experience_id}/lifecycle\` returns the latest lifecycle state.
+- PUT on the same route allows an explicit audited lifecycle transition.
+
+No automatic deletion is performed. Both experience listing and memory-context construction exclude the latest \`quarantined\` or \`archived\` state.
+
+## 10. Engineering Observability and Fault-Injection Harness
+
+Structured project events can be recorded and queried:
+- POST/GET \`/api/projects/{project_id}/engineering-events\`
+
+The DAG dispatch path emits resource-capacity decisions automatically.
+
+Fault injection is allowlisted and isolated:
+- POST \`/api/projects/{project_id}/fault-injection/plans\` creates a plan.
+- POST \`/api/projects/{project_id}/fault-injection/plans/{plan_id}/run\` runs a deterministic in-memory fixture.
+
+Supported scenarios:
+- \`worker_crash_before_commit\`
+- \`lease_expiry_during_execution\`
+- \`duplicate_message_delivery\`
+- \`stale_evidence_after_patch\`
+- \`memory_verification_mismatch\`
+
+Execution is disabled unless \`CRAI_FAULT_INJECTION_ENABLED=1\` is set. The runner uses isolated in-memory fixtures; it does not kill production workers, rewrite project leases, or mutate project files.
+
+## Local verification checklist
+
+Run from the repository root:
+
+\`\`\`powershell
+cargo fmt --manifest-path backend/Cargo.toml -- --check
+cargo check --manifest-path backend/Cargo.toml --all-targets
+cargo test --manifest-path backend/Cargo.toml --all-targets
+\`\`\`
+
+Then verify the new runtime flows against a disposable project:
+1. Configure a resource policy and submit normal, pressured, critical, and stale telemetry samples.
+2. Confirm the DAG claim response reports the expected resource cap and that dispatch telemetry appears in engineering events.
+3. Create a task acceptance mapping, attach a successful and failed compiler check, and inspect the link status.
+4. Run the completion judge on a stopped Agent Run with complete, failed, and incomplete evidence.
+5. Evaluate an experience and verify that quarantined/archived memories no longer appear in list/context retrieval.
+6. Create and run each allowlisted fault-injection scenario with the local-only environment flag enabled.
+
+## Explicit limitations before declaring complete
+
+- Resource telemetry must be supplied by a trusted local collector; this backend does not yet ship a Windows/Linux host metrics collector.
+- Acceptance mappings for non-compiler tests need adapters that ingest actual test-run artifacts.
+- The deterministic completion judge is advisory until connected to the finalization transaction.
+- Lifecycle evaluation is a bounded policy baseline, not a learned quality model.
+- Fault-injection scenarios currently validate isolated invariants, not full process-level crash/restart behavior.
+- Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and end-to-end runtime checks are required before these features can be marked verified.
