@@ -369,11 +369,11 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
         .fetch_one(&state.agent_db).await.unwrap_or(0.0);
     let (next_state,reason)=if provenance&&confidence>=0.65{
         ("active","Success has independent verification provenance and sufficient confidence.")
-    }else if outcome.to_ascii_lowercase().contains("failed")||outcome.to_ascii_lowercase().contains("failure")||outcome.to_ascii_lowercase().contains(("){
+    }else if ["failed","failure","error"].iter().any(|marker| outcome.to_ascii_lowercase().contains(marker)){
         ("active","Failure experience is retained as an anti-pattern; it is not promoted as a successful recipe.")
     }else if age_days>365.0&&confidence<0.35{
         ("archived","Low-confidence experience is older than the retention review horizon.")
-    }else if outcome.to_ascii_lowercase().contains("success")||outcome.to_ascii_lowercase().contains("passed")||outcome.contains("){
+    }else if ["success","passed","completed"].iter().any(|marker| outcome.to_ascii_lowercase().contains(marker)){
         ("quarantined","Success is reported without sufficient independent verification provenance.")
     }else{
         ("quarantined","Outcome or provenance is insufficient for automatic promotion.")
