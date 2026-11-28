@@ -5160,6 +5160,7 @@ async fn run_additional_action_cycles(
             "tester_findings":tester_findings,
             "consensus":consensus.clone(),
             "write_actions_allowed":false,
+            "reviewed_at_unix":now_unix(),
             "note":"Evidence consistency is not a substitute for a successful compiler or runtime test. Shared-runtime sequential passes are not accepted as independent post-change review."
         }));
         feedback.push_str(&format!(

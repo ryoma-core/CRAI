@@ -557,8 +557,18 @@ pub async fn record_completion_judgement_in_transaction(
         .filter_map(|(index,item)|is_applied_patch_result(item).then_some(index)).last();
     let review_index=items.iter().rposition(|v|v.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
     let review=review_index.map(|index|&items[index]);
+    let latest_applied_patch_at_unix:Option<i64>=sqlx::query_scalar(
+        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER))
+         FROM project_patch_batches
+         WHERE project_id=? AND task_id IN (
+             SELECT DISTINCT task_id FROM agent_task_dispatches
+             WHERE project_id=? AND agent_run_id=?
+         ) AND status='applied'"
+    ).bind(project_id).bind(project_id).bind(run_id).fetch_one(&mut **tx).await?;
     let review_after_latest_patch=review_index.is_some_and(|index|
-        latest_applied_patch_index.is_none_or(|patch_index|index>patch_index));
+        latest_applied_patch_index.is_none_or(|patch_index|index>patch_index)
+        &&review.and_then(|value|value.get("reviewed_at_unix")).and_then(Value::as_i64)
+            .is_some_and(|reviewed_at|latest_applied_patch_at_unix.is_none_or(|patched_at|reviewed_at>patched_at)));
     let review_ok=review_after_latest_patch&&independent_review_is_acceptable(review);
     let verification=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("controlled_verification"));
     let verification_ok=controlled_verification_is_acceptable(tx,project_id,run_id,verification).await?;
@@ -575,6 +585,8 @@ pub async fn record_completion_judgement_in_transaction(
         "all_acceptance_links_passed":all_links_passed,"independent_review_present":review.is_some(),
         "independent_review_acceptable":review_ok,
         "independent_review_after_latest_patch":review_after_latest_patch,
+        "independent_review_reviewed_at_unix":review.and_then(|v|v.get("reviewed_at_unix")).cloned().unwrap_or(Value::Null),
+        "latest_applied_patch_at_unix":latest_applied_patch_at_unix,
         "independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
         "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
         "agent_run_status":run_status});
@@ -1056,7 +1068,7 @@ mod tests{
             .execute(&pool).await.unwrap();
         let results=json!([
             {"type":"independent_post_change_review","status":"evidence_consistent",
-             "independent_runtime_consultation":true,"write_actions_allowed":false},
+             "independent_runtime_consultation":true,"write_actions_allowed":false,"reviewed_at_unix":250},
             {"type":"controlled_verification","check_id":"check-1","status":"succeeded",
              "passed":true,"exit_code":0,"timed_out":false,"output_limited":false}
         ]);
