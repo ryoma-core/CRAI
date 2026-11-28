@@ -152,9 +152,10 @@ Linux: `scripts/collect-crai-resource-telemetry.sh --project-id <id> --api-base-
 
 Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. The API enforces the project's `workspace.write` capability grant. Keep the CRAI API bound to a trusted interface; the collectors do not provide a separate bearer-token authentication layer.
 
-## Explicit limitations before declaring complete
+## Remaining verification and scope boundaries
 
-- Integration/manual acceptance mappings still need trusted test-run artifact adapters. Those mappings remain pending and cannot approve completion.
-- Lifecycle evaluation is a bounded policy baseline, not a learned quality model.
-- Fault-injection API scenarios validate isolated invariants. The backend integration suite additionally kills a separate worker process while a SQLite transaction is open, then reopens the database and verifies rollback.
-- Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and end-to-end runtime checks are required before these features can be marked verified.
+- The \`integration_test\` mapping currently represents the complete \`cargo test --all-targets\` suite; per-integration-binary selection is not yet available.
+- Manual evidence is an explicit, control-token-gated operator attestation. It is audited and freshness-checked, but it is not machine-verifiable test output.
+- Experience lifecycle evaluation is a deterministic, explainable policy baseline, not a learned quality model.
+- API fault-injection scenarios use isolated fixtures. The process-level regression test verifies SQLite rollback after abrupt worker termination, but scheduler lease recovery and full CRAI worker restart still require end-to-end verification.
+- Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and runtime integration checks are still required before declaring the implementation verified.
