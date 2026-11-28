@@ -1019,7 +1019,7 @@ async fn auto_attach_acceptance_evidence(
             &&!output.timed_out&&!output.output_limited;
         let evidence_status=if !fresh{"stale"}else if succeeded{"passed"}else{"failed"};
         let evidence=json!({
-            "check_id":check_id,"execution_kind":test_kind,"command":command_display,
+            "check_id":check_id,"execution_kind":test_kind.clone(),"command":command_display,
             "status":output.status,"exit_code":output.exit_code,
             "timed_out":output.timed_out,"output_limited":output.output_limited,
             "started_at_unix":started_at_unix,"finished_at_unix":finished_at_unix,
