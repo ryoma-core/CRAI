@@ -96,7 +96,7 @@ Lifecycle transitions are append-only events:
 - \`quarantined\`: retained but excluded from retrieval.
 - \`archived\`: retained but excluded from retrieval.
 
-The deterministic evaluator promotes only independently verified success with sufficient confidence. Failure experiences remain active as anti-patterns. Unverified success claims are quarantined. Old, low-confidence, unknown outcomes may be archived.
+The deterministic evaluator promotes only independently verified success with sufficient confidence. Failure experiences remain active as anti-patterns. Unverified success claims are quarantined. Old, low-confidence, unknown outcomes may be archived. A per-experience evaluation cursor bounds scans and schedules reevaluation no more than once per 24 hours; a new lifecycle event is appended only when the policy state changes.
 
 Endpoints:
 - POST \`/api/cognitive/experiences/{experience_id}/lifecycle\` evaluates and records a policy decision.
@@ -110,7 +110,7 @@ No automatic deletion is performed. Both experience listing and memory-context c
 Structured project events can be recorded and queried:
 - POST/GET \`/api/projects/{project_id}/engineering-events\`
 
-The DAG dispatch path emits resource-capacity decisions automatically.
+The DAG dispatch path emits resource-capacity decisions automatically. Agent model calls emit role-scoped `request_started`, `request_completed`, and `request_failed` events with run/task provenance, runtime identity, HTTP status, and elapsed time where available. These internal events are best-effort so telemetry write failures do not stop agent execution.
 
 Fault injection is allowlisted and isolated:
 - POST \`/api/projects/{project_id}/fault-injection/plans\` creates a plan.
@@ -123,7 +123,7 @@ Supported scenarios:
 - \`stale_evidence_after_patch\`
 - \`memory_verification_mismatch\`
 
-Execution is disabled unless `CRAI_FAULT_INJECTION_ENABLED=1` is set. The runtime runner uses isolated in-memory fixtures; it does not kill production workers, rewrite project leases, or mutate project files.
+Execution is disabled unless `CRAI_FAULT_INJECTION_ENABLED=1` is set. The runtime runner uses isolated in-memory SQLite fixtures for transactional rollback, lease fencing, duplicate delivery, stale verification, and memory-provenance checks; it does not kill production workers, rewrite project leases, or mutate project files.
 
 A separate test-only process-crash regression test launches a child test process, terminates it while a temporary SQLite transaction is uncommitted, reopens the database in the parent process, and asserts that the uncommitted row is absent. It only uses a uniquely named temporary database.
 
@@ -157,6 +157,6 @@ Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory sam
 
 - The `integration_test` mapping currently represents the complete `cargo test --all-targets --no-fail-fast` suite; per-integration-binary selection is not yet available.
 - Manual evidence is an explicit, control-token-gated operator attestation. It is audited and freshness-checked, but it is not machine-verifiable test output.
-- Experience lifecycle evaluation is a deterministic, explainable policy baseline, not a learned quality model. Pending experiences are evaluated in bounded batches at startup and before memory retrieval; unevaluated records default to quarantine.
-- API fault-injection scenarios use isolated fixtures. The process-level regression test verifies SQLite rollback after abrupt worker termination, but scheduler lease recovery and full CRAI worker restart still require end-to-end verification.
+- Experience lifecycle evaluation is a deterministic, explainable policy baseline, not a learned quality model. Experience records are evaluated in bounded batches at startup and before memory retrieval, with per-record 24-hour reevaluation cursors; unevaluated records default to quarantine.
+- API fault-injection scenarios use isolated fixtures and assert database-backed invariants. The process-level regression test verifies SQLite rollback after abrupt worker termination, but scheduler lease recovery and full CRAI worker restart still require end-to-end verification. Agent runtime observability now covers model-request start, success, HTTP failure, and transport failure paths; failures writing telemetry are logged and do not fail the model request.
 - Local `cargo fmt`, `cargo check`, `cargo test`, and runtime integration checks are still required before declaring the implementation verified.
