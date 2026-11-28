@@ -612,31 +612,35 @@ pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(expe
 }
 
 #[derive(Deserialize)]pub struct EngineeringEventInput{run_id:Option<String>,task_id:Option<String>,component:String,event_type:String,severity:String,duration_ms:Option<i64>,details:Value}
+
+async fn validate_observability_context(pool:&SqlitePool,project_id:&str,run_id:Option<&str>,task_id:Option<&str>)->Result<(),String>{
+    if let Some(run_id)=run_id{
+        let exists:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)")
+            .bind(run_id).bind(project_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        if exists!=1{return Err("Observability run_id does not belong to this project".into());}
+    }
+    if let Some(task_id)=task_id{
+        let exists:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)")
+            .bind(task_id).bind(project_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        if exists!=1{return Err("Observability task_id does not belong to this project".into());}
+    }
+    if let (Some(run_id),Some(task_id))=(run_id,task_id){
+        let linked:i64=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND task_id=?)"
+        ).bind(project_id).bind(run_id).bind(task_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        if linked!=1{return Err("Observability task_id is not dispatched by the supplied run_id".into());}
+    }
+    Ok(())
+}
+
 pub async fn record_engineering_event(State(state):State<Arc<AppState>>,Path(project_id):Path<String>,Json(p):Json<EngineeringEventInput>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
     if !bounded_text(&p.component,64)||!bounded_text(&p.event_type,128)||!matches!(p.severity.as_str(),"debug"|"info"|"warning"|"error"|"critical")
         ||p.duration_ms.is_some_and(|v|v<0)||p.details.to_string().len()>16*1024{
         return Err(err(StatusCode::BAD_REQUEST,"Invalid observability event"));
     }
-    if let Some(run_id)=p.run_id.as_deref(){
-        let exists:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)")
-            .bind(run_id).bind(&project_id).fetch_one(&state.agent_db).await
-            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if exists!=1{return Err(err(StatusCode::BAD_REQUEST,"Observability run_id does not belong to this project"));}
-    }
-    if let Some(task_id)=p.task_id.as_deref(){
-        let exists:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)")
-            .bind(task_id).bind(&project_id).fetch_one(&state.agent_db).await
-            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if exists!=1{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id does not belong to this project"));}
-    }
-    if let (Some(run_id),Some(task_id))=(p.run_id.as_deref(),p.task_id.as_deref()){
-        let linked:i64=sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND task_id=?)"
-        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(&state.agent_db).await
-            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if linked!=1{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id is not dispatched by the supplied run_id"));}
-    }
+    validate_observability_context(&state.agent_db,&project_id,p.run_id.as_deref(),p.task_id.as_deref()).await
+        .map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
     let id=Uuid::new_v4().to_string();let now=now_unix();
     sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(p.run_id).bind(p.task_id).bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity).bind(p.duration_ms).bind(p.details.to_string()).bind(now)
@@ -965,5 +969,34 @@ mod controlled_verification_provenance_tests {
             .execute(&mut *tx).await.unwrap();
         assert!(controlled_verification_is_acceptable(&mut tx,"p","run-1",Some(&claim)).await.unwrap());
         tx.commit().await.unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod observability_provenance_tests {
+    use super::validate_observability_context;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn observability_context_must_match_project_and_dispatch() {
+        let pool=SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_runs(id TEXT,project_id TEXT);
+             CREATE TABLE project_tasks(id TEXT,project_id TEXT);
+             CREATE TABLE agent_task_dispatches(project_id TEXT,agent_run_id TEXT,task_id TEXT);
+             INSERT INTO agent_runs VALUES('r1','p1'),('r2','p2');
+             INSERT INTO project_tasks VALUES('t1','p1'),('t2','p2');
+             INSERT INTO agent_task_dispatches VALUES('p1','r1','t1');"
+        ).execute(&pool).await.unwrap();
+
+        assert!(validate_observability_context(&pool,"p1",Some("r1"),Some("t1")).await.is_ok());
+        assert!(validate_observability_context(&pool,"p1",Some("r1"),None).await.is_ok());
+        assert!(validate_observability_context(&pool,"p1",None,Some("t1")).await.is_ok());
+        assert!(validate_observability_context(&pool,"p1",Some("r2"),None).await.is_err());
+        assert!(validate_observability_context(&pool,"p1",None,Some("t2")).await.is_err());
+        assert!(validate_observability_context(&pool,"p1",Some("r1"),Some("t2")).await.is_err());
+        assert!(validate_observability_context(&pool,"p1",Some("r1"),Some("t1")).await.is_ok());
     }
 }
