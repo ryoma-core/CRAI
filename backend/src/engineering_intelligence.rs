@@ -347,6 +347,11 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
     sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind=?")
         .bind(evidence_status).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id).bind(&test_kind)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    agent_control::record_event_in_transaction(
+        &mut *tx,&project_id,"acceptance.test_evidence_attached",Some(&link_id),
+        json!({"task_id":task_id.clone(),"execution_kind":test_kind.clone(),"check_id":p.check_id.clone(),
+            "status":evidence_status,"fresh_after_latest_patch":evidence_is_fresh})
+    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let linked_batches=sqlx::query_scalar::<_,String>(
         "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
     ).bind(&project_id).bind(&task_id).fetch_all(&mut *tx).await
