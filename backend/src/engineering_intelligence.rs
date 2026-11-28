@@ -359,12 +359,14 @@ fn acceptance_evidence_is_fresh(started_at_unix:i64, latest_patch_at_unix:Option
     latest_patch_at_unix.is_none_or(|patched_at|started_at_unix>patched_at)
 }
 
-pub fn completion_judge_enforced_status(verdict:&str,acceptance_link_count:usize)->Option<&'static str>{
-    if acceptance_link_count==0||verdict=="approve"{
+pub fn completion_judge_enforced_status(verdict:&str,_acceptance_link_count:usize)->Option<&'static str>{
+    if verdict=="approve"{
         None
     }else if verdict=="reject"{
         Some("failed")
     }else{
+        // A dispatched task with no mapped acceptance evidence is incomplete,
+        // not a legacy exemption. Callers decide whether the run is legacy.
         Some("awaiting_user_verification")
     }
 }
@@ -691,7 +693,7 @@ mod tests{
         assert_eq!(completion_judge_enforced_status("approve",2),None);
         assert_eq!(completion_judge_enforced_status("reject",2),Some("failed"));
         assert_eq!(completion_judge_enforced_status("defer",2),Some("awaiting_user_verification"));
-        assert_eq!(completion_judge_enforced_status("defer",0),None);
+        assert_eq!(completion_judge_enforced_status("defer",0),Some("awaiting_user_verification"));
     }
     #[tokio::test]
     async fn completion_judge_checks_acceptance_links_for_every_dispatched_task(){
