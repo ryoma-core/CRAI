@@ -4338,6 +4338,19 @@ pub async fn apply_patch_batch(
         }
     }
     if db_error.is_none() {
+        // Any previously passed acceptance evidence predates this newly applied patch.
+        // Keep its provenance, but invalidate the pass state until fresh verification is attached.
+        let stale_acceptance = sqlx::query(
+            "UPDATE acceptance_test_links SET status='stale',updated_at_unix=CAST(strftime('%s','now') AS INTEGER)
+             WHERE project_id=? AND task_id=(
+                 SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?
+             ) AND status='passed'"
+        ).bind(&project_id).bind(&batch_id).bind(&project_id).execute(&mut *tx).await;
+        if let Err(error)=stale_acceptance {
+            db_error=Some(format!("Acceptance evidence invalidation failed: {error}"));
+        }
+    }
+    if db_error.is_none() {
         if let Err(error)=crate::semantic_repair_lineage::record_in_transaction(
             &mut *tx,&project_id,None,&batch_id,"applied",
             "Patch Batch applied and every file passed independent post-write hash verification",

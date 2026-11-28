@@ -243,13 +243,22 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
         .bind(&p.check_id).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler Check not found"))?;
     let status:String=check.get("status");let exit:Option<i64>=check.get("exit_code");let timed:i64=check.get("timed_out");let limited:i64=check.get("output_limited");
-    let passed=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0;
-    let evidence=json!({"check_id":p.check_id,"command":check.get::<String,_>("command"),"status":status,"exit_code":exit,"timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":check.get::<i64,_>("started_at_unix")});
+    let started_at:i64=check.get("started_at_unix");
+    let latest_patch_at:Option<i64>=sqlx::query_scalar(
+        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
+         WHERE project_id=? AND task_id=? AND status='applied'"
+    ).bind(&project_id).bind(&task_id).fetch_one(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let evidence_is_fresh=latest_patch_at.is_none_or(|patched_at|started_at>=patched_at);
+    let passed=status=="succeeded"&&exit==Some(0)&&timed==0&&limited==0&&evidence_is_fresh;
+    let evidence=json!({"check_id":p.check_id,"command":check.get::<String,_>("command"),"status":status,"exit_code":exit,
+        "timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":started_at,
+        "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":evidence_is_fresh});
     let updated=sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind='compiler_check'")
         .bind(if passed{"passed"}else{"failed"}).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id)
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if updated.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Compiler-check acceptance link not found"));}
-    Ok(Json(json!({"link_id":link_id,"status":if passed{"passed"}else{"failed"},"evidence":evidence})))
+    Ok(Json(json!({"link_id":link_id,"status":if passed{"passed"}else if !evidence_is_fresh{"stale"}else{"failed"},"evidence":evidence})))
 }
 
 fn independent_review_is_acceptable(review: Option<&Value>) -> bool {
