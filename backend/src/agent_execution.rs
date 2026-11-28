@@ -546,6 +546,14 @@ fn parse_specialist_findings(content: &str, role: &str) -> Value {
     json!({"status":"validated","role":role,"schema_version":1,"findings":normalized})
 }
 
+fn independent_consultation_completed(
+    independent_runtimes_configured: bool,
+    reviewer_succeeded: bool,
+    tester_succeeded: bool,
+) -> bool {
+    independent_runtimes_configured && reviewer_succeeded && tester_succeeded
+}
+
 fn independent_review_verdict(
     reviewer: &Value,
     tester: &Value,
@@ -4954,7 +4962,12 @@ async fn run_additional_action_cycles(
                 .await;
                 (reviewer, tester)
             };
-            let reviewer_feedback = match reviewer_result {
+            let independent_consultation_completed = independent_consultation_completed(
+            parallel_consultation,
+            reviewer_result.is_ok(),
+            tester_result.is_ok(),
+        );
+        let reviewer_feedback = match reviewer_result {
                 Ok((text, _, _, budget)) => {
                     if !budget.is_null() {
                         context_budgets.push(budget);
@@ -5015,7 +5028,8 @@ async fn run_additional_action_cycles(
             let reviewer_findings = parse_specialist_findings(&reviewer_feedback, "Reviewer");
             let tester_findings = parse_specialist_findings(&tester_feedback, "Tester");
             let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
-            consensus["independent_runtime_consultation"] = json!(parallel_consultation);
+            consensus["independent_runtime_consultation"] =
+                json!(independent_consultation_completed);
             let reviewer_label = if parallel_consultation {
                 "Independent Reviewer"
             } else {
@@ -5190,6 +5204,11 @@ async fn run_additional_action_cycles(
             .await;
             (reviewer, tester)
         };
+        let independent_final_review_completed = independent_consultation_completed(
+            parallel_final_review,
+            reviewer_result.is_ok(),
+            tester_result.is_ok(),
+        );
         let reviewer_feedback = match reviewer_result {
             Ok((text, _, _, budget)) => {
                 if !budget.is_null() {
@@ -5255,21 +5274,18 @@ async fn run_additional_action_cycles(
             &state.agent_db,project_id,parse_specialist_findings(&tester_feedback,"Tester")
         ).await;
         let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
-        consensus["independent_runtime_consultation"] = json!(parallel_final_review);
-        let verdict = if parallel_final_review {
-            independent_review_verdict(
-                &reviewer_findings,
-                &tester_findings,
-                &consensus,
-                parallel_final_review,
-            )
-        } else {
-            "not_verified"
-        };
+        consensus["independent_runtime_consultation"] =
+            json!(independent_final_review_completed);
+        let verdict = independent_review_verdict(
+            &reviewer_findings,
+            &tester_findings,
+            &consensus,
+            independent_final_review_completed,
+        );
         results.push(json!({
             "type":"independent_post_change_review",
             "status":verdict,
-            "independent_runtime_consultation":parallel_final_review,
+            "independent_runtime_consultation":independent_final_review_completed,
             "reviewer_findings":reviewer_findings,
             "tester_findings":tester_findings,
             "consensus":consensus.clone(),
@@ -5279,7 +5295,7 @@ async fn run_additional_action_cycles(
         }));
         feedback.push_str(&format!(
             "\n\n[Post-change review; independent runtimes: {}]\nReviewer: {}\nTester: {}\nConsensus: {}",
-            parallel_final_review,
+            independent_final_review_completed,
             truncate_text(&reviewer_feedback,6000),
             truncate_text(&tester_feedback,6000),
             consensus
@@ -12704,6 +12720,15 @@ mod tests {
             completion_gate_block(fresh_evidence.as_array().unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn independent_consultation_requires_both_role_requests_to_succeed() {
+        assert!(independent_consultation_completed(true, true, true));
+        assert!(!independent_consultation_completed(true, false, true));
+        assert!(!independent_consultation_completed(true, true, false));
+        assert!(!independent_consultation_completed(true, false, false));
+        assert!(!independent_consultation_completed(false, true, true));
     }
 
     #[test]
