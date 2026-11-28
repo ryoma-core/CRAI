@@ -1519,7 +1519,7 @@ mod tests {
 
     #[test]
     fn cargo_command_uses_only_fixed_program_arguments_and_sanitized_environment() {
-        let command = build_cargo_command(Path::new("."));
+        let command = build_cargo_command(Path::new("."), COMMAND_ARGS);
         assert_eq!(command.get_program(), std::ffi::OsStr::new("cargo"));
         let args: Vec<String> = command
             .get_args()
@@ -1532,6 +1532,10 @@ mod tests {
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>()
         );
+        let test_command=build_cargo_command(Path::new("."),CARGO_TEST_ARGS);
+        let test_args:Vec<String>=test_command.get_args()
+            .map(|value|value.to_string_lossy().into_owned()).collect();
+        assert_eq!(test_args,CARGO_TEST_ARGS.iter().map(|arg|arg.to_string()).collect::<Vec<_>>());
 
         for (key, _) in command.get_envs() {
             let key = key.to_string_lossy();
