@@ -13377,7 +13377,7 @@ mod inter_agent_evidence_resolution_tests {
         let mut ref_budget=16usize;
         let digest=hex::encode(Sha256::digest(content));
         let result=verify_inter_agent_evidence_refs(Some(&canonical_root),json!([
-            {"kind":"file","locator":"src/lib.rs","sha256":digest},
+            {"kind":"file","locator":"src/lib.rs","sha256":digest.clone()},
             {"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)},
             {"kind":"file","locator":"../outside.txt"},
             {"kind":"symbol","locator":"verified_evidence"}
