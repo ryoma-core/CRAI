@@ -6096,6 +6096,21 @@ async fn finalize_agent_run(
             .map_err(|error| error.to_string())?;
         }
     }
+    if status=="completed" {
+        match crate::engineering_intelligence::record_completion_judgement_in_transaction(
+            &mut tx, project_id, run_id, &status, &persisted_results
+        ).await {
+            Ok(judgement) => {
+                if let Err(error)=agent_control::record_event_in_transaction(
+                    &mut tx,project_id,"agent_run.completion_judged",Some(run_id),
+                    json!({"verdict":judgement.get("verdict"),"judge_identity":"crai-deterministic-evidence-judge/1"})
+                ).await {
+                    eprintln!("Completion judge audit event could not be recorded for {run_id}: {error}");
+                }
+            }
+            Err(error) => eprintln!("Advisory completion judge failed for {run_id}: {error}"),
+        }
+    }
     let terminal_stage = if cancelled {
         "cancelled"
     } else {
