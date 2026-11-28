@@ -810,6 +810,10 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         BEFORE UPDATE ON semantic_repair_lineage BEGIN
             SELECT RAISE(ABORT,'semantic repair lineage is append-only');
         END;
+        CREATE TRIGGER IF NOT EXISTS trg_semantic_repair_lineage_no_delete
+        BEFORE DELETE ON semantic_repair_lineage BEGIN
+            SELECT RAISE(ABORT,'semantic repair lineage retention is immutable');
+        END;
         CREATE TABLE IF NOT EXISTS project_patch_batch_items (
             batch_id TEXT NOT NULL,
             proposal_id TEXT NOT NULL UNIQUE,
