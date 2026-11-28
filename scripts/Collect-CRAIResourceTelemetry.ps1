@@ -7,6 +7,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $controlToken = $env:CRAI_CONTROL_TOKEN
+if ([string]::IsNullOrWhiteSpace($controlToken) -or $controlToken.Length -lt 32 -or $controlToken.Length -gt 256) { throw "Set CRAI_CONTROL_TOKEN to a 32-256 character control token." }
+$controlToken = $env:CRAI_CONTROL_TOKEN
 if ([string]::IsNullOrWhiteSpace($controlToken) -or $controlToken.Length -lt 32 -or $controlToken.Length -gt 256) {
     throw "CRAI_CONTROL_TOKEN must be set to a 32-256 character token."
 }
