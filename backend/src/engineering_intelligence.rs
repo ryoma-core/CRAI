@@ -447,16 +447,17 @@ pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((projec
     Ok(Json(judgement))
 }
 
-#[derive(Deserialize)]pub struct MemoryLifecycleInput{state:String,reason:String,evidence:Value,evaluated_by:String}
-pub async fn update_memory_lifecycle(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,Json(p):Json<MemoryLifecycleInput>)->ApiResult{
-    if !matches!(p.state.as_str(),"active"|"quarantined"|"archived")||!bounded_text(&p.reason,2048)||!bounded_text(&p.evaluated_by,256)||p.evidence.to_string().len()>8192{
+#[derive(Deserialize)]pub struct MemoryLifecycleInput{state:String,reason:String,evidence:Value}
+pub async fn update_memory_lifecycle(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,headers:HeaderMap,Json(p):Json<MemoryLifecycleInput>)->ApiResult{
+    agent_control::require_control_auth(&headers)?;
+    if !matches!(p.state.as_str(),"active"|"quarantined"|"archived")||!bounded_text(&p.reason,2048)||p.evidence.to_string().len()>8192{
         return Err(err(StatusCode::BAD_REQUEST,"Invalid experience lifecycle transition"));
     }
     let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences WHERE id=?").bind(&experience_id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if exists==0{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
     let id=Uuid::new_v4().to_string();let now=now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,?,?)")
-        .bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim()).bind(p.evidence.to_string()).bind(p.evaluated_by.trim()).bind(now)
+        .bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim()).bind(p.evidence.to_string()).bind("control_operator").bind(now)
         .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})))
 }
@@ -480,7 +481,8 @@ fn classify_memory_lifecycle(provenance:bool,confidence:f64,age_days:f64,outcome
     }
 }
 
-pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>)->ApiResult{
+pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,headers:HeaderMap)->ApiResult{
+    agent_control::require_control_auth(&headers)?;
     let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
@@ -508,7 +510,8 @@ pub async fn evaluate_memory_lifecycle(State(state):State<Arc<AppState>>,Path(ex
         "policy":"Evaluation never deletes memory. Quarantine and archive are reversible lifecycle states."})))
 }
 
-pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>)->ApiResult{
+pub async fn memory_lifecycle_status(State(state):State<Arc<AppState>>,Path(experience_id):Path<String>,headers:HeaderMap)->ApiResult{
+    agent_control::require_control_auth(&headers)?;
     let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(match row{Some(r)=>json!({"experience_id":experience_id,"state":r.get::<String,_>("state"),"reason":r.get::<String,_>("reason"),
