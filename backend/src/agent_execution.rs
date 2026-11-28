@@ -384,8 +384,10 @@ fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str)
             .unwrap_or_default();
         let grounded = !refs.is_empty()
             && refs.iter().all(|item| {
-                item.as_str()
-                    .is_some_and(|reference| evidence_context.contains(reference))
+                let locator=item.get("locator").and_then(Value::as_str).unwrap_or_default();
+                let digest=item.get("sha256").and_then(Value::as_str).unwrap_or_default();
+                !locator.is_empty()&&!digest.is_empty()
+                    &&evidence_context.contains(locator)&&evidence_context.contains(digest)
             });
         if !grounded {
             return json!({
@@ -12371,12 +12373,12 @@ mod tests {
     #[test]
     fn reviewer_tester_findings_must_reference_tool_feedback() {
         let parsed = parse_specialist_findings(
-            r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"null dereference","severity":"high","claim":"Potential null dereference exists.","evidence_refs":["backend/src/agent.rs:42"]}]}</crai_findings>"#,
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"null dereference","severity":"high","claim":"Potential null dereference exists.","evidence_refs":[{"kind":"file","locator":"backend/src/agent.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Reviewer",
         );
         let grounded = validate_specialist_finding_evidence(
             parsed.clone(),
-            "Tool output backend/src/agent.rs:42",
+            "Tool output backend/src/agent.rs sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         );
         assert_eq!(grounded["status"], "validated");
         let unsupported = validate_specialist_finding_evidence(
@@ -12387,11 +12389,11 @@ mod tests {
         assert_eq!(unsupported["findings"].as_array().unwrap().len(), 0);
 
         let mixed_refs = parse_specialist_findings(
-            r#"<crai_findings>{"version":1,"findings":[{"id":"R-2","topic":"race","severity":"high","claim":"A race exists.","evidence_refs":["src/scheduler.rs:10","invented-evidence"]}]}</crai_findings>"#,
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-2","topic":"race","severity":"high","claim":"A race exists.","evidence_refs":[{"kind":"file","locator":"src/scheduler.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"kind":"file","locator":"invented-evidence.rs","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}]}</crai_findings>"#,
             "Reviewer",
         );
         assert_eq!(
-            validate_specialist_finding_evidence(mixed_refs, "Observed src/scheduler.rs:10")
+            validate_specialist_finding_evidence(mixed_refs, "Observed src/scheduler.rs sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
                 ["status"],
             "invalid",
             "one real citation must not legitimize additional fabricated references"
@@ -12622,11 +12624,11 @@ mod tests {
     #[test]
     fn specialist_findings_require_bounded_evidence_and_consensus_surfaces_conflicts() {
         let reviewer = parse_specialist_findings(
-            r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"task isolation","severity":"high","claim":"Task state is scoped by task id.","evidence_refs":["backend/src/database.rs:220"]}]}</crai_findings>"#,
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"task isolation","severity":"high","claim":"Task state is scoped by task id.","evidence_refs":[{"kind":"file","locator":"backend/src/database.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Reviewer",
         );
         let tester = parse_specialist_findings(
-            r#"<crai_findings>{"version":1,"findings":[{"id":"T-1","topic":"Task Isolation","severity":"high","claim":"Task state is scoped by task id.","evidence_refs":["backend/tests/agent.rs:80"]}]}</crai_findings>"#,
+            r#"<crai_findings>{"version":1,"findings":[{"id":"T-1","topic":"Task Isolation","severity":"high","claim":"Task state is scoped by task id.","evidence_refs":[{"kind":"file","locator":"backend/tests/agent.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Tester",
         );
         assert_eq!(reviewer["status"], "validated");
@@ -12636,14 +12638,14 @@ mod tests {
         assert_eq!(corroborated["summary"]["conflict_topics"], 0);
 
         let conflicting_tester = parse_specialist_findings(
-            r#"<crai_findings>{"version":1,"findings":[{"id":"T-2","topic":"task isolation","severity":"critical","claim":"Two tasks overwrite the same role state.","evidence_refs":["backend/src/agent_execution.rs:260"]}]}</crai_findings>"#,
+            r#"<crai_findings>{"version":1,"findings":[{"id":"T-2","topic":"task isolation","severity":"critical","claim":"Two tasks overwrite the same role state.","evidence_refs":[{"kind":"file","locator":"backend/src/agent_execution.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Tester",
         );
         let conflict = build_conflict_consensus(&reviewer, &conflicting_tester);
         assert_eq!(conflict["status"], "conflicts_present");
         assert_eq!(conflict["summary"]["conflict_topics"], 1);
         let severity_disagreement = parse_specialist_findings(
-            r#"<crai_findings>{"version":1,"findings":[{"id":"T-3","topic":"task isolation","severity":"low","claim":"Task state is scoped by task id.","evidence_refs":["backend/tests/agent.rs:81"]}]}</crai_findings>"#,
+            r#"<crai_findings>{"version":1,"findings":[{"id":"T-3","topic":"task isolation","severity":"low","claim":"Task state is scoped by task id.","evidence_refs":[{"kind":"file","locator":"backend/tests/agent.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Tester",
         );
         assert_eq!(
