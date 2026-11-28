@@ -717,8 +717,12 @@ async fn publish_terminal_role_message(
     stage:&str, cycle:usize, status:&str, output:&Value
 )->Result<(),String>{
     if !matches!(status,"completed"|"warning"|"failed"){return Ok(())}
-    let recipient=match role{AgentRole::Architect=>"Developer",AgentRole::Developer=>"Reviewer",
-        AgentRole::Reviewer|AgentRole::Tester=>"Developer",AgentRole::AssetAgent=>return Ok(())};
+    let recipients:&[&str]=match role{
+        AgentRole::Architect=>&["Developer"],
+        AgentRole::Developer=>&["Reviewer","Tester"],
+        AgentRole::Reviewer|AgentRole::Tester=>&["Developer"],
+        AgentRole::AssetAgent=>return Ok(()),
+    };
     let delivery_id=Uuid::new_v4().to_string();
     let inserted=sqlx::query("INSERT OR IGNORE INTO agent_inter_message_deliveries
         (id,run_id,task_id,dispatch_id,sender_role,stage,cycle,status,message_id,created_at_unix)
@@ -727,9 +731,6 @@ async fn publish_terminal_role_message(
         .bind(stage).bind(cycle as i64).bind(status).bind(now_unix())
         .execute(&mut **tx).await.map_err(|e|e.to_string())?;
     if inserted.rows_affected()==0{return Ok(())}
-    let sequence:i64=sqlx::query_scalar("INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
-        VALUES(?,?,1) ON CONFLICT(run_id,task_id) DO UPDATE SET last_sequence=last_sequence+1 RETURNING last_sequence")
-        .bind(run_id).bind(task_id).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
     let encoded=serde_json::to_string(output).unwrap_or_else(|_|"{}".into());
     let body=if encoded.len()<=16*1024{encoded}else{
         let summary=output.get("summary").and_then(Value::as_str)
@@ -740,20 +741,30 @@ async fn publish_terminal_role_message(
     let refs:Vec<Value>=output.get("evidence_refs").and_then(Value::as_array).into_iter().flatten().take(16)
         .filter_map(|v|if let Some(s)=v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=2048){
             Some(json!({"kind":"artifact","locator":s}))}else if v.is_object(){Some(v.clone())}else{None}).collect();
-    let id=Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO agent_inter_messages
-        (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(project_id).bind(run_id).bind(task_id).bind(dispatch_id).bind(lease_epoch)
-        .bind(sequence).bind(role.as_str()).bind(recipient).bind(if status=="failed"{"finding"}else{"handoff"})
-        .bind(body).bind(Value::Array(refs).to_string()).bind(now_unix())
-        .execute(&mut **tx).await.map_err(|e|e.to_string())?;
-    sqlx::query("UPDATE agent_inter_message_deliveries SET message_id=? WHERE id=?")
-        .bind(&id).bind(&delivery_id).execute(&mut **tx).await.map_err(|e|e.to_string())?;
-    crate::agent_control::record_event_in_transaction(&mut **tx,project_id,"agent.message_published",Some(&id),
-        json!({"run_id":run_id,"task_id":task_id,"sequence":sequence,"sender_role":role.as_str(),
-        "recipient_role":recipient,"stage":stage,"cycle":cycle,"status":status,"automatic":true}))
-        .await.map_err(|e|e.to_string())?;
+    let mut primary_message_id:Option<String>=None;
+    for recipient in recipients {
+        let sequence:i64=sqlx::query_scalar("INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
+            VALUES(?,?,1) ON CONFLICT(run_id,task_id) DO UPDATE SET last_sequence=last_sequence+1 RETURNING last_sequence")
+            .bind(run_id).bind(task_id).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
+        let id=Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO agent_inter_messages
+            (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            .bind(&id).bind(project_id).bind(run_id).bind(task_id).bind(dispatch_id).bind(lease_epoch)
+            .bind(sequence).bind(role.as_str()).bind(recipient).bind(if status=="failed"{"finding"}else{"handoff"})
+            .bind(&body).bind(Value::Array(refs.clone()).to_string()).bind(now_unix())
+            .execute(&mut **tx).await.map_err(|e|e.to_string())?;
+        if primary_message_id.is_none(){primary_message_id=Some(id.clone());}
+        crate::agent_control::record_event_in_transaction(&mut **tx,project_id,"agent.message_published",Some(&id),
+            json!({"run_id":run_id,"task_id":task_id,"sequence":sequence,"sender_role":role.as_str(),
+            "recipient_role":recipient,"stage":stage,"cycle":cycle,"status":status,"automatic":true,
+            "delivery_id":delivery_id,"fanout_count":recipients.len()}))
+            .await.map_err(|e|e.to_string())?;
+    }
+    if let Some(primary_id)=primary_message_id{
+        sqlx::query("UPDATE agent_inter_message_deliveries SET message_id=? WHERE id=?")
+            .bind(primary_id).bind(&delivery_id).execute(&mut **tx).await.map_err(|e|e.to_string())?;
+    }
     Ok(())
 }
 
@@ -13004,12 +13015,14 @@ mod inter_agent_delivery_tests {
             "SELECT sequence,sender_role,recipient_role,message_type,evidence_refs_json
              FROM agent_inter_messages"
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!(message_count, 1);
+        assert_eq!(message_count, 2);
         assert_eq!(delivery_count, 1);
-        assert_eq!(audit_count, 1);
-        assert_eq!(message.get::<i64,_>("sequence"), 1);
+        assert_eq!(audit_count, 2);
+        let recipients:Vec<String>=sqlx::query_scalar(
+            "SELECT recipient_role FROM agent_inter_messages ORDER BY sequence"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(recipients,vec!["Reviewer".to_string(),"Tester".to_string()]);
         assert_eq!(message.get::<String,_>("sender_role"), "Developer");
-        assert_eq!(message.get::<String,_>("recipient_role"), "Reviewer");
         assert_eq!(message.get::<String,_>("message_type"), "handoff");
         let refs: Value = serde_json::from_str(&message.get::<String,_>("evidence_refs_json")).unwrap();
         assert_eq!(refs[0]["locator"], "src/lib.rs");
