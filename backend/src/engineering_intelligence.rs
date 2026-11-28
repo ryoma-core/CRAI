@@ -132,7 +132,12 @@ pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<us
                 MAX(0.0,julianday('now')-julianday(e.created_at)) AS age_days
          FROM cognitive_experiences e
          LEFT JOIN cognitive_experience_evaluation_cursors cursor ON cursor.experience_id=e.id
-         WHERE cursor.experience_id IS NULL OR cursor.last_evaluated_at_unix<=?
+         WHERE (cursor.experience_id IS NULL OR cursor.last_evaluated_at_unix<=?)
+           AND COALESCE((
+             SELECT lifecycle.evaluated_by FROM cognitive_experience_lifecycle_events lifecycle
+             WHERE lifecycle.experience_id=e.id
+             ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+           ),'crai-memory-lifecycle-policy/1')='crai-memory-lifecycle-policy/1'
          ORDER BY COALESCE(cursor.last_evaluated_at_unix,0),e.created_at ASC,e.id LIMIT ?"
     ).bind(now.saturating_sub(24*60*60)).bind(limit.clamp(1,1000))
      .fetch_all(&mut *tx).await?;
