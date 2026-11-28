@@ -353,9 +353,9 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     for batch_id in linked_batches{
         crate::semantic_repair_lineage::record_in_transaction(
-            &mut *tx,&project_id,Some(&task_id),&batch_id,"verification_attached",
+            &mut *tx,&project_id,Some(task_id.as_str()),&batch_id,"verification_attached",
             "Acceptance test execution evidence attached to the task",
-            json!({"acceptance_link_id":link_id,"check_id":p.check_id,"execution_kind":test_kind,
+            json!({"acceptance_link_id":link_id.clone(),"check_id":p.check_id.clone(),"execution_kind":test_kind,
                 "command":command,"status":status,"evidence_status":evidence_status,
                 "exit_code":exit,"fresh_after_latest_patch":evidence_is_fresh})
         ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -411,7 +411,7 @@ pub async fn attach_manual_acceptance_evidence(
      .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     agent_control::record_event_in_transaction(
         &mut *tx,&project_id,"acceptance.manual_evidence_attached",Some(&link_id),
-        json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,
+        json!({"task_id":task_id.clone(),"criterion_id":criterion_id.clone(),"passed":p.passed,
             "operator":"control_operator","evidence_reference":p.evidence_reference.trim()})
     ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let linked_batches=sqlx::query_scalar::<_,String>(
@@ -422,7 +422,7 @@ pub async fn attach_manual_acceptance_evidence(
         crate::semantic_repair_lineage::record_in_transaction(
             &mut *tx,&project_id,Some(&task_id),&batch_id,"verification_attached",
             "Manual acceptance attestation attached to the task",
-            json!({"acceptance_link_id":link_id,"criterion_id":criterion_id,"passed":p.passed,
+            json!({"acceptance_link_id":link_id.clone(),"criterion_id":criterion_id.clone(),"passed":p.passed,
                 "evidence_reference":p.evidence_reference.trim(),"operator":"control_operator"})
         ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     }
