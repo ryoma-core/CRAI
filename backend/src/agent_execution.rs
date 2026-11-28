@@ -12890,3 +12890,79 @@ mod inter_agent_context_tests {
         ).await.is_empty());
     }
 }
+
+
+#[cfg(test)]
+mod inter_agent_delivery_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn terminal_message_publication_is_idempotent_and_audited() {
+        let pool = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_inter_message_deliveries(
+                id TEXT PRIMARY KEY, run_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                dispatch_id TEXT NOT NULL, sender_role TEXT NOT NULL, stage TEXT NOT NULL,
+                cycle INTEGER NOT NULL, status TEXT NOT NULL, message_id TEXT,
+                created_at_unix INTEGER NOT NULL,
+                UNIQUE(run_id,task_id,dispatch_id,sender_role,stage,cycle,status)
+            );
+            CREATE TABLE agent_inter_message_cursors(
+                run_id TEXT NOT NULL, task_id TEXT NOT NULL, last_sequence INTEGER NOT NULL,
+                PRIMARY KEY(run_id,task_id)
+            );
+            CREATE TABLE agent_inter_messages(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
+                task_id TEXT NOT NULL, dispatch_id TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
+                sequence INTEGER NOT NULL, sender_role TEXT NOT NULL, recipient_role TEXT NOT NULL,
+                message_type TEXT NOT NULL, body TEXT NOT NULL, evidence_refs_json TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                UNIQUE(run_id,task_id,sequence)
+            );
+            CREATE TABLE project_execution_audit(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                resource_id TEXT, actor TEXT NOT NULL, details_json TEXT NOT NULL,
+                previous_hash TEXT, event_hash TEXT NOT NULL, created_at_unix INTEGER NOT NULL
+            );"
+        ).execute(&pool).await.unwrap();
+
+        let output = json!({
+            "summary":"Implementation completed",
+            "evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":"a".repeat(64)}]
+        });
+        for _ in 0..2 {
+            let mut tx = pool.begin().await.unwrap();
+            publish_terminal_role_message(
+                &mut tx, "project-1", "run-1", "task-1", "dispatch-1",
+                3, AgentRole::Developer, "implementation", 0, "completed", &output
+            ).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let message_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_inter_messages"
+        ).fetch_one(&pool).await.unwrap();
+        let delivery_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_inter_message_deliveries"
+        ).fetch_one(&pool).await.unwrap();
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE event_type='agent.message_published'"
+        ).fetch_one(&pool).await.unwrap();
+        let message = sqlx::query(
+            "SELECT sequence,sender_role,recipient_role,message_type,evidence_refs_json
+             FROM agent_inter_messages"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(message_count, 1);
+        assert_eq!(delivery_count, 1);
+        assert_eq!(audit_count, 1);
+        assert_eq!(message.get::<i64,_>("sequence"), 1);
+        assert_eq!(message.get::<String,_>("sender_role"), "Developer");
+        assert_eq!(message.get::<String,_>("recipient_role"), "Reviewer");
+        assert_eq!(message.get::<String,_>("message_type"), "handoff");
+        let refs: Value = serde_json::from_str(&message.get::<String,_>("evidence_refs_json")).unwrap();
+        assert_eq!(refs[0]["locator"], "src/lib.rs");
+    }
+}
