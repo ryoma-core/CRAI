@@ -103,7 +103,7 @@ Endpoints:
 - GET \`/api/cognitive/experiences/{experience_id}/lifecycle\` returns the latest lifecycle state.
 - PUT on the same route allows an explicit audited lifecycle transition.
 
-No automatic deletion is performed. Both experience listing and memory-context construction exclude the latest \`quarantined\` or \`archived\` state.
+No automatic deletion is performed. Both experience listing and memory-context construction exclude the latest \`quarantined\` or \`archived\` state. Explicit per-record deletion requires `CRAI_CONTROL_TOKEN`; its category and prior lifecycle-event count are written to an append-only global deletion audit before the transaction commits.
 
 ## 10. Engineering Observability and Fault-Injection Harness
 
