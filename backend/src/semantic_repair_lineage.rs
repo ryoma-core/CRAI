@@ -51,7 +51,7 @@ pub async fn record_in_transaction(
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     crate::agent_control::record_event_in_transaction(&mut *tx,project_id,
         "semantic_repair.lineage_recorded",Some(&id),
-        json!({"repair_id":batch_id,"patch_batch_id":batch_id,"sequence":sequence,"event_type":event_type}))
+        json!({"repair_id":repair_id,"patch_batch_id":batch_id,"task_id":effective_task_id,"sequence":sequence,"event_type":event_type}))
         .await.map_err(|e|e.to_string())?;
     Ok(id)
 }
@@ -80,5 +80,5 @@ pub async fn list_lineage(
             "created_at_unix":row.get::<i64,_>("created_at_unix")})
     }).collect();
     Ok(Json(json!({"project_id":project_id,"events":events,"count":events.len(),
-        "append_only":true,"lineage_model":"patch_batch_repair"})))
+        "append_only":true,"deletion_semantics":"Lineage rows are immutable to UPDATE; deleting a project or Patch Batch cascades its lineage rows.","lineage_model":"patch_batch_repair"})))
 }

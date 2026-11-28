@@ -7470,6 +7470,44 @@ pub async fn attach_verification(
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    // Attach the independently executed verification result to every Patch Batch
+    // produced by this Agent Run. The lineage event shares the verification transaction.
+    let linked_batches = sqlx::query_scalar::<_, String>(
+        "SELECT b.id FROM agent_run_patch_batches l
+         JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+         WHERE l.project_id=? AND l.run_id=? ORDER BY b.created_at ASC,b.id ASC"
+    )
+    .bind(&project_id)
+    .bind(&run_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,
+        format!("Could not load Patch Batches for verification lineage: {error}")))?;
+    for batch_id in linked_batches {
+        crate::semantic_repair_lineage::record_in_transaction(
+            &mut *tx,
+            &project_id,
+            None,
+            &batch_id,
+            "verification_attached",
+            "Independent Compiler Check evidence attached to the Agent Run",
+            json!({
+                "run_id":run_id,
+                "check_id":payload.check_id,
+                "command":command,
+                "status":check_status,
+                "passed":succeeded,
+                "exit_code":exit_code,
+                "timed_out":timed_out != 0,
+                "output_limited":output_limited != 0,
+                "diagnostic_count":diagnostic_count
+            })
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Repair verification lineage recording failed: {error}")))?;
+    }
+
     agent_control::record_event_in_transaction(
         &mut *tx,
         &project_id,
