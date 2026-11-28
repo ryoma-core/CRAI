@@ -693,6 +693,43 @@ mod tests{
         assert_eq!(completion_judge_enforced_status("defer",2),Some("awaiting_user_verification"));
         assert_eq!(completion_judge_enforced_status("defer",0),None);
     }
+    #[tokio::test]
+    async fn completion_judge_checks_acceptance_links_for_every_dispatched_task(){
+        let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,agent_run_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,updated_at_unix INTEGER NOT NULL);
+             CREATE TABLE acceptance_test_links(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                criterion_id TEXT NOT NULL,status TEXT NOT NULL,test_kind TEXT NOT NULL,
+                test_ref TEXT NOT NULL,compiler_check_id TEXT);
+             CREATE TABLE independent_completion_judgements(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT NOT NULL,
+                judge_identity TEXT NOT NULL,verdict TEXT NOT NULL,rationale TEXT NOT NULL,
+                evidence_json TEXT NOT NULL,input_sha256 TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
+                UNIQUE(project_id,run_id,judge_identity,input_sha256));"
+        ).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO agent_task_dispatches VALUES('d1','p','r','t1',1),('d2','p','r','t2',2)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO acceptance_test_links VALUES('l1','p','t1','c1','passed','cargo_test','cargo test --locked --all-targets --no-fail-fast',NULL),('l2','p','t2','c2','failed','manual','operator attestation',NULL)")
+            .execute(&pool).await.unwrap();
+        let results=json!([
+            {"type":"independent_post_change_review","status":"evidence_consistent",
+             "independent_runtime_consultation":true,"write_actions_allowed":false},
+            {"type":"controlled_verification","passed":true}
+        ]);
+        let mut tx=pool.begin().await.unwrap();
+        let judgement=record_completion_judgement_in_transaction(
+            &mut tx,"p","r","completed",&results
+        ).await.unwrap();
+        assert_eq!(judgement["verdict"],"reject");
+        assert_eq!(judgement["evidence"]["acceptance_link_count"],2);
+        assert_eq!(judgement["evidence"]["task_ids"].as_array().unwrap().len(),2);
+        tx.commit().await.unwrap();
+    }
+
     #[test]fn completion_judge_rejects_sequential_or_unfenced_review(){
         let sequential=json!({"status":"evidence_consistent","independent_runtime_consultation":false,"write_actions_allowed":false});
         assert!(!independent_review_is_acceptable(Some(&sequential)));
