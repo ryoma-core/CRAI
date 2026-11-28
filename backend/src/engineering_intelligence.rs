@@ -323,7 +323,7 @@ pub async fn record_completion_judgement_in_transaction(
 }
 
 pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
     let run=sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
         .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
