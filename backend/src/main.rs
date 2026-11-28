@@ -4196,16 +4196,22 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let reviewer_runtime = reviewer
         .get("runtime_url")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim_end_matches('/');
+        .unwrap_or_default();
     let tester_runtime = tester
         .get("runtime_url")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim_end_matches('/');
-    let distinct_runtime = reviewer_runtime != tester_runtime;
-    let distinct_from_primary_runtime =
-        reviewer_runtime != primary_runtime && tester_runtime != primary_runtime;
+        .unwrap_or_default();
+    let distinct_runtime = agent_execution::runtime_identities_are_independent(
+        reviewer_runtime,
+        reviewer_runtime,
+        tester_runtime,
+    ) && agent_execution::canonical_runtime_identity(reviewer_runtime)
+        != agent_execution::canonical_runtime_identity(tester_runtime);
+    let distinct_from_primary_runtime = agent_execution::runtime_identities_are_independent(
+        primary_runtime,
+        reviewer_runtime,
+        tester_runtime,
+    );
     let reviewer_model_id = reviewer.get("selected_model").and_then(Value::as_str);
     let tester_model_id = tester.get("selected_model").and_then(Value::as_str);
     let distinct_model =
@@ -4218,12 +4224,11 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         .unwrap_or_default();
     let reviewer_hash = std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default();
     let tester_hash = std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default();
-    let fingerprints_verified = agent_execution::is_sha256_fingerprint(&primary_hash)
-        && agent_execution::is_sha256_fingerprint(&reviewer_hash)
-        && agent_execution::is_sha256_fingerprint(&tester_hash)
-        && primary_hash != reviewer_hash
-        && primary_hash != tester_hash
-        && reviewer_hash != tester_hash;
+    let fingerprints_verified = agent_execution::model_fingerprints_are_independent(
+        &primary_hash,
+        &reviewer_hash,
+        &tester_hash,
+    );
     Json(json!({
         "roles":{
             "architect":architect,
