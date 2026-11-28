@@ -1758,11 +1758,17 @@ pub async fn get_dag_scheduler_status(
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let now_unix=SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
-         AND status IN ('claimed','running') AND lease_expires_at_unix<9223372036854775807",
+         AND status IN ('claimed','running') AND lease_expires_at_unix>=?
+         AND lease_expires_at_unix<9223372036854775807",
     )
     .bind(&project_id)
+    .bind(now_unix)
     .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
