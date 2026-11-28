@@ -119,12 +119,11 @@ pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<us
         "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,e.verification_status,
                 e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,
                 e.verifier_identity,e.verified_at_unix,
+                (SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=e.id
+                 ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1) AS latest_state,
                 MAX(0.0,julianday('now')-julianday(e.created_at)) AS age_days
          FROM cognitive_experiences e
-         WHERE NOT EXISTS(
-             SELECT 1 FROM cognitive_experience_lifecycle_events lifecycle
-             WHERE lifecycle.experience_id=e.id
-         )
          ORDER BY e.created_at DESC,e.id LIMIT ?"
     ).bind(limit.clamp(1,1000)).fetch_all(&mut *tx).await?;
     let mut evaluated=0usize;
@@ -150,6 +149,8 @@ pub async fn evaluate_pending_experiences(pool:&SqlitePool,limit:i64)->Result<us
         );
         let age_days:f64=row.try_get("age_days").unwrap_or(0.0);
         let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
+        let latest_state:Option<String>=row.try_get("latest_state").ok().flatten();
+        if latest_state.as_deref()==Some(next_state){continue;}
         let evidence=json!({"category":category,"outcome_class":outcome_class,"confidence":confidence,
             "verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days,
             "evaluation_trigger":"automatic_pending_memory_scan"});
