@@ -160,11 +160,17 @@ pub async fn record_resource_sample(State(state): State<Arc<AppState>>, Path(pro
         return Err(err(StatusCode::BAD_REQUEST,"Invalid resource telemetry sample"));
     }
     let id=Uuid::new_v4().to_string(); let now=now_unix();
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     sqlx::query("INSERT INTO engineering_resource_samples(id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,source,observed_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(p.cpu_percent).bind(p.memory_percent).bind(p.free_memory_mb)
         .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0)).bind(p.source.trim()).bind(now)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id,"recorded":true,"observed_at_unix":now})))
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    // Keep a bounded seven-day window and at most 1,000 samples per project.
+    sqlx::query("DELETE FROM engineering_resource_samples WHERE project_id=? AND (observed_at_unix<? OR id NOT IN (SELECT id FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
+        .bind(&project_id).bind(now.saturating_sub(7*24*60*60)).bind(&project_id)
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"recorded":true,"observed_at_unix":now,"retention":{"max_age_days":7,"max_samples_per_project":1000}})))
 }
 fn resource_capacity(requested: usize, policy_max: usize, sample: Option<(f64,f64,i64,Option<f64>,i64)>, thresholds:(f64,f64,f64,i64), now:i64, sample_time:Option<i64>) -> (usize,&'static str) {
     let base=requested.min(policy_max).min(4);
@@ -246,6 +252,14 @@ pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((
     Ok(Json(json!({"link_id":link_id,"status":if passed{"passed"}else{"failed"},"evidence":evidence})))
 }
 
+fn independent_review_is_acceptable(review: Option<&Value>) -> bool {
+    review.is_some_and(|value| {
+        value.get("status").and_then(Value::as_str)==Some("evidence_consistent")
+            && value.get("independent_runtime_consultation").and_then(Value::as_bool)==Some(true)
+            && value.get("write_actions_allowed").and_then(Value::as_bool)==Some(false)
+    })
+}
+
 pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
     let run=sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
@@ -266,7 +280,7 @@ pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((projec
         "compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
     let items=results.as_array().cloned().unwrap_or_default();
     let review=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
-    let review_ok=review.is_some_and(|v|v.get("status").and_then(Value::as_str)==Some("evidence_consistent"));
+    let review_ok=independent_review_is_acceptable(review);
     let verification=items.iter().rev().find(|v|v.get("type").and_then(Value::as_str)==Some("controlled_verification"));
     let verification_ok=verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(true));
     let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed");
@@ -476,6 +490,15 @@ mod tests{
     #[test]fn critical_resource_pressure_serializes_agent_dispatch(){
         let (capacity,reason)=resource_capacity(4,4,Some((99.0,98.0,128,Some(99.0),4)),(85.0,85.0,90.0,1024),1000,Some(999));
         assert_eq!(capacity,1);assert_eq!(reason,"critical_resource_pressure");
+    }
+    #[test]fn completion_judge_rejects_sequential_or_unfenced_review(){
+        let sequential=json!({"status":"evidence_consistent","independent_runtime_consultation":false,"write_actions_allowed":false});
+        assert!(!independent_review_is_acceptable(Some(&sequential)));
+        let writable=json!({"status":"evidence_consistent","independent_runtime_consultation":true,"write_actions_allowed":true});
+        assert!(!independent_review_is_acceptable(Some(&writable)));
+        let independent=json!({"status":"evidence_consistent","independent_runtime_consultation":true,"write_actions_allowed":false});
+        assert!(independent_review_is_acceptable(Some(&independent)));
+        assert!(!independent_review_is_acceptable(None));
     }
     #[test]fn fault_injection_catalog_is_allowlisted(){
         assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));

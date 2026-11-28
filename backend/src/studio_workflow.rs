@@ -1344,7 +1344,7 @@ async fn claim_ready_tasks_impl(
     // The scheduler only starts work after the explicit claim API call.
     let launched_count = claimed.len();
     if let Err(error) = crate::engineering_intelligence::record_scheduler_observation(
-        &state.agent_db, &project_id, requested, resource_parallelism,
+        &state.agent_db, &project_id, requested, effective_parallelism,
         resource_decision, launched_count, now
     ).await {
         eprintln!("Engineering scheduler telemetry could not be persisted for {project_id}: {error}");
