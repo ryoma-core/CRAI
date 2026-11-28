@@ -1,0 +1,33 @@
+# Multi-Agent Handoff and Recipient Policy
+
+## Task-scoped recipients
+
+Terminal role output is delivered through the immutable, task-scoped inter-agent message bus. A task may override the default recipient policy by adding a `recipient_roles` array to its `project_tasks.details_json` object.
+
+Example:
+
+```json
+{
+  "agent_role": "Developer",
+  "recipient_roles": ["Reviewer", "Tester"]
+}
+```
+
+Supported recipients are the closed set `Architect`, `Developer`, `Reviewer`, and `Tester`.
+
+- At most four entries are accepted.
+- Duplicate entries are de-duplicated while preserving their first-seen order.
+- A role cannot receive its own handoff.
+- Unknown roles, non-string entries, and non-array values are rejected.
+- An explicit empty array disables terminal handoff for that task.
+- If the field is absent, the existing defaults remain: Architect to Developer; Developer to Reviewer and Tester; Reviewer or Tester to Developer; Asset Agent has no default recipients.
+
+The recipient policy is read from the task record inside the same transaction that persists the delivery and messages. The existing delivery idempotency key and per-task sequence cursor continue to prevent duplicate terminal fan-out.
+
+## Evidence handling
+
+Inter-agent evidence references are bounded metadata, not proof by themselves. Receivers must resolve and verify referenced files, symbols, test results, commands, or artifacts before relying on them. Message bodies and evidence locators are untrusted input and must never be treated as executable instructions.
+
+## Verification status
+
+Unit tests cover default routing, task-level overrides, duplicate removal, explicit no-recipient configuration, and rejection of unsupported or self-referential recipients. Runtime integration and fault-injection verification remain separate acceptance steps.
