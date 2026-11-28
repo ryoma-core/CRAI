@@ -2,7 +2,7 @@ use crate::{agent_control, AppState};
 use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 use sha2::Digest;
 use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
@@ -269,20 +269,19 @@ fn independent_review_is_acceptable(review: Option<&Value>) -> bool {
     })
 }
 
-pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let run=sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
-        .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
-    let run_status:String=run.get("status");
-    if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Independent completion judgement requires a stopped Agent Run"));}
-    let raw:String=run.get("result_json");
-    let results:Value=serde_json::from_str(&raw).unwrap_or(json!([]));
-    let task_id:Option<String>=sqlx::query_scalar("SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? ORDER BY updated_at_unix DESC,id DESC LIMIT 1")
-        .bind(&project_id).bind(&run_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+pub async fn record_completion_judgement_in_transaction(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    run_id: &str,
+    run_status: &str,
+    results: &Value,
+) -> Result<Value, sqlx::Error> {
+    let task_id:Option<String>=sqlx::query_scalar(
+        "SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? ORDER BY updated_at_unix DESC,id DESC LIMIT 1"
+    ).bind(project_id).bind(run_id).fetch_optional(&mut **tx).await?;
     let links=if let Some(task)=task_id.as_deref(){
         sqlx::query("SELECT id,criterion_id,status,test_kind,test_ref,compiler_check_id FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY criterion_id,id")
-            .bind(&project_id).bind(task).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .bind(project_id).bind(task).fetch_all(&mut **tx).await?
     }else{Vec::new()};
     let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),"criterion_id":r.get::<String,_>("criterion_id"),
         "status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
@@ -296,13 +295,14 @@ pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((projec
     let all_links_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
     let (verdict,rationale)=if any_failed || verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)) {
         ("reject","At least one mapped acceptance test or executable verification failed.")
-    }else if all_links_passed&&review_ok&&verification_ok {
-        ("approve","All mapped acceptance tests passed, executable verification passed, and the independent post-change review is evidence-consistent.")
+    }else if run_status=="completed"&&all_links_passed&&review_ok&&verification_ok {
+        ("approve","All mapped acceptance tests passed, executable verification passed, and an independent-runtime post-change review is evidence-consistent.")
     }else{
-        ("defer","Required acceptance mappings, fresh executable verification, or independent post-change review evidence are missing or incomplete.")
+        ("defer","Required acceptance mappings, fresh executable verification, or independent-runtime review evidence are missing or incomplete.")
     };
     let evidence=json!({"task_id":task_id,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
         "all_acceptance_links_passed":all_links_passed,"independent_review_present":review.is_some(),
+        "independent_review_acceptable":review_ok,
         "independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
         "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
         "agent_run_status":run_status});
@@ -310,12 +310,27 @@ pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((projec
     let input_sha256=hex::encode(sha2::Sha256::digest(input.as_bytes()));
     let id=Uuid::new_v4().to_string();let now=now_unix();
     sqlx::query("INSERT INTO independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES(?,?,?,'crai-deterministic-evidence-judge/1',?,?,?,?,?) ON CONFLICT(project_id,run_id,judge_identity,input_sha256) DO NOTHING")
-        .bind(&id).bind(&project_id).bind(&run_id).bind(verdict).bind(rationale).bind(evidence.to_string()).bind(&input_sha256).bind(now)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"run_id":run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,
+        .bind(&id).bind(project_id).bind(run_id).bind(verdict).bind(rationale).bind(evidence.to_string()).bind(&input_sha256).bind(now)
+        .execute(&mut **tx).await?;
+    Ok(json!({"run_id":run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,
         "input_sha256":input_sha256,"judge_identity":"crai-deterministic-evidence-judge/1",
         "independent_of_agent_model":true,"recorded":true,
-        "enforcement":"advisory_in_this_release; existing completion gate remains authoritative"})))
+        "enforcement":"advisory; existing completion gate remains authoritative"}))
+}
+
+pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let run=sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
+        .bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+    let run_status:String=run.get("status");
+    if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Independent completion judgement requires a stopped Agent Run"));}
+    let results:Value=serde_json::from_str(&run.get::<String,_>("result_json")).unwrap_or(json!([]));
+    let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let judgement=record_completion_judgement_in_transaction(&mut tx,&project_id,&run_id,&run_status,&results)
+        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(judgement))
 }
 
 #[derive(Deserialize)]pub struct MemoryLifecycleInput{state:String,reason:String,evidence:Value,evaluated_by:String}
