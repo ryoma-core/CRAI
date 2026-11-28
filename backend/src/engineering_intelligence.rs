@@ -860,7 +860,7 @@ pub async fn list_engineering_events(State(state):State<Arc<AppState>>,Path(proj
 }
 
 #[derive(Deserialize)]pub struct FaultPlanInput{scenario:String,parameters:Value}
-const FAULT_SCENARIOS:&[&str]=&["worker_crash_before_commit","lease_expiry_during_execution","duplicate_message_delivery","stale_evidence_after_patch","memory_verification_mismatch","repair_lineage_delete_rejected"];
+const FAULT_SCENARIOS:&[&str]=&["worker_crash_before_commit","lease_expiry_during_execution","lease_reclaim_fences_old_worker","duplicate_message_delivery","stale_evidence_after_patch","memory_verification_mismatch","repair_lineage_delete_rejected"];
 
 async fn execute_fault_scenario(scenario:&str)->Result<Value,String>{
     match scenario {
@@ -892,6 +892,45 @@ async fn execute_fault_scenario(scenario:&str)->Result<Value,String>{
             let epoch:i64=sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
                 .fetch_one(&pool).await.map_err(|e|e.to_string())?;
             Ok(json!({"invariant":"expired_or_stale_lease_is_rejected","stale_worker_update_accepted":accepted,"lease_epoch":epoch,"passed":!accepted&&epoch==7}))
+        },
+        "lease_reclaim_fences_old_worker"=>{
+            let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+                .connect("sqlite::memory:").await.map_err(|e|e.to_string())?;
+            sqlx::query("CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+            )").execute(&pool).await.map_err(|e|e.to_string())?;
+            sqlx::query("INSERT INTO agent_task_dispatches VALUES('d1','p','running','worker-old',7,999,900)")
+                .execute(&pool).await.map_err(|e|e.to_string())?;
+            let reclaimed=sqlx::query(
+                "UPDATE agent_task_dispatches
+                 SET lease_owner='worker-new',lease_epoch=lease_epoch+1,
+                     lease_expires_at_unix=2000,updated_at_unix=1000
+                 WHERE id='d1' AND project_id='p' AND status='running'
+                   AND lease_owner='worker-old' AND lease_epoch=7
+                   AND lease_expires_at_unix<1000"
+            ).execute(&pool).await.map_err(|e|e.to_string())?.rows_affected()==1;
+            let stale_finalize=sqlx::query(
+                "UPDATE agent_task_dispatches SET status='completed'
+                 WHERE id='d1' AND project_id='p' AND status='running'
+                   AND lease_owner='worker-old' AND lease_epoch=7
+                   AND lease_expires_at_unix>=1000"
+            ).execute(&pool).await.map_err(|e|e.to_string())?.rows_affected()==1;
+            let current_finalize=sqlx::query(
+                "UPDATE agent_task_dispatches SET status='completed'
+                 WHERE id='d1' AND project_id='p' AND status='running'
+                   AND lease_owner='worker-new' AND lease_epoch=8
+                   AND lease_expires_at_unix>=1000"
+            ).execute(&pool).await.map_err(|e|e.to_string())?.rows_affected()==1;
+            let epoch:i64=sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
+                .fetch_one(&pool).await.map_err(|e|e.to_string())?;
+            let status:String=sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='d1'")
+                .fetch_one(&pool).await.map_err(|e|e.to_string())?;
+            Ok(json!({"invariant":"reclaimed_lease_fences_previous_worker",
+                "reclaimed":reclaimed,"stale_worker_finalize_accepted":stale_finalize,
+                "current_worker_finalize_accepted":current_finalize,"lease_epoch":epoch,
+                "status":status,"passed":reclaimed&&!stale_finalize&&current_finalize&&epoch==8&&status=="completed"}))
         },
         "stale_evidence_after_patch"=>{
             let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
@@ -1200,6 +1239,7 @@ mod tests{
     #[test]fn fault_injection_catalog_is_allowlisted(){
         assert!(FAULT_SCENARIOS.contains(&"worker_crash_before_commit"));
         assert!(FAULT_SCENARIOS.contains(&"repair_lineage_delete_rejected"));
+        assert!(FAULT_SCENARIOS.contains(&"lease_reclaim_fences_old_worker"));
         assert!(!FAULT_SCENARIOS.contains(&"arbitrary_shell_command"));
     }
     #[tokio::test]
