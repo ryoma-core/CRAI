@@ -149,8 +149,7 @@ Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory sam
 
 ## Explicit limitations before declaring complete
 
-- Acceptance mappings for non-compiler tests need adapters that ingest actual test-run artifacts.
-- Acceptance mappings for non-compiler tests need adapters that ingest actual test-run artifacts. Such mappings remain pending and cannot be used to approve completion.
+- Acceptance mappings for non-compiler tests still need trusted test-run artifact adapters. Those mappings remain pending and cannot approve completion.
 - Lifecycle evaluation is a bounded policy baseline, not a learned quality model.
 - Fault-injection scenarios currently validate isolated invariants, not full process-level crash/restart behavior.
 - Local \`cargo fmt\`, \`cargo check\`, \`cargo test\`, and end-to-end runtime checks are required before these features can be marked verified.
