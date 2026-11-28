@@ -81,7 +81,7 @@ Verdicts:
 Endpoint:
 - POST \`/api/projects/{project_id}/agent-runs/{run_id}/completion-judgement\`
 
-The deterministic judgement is now recorded in the Agent Run finalization transaction when a run reaches `completed`; the API can also recompute it for a stopped run. It remains advisory and does not override the existing completion gate. Approval additionally requires the review record to attest `independent_runtime_consultation=true` and `write_actions_allowed=false`.
+The deterministic judgement is recorded in the Agent Run finalization transaction. When a task has one or more explicit acceptance mappings, `approve` permits completion, `reject` marks the run failed, and `defer` moves it to `awaiting_user_verification`. If a judgement cannot be produced for an acceptance-mapped run, finalization fails closed. Unmapped legacy runs retain the existing completion gate. The API can also recompute a judgement for a stopped run. Approval additionally requires the review record to attest `independent_runtime_consultation=true` and `write_actions_allowed=false`.
 
 ## 9. Experience Memory Evaluation and Lifecycle
 

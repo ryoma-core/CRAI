@@ -329,7 +329,7 @@ pub async fn record_completion_judgement_in_transaction(
     Ok(json!({"run_id":run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,
         "input_sha256":input_sha256,"judge_identity":"crai-deterministic-evidence-judge/1",
         "independent_of_agent_model":true,"recorded":true,
-        "enforcement":"advisory; existing completion gate remains authoritative"}))
+        "enforcement":"acceptance-mapped runs require approve; unmapped legacy runs retain the existing completion gate"}))
 }
 
 pub async fn run_completion_judge(State(state):State<Arc<AppState>>,Path((project_id,run_id)):Path<(String,String)>)->ApiResult{
