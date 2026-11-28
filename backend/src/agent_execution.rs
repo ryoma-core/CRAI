@@ -6033,6 +6033,56 @@ async fn finalize_agent_run(
         *error_text = Some("Agent Run cancelled by user".to_string());
         *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
     }
+    if status=="completed" {
+        let mapped_acceptance_count:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM acceptance_test_links l
+             JOIN agent_task_dispatches d ON d.project_id=l.project_id AND d.task_id=l.task_id
+             WHERE d.project_id=? AND d.agent_run_id=?"
+        ).bind(project_id).bind(run_id).fetch_one(&mut *tx).await
+            .map_err(|error|format!("Could not inspect completion acceptance mappings: {error}"))?;
+        let candidate_results=Value::Array(compact_action_results(results));
+        match crate::engineering_intelligence::record_completion_judgement_in_transaction(
+            &mut tx,project_id,run_id,"completed",&candidate_results
+        ).await {
+            Ok(judgement)=>{
+                let verdict=judgement.get("verdict").and_then(Value::as_str).unwrap_or("defer");
+                if mapped_acceptance_count>0 {
+                    if let Some(gate_status)=crate::engineering_intelligence::completion_judge_enforced_status(
+                        verdict,mapped_acceptance_count as usize
+                    ) {
+                        status=gate_status.to_string();
+                        let reason=judgement.get("rationale").and_then(Value::as_str)
+                            .unwrap_or("Independent completion evidence is incomplete.");
+                        *error_text=Some(reason.to_string());
+                        *final_answer=if gate_status=="failed" {
+                            format!("Independent completion judge rejected this run. {reason}")
+                        }else{
+                            format!("Completion is waiting for acceptance evidence. {reason}")
+                        };
+                        results.push(json!({
+                            "type":"independent_completion_gate",
+                            "verdict":verdict,
+                            "status":gate_status,
+                            "acceptance_link_count":mapped_acceptance_count,
+                            "reason":reason
+                        }));
+                    }
+                }
+                agent_control::record_event_in_transaction(
+                    &mut tx,project_id,"agent_run.completion_judged",Some(run_id),
+                    json!({"verdict":verdict,"enforced":mapped_acceptance_count>0,
+                        "acceptance_link_count":mapped_acceptance_count,
+                        "judge_identity":"crai-deterministic-evidence-judge/1"})
+                ).await.map_err(|error|format!("Completion judge audit event could not be recorded: {error}"))?;
+            }
+            Err(error)=>{
+                if mapped_acceptance_count>0 {
+                    return Err(format!("Acceptance-backed completion judgement failed closed: {error}"));
+                }
+                eprintln!("Advisory completion judge failed for unmapped run {run_id}: {error}");
+            }
+        }
+    }
     let now = now_unix();
     let persisted_results = Value::Array(compact_action_results(results));
     let updated = sqlx::query(
@@ -6094,21 +6144,6 @@ async fn finalize_agent_run(
             .execute(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
-        }
-    }
-    if status=="completed" {
-        match crate::engineering_intelligence::record_completion_judgement_in_transaction(
-            &mut tx, project_id, run_id, &status, &persisted_results
-        ).await {
-            Ok(judgement) => {
-                if let Err(error)=agent_control::record_event_in_transaction(
-                    &mut tx,project_id,"agent_run.completion_judged",Some(run_id),
-                    json!({"verdict":judgement.get("verdict"),"judge_identity":"crai-deterministic-evidence-judge/1"})
-                ).await {
-                    eprintln!("Completion judge audit event could not be recorded for {run_id}: {error}");
-                }
-            }
-            Err(error) => eprintln!("Advisory completion judge failed for {run_id}: {error}"),
         }
     }
     let terminal_stage = if cancelled {
