@@ -995,6 +995,12 @@ mod tests{
         assert_eq!(judgement["verdict"],"reject");
         assert_eq!(judgement["evidence"]["acceptance_link_count"],2);
         assert_eq!(judgement["evidence"]["task_ids"].as_array().unwrap().len(),2);
+        sqlx::query("UPDATE acceptance_test_links SET status='passed' WHERE id='l2'")
+            .execute(&mut *tx).await.unwrap();
+        let approved=record_completion_judgement_in_transaction(
+            &mut tx,"p","r","awaiting_user_verification",&results
+        ).await.unwrap();
+        assert_eq!(approved["verdict"],"approve");
         tx.commit().await.unwrap();
     }
 
