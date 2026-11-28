@@ -55,7 +55,7 @@ The scheduler response includes \`resource_parallelism\` and \`resource_decision
 
 ## 7. Acceptance-to-Test Traceability
 
-Task acceptance criteria can now be linked to explicit test references. Compiler-check evidence can be attached to compiler-check mappings.
+Task acceptance criteria can now be linked to explicit test references. Completed Cargo check/test runs automatically attach their server-created evidence to matching non-manual mappings.
 
 - Every mapping is task- and project-scoped.
 - \`pending\`, \`passed\`, \`failed\`, and \`stale\` are explicit states.
@@ -63,6 +63,7 @@ Task acceptance criteria can now be linked to explicit test references. Compiler
 - \`cargo_test\` and \`integration_test\` evidence is produced by the bounded, allowlisted \`cargo test --locked --all-targets --no-fail-fast\` runner. The integration mapping verifies the full test suite, not an individual test binary.
 - Both runners require a one-time, project-scoped \`process.execute\` grant and enforce process-tree termination, timeout, output caps, and audit persistence.
 - A run only passes when its terminal status is \`succeeded\`, exit code is zero, it was neither timed out nor output-limited, and it started after the latest applied patch.
+- Completed Cargo check/test executions are automatically attached to every matching task-scoped non-manual acceptance mapping. Freshness is evaluated independently per task; stale mappings remain `stale`, and failed executions remain `failed`.
 - Manual mappings can be attested through a separate endpoint protected by `CRAI_CONTROL_TOKEN`; the attestation records the operator note, evidence reference, server timestamp, and pass/fail result. Manual evidence must be recorded after the latest applied patch.
 
 Endpoints:
