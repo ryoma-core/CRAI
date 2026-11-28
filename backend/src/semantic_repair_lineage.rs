@@ -34,12 +34,14 @@ pub async fn record_in_transaction(
     // Task-scoped lineage connects successive Patch Batches for the same repair task.
     // Batches without a task remain independent repair lineages.
     let repair_id=effective_task_id.as_deref().unwrap_or(batch_id);
+    let sequence:i64=sqlx::query_scalar(
+        "INSERT INTO semantic_repair_lineage_cursors(project_id,repair_id,last_sequence)
+         VALUES(?,?,1) ON CONFLICT(project_id,repair_id) DO UPDATE
+         SET last_sequence=last_sequence+1 RETURNING last_sequence"
+    ).bind(project_id).bind(repair_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     let parent:Option<String>=sqlx::query_scalar(
         "SELECT id FROM semantic_repair_lineage WHERE project_id=? AND repair_id=? ORDER BY sequence DESC LIMIT 1"
     ).bind(project_id).bind(repair_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
-    let sequence:i64=sqlx::query_scalar(
-        "SELECT COALESCE(MAX(sequence),0)+1 FROM semantic_repair_lineage WHERE project_id=? AND repair_id=?"
-    ).bind(project_id).bind(repair_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     let id=Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO semantic_repair_lineage
         (id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,event_type,summary,metadata_json,created_at_unix)

@@ -787,6 +787,13 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
 
+
+        CREATE TABLE IF NOT EXISTS semantic_repair_lineage_cursors (
+            project_id TEXT NOT NULL, repair_id TEXT NOT NULL,
+            last_sequence INTEGER NOT NULL CHECK(last_sequence >= 0),
+            PRIMARY KEY(project_id,repair_id),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS semantic_repair_lineage (
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT,
             patch_batch_id TEXT NOT NULL, repair_id TEXT NOT NULL, parent_event_id TEXT,
