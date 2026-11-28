@@ -1037,9 +1037,21 @@ async fn auto_attach_acceptance_evidence(
             attached+=1;
             agent_control::record_event_in_transaction(
                 &mut **tx,project_id,"acceptance.evidence_auto_attached",Some(&link_id),
-                json!({"task_id":task_id,"check_id":check_id,"status":evidence_status,
+                json!({"task_id":task_id.clone(),"check_id":check_id,"status":evidence_status,
                     "fresh_after_latest_patch":fresh,"automatic":true})
             ).await?;
+            let linked_batches=sqlx::query_scalar::<_,String>(
+                "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
+            ).bind(project_id).bind(&task_id).fetch_all(&mut **tx).await?;
+            for batch_id in linked_batches{
+                crate::semantic_repair_lineage::record_in_transaction(
+                    &mut **tx,project_id,Some(task_id.as_str()),&batch_id,"verification_attached",
+                    "Automated Cargo verification evidence attached to the task",
+                    json!({"acceptance_link_id":link_id.clone(),"check_id":check_id,
+                        "execution_kind":test_kind,"command":command_display,
+                        "status":evidence_status,"fresh_after_latest_patch":fresh})
+                ).await.map_err(sqlx::Error::Protocol)?;
+            }
         }
     }
     Ok(attached)
