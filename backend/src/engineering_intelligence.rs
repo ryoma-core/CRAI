@@ -790,7 +790,7 @@ pub async fn list_engineering_events(State(state):State<Arc<AppState>>,Path(proj
 }
 
 #[derive(Deserialize)]pub struct FaultPlanInput{scenario:String,parameters:Value}
-const FAULT_SCENARIOS:&[&str]=&["worker_crash_before_commit","lease_expiry_during_execution","duplicate_message_delivery","stale_evidence_after_patch","memory_verification_mismatch"];
+const FAULT_SCENARIOS:&[&str]=&["worker_crash_before_commit","lease_expiry_during_execution","duplicate_message_delivery","stale_evidence_after_patch","memory_verification_mismatch","repair_lineage_delete_rejected"];
 
 async fn execute_fault_scenario(scenario:&str)->Result<Value,String>{
     match scenario {
@@ -845,6 +845,20 @@ async fn execute_fault_scenario(scenario:&str)->Result<Value,String>{
             let provenance_valid=crate::cognitive_memory::experience_provenance_is_valid(
                 Some("run-a"),Some("run-a"),Some("src/lib.rs"),&"a".repeat(64),"test-runner",Some(100),"verified");
             Ok(json!({"invariant":"memory_verifier_must_be_independent_from_source_run","provenance_valid":provenance_valid,"passed":!provenance_valid}))
+        },
+        "repair_lineage_delete_rejected"=>{
+            let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+                .connect("sqlite::memory:").await.map_err(|e|e.to_string())?;
+            sqlx::raw_sql("CREATE TABLE semantic_repair_lineage(id TEXT PRIMARY KEY,summary TEXT NOT NULL);
+                CREATE TRIGGER trg_semantic_repair_lineage_no_delete BEFORE DELETE ON semantic_repair_lineage
+                BEGIN SELECT RAISE(ABORT,'semantic repair lineage retention is immutable'); END;
+                INSERT INTO semantic_repair_lineage VALUES('lineage-1','retained evidence');")
+                .execute(&pool).await.map_err(|e|e.to_string())?;
+            let delete_accepted=sqlx::query("DELETE FROM semantic_repair_lineage WHERE id='lineage-1'")
+                .execute(&pool).await.is_ok();
+            let remaining:i64=sqlx::query_scalar("SELECT COUNT(*) FROM semantic_repair_lineage")
+                .fetch_one(&pool).await.map_err(|e|e.to_string())?;
+            Ok(json!({"invariant":"repair_lineage_cannot_be_deleted","delete_accepted":delete_accepted,"remaining_rows":remaining,"passed":!delete_accepted&&remaining==1}))
         },
         _=>Err("Unsupported fault scenario".into())
     }
