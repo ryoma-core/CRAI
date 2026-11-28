@@ -420,3 +420,21 @@ These are candidates, not selected dependencies or verified production integrati
 - Verify source deletion/modification prunes stale embeddings from the next generation.
 - Verify an embedding-provider failure and a deliberately incomplete embedding artifact both leave the previous active generation unchanged.
 - Run the full 658,502-chunk corpus only after the small-fixture recovery tests pass and disk/RAM headroom is confirmed.
+
+
+## Engineering Intelligence Expansion: 10 capability increments (2026-11-28)
+
+The following work extends existing CRAI capabilities rather than duplicating them. Existing task planning, DAG dispatch, role arbitration, configurable role runtimes, bounded repair, experience recall, execution budgets, and completion gates remain the foundation.
+
+1. **Deterministic Execution Risk Preflight** — score missing task evidence, incomplete plans, stale/partial workspace scans, and prior failed dispatches before execution. Advisory only; it does not block or mutate dispatches. Initial implementation is present in `backend/src/execution_risk.rs`; runtime/build verification is pending.
+2. **Adaptive Replanning Engine** — revise only unstarted DAG work after new evidence, preserve completed/approved work, and record plan revisions with reasons.
+3. **Capability-Aware Agent Router** — select configured role runtimes using task domain, observed model identity, endpoint health, and bounded capacity; never infer independence from labels alone.
+4. **Inter-Agent Message and Evidence Bus** — persist typed, task-scoped messages and evidence references with sender/recipient, sequence, and lease fencing.
+5. **Semantic Repair Lineage** — compare patch attempts across runs, detect near-duplicate/reverted edits, and reuse strategies only when preconditions and verification provenance match.
+6. **Resource-Aware Runtime Scheduler** — coordinate CPU, RAM, GPU, context, and inference-slot budgets with backpressure and cancellation-aware admission.
+7. **Acceptance-to-Test Traceability** — map each acceptance criterion to a verification method, concrete test/evidence, and explicit uncovered-criterion report.
+8. **Independent Completion Judge** — evaluate the acceptance/evidence matrix independently of the Developer and distinguish passed, failed, blocked, and insufficient-evidence outcomes.
+9. **Experience Memory Evaluation and Lifecycle** — add retrieval precision fixtures, cross-run/task provenance, retention/export controls, and anti-pattern regression tests.
+10. **Engineering Observability and Fault-Injection Harness** — expose scheduler/agent metrics, trace IDs, lease churn, starvation, retry exhaustion, and reproducible crash/concurrency scenarios.
+
+Implementation is incremental. A capability is not considered complete until its unit/integration tests and the relevant local E2E or fault-injection checks pass. GitLab CI is intentionally skipped for this development stream; local verification must be recorded separately.

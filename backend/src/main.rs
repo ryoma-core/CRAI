@@ -23,6 +23,7 @@ mod context_builder;
 mod database;
 mod disk_bm25;
 mod domain_intelligence;
+mod execution_risk;
 mod embedding;
 mod embedding_pipeline;
 mod evaluation;
@@ -797,6 +798,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{id}/tasks/ready",
             get(workspace::list_ready_project_tasks),
+        )
+        .route(
+            "/api/projects/{project_id}/execution-risk",
+            get(execution_risk::assess_project),
         )
         .route("/api/projects/{id}/diff", get(workspace_diff::diff_project))
         .route(
