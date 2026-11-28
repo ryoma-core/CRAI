@@ -4201,12 +4201,13 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         .get("runtime_url")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let distinct_runtime = agent_execution::runtime_identities_are_independent(
-        reviewer_runtime,
-        reviewer_runtime,
-        tester_runtime,
-    ) && agent_execution::canonical_runtime_identity(reviewer_runtime)
-        != agent_execution::canonical_runtime_identity(tester_runtime);
+    let distinct_runtime = match (
+        agent_execution::canonical_runtime_identity(reviewer_runtime),
+        agent_execution::canonical_runtime_identity(tester_runtime),
+    ) {
+        (Some(reviewer), Some(tester)) => reviewer != tester,
+        _ => false,
+    };
     let distinct_from_primary_runtime = agent_execution::runtime_identities_are_independent(
         primary_runtime,
         reviewer_runtime,
