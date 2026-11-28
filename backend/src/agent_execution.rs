@@ -655,6 +655,29 @@ fn independent_review_verdict(
     }
 }
 
+fn specialist_evidence_profile(finding: &Value) -> Value {
+    let refs = finding.get("evidence_refs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let digests: BTreeSet<String> = refs.iter()
+        .filter_map(|item| item.get("sha256").and_then(Value::as_str).map(str::to_ascii_lowercase))
+        .collect();
+    let locators: BTreeSet<String> = refs.iter()
+        .filter_map(|item| item.get("locator").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let evidence_level = if digests.len() >= 2 {
+        "multi_artifact"
+    } else if digests.len() == 1 {
+        "single_artifact"
+    } else {
+        "unverified"
+    };
+    json!({
+        "reference_count":refs.len(),
+        "distinct_artifact_count":digests.len(),
+        "distinct_locator_count":locators.len(),
+        "evidence_level":evidence_level
+    })
+}
+
 fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
     let mut grouped = BTreeMap::<String, Vec<Value>>::new();
     for source in [reviewer, tester] {
@@ -680,7 +703,8 @@ fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
                 "id":finding.get("id"),
                 "severity":finding.get("severity"),
                 "claim":finding.get("claim"),
-                "evidence_refs":finding.get("evidence_refs")
+                "evidence_refs":finding.get("evidence_refs"),
+                "evidence_profile":specialist_evidence_profile(finding)
             }));
         }
     }
@@ -12797,6 +12821,25 @@ mod tests {
         assert!(!independent_consultation_succeeded(true, true, false));
         assert!(!independent_consultation_succeeded(true, false, false));
         assert!(!independent_consultation_succeeded(false, true, true));
+    }
+
+    #[test]
+    fn specialist_evidence_profile_counts_distinct_artifacts_without_claiming_probability() {
+        let finding = json!({"evidence_refs":[
+            {"kind":"file","locator":"src/a.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            {"kind":"file","locator":"src/b.rs","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        ]});
+        let profile = specialist_evidence_profile(&finding);
+        assert_eq!(profile["reference_count"],2);
+        assert_eq!(profile["distinct_artifact_count"],2);
+        assert_eq!(profile["distinct_locator_count"],2);
+        assert_eq!(profile["evidence_level"],"multi_artifact");
+        assert!(profile.get("confidence_score").is_none());
+
+        let one = specialist_evidence_profile(&json!({"evidence_refs":[
+            {"kind":"file","locator":"src/a.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        ]}));
+        assert_eq!(one["evidence_level"],"single_artifact");
     }
 
     #[test]
