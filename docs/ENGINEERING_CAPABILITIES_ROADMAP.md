@@ -460,3 +460,17 @@ Implementation is incremental. A capability is not considered complete until its
 - Asset Agent is explicitly excluded from model-runtime routing.
 - The policy is integrated into Agent Run follow-up invocation. This is a policy foundation, not yet health/capacity-based multi-endpoint selection; runtime health scoring and bounded capacity selection remain follow-up work.
 - Unit tests cover role mapping, secondary capabilities, specialist isolation, Asset Agent routing, and unknown-role rejection. Execution remains pending.
+
+
+### 4. Inter-Agent Message and Evidence Bus — initial durable implementation
+
+- Added append-only, task-scoped Agent messages with a per-run/task monotonic sequence.
+- Messages carry sender/recipient role, a closed message-type vocabulary, body, dispatch identity, lease epoch, and bounded typed evidence references.
+- Publishing requires a live dispatch lease whose project, task, run, owner, epoch, status, and assigned sender role all match. Stale or reassigned workers are rejected.
+- Message insertion and the project execution audit-chain event commit in the same SQLite transaction.
+- Added authenticated publish/list APIs:
+  - `POST /api/projects/{project_id}/agent-runs/{run_id}/messages`
+  - `GET /api/projects/{project_id}/agent-runs/{run_id}/messages?task_id=...`
+- Evidence references are locators and metadata, not proof that the referenced artifact still exists or is authentic. Consumers must resolve and verify evidence before relying on it.
+- Initial API supports Architect, Developer, Reviewer, and Tester. Asset Agent remains a paired-workstation workflow and is not impersonated as a model role.
+- Unit tests cover evidence schema bounds, digest format, and closed role/type sets. Runtime/build and concurrent-writer verification remain pending.

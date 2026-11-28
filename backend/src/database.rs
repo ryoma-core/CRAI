@@ -444,6 +444,33 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
         -- Durable orchestration cursor. This is additive so existing run history
         -- and legacy two-round records remain readable during the transition.
+        -- Immutable, task-scoped messages shared between agent roles. Sequence numbers
+        -- are allocated under the same write transaction as the fenced insert.
+        CREATE TABLE IF NOT EXISTS agent_inter_messages (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            dispatch_id TEXT NOT NULL,
+            lease_epoch INTEGER NOT NULL CHECK(lease_epoch >= 1),
+            sequence INTEGER NOT NULL CHECK(sequence >= 1),
+            sender_role TEXT NOT NULL CHECK(sender_role IN ('Architect','Developer','Reviewer','Tester')),
+            recipient_role TEXT NOT NULL CHECK(recipient_role IN ('Architect','Developer','Reviewer','Tester')),
+            message_type TEXT NOT NULL CHECK(message_type IN ('request','response','finding','decision','handoff','status')),
+            body TEXT NOT NULL,
+            evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(run_id,task_id,sequence),
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY(dispatch_id) REFERENCES agent_task_dispatches(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_inter_messages_task_sequence
+            ON agent_inter_messages(project_id,run_id,task_id,sequence);
+        CREATE INDEX IF NOT EXISTS idx_agent_inter_messages_recipient
+            ON agent_inter_messages(project_id,run_id,recipient_role,created_at_unix DESC);
+
         CREATE TABLE IF NOT EXISTS agent_run_execution_state (
             run_id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
