@@ -53,10 +53,9 @@ fn extract_numbered_items(text: &str) -> Vec<NumberedItem> {
 
     for line in text.lines() {
         if let Some(item) = parse_numbered_line(line) {
-            if !items
-                .iter()
-                .any(|existing: &NumberedItem| existing.number == item.number)
-            {
+            if !items.iter().any(|existing: &NumberedItem| {
+                existing.number == item.number && existing.label == item.label
+            }) {
                 items.push(item);
             }
         }
@@ -229,6 +228,20 @@ mod tests {
         });
         validate_response(&mut response, "1. Ownership");
         assert_eq!(response["crai_completeness"]["status"], "complete");
+    }
+
+    #[test]
+    fn checks_distinct_sections_even_when_their_numbers_repeat() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "1. Ownership" }
+            }]
+        });
+        validate_response(&mut response, "1. Ownership\n1. Borrowing");
+        assert_eq!(response["crai_completeness"]["status"], "incomplete");
+        assert_eq!(response["crai_completeness"]["requested_sections"], 2);
+        assert_eq!(response["crai_completeness"]["missing_sections"].as_array().unwrap().len(), 1);
     }
 
     #[test]
