@@ -217,19 +217,19 @@ function Test-GitLabLogUploadAccess {
     if ($null -eq $identity -or [string]::IsNullOrWhiteSpace($selectedAuthMode)) {
         $safeBody = [string]$lastResponse.Content
         if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
-        Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Token identity validation failed. HTTP {0}." -f $lastResponse.StatusCode)
+        Add-Diagnostic ("[로그 업로드 사전 검사 실패] GitLab 사용자 인증에 실패했습니다. HTTP {0}." -f $lastResponse.StatusCode)
         Add-GitLabResponseHeadersToDiagnostics -Headers $lastResponse.Headers -Token $Token
         if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
-            Add-Diagnostic ("[UPLOAD-PREFLIGHT-RESPONSE] " + $safeBody)
+            Add-Diagnostic ("[GitLab 응답 본문] " + $safeBody)
         }
         if ($lastResponse.StatusCode -eq 401) {
-            Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Token is invalid/expired or is not accepted in either supported auth header.'
+            Add-Diagnostic '[원인 추정] Token이 잘못되었거나 만료되었거나 지원하는 인증 헤더 형식으로 승인되지 않았습니다.'
         }
         elseif ($lastResponse.StatusCode -eq 403) {
-            Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Token authenticated but cannot read the current-user API. Verify token type and API scopes; a Personal Access Token with api scope is recommended.'
+            Add-Diagnostic '[원인 추정] Token 인증은 되었지만 사용자 API 조회가 거부되었습니다. Token 종류와 API 권한을 확인하세요. Personal Access Token의 api scope를 권장합니다.'
         }
         else {
-            Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Check API URL, network access, token type, and GitLab API permissions.'
+            Add-Diagnostic '[확인 항목] API URL, 네트워크 연결, Token 종류 및 GitLab API 권한을 확인하세요.'
         }
         return [pscustomobject]@{ Allowed = $false; AuthMode = $null; Username = $null; UserId = $null; FailureReason = ("사용자 인증 실패(HTTP {0})" -f $lastResponse.StatusCode) }
     }
@@ -242,12 +242,12 @@ function Test-GitLabLogUploadAccess {
     if ($branchResponse.StatusCode -ne 200) {
         $safeBody = [string]$branchResponse.Content
         if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
-        Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Could not inspect target branch permissions. HTTP {0}." -f $branchResponse.StatusCode)
+        Add-Diagnostic ("[로그 업로드 사전 검사 실패] 대상 Branch 권한을 조회하지 못했습니다. HTTP {0}." -f $branchResponse.StatusCode)
         Add-GitLabResponseHeadersToDiagnostics -Headers $branchResponse.Headers -Token $Token
         if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
-            Add-Diagnostic ("[UPLOAD-PREFLIGHT-RESPONSE] " + $safeBody)
+            Add-Diagnostic ("[GitLab 응답 본문] " + $safeBody)
         }
-        Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Confirm the project path, token read_api/api permission, and access to the target repository.'
+        Add-Diagnostic '[확인 항목] Project 경로, Token의 read_api/api 권한 및 Repository 접근 권한을 확인하세요.'
         return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = ("대상 Branch 권한 조회 실패(HTTP {0})" -f $branchResponse.StatusCode) }
     }
 
@@ -255,13 +255,13 @@ function Test-GitLabLogUploadAccess {
     catch { $branchInfo = $null }
 
     if ($null -eq $branchInfo -or $branchInfo.can_push -ne $true) {
-        Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Token identity '{0}' (id {1}) cannot push to protected branch '{2}'." -f $identity.username, $identity.id, $Branch)
-        Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Update the GitLab protected-branch Allowed to push policy or use a token owned by a user permitted to push. The updater will not bypass branch protection.'
+        Add-Diagnostic ("[로그 업로드 사전 검사 실패] 사용자 '{0}'(id {1})에게 보호 Branch '{2}' Push 권한이 없습니다." -f $identity.username, $identity.id, $Branch)
+        Add-Diagnostic '[확인 항목] GitLab Protected Branch의 Allowed to push 정책 또는 Token 소유자의 권한을 확인하세요. Updater는 Branch 보호를 우회하지 않습니다.'
         return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = ("사용자 '{0}'에게 '{1}' Push 권한이 없음" -f $identity.username, $Branch) }
     }
 
     $authLabel = if ($selectedAuthMode -eq 'Bearer') { 'Bearer' } else { 'PRIVATE-TOKEN' }
-    Add-Diagnostic ("[UPLOAD-PREFLIGHT] Token identity: {0} (id {1}); branch: {2}; can_push=true; auth={3}" -f $identity.username, $identity.id, $Branch, $authLabel)
+    Add-Diagnostic ("[로그 업로드 사전 검사 통과] 사용자: {0}(id {1}); Branch: {2}; Push 권한 확인; 인증 방식: {3}" -f $identity.username, $identity.id, $Branch, $authLabel)
     return [pscustomobject]@{ Allowed = $true; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = '' }
 }
 
@@ -355,25 +355,25 @@ function Publish-RunLogs {
     Write-Warning $message
     Add-Diagnostic $message
     if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
-        Add-Diagnostic ("[UPLOAD-RESPONSE] " + $bodyText)
+        Add-Diagnostic ("[GitLab 응답 본문] " + $bodyText)
     }
     if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
-        Add-Diagnostic ("[UPLOAD-TRANSPORT] " + $response.Error)
+        Add-Diagnostic ("[네트워크 오류] " + $response.Error)
     }
     Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
 
     if ($response.StatusCode -eq 401) {
-        Add-Diagnostic '[UPLOAD-HINT] Token is invalid, expired, or not accepted. Recreate/refresh the GitLab token.'
+        Add-Diagnostic '[확인 항목] Token이 잘못되었거나 만료되었습니다. GitLab Token 상태를 확인하세요.'
     }
     elseif ($response.StatusCode -eq 403) {
         if ($bodyText -match '(?i)protected branch|not allowed to push') {
-            Add-Diagnostic '[UPLOAD-HINT] GitLab rejected the commit because the token identity cannot push to the protected target branch. Check master protected-branch Allowed to push settings and the token owner role.'
+            Add-Diagnostic '[확인 항목] Token 소유자에게 보호된 master Branch Push 권한이 있는지 GitLab Protected Branch 정책을 확인하세요.'
         }
         elseif ($bodyText -match '(?i)scope|insufficient_scope|not enough permissions') {
-            Add-Diagnostic '[UPLOAD-HINT] Token permissions are insufficient. The Repository Commits API requires a Personal Access Token with api write scope.'
+            Add-Diagnostic '[확인 항목] Repository Commits API 쓰기 권한이 부족합니다. Personal Access Token의 api scope를 확인하세요.'
         }
         else {
-            Add-Diagnostic ("[UPLOAD-HINT] Preflight confirmed identity '{0}' (id {1}) and branch can_push=true. A Commit API 403 therefore points to API write scope/policy enforcement or a server-side restriction. Verify that the Personal Access Token has api scope and inspect the response body above." -f $preflight.Username, $preflight.UserId)
+            Add-Diagnostic ("[분석] 사용자 '{0}'(id {1}) 및 Branch Push 권한은 확인됐지만 Commit API가 403을 반환했습니다. Token api scope, 프로젝트 정책 및 GitLab 서버 응답을 확인하세요." -f $preflight.Username, $preflight.UserId)
         }
     }
     return $false
@@ -388,7 +388,7 @@ function Invoke-Check {
     )
 
     Write-Host ''
-    Write-Host ("========== {0} ==========" -f $Name) -ForegroundColor Cyan
+    Write-Host ("========== 검증: {0} ==========" -f $Name) -ForegroundColor Cyan
 
     $exitCode = 1
     $checkId = [Guid]::NewGuid().ToString('N')
@@ -444,7 +444,7 @@ function Invoke-Check {
     $status = if ($exitCode -eq 0) { 'PASS' } else { 'FAIL' }
     $Results.Add([pscustomobject]@{ Name = $Name; Status = $status; ExitCode = $exitCode })
     Add-Diagnostic ("Result: {0} (exit {1})" -f $status, $exitCode)
-    Write-Host ("{0}: {1} (exit {2})" -f $Name, $status, $exitCode) -ForegroundColor $(if ($exitCode -eq 0) { 'Green' } else { 'Red' })
+    Write-Host ("{0}: {1} (종료 코드 {2})" -f $Name, $(if ($exitCode -eq 0) { '성공' } else { '실패' }), $exitCode) -ForegroundColor $(if ($exitCode -eq 0) { 'Green' } else { 'Red' })
     return ($exitCode -eq 0)
 }
 
@@ -540,10 +540,10 @@ try {
     $Git = (Get-Command git -ErrorAction Stop).Source
     $root = (& $Git -C $RepoRoot rev-parse --show-toplevel 2>$null)
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($root)) {
-        throw "Script directory is not a Git repository: $RepoRoot"
+        throw "스크립트 디렉터리가 Git Repository가 아닙니다: $RepoRoot"
     }
     if (([IO.Path]::GetFullPath($root.Trim())) -ne ([IO.Path]::GetFullPath($RepoRoot))) {
-        throw 'Run this script from the CRAI repository root.'
+        throw 'CRAI Repository 루트 디렉터리에서 실행하세요.'
     }
 
     $currentBranch = (& $Git -C $RepoRoot branch --show-current).Trim()
@@ -556,7 +556,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'GitLab master 업데이트 정보를 가져오지 못했습니다(git fetch 실패).' }
 
     $dirty = @(& $Git -C $RepoRoot status --porcelain)
-    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Git working tree.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Git 작업 디렉터리 상태를 확인하지 못했습니다.' }
     $unexpectedChanges = @()
     foreach ($entry in $dirty) {
         if ($entry.Length -lt 4) {
@@ -711,7 +711,7 @@ catch {
 finally {
     if ($TranscriptStarted) {
         try { Stop-Transcript | Out-Null }
-        catch { Write-Warning ("Could not stop transcript cleanly: {0}" -f $_.Exception.Message) }
+        catch { Write-Warning ("Transcript를 정상 종료하지 못했습니다: {0}" -f $_.Exception.Message) }
         $TranscriptStarted = $false
     }
     try {
