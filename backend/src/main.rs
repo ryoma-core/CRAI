@@ -4753,20 +4753,21 @@ fn deterministic_claim_evidence_status(claim: &str, source_lines: &[Value]) -> O
         return Some(("supported", "The complete claim appears verbatim in its cited source text."));
     }
 
-    let number_tokens = |text: &str| {
+    fn numeric_tokens(text: &str) -> std::collections::HashSet<String> {
         text.split(|character: char| {
             !character.is_ascii_digit() && character != '.' && character != '-'
         })
         .filter(|token| token.chars().any(|character| character.is_ascii_digit()))
-        .collect::<std::collections::HashSet<_>>()
-    };
-    let claim_numbers = number_tokens(&claim);
-    let source_numbers = number_tokens(&source);
+        .map(str::to_string)
+        .collect()
+    }
+    let claim_numbers = numeric_tokens(&claim);
+    let source_numbers = numeric_tokens(&source);
     if !claim_numbers.is_empty()
         && !source_numbers.is_empty()
-        && claim_numbers.is_disjoint(&source_numbers)
+        && !claim_numbers.is_subset(&source_numbers)
     {
-        return Some(("contradicted", "The cited source contains numeric values that do not match the claim."));
+        return Some(("contradicted", "At least one numeric value in the claim is absent from its cited source text."));
     }
 
     None
