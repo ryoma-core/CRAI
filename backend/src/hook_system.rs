@@ -138,6 +138,7 @@ pub fn plan_request(
         })
         .collect();
 
+    let selected_count = invocations.len();
     json!({
         "schema": "crai-hook-plan/1.0.0",
         "registry": "builtin",
@@ -145,7 +146,7 @@ pub fn plan_request(
         "complexity": complexity,
         "parallel_review_recommended": parallel_review_recommended,
         "selected_hooks": invocations,
-        "selected_count": invocations.len(),
+        "selected_count": selected_count,
         "execution_contract": "A planned hook is not proof of execution. The named existing engine remains responsible for performing and reporting its work.",
         "available_hooks": HOOKS.iter().map(|hook| json!({
             "hook_id": hook.id,
