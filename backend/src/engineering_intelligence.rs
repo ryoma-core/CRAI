@@ -572,7 +572,7 @@ pub async fn record_completion_judgement_in_transaction(
     // Checking only the flattened link list would allow another task's passing
     // links to hide a completely unmapped dispatched task.
     let all_dispatched_tasks_mapped=!task_ids.is_empty()&&task_ids.iter().all(|task_id|
-        links.iter().any(|link|link.get::<String,_>("task_id")==*task_id));
+        links.iter().any(|link|link.get::<String,_>("task_id").as_str()==task_id.as_str()));
     let items=results.as_array().cloned().unwrap_or_default();
     let latest_applied_patch_index=items.iter().enumerate()
         .filter_map(|(index,item)|is_applied_patch_result(item).then_some(index)).last();
@@ -606,7 +606,7 @@ pub async fn record_completion_judgement_in_transaction(
     let evidence=json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
         "all_dispatched_tasks_mapped":all_dispatched_tasks_mapped,
         "unmapped_dispatched_task_ids":task_ids.iter().filter(|task_id|
-            !links.iter().any(|link|link.get::<String,_>("task_id")==***task_id)).cloned().collect::<Vec<_>>(),
+            !links.iter().any(|link|link.get::<String,_>("task_id").as_str()==task_id.as_str())).cloned().collect::<Vec<_>>(),
         "all_acceptance_links_passed":all_links_passed,"independent_review_present":review.is_some(),
         "independent_review_acceptable":review_ok,
         "independent_review_after_latest_patch":review_after_latest_patch,
