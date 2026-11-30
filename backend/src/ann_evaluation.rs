@@ -394,7 +394,7 @@ mod tests {
         for (exact, ann, relevant) in [
             (vec![""], vec!["a"], vec!["a"]),
             (vec!["a"], vec![" "], vec!["a"]),
-            (vec!["a"], vec!["a"], vec!["\\t"]),
+            (vec!["a"], vec!["a"], vec!["\t"]),
         ] {
             let input = AnnBenchmarkInput {
                 generation_id: "gen-1".into(),
