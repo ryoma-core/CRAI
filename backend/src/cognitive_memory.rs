@@ -185,8 +185,36 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         "mean_confidence":row.get::<Option<f64>,_>("mean_confidence"),
         "latest_update_unix":row.get::<Option<i64>,_>("latest_update")
     })).collect();
+    let roots = sqlx::query(
+        "SELECT id,tier FROM cognitive_memory_nodes WHERE node_kind='tier_root' ORDER BY tier",
+    ).fetch_all(&state.agent_db).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let tier_roots: Vec<Value> = roots.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),
+        "tier":row.get::<String,_>("tier")
+    })).collect();
+    let rows = sqlx::query(
+        "SELECT id,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,updated_at_unix
+         FROM cognitive_memory_nodes WHERE node_kind='experience'
+         ORDER BY updated_at_unix DESC,id LIMIT 200",
+    ).fetch_all(&state.agent_db).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let memories: Vec<Value> = rows.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),
+        "parent_id":row.get::<Option<String>,_>("parent_id"),
+        "source_experience_id":row.get::<Option<String>,_>("source_experience_id"),
+        "tier":row.get::<String,_>("tier"),
+        "category":row.get::<String,_>("category"),
+        "confidence":row.get::<f64,_>("confidence"),
+        "outcome_class":row.get::<String,_>("outcome_class"),
+        "content":serde_json::from_str::<Value>(&row.get::<String,_>("content_json")).unwrap_or(json!({})),
+        "updated_at_unix":row.get::<i64,_>("updated_at_unix")
+    })).collect();
     Ok(Json(json!({
         "tiers":tiers,
+        "tier_roots":tier_roots,
+        "memories":memories,
+        "memory_limit":200,
         "hierarchy":["working","episodic","semantic","procedural","archival_candidate"],
         "source_of_truth":"cognitive_experiences",
         "projection":"rebuildable cognitive_memory_nodes"
