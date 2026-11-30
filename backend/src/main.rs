@@ -4733,6 +4733,31 @@ fn configured_agent_runtime_model(env_key: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.trim().to_string())
 }
 
+fn build_adaptive_rag_query(question: &str, missing_claims: &[Value], max_chars: usize) -> String {
+    let mut terms = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for value in std::iter::once(question).chain(
+        missing_claims.iter().filter_map(|claim| claim.get("claim").and_then(Value::as_str))
+    ) {
+        let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() {
+            continue;
+        }
+        let key = normalized.to_lowercase();
+        if seen.insert(key) {
+            terms.push(normalized);
+        }
+    }
+    let mut query = terms.join(" ");
+    while query.chars().count() > max_chars {
+        let Some((index, _)) = query.char_indices().next_back() else {
+            break;
+        };
+        query.truncate(index);
+    }
+    query
+}
+
 fn deterministic_claim_evidence_status(claim: &str, source_lines: &[Value]) -> Option<(&'static str, &'static str)> {
     let claim = claim.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     if claim.is_empty() || source_lines.is_empty() {
@@ -6312,22 +6337,21 @@ async fn enforce_answer_gate(
             gap["detected"] = json!(true);
             gap["reviewer_detected_insufficient_evidence"] = json!(true);
             gap["missing_claims"] = json!(missing_knowledge_claims);
+            gap["adaptive_rag"] = json!({
+                "status":"bounded_query_rewrite",
+                "attempts":1,
+                "max_attempts":1,
+                "query_strategy":"original_question_plus_distinct_unverified_claims",
+                "retrieval_stage":"external_source_discovery",
+                "answer_regeneration_after_source_acquisition":false
+            });
             if gap.get("request_id").and_then(Value::as_str).is_none() {
                 let request_id = Uuid::new_v4().to_string();
-                let missing_text = missing_knowledge_claims
-                    .iter()
-                    .filter_map(|item| item.get("claim").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                let mut search_query = format!("{question} {missing_text}");
-                while search_query.len() > 2048 {
-                    let boundary = search_query
-                        .char_indices()
-                        .next_back()
-                        .map(|(index, _)| index)
-                        .unwrap_or(0);
-                    search_query.truncate(boundary);
-                }
+                // Bounded adaptive query rewrite: retain the original question,
+                // add only distinct claims rejected for insufficient evidence,
+                // and cap the provider query before external source discovery.
+                let search_query =
+                    build_adaptive_rag_query(question, &missing_knowledge_claims, 2048);
                 let scope = json!({
                     "trigger":"answer_gate_insufficient_evidence",
                     "question":question,
@@ -8751,6 +8775,50 @@ mod deterministic_claim_evidence_tests {
         assert_eq!(
             deterministic_claim_evidence_status("The runtime rejects malformed requests before routing.", &lines),
             None
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod adaptive_rag_query_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rewritten_query_deduplicates_claims_and_keeps_original_question() {
+        let claims = vec![
+            json!({"claim":"The service listens on port 8081."}),
+            json!({"claim":"The service listens on port 8081."}),
+            json!({"claim":"The runtime uses Rust."}),
+        ];
+        let query = build_adaptive_rag_query("How does the service run?", &claims, 2048);
+        assert_eq!(
+            query,
+            "How does the service run? The service listens on port 8081. The runtime uses Rust."
+        );
+    }
+
+    #[test]
+    fn rewritten_query_ignores_empty_claims_and_respects_character_limit() {
+        let claims = vec![
+            json!({"claim":"   "}),
+            json!({"claim":"A claim with additional detail."})
+        ];
+        let query = build_adaptive_rag_query("Original question", &claims, 24);
+        assert!(query.chars().count() <= 24);
+        assert!(query.starts_with("Original question"));
+    }
+
+    #[test]
+    fn rewritten_query_is_case_insensitive_for_duplicates() {
+        let claims = vec![
+            json!({"claim":"Missing fact"}),
+            json!({"claim":"missing FACT"})
+        ];
+        assert_eq!(
+            build_adaptive_rag_query("Question", &claims, 2048),
+            "Question Missing fact"
         );
     }
 }
