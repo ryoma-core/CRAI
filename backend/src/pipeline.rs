@@ -1018,56 +1018,65 @@ impl CheckpointJournal {
         let mut entries = BTreeMap::new();
         let mut repair_to = None;
         let mut append_newline = false;
+
+        // Stream the journal one record at a time. A large Knowledge corpus can
+        // produce a substantial journal; reading the entire JSONL file into a
+        // Vec duplicates that memory during every resume/recovery operation.
         if path.is_file() {
-            let bytes = fs::read(path)
+            let file = File::open(path)
                 .map_err(|error| format!("Checkpoint journal read failed: {error}"))?;
-            let mut parse_len = bytes.len();
-            if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-                let tail_start = bytes
-                    .iter()
-                    .rposition(|byte| *byte == b'\n')
-                    .map(|index| index + 1)
-                    .unwrap_or(0);
-                let tail = &bytes[tail_start..];
-                if serde_json::from_slice::<CheckpointJournalEntry>(tail).is_ok() {
-                    // A complete final JSON record without its delimiter is recoverable.
-                    append_newline = true;
-                } else {
-                    // Remove only the incomplete final record. Earlier complete records
-                    // remain untouched and can still be used for resumable extraction.
-                    parse_len = tail_start;
-                    repair_to = Some(tail_start as u64);
+            let mut reader = BufReader::new(file);
+            let mut line = Vec::with_capacity(4096);
+            let mut complete_bytes = 0u64;
+
+            loop {
+                line.clear();
+                let bytes_read = reader
+                    .read_until(b'\\n', &mut line)
+                    .map_err(|error| format!("Checkpoint journal read failed: {error}"))?;
+                if bytes_read == 0 {
+                    break;
                 }
-            }
-            for (index, line) in bytes[..parse_len].split(|byte| *byte == b'\n').enumerate() {
-                if line.iter().all(u8::is_ascii_whitespace) {
+
+                let terminated = line.last() == Some(&b'\\n');
+                let record = if terminated {
+                    &line[..line.len() - 1]
+                } else {
+                    line.as_slice()
+                };
+
+                if terminated {
+                    if !record.iter().all(u8::is_ascii_whitespace) {
+                        match serde_json::from_slice::<CheckpointJournalEntry>(record) {
+                            Ok(entry) => {
+                                entries.insert(entry.document_id.clone(), entry);
+                            }
+                            Err(error) => {
+                                // A malformed complete record is not trusted. Its
+                                // document will be reprocessed on the next build.
+                                eprintln!(
+                                    "Ignoring invalid checkpoint journal record: {error}"
+                                );
+                            }
+                        }
+                    }
+                    complete_bytes = complete_bytes.saturating_add(bytes_read as u64);
                     continue;
                 }
-                match serde_json::from_slice::<CheckpointJournalEntry>(line) {
+
+                // A final record without a newline is recoverable only when its
+                // JSON payload is complete. Otherwise truncate only this tail.
+                match serde_json::from_slice::<CheckpointJournalEntry>(record) {
                     Ok(entry) => {
                         entries.insert(entry.document_id.clone(), entry);
+                        append_newline = true;
                     }
-                    Err(error) => {
-                        // A malformed complete record is not trusted. Its document is reprocessed.
-                        eprintln!(
-                            "Ignoring invalid checkpoint journal record at line {}: {error}",
-                            index + 1
-                        );
-                    }
+                    Err(_) => repair_to = Some(complete_bytes),
                 }
-            }
-            if append_newline {
-                let tail_start = bytes
-                    .iter()
-                    .rposition(|byte| *byte == b'\n')
-                    .map(|index| index + 1)
-                    .unwrap_or(0);
-                let tail = &bytes[tail_start..];
-                if let Ok(entry) = serde_json::from_slice::<CheckpointJournalEntry>(tail) {
-                    entries.insert(entry.document_id.clone(), entry);
-                }
+                break;
             }
         }
+
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -1083,7 +1092,7 @@ impl CheckpointJournal {
         file.seek(SeekFrom::End(0))
             .map_err(|error| format!("Checkpoint journal seek-to-end failed: {error}"))?;
         if append_newline {
-            file.write_all(b"\n")
+            file.write_all(b"\\n")
                 .and_then(|_| file.flush())
                 .and_then(|_| file.sync_all())
                 .map_err(|error| {
@@ -1097,7 +1106,6 @@ impl CheckpointJournal {
             batch_size: batch_size.max(1),
         })
     }
-
     fn append(&mut self, checkpoint: &DocumentCheckpoint) -> Result<(), String> {
         let entry = CheckpointJournalEntry {
             document_id: checkpoint.document.document_id.clone(),
