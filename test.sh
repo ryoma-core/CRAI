@@ -27,12 +27,12 @@ log() {
 }
 
 upload_latest_log() {
-    local token="\${CRAI_GITLAB_TOKEN:-}"
-    local project="\${CRAI_GITLAB_PROJECT:-jim186918/CRAI}"
-    local branch="\${CRAI_GITLAB_BRANCH:-master}"
-    local api_base="\${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
+    local token="${CRAI_GITLAB_TOKEN:-}"
+    local project="${CRAI_GITLAB_PROJECT:-jim186918/CRAI}"
+    local branch="${CRAI_GITLAB_BRANCH:-master}"
+    local api_base="${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
     local file_path="OCI-TEST-LATEST.log"
-    local encoded_project="\${project//\//%2F}"
+    local encoded_project="${project//\//%2F}"
     local endpoint="$api_base/projects/$encoded_project/repository/files/$file_path"
     local upload_file="$PIPELINE_LOG"
     local temp_upload=""
@@ -135,7 +135,7 @@ PY
     if [ "$curl_status" -eq 0 ] && [[ "$http_code" =~ ^20[01]$ ]]; then
         printf '[UPLOAD-SUCCESS] GitLab published %s (HTTP %s).\n' "$file_path" "$http_code"
     else
-        printf '[UPLOAD-FAIL] GitLab upload failed (curl=%s, HTTP=%s).\n' "$curl_status" "\${http_code:-unknown}"
+        printf '[UPLOAD-FAIL] GitLab upload failed (curl=%s, HTTP=%s).\n' "$curl_status" "${http_code:-unknown}"
         if [ -s "$response_file" ]; then
             printf '[UPLOAD-RESPONSE] GitLab API response:\n'
             sed -n '1,20p' "$response_file"
