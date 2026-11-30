@@ -27,6 +27,148 @@ pub struct UpdateProfile {
     pub boundaries: Value,
 }
 
+
+/// Creates the persistent hierarchical memory index. Experience records remain
+/// the source of truth; these nodes are a rebuildable projection.
+pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS cognitive_memory_nodes (
+            id TEXT PRIMARY KEY,
+            node_kind TEXT NOT NULL CHECK(node_kind IN ('tier_root','experience')),
+            parent_id TEXT,
+            source_experience_id TEXT UNIQUE,
+            tier TEXT NOT NULL CHECK(tier IN ('working','episodic','semantic','procedural','archival_candidate')),
+            category TEXT NOT NULL DEFAULT '',
+            confidence REAL NOT NULL DEFAULT 0.5 CHECK(confidence BETWEEN 0 AND 1),
+            outcome_class TEXT NOT NULL DEFAULT 'unknown',
+            content_json TEXT NOT NULL DEFAULT '{}',
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(parent_id) REFERENCES cognitive_memory_nodes(id) ON DELETE RESTRICT,
+            FOREIGN KEY(source_experience_id) REFERENCES cognitive_experiences(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_cognitive_memory_nodes_tier
+            ON cognitive_memory_nodes(tier,node_kind,updated_at_unix DESC);
+        CREATE INDEX IF NOT EXISTS idx_cognitive_memory_nodes_parent
+            ON cognitive_memory_nodes(parent_id,tier);
+        "#,
+    ).execute(pool).await?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MemoryConsolidationRequest {
+    pub limit: Option<usize>,
+}
+
+/// Materializes the current experience hierarchy without promoting unverified
+/// success claims into semantic or procedural memory.
+pub async fn consolidate_memories(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<MemoryConsolidationRequest>,
+) -> ApiResult {
+    let limit = request.limit.unwrap_or(256).clamp(1, 500);
+    crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, limit as i64)
+        .await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let rows = sqlx::query(
+        "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,
+                source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
+                verified_at_unix,verification_status,
+                MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
+         FROM cognitive_experiences
+         WHERE COALESCE((
+             SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
+             WHERE lifecycle.experience_id=cognitive_experiences.id
+             ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+         ),'quarantined')='active'
+         ORDER BY created_at DESC,id LIMIT ?",
+    ).bind(limit as i64).fetch_all(&state.agent_db).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs() as i64;
+    let mut tx = state.agent_db.begin().await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let category: String = row.get("category");
+        let situation: String = row.get("situation");
+        let decision: String = row.get("decision");
+        let rationale: String = row.get("rationale");
+        let outcome: String = row.get("outcome");
+        let tags: String = row.get("tags_json");
+        let confidence: f64 = row.get("confidence");
+        let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+        let outcome_class = experience_outcome_class_with_provenance(
+            &outcome,
+            row.try_get::<Option<String>,_>("source_run_id").ok().flatten().as_deref(),
+            row.try_get::<Option<String>,_>("verification_run_id").ok().flatten().as_deref(),
+            row.try_get::<Option<String>,_>("artifact_path").ok().flatten().as_deref(),
+            row.try_get::<String,_>("artifact_sha256").unwrap_or_default().as_str(),
+            row.try_get::<String,_>("verifier_identity").unwrap_or_default().as_str(),
+            row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
+            row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
+        );
+        let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+        let root_id = format!("tier-root:{tier}");
+        sqlx::query(
+            "INSERT OR IGNORE INTO cognitive_memory_nodes(
+                id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
+             ) VALUES(?,'tier_root',NULL,NULL,?,'',0.5,'unknown','{}',?,?)",
+        ).bind(&root_id).bind(tier).bind(now).bind(now)
+         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let content = json!({
+            "situation":situation,"decision":decision,"rationale":rationale,"outcome":outcome,
+            "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([])),
+            "reuse_policy":experience_reuse_policy(outcome_class),
+            "consolidation_action":consolidation_action(tier)
+        }).to_string();
+        sqlx::query(
+            "INSERT INTO cognitive_memory_nodes(
+                id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
+             ) VALUES(?,'experience',?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(source_experience_id) DO UPDATE SET
+                parent_id=excluded.parent_id,tier=excluded.tier,category=excluded.category,
+                confidence=excluded.confidence,outcome_class=excluded.outcome_class,
+                content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
+        ).bind(Uuid::new_v4().to_string()).bind(&root_id).bind(&id).bind(tier)
+         .bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class)
+         .bind(content).bind(now).bind(now)
+         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        *counts.entry(tier.to_string()).or_default() += 1;
+    }
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({
+        "consolidated":counts.values().sum::<usize>(),
+        "tiers":counts,
+        "limit":limit,
+        "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"
+    })))
+}
+
+pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
+    let rows = sqlx::query(
+        "SELECT tier,COUNT(*) AS node_count,AVG(confidence) AS mean_confidence,
+                MAX(updated_at_unix) AS latest_update
+         FROM cognitive_memory_nodes WHERE node_kind='experience'
+         GROUP BY tier ORDER BY tier",
+    ).fetch_all(&state.agent_db).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let tiers: Vec<Value> = rows.into_iter().map(|row| json!({
+        "tier":row.get::<String,_>("tier"),
+        "node_count":row.get::<i64,_>("node_count"),
+        "mean_confidence":row.get::<Option<f64>,_>("mean_confidence"),
+        "latest_update_unix":row.get::<Option<i64>,_>("latest_update")
+    })).collect();
+    Ok(Json(json!({
+        "tiers":tiers,
+        "hierarchy":["working","episodic","semantic","procedural","archival_candidate"],
+        "source_of_truth":"cognitive_experiences",
+        "projection":"rebuildable cognitive_memory_nodes"
+    })))
+}
+
 pub async fn get_profile(State(state): State<Arc<AppState>>) -> ApiResult {
     let row = sqlx::query("SELECT personality_json, philosophy_json, communication_json, boundaries_json, updated_at FROM cognitive_profiles WHERE id = 'default'")
         .fetch_optional(&state.agent_db).await
