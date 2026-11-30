@@ -118,30 +118,6 @@ PY
         return 0
     }
 
-    # Verify token acceptance separately from the repository write request.
-    local auth_code=""
-    : > "$response_file"
-    if auth_code="$(curl --silent --show-error --connect-timeout 15 --max-time 30 \
-        --output "$response_file" --write-out '%{http_code}' \
-        --header "PRIVATE-TOKEN: $token" \
-        --header "Accept: application/json" \
-        "$api_base/user")"; then
-        if [ "$auth_code" != "200" ]; then
-            log "[UPLOAD-AUTH-FAIL] GitLab token preflight returned HTTP $auth_code."
-            if [ -s "$response_file" ]; then
-                sed -n '1,10p' "$response_file" | tee -a "$PIPELINE_LOG"
-            fi
-            rm -f "$temp_upload" "$payload_file" "$response_file" "$response_headers_file"
-            return 0
-        fi
-        log "[UPLOAD-AUTH-OK] GitLab accepted the configured token (GET /user: HTTP 200)."
-    else
-        local auth_curl_status=$?
-        log "[UPLOAD-AUTH-FAIL] GitLab token preflight transport failed (curl=$auth_curl_status)."
-        rm -f "$temp_upload" "$payload_file" "$response_file" "$response_headers_file"
-        return 0
-    fi
-
     # GitLab Repository Files API requires a JSON request body. Serialize with
     # Python (never shell-escape log text), then parse the exact bytes again
     # before curl sends them. This catches malformed/truncated JSON locally.
