@@ -259,14 +259,14 @@ if command -v df >/dev/null 2>&1; then
     df -h "$ROOT_DIR" 2>&1 | tee -a "$PIPELINE_LOG"
 fi
 
-# 환경변수가 없고 터미널에서 직접 실행한 경우 한국어 선택 메뉴를 표시한다.
-# 기본값을 대입하기 전에 환경변수의 명시적 설정 여부를 확인한다.
+# íê²½ë³ìê° ìê³  í°ë¯¸ëìì ì§ì  ì¤íí ê²½ì° íêµ­ì´ ì í ë©ë´ë¥¼ íìíë¤.
+# ê¸°ë³¸ê°ì ëìíê¸° ì ì íê²½ë³ìì ëªìì  ì¤ì  ì¬ë¶ë¥¼ íì¸íë¤.
 SHOW_TEST_MENU=0
 if [ -t 0 ] && [ -z "${CRAI_TEST_GROUP+x}" ] && [ -z "${CRAI_TEST_MODE+x}" ]; then
     SHOW_TEST_MENU=1
 fi
 
-# CI 및 스크립트 자동화에서는 기존 기본 동작(all + fast)을 그대로 사용한다.
+# CI ë° ì¤í¬ë¦½í¸ ìëíììë ê¸°ì¡´ ê¸°ë³¸ ëì(all + fast)ì ê·¸ëë¡ ì¬ì©íë¤.
 CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
 CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
 CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
@@ -274,20 +274,20 @@ CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
 if [ "$SHOW_TEST_MENU" -eq 1 ]; then
     while true; do
         printf '\n'
-        printf '%s\n' '========== CRAI 테스트 메뉴 =========='
-        printf '%s\n' '  1) 전체 기본 검증'
+        printf '%s\n' '========== CRAI íì¤í¸ ë©ë´ =========='
+        printf '%s\n' '  1) ì ì²´ ê¸°ë³¸ ê²ì¦'
         printf '%s\n' '  2) Backend Cargo Check'
         printf '%s\n' '  3) Backend Unit Tests'
         printf '%s\n' '  4) Backend Integration Tests'
         printf '%s\n' '  5) Asset Agent Python QA'
-        printf '%s\n' '  6) Docker Compose 설정 검사'
+        printf '%s\n' '  6) Docker Compose ì¤ì  ê²ì¬'
         printf '%s\n' '  7) Frontend Docker Build'
-        printf '%s\n' '  8) 전체 회귀 검증 (Rust 전체 테스트 포함)'
-        printf '%s\n' '  0) 종료'
-        printf '%s' '실행할 항목을 선택하세요 [0-8]: '
+        printf '%s\n' '  8) ì ì²´ íê· ê²ì¦ (Rust ì ì²´ íì¤í¸ í¬í¨)'
+        printf '%s\n' '  0) ì¢ë£'
+        printf '%s' 'ì¤íí  í­ëª©ì ì ííì¸ì [0-8]: '
 
         if ! IFS= read -r choice; then
-            printf '\n%s\n' '[INFO] 입력이 종료되어 테스트를 시작하지 않습니다.'
+            printf '\n%s\n' '[INFO] ìë ¥ì´ ì¢ë£ëì´ íì¤í¸ë¥¼ ììíì§ ììµëë¤.'
             exit 0
         fi
 
@@ -300,8 +300,8 @@ if [ "$SHOW_TEST_MENU" -eq 1 ]; then
             6) CRAI_TEST_GROUP="docker-config"; CRAI_TEST_MODE="fast"; break ;;
             7) CRAI_TEST_GROUP="frontend-docker"; CRAI_TEST_MODE="fast"; break ;;
             8) CRAI_TEST_GROUP="all"; CRAI_TEST_MODE="full"; break ;;
-            0) printf '%s\n' '[INFO] 테스트를 종료합니다.'; exit 0 ;;
-            *) printf '%s\n' '[WARN] 올바른 번호를 입력하세요.' ;;
+            0) printf '%s\n' '[INFO] íì¤í¸ë¥¼ ì¢ë£í©ëë¤.'; exit 0 ;;
+            *) printf '%s\n' '[WARN] ì¬ë°ë¥¸ ë²í¸ë¥¼ ìë ¥íì¸ì.' ;;
         esac
     done
 fi
@@ -419,11 +419,10 @@ backend_cargo_check_with_lock_recovery() {
     return 0
 }
 
-if run_group backend-check && { [ "$CRAI_TEST_GROUP" != "all" ] || [ "$CRAI_TEST_MODE" = "fast" ]; }; then
-    # Fast mode checks production code without compiling the large test harness.
+if run_group backend-check; then
+    # Check the production binary in every mode; cargo test compiles a test
+    # harness and is not a substitute for checking the non-test target.
     run_step "Backend Cargo Check (automatic lockfile diagnosis and reproducible check)" backend_cargo_check_with_lock_recovery
-elif run_group backend-check; then
-    record_skip "Backend Cargo Check" "cargo test performs its own compilation in $CRAI_TEST_MODE mode"
 else
     record_skip "Backend Cargo Check" "group $CRAI_TEST_GROUP selected"
 fi

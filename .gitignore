@@ -1,4 +1,4 @@
-﻿# ==========================================
+ï»¿# ==========================================
 # CRAI - Root Git Ignore
 # ==========================================
 
@@ -67,6 +67,7 @@ knowledge/
 /frontend/backup/
 
 # Temporary and diagnostic artifacts
+/test-logs/
 /backend/tokenizer-diagnostic/
 /backend/backup-*.rs
 /backend/backup-*
