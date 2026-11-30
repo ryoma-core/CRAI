@@ -296,6 +296,27 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     })
 }
 
+/// Serializes the existing semantic model and augments Rust files with a
+/// conservative data-flow/taint report. Non-Rust language output is unchanged.
+pub fn serialize_workspace_analysis(
+    analysis: &crate::semantic_analysis::SemanticAnalysis,
+    path: &str,
+    source: &[u8],
+) -> Result<String, String> {
+    let mut value = serde_json::to_value(analysis).map_err(|e| e.to_string())?;
+    let is_rust = std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("rs"));
+    if is_rust {
+        let text = std::str::from_utf8(source).map_err(|e| e.to_string())?;
+        let report = analyze_rust_source(text)?;
+        let object = value.as_object_mut().ok_or_else(|| "semantic analysis did not serialize as an object".to_string())?;
+        object.insert("program_analysis".to_string(), serde_json::to_value(report).map_err(|e| e.to_string())?);
+    }
+    serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
 pub async fn analyze_project(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
