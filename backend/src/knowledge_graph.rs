@@ -377,12 +377,13 @@ pub async fn search_graph(
                   END,
                   r.confidence DESC,e.canonical_key
          LIMIT ?",
-    ).bind(as_of).bind(as_of).bind(&pattern).bind(&pattern).bind(limit)
+    ).bind(as_of).bind(as_of).bind(&pattern).bind(&pattern).bind(limit.saturating_add(1))
      .fetch_all(&state.agent_db).await
      .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let row_truncated = rows.len() as i64 > limit;
 
     let mut grouped = std::collections::BTreeMap::<String, Value>::new();
-    for row in rows {
+    for row in rows.into_iter().take(limit as usize) {
         let entity_id: String = row.get("entity_id");
         let entry = grouped.entry(entity_id.clone()).or_insert_with(|| json!({
             "id":entity_id,
