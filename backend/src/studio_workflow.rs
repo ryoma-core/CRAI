@@ -1701,15 +1701,49 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                      .bind(&recovery_lease_owner).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
                     continue;
                 };
-                if let Err((status, Json(error))) = crate::agent_execution::resume_run_impl(
+                // Recovery resumes can be just as long-running as first attempts.
+                // Keep the fenced lease alive while the persisted Agent Run continues,
+                // otherwise another worker could reclaim it after the fixed two-hour TTL.
+                let heartbeat_state = state.clone();
+                let heartbeat_dispatch = dispatch_id.clone();
+                let heartbeat_project = project_id.clone();
+                let heartbeat_owner = recovery_lease_owner.clone();
+                let heartbeat_epoch = recovery_epoch;
+                let heartbeat = tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64;
+                        let renewed_until = now.saturating_add(2 * 60 * 60);
+                        if !matches!(
+                            renew_dispatch_lease(
+                                &heartbeat_state.agent_db,
+                                &heartbeat_dispatch,
+                                &heartbeat_project,
+                                &heartbeat_owner,
+                                heartbeat_epoch,
+                                now,
+                                renewed_until
+                            )
+                            .await,
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                    }
+                });
+                let resume_result = crate::agent_execution::resume_run_impl(
                     state.clone(),
                     project_id.clone(),
                     run_id,
                     false,
                     Some(recovery_lease_owner.clone()),
                 )
-                .await
-                {
+                .await;
+                heartbeat.abort();
+                if let Err((status, Json(error))) = resume_result {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
