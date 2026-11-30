@@ -1,209 +1,49 @@
-==================================================
-CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
-Started (UTC): 20261130_084940_UTC
-Project: /home/ubuntu/CRAI
-==================================================
+CRAI Windows Updater
+Run status: SUCCEEDED
+Updated: 2026-12-01T00:37:11.4478642+09:00
 
-========== ENVIRONMENT ==========
-[INFO] Host: rust-server
-[INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
-[INFO] Git branch: master
-[INFO] Git commit: bd2f009288a28dfd17ae0bc7de0ac5cea6ca3b67
-[INFO] Git status:
-?? update.sh
-PRETTY_NAME="Ubuntu 24.04.5 LTS"
-NAME="Ubuntu"
-VERSION_ID="24.04"
-VERSION="24.04.5 LTS (Noble Numbat)"
-VERSION_CODENAME=noble
-ID=ubuntu
-ID_LIKE=debian
-HOME_URL="https://www.ubuntu.com/"
-[INFO] CPU cores: 2
-               total        used        free      shared  buff/cache   available
-Mem:           952Mi       356Mi        67Mi       3.9Mi       669Mi       595Mi
-Swap:          4.0Gi       166Mi       3.8Gi
-Filesystem      Size  Used Avail Use% Mounted on
-/dev/sda1        45G   28G   17G  62% /
-[OK] cargo: /home/ubuntu/.cargo/bin/cargo
-[OK] rustc: /home/ubuntu/.cargo/bin/rustc
-[OK] docker: /usr/bin/docker
-[INFO] Cargo: cargo 1.99.1 (5f94df478 2026-08-27)
-[INFO] Rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
-[INFO] Docker: Docker version 29.10.0, build fdd4b8e
-[INFO] Test mode: full
-[INFO] Test group: all
-[INFO] Cargo build jobs: 1
-[INFO] Cargo incremental: 1
+========== Update-CRAI-20261201-003709-173.log ==========
+﻿**********************
+Windows PowerShell 기록 시작
+시작 시간: 20261201003709
+사용자 이름: DESKTOP-NH5J3AF\jackB
+RunAs 사용자: DESKTOP-NH5J3AF\jackB
+구성 이름: 
+Machine: DESKTOP-NH5J3AF (Microsoft Windows NT 10.0.26300.0)
+호스트 응용 프로그램: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
+프로세스 ID: 17636
+PSVersion: 5.1.26100.10068
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10068
+BuildVersion: 10.0.26100.10068
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261201-003709-173.log입니다.
+[업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
+From https://gitlab.com/jim186918/CRAI
+ * branch            master     -> FETCH_HEAD
+경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
+[업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
-========== Backend Cargo Check (automatic lockfile diagnosis and reproducible check) ==========
-[INFO] First, verify the committed dependency lockfile.
-[INFO] First, verify the committed dependency lockfile.
-    Checking crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
-    Checking crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
-error[E0599]: no method named `as_ref` found for enum `Pat` in the current scope
-   --> src/program_analysis.rs:189:69
-    |
-189 | ...zer)) = (node.pat.as_ref(), node.init.as_ref()) {
-    |                      ^^^^^^ method not found in `Pat`
+Already up to date.
+[업데이트 완료] Repository: D:\SaveProject\AI\CRAI
+[현재 버전] HEAD: 8e12f28
 
-error[E0599]: no method named `as_ref` found for enum `Pat` in the current scope
-   --> src/program_analysis.rs:189:69
-    |
-189 | ...zer)) = (node.pat.as_ref(), node.init.as_ref()) {
-    |                      ^^^^^^ method not found in `Pat`
+[완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.
 
-For more information about this error, try `rustc --explain E0599`.
-For more information about this error, try `rustc --explain E0599`.
-error: could not compile `crai-backend` (bin "crai-backend") due to 1 previous error
-error: could not compile `crai-backend` (bin "crai-backend") due to 1 previous error
-[ERROR] cargo check --locked failed for a reason other than a lockfile update.
-[ERROR] cargo check --locked failed for a reason other than a lockfile update.
-[METRIC] Python resource wrapper skipped for shell function: backend_cargo_check_with_lock_recovery
-[FAIL] Backend Cargo Check (automatic lockfile diagnosis and reproducible check) (exit=101)
-[INFO] Cargo test debug info: 0
-[INFO] Cargo test codegen units: 16
-[INFO] Rust test threads: 1
+========== 검증 결과 요약 ==========
+성공: 0; 실패: 0
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261201-003709-173.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261201-003709-173.diagnostics.txt
+**********************
+Windows PowerShell 기록 끝
+종료 시간: 20261201003711
+**********************
 
-========== Backend Cargo Test (full suite, locked, memory constrained) ==========
-   Compiling crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
-error[E0599]: no method named `is_empty` found for struct `embedding::EmbeddingStore` in the current scope
-   --> src/embedding.rs:791:23
-    |
-219 | pub struct EmbeddingStore {
-    | ------------------------- method `is_empty` not found for this struct
-...
-791 |         assert!(store.is_empty());
-    |                       ^^^^^^^^ method not found in `embedding::EmbeddingStore`
-    |
-    = help: items from traits can only be used if the trait is implemented and in scope
-    = note: the following traits define an item `is_empty`, perhaps you need to implement one of them:
-            candidate #1: `ExactSizeIterator`
-            candidate #2: `OverloadSet`
-            candidate #3: `RangeBounds`
-            candidate #4: `bitflags::traits::Flags`
-            candidate #5: `combine::stream::Range`
-            candidate #6: `futures_intrusive::buffer::ring_buffer::RingBuf`
-            candidate #7: `nix::NixPath`
-            candidate #8: `rand::distr::uniform::SampleRange`
-            candidate #9: `rand::seq::slice::IndexedRandom`
-            candidate #10: `sqlx::Row`
-            candidate #11: `toml_edit::table::TableLike`
-help: some of the expressions' fields have a method of the same name
-    |
-791 |         assert!(store.model_id.is_empty());
-    |                       +++++++++
-791 |         assert!(store.records.is_empty());
-    |                       ++++++++
-
-error[E0599]: no method named `as_ref` found for enum `Pat` in the current scope
-   --> src/program_analysis.rs:189:69
-    |
-189 | ...zer)) = (node.pat.as_ref(), node.init.as_ref()) {
-    |                      ^^^^^^ method not found in `Pat`
-
-For more information about this error, try `rustc --explain E0599`.
-error: could not compile `crai-backend` (bin "crai-backend" test) due to 2 previous errors
-[METRIC] elapsed_seconds=624.319 user_seconds=69.062 system_seconds=38.796 peak_rss_kb=566716 exit_code=101
-[FAIL] Backend Cargo Test (full suite, locked, memory constrained) (exit=101)
-
-========== Asset Agent Python QA Unit Tests ==========
-..................
-----------------------------------------------------------------------
-Ran 18 tests in 0.001s
-
-OK
-[METRIC] elapsed_seconds=0.242 user_seconds=0.137 system_seconds=0.036 peak_rss_kb=15288 exit_code=0
-[PASS] Asset Agent Python QA Unit Tests
-[OK] backend/Cargo.lock unchanged.
-
-========== OCI Docker Compose Configuration ==========
-[METRIC] elapsed_seconds=0.967 user_seconds=0.200 system_seconds=0.150 peak_rss_kb=31248 exit_code=0
-[PASS] OCI Docker Compose Configuration
-
-========== OCI Frontend Docker Image Build ==========
- Image crai-frontend-ui:local Building 
-#1 [internal] load local bake definitions
-#1 reading from stdin 530B done
-#1 DONE 0.0s
-
-#2 [internal] load build definition from Dockerfile
-#2 transferring dockerfile: 1.06kB 0.0s done
-#2 DONE 0.1s
-
-#3 [internal] load metadata for docker.io/library/node:22-bookworm-slim
-#3 DONE 2.2s
-
-#4 [internal] load metadata for docker.io/library/nginx:1.27-alpine
-#4 DONE 2.2s
-
-#5 [internal] load .dockerignore
-#5 transferring context: 131B done
-#5 DONE 0.0s
-
-#6 [internal] load build context
-#6 transferring context: 1.55kB 0.2s done
-#6 DONE 0.3s
-
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 ...
-
-#8 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.5s done
-#8 DONE 0.6s
-
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.4s done
-#7 DONE 0.5s
-
-#9 [frontend-build 2/6] WORKDIR /app
-#9 CACHED
-
-#10 [frontend-build 4/6] RUN npm ci
-#10 CACHED
-
-#11 [frontend-build 5/6] COPY frontend/ ./
-#11 CACHED
-
-#12 [frontend-build 6/6] RUN npm run build
-#12 CACHED
-
-#13 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
-#13 CACHED
-
-#14 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
-#14 CACHED
-
-#15 [frontend-runtime 3/3] COPY nginx.conf /etc/nginx/conf.d/default.conf
-#15 CACHED
-
-#16 exporting to image
-#16 exporting layers 0.1s done
-#16 exporting manifest sha256:9faa7c910f5246cf0d23127ebd2e92ddcda4296f22036da2c661acee0937fe8d done
-#16 exporting config sha256:e0e3b11efa4d91c671c1a3e6b30f082aec38ac3caab5dbd1c1633275cd1cf63a done
-#16 exporting attestation manifest sha256:645dee30a7051265816bc14f1f98ef8e5fc00818ac827eecef7df040a8de5a99
-#16 exporting attestation manifest sha256:645dee30a7051265816bc14f1f98ef8e5fc00818ac827eecef7df040a8de5a99 0.0s done
-#16 exporting manifest list sha256:400c8ef3cb6a5fccfa2acc950a03d84fd58ece2a3f399e89b0b59b336ac0610b 0.1s done
-#16 naming to docker.io/library/crai-frontend-ui:local done
-#16 unpacking to docker.io/library/crai-frontend-ui:local
-#16 unpacking to docker.io/library/crai-frontend-ui:local 0.0s done
-#16 DONE 0.6s
-
-#17 resolving provenance for metadata file
-#17 DONE 0.1s
- Image crai-frontend-ui:local Built 
-[METRIC] elapsed_seconds=7.516 user_seconds=0.856 system_seconds=0.557 peak_rss_kb=59816 exit_code=0
-[PASS] OCI Frontend Docker Image Build
-
-==================================================
-CRAI PIPELINE SUMMARY
-==================================================
-Total steps : 5
-Passed      : 3
-Failed      : 2
-Skipped     : 0
-Local logs  : /home/ubuntu/CRAI/test-logs/20261130_084940_UTC
-[FAILED] CRAI PIPELINE
-
-[EXIT] test.sh exit code: 1
+========== Update-CRAI-20261201-003709-173.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-01T00:37:09.1764279+09:00
+Run status: SUCCEEDED
+Finished: 2026-12-01T00:37:11.4353535+09:00
