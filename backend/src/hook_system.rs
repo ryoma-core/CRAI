@@ -363,12 +363,68 @@ pub fn dispatch_request_lifecycle(
         }
     }
 
+    let receipt_count = receipts.len();
     json!({
         "schema": "crai-hook-lifecycle/1.0.0",
         "request_id": request_id,
         "dispatch_mode": "synchronous_observer",
         "side_effects": false,
         "receipts": receipts,
-        "receipt_count": receipts.len()
+        "receipt_count": receipt_count
     })
+}
+
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_dispatch_emits_one_receipt_per_registered_event_handler() {
+        let plan = plan_request("code_engineering", 4, true, true, true);
+        let dispatch = dispatch_request_lifecycle("code_engineering", true, &plan);
+        assert_eq!(dispatch["schema"], "crai-hook-lifecycle/1.0.0");
+        assert_eq!(dispatch["dispatch_mode"], "synchronous_observer");
+        assert_eq!(dispatch["side_effects"], false);
+        assert_eq!(dispatch["receipt_count"], 3);
+        let receipts = dispatch["receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), 3);
+        assert_eq!(receipts[0]["event"], "request_received");
+        assert_eq!(receipts[1]["event"], "intent_resolved");
+        assert_eq!(receipts[2]["event"], "hook_plan_created");
+    }
+
+    #[test]
+    fn lifecycle_receipts_share_request_correlation_id() {
+        let plan = plan_request("knowledge_lookup", 1, false, false, false);
+        let dispatch = dispatch_request_lifecycle("knowledge_lookup", false, &plan);
+        let request_id = dispatch["request_id"].as_str().unwrap();
+        for receipt in dispatch["receipts"].as_array().unwrap() {
+            assert_eq!(receipt["receipt"]["request_id"], request_id);
+            assert_eq!(receipt["receipt"]["status"], "observed");
+        }
+    }
+
+    #[test]
+    fn dag_and_parallel_review_are_conditional_recommendations() {
+        let plan = plan_request("code_engineering", 4, true, true, true);
+        let ids = plan["selected_hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|hook| hook["hook_id"].as_str())
+            .collect::<Vec<_>>();
+        assert!(ids.contains(&"parallel_review"));
+        assert!(ids.contains(&"dag_execution"));
+
+        let simple = plan_request("code_engineering", 1, false, false, true);
+        let simple_ids = simple["selected_hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|hook| hook["hook_id"].as_str())
+            .collect::<Vec<_>>();
+        assert!(!simple_ids.contains(&"parallel_review"));
+        assert!(!simple_ids.contains(&"dag_execution"));
+    }
 }
