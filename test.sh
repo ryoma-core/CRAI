@@ -182,9 +182,15 @@ run_step() {
         if [ -s "$metric_file" ]; then
             cat "$metric_file" | tee -a "$PIPELINE_LOG"
         fi
+    elif declare -F "$1" >/dev/null 2>&1; then
+        # Shell functions (for example backend_cargo_check_with_lock_recovery)
+        # cannot be invoked as child executables by the Python metrics wrapper.
+        "$@" 2>&1 | tee -a "$PIPELINE_LOG"
+        status=${PIPESTATUS[0]}
+        log "[METRIC] Python resource wrapper skipped for shell function: $1"
     elif command -v python3 >/dev/null 2>&1; then
         # OCI images may omit /usr/bin/time. Python's resource module provides
-        # child CPU time and peak RSS without changing the wrapped command.
+        # child CPU time and peak RSS without changing executable commands.
         python3 -c '
 import resource, subprocess, sys, time
 started = time.monotonic()
