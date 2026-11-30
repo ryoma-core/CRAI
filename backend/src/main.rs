@@ -7509,11 +7509,21 @@ async fn chat(
     let status = response.status();
 
     let mut body: Value = response.json().await.map_err(|error| {
+        let lifecycle_event = hook_system::dispatch_engine_event(
+            &hook_request_id,
+            "generation_failed",
+            cognitive_plan.intent.as_str(),
+            json!({
+                "failure_stage": "runtime_response_decode",
+                "error": error.to_string()
+            }),
+        );
         (
             StatusCode::BAD_GATEWAY,
             Json(json!({
                 "error": "Invalid response from llama.cpp",
-                "details": error.to_string()
+                "details": error.to_string(),
+                "crai_hook_lifecycle": lifecycle_event
             })),
         )
     })?;
