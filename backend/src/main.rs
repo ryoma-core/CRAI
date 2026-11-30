@@ -41,6 +41,7 @@ mod knowledge_acquisition_eval;
 mod knowledge_diff;
 mod knowledge_extraction;
 mod knowledge_search;
+mod hook_system;
 mod patch_engine;
 mod pipeline;
 mod program_analysis;
@@ -6917,10 +6918,23 @@ async fn chat(
                 &prompt_question,
             ))
         });
-    let dynamic_reasoning_plan = cognitive_plan
+    let has_project_context = payload.get("project_id").and_then(Value::as_str).is_some();
+    let hook_plan = cognitive_plan
         .as_ref()
-        .map(|plan| plan.reasoning.as_json())
-        .unwrap_or_else(|| json!({}));
+        .map(|plan| hook_system::plan_request(
+            plan.intent.as_str(),
+            plan.reasoning.complexity,
+            plan.reasoning.verification_required,
+            plan.reasoning.recommended_parallel_review,
+            has_project_context,
+        ))
+        .unwrap_or_else(|| hook_system::plan_request(
+            "general_conversation", 0, false, false, has_project_context
+        ));
+    let dynamic_reasoning_plan = json!({
+        "reasoning": cognitive_plan.as_ref().map(|plan| plan.reasoning.as_json()).unwrap_or_else(|| json!({})),
+        "hook_plan": hook_plan
+    });
     if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
         if let Some(system_message) = messages.iter_mut()
             .find(|message| message.get("role").and_then(Value::as_str) == Some("system"))
