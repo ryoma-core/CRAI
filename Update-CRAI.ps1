@@ -199,103 +199,77 @@ function Publish-RunLogs {
         return $false
     }
 
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $encodedProject = [Uri]::EscapeDataString($project)
-    $uploaded = 0
-    $failed = 0
-    $maxBytes = 8MB
-
+    # The OCI workflow maintains exactly one rolling log at repository root.
+    # Combine this run's transcript and diagnostics, then replace that file
+    # in-place with one Repository Files API PUT and one commit.
+    $sections = @()
     foreach ($path in $Paths) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "로그 파일을 찾을 수 없습니다: $path"
         }
 
         $bytes = [System.IO.File]::ReadAllBytes($path)
-        if ($bytes.Length -gt $maxBytes) {
-            $offset = $bytes.Length - [int]$maxBytes
-            $tail = [System.Text.Encoding]::UTF8.GetString($bytes, $offset, [int]$maxBytes)
-            $content = '[NOTICE] Uploaded tail only. Full log remains local: ' + $path + [Environment]::NewLine + $tail
-        }
-        else {
-            $content = [System.Text.Encoding]::UTF8.GetString($bytes)
-        }
-
-        $filePath = 'update-logs/' + (Split-Path -Leaf $path)
-        $encodedFilePath = [Uri]::EscapeDataString($filePath)
-        $uri = $apiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/files/' + $encodedFilePath
-        $payload = @{
-            branch = $branch
-            content = $content
-            commit_message = "chore(update): upload updater log ($Status) [skip ci]"
-            encoding = 'text'
-        }
-        $json = $payload | ConvertTo-Json -Depth 5 -Compress
-        $response = $null
-
-        # Fine-grained token permission mapping:
-        # POST /repository/files/:file_path requires Repository -> Create.
-        # This matches the existing CRAI updater token permissions.
-        foreach ($mode in @('PrivateToken', 'Bearer')) {
-            $candidate = Invoke-GitLabRequest -Uri $uri -Method 'POST' -Token $token -Body $json -AuthMode $mode
-            Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, Repository Files API ({1}): HTTP {2}" -f $mode, (Split-Path -Leaf $path), $candidate.StatusCode)
-            $response = $candidate
-
-            if ($candidate.StatusCode -in @(200, 201)) { break }
-            if ($candidate.StatusCode -notin @(401, 403)) { break }
-        }
-
-        if ($response.StatusCode -in @(200, 201)) {
-            $uploaded++
-            Add-Diagnostic ("[로그 파일 업로드 성공] {0}" -f (Split-Path -Leaf $path))
-            continue
-        }
-
-        $bodyText = [string]$response.Content
-        if ($bodyText.Length -gt 2000) { $bodyText = $bodyText.Substring(0, 2000) }
-        $failed++
-        Add-Diagnostic ("[로그 파일 업로드 실패] {0}, HTTP {1}" -f (Split-Path -Leaf $path), $response.StatusCode)
-        if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
-            Add-Diagnostic ("[GitLab 응답 본문] " + $bodyText)
-        }
-        if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
-            Add-Diagnostic ("[네트워크 오류] " + $response.Error)
-        }
-        Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
-
-        # A file created by a previous interrupted run can be updated using
-        # the token's existing Repository -> Update permission.
-        if ($response.StatusCode -eq 400 -and $bodyText -match '(?i)already exists|has already been taken') {
-            $updatePayload = @{
-                branch = $branch
-                content = $content
-                commit_message = "chore(update): refresh updater log ($Status) [skip ci]"
-                encoding = 'text'
-            } | ConvertTo-Json -Depth 5 -Compress
-            foreach ($mode in @('PrivateToken', 'Bearer')) {
-                $candidate = Invoke-GitLabRequest -Uri $uri -Method 'PUT' -Token $token -Body $updatePayload -AuthMode $mode
-                Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, Repository Files Update API ({1}): HTTP {2}" -f $mode, (Split-Path -Leaf $path), $candidate.StatusCode)
-                $response = $candidate
-                if ($candidate.StatusCode -in @(200, 201)) { break }
-                if ($candidate.StatusCode -notin @(401, 403)) { break }
-            }
-            if ($response.StatusCode -in @(200, 201)) {
-                $failed--
-                $uploaded++
-                Add-Diagnostic ("[기존 로그 파일 갱신 성공] {0}" -f (Split-Path -Leaf $path))
-            }
-        }
+        $content = [System.Text.Encoding]::UTF8.GetString($bytes)
+        $sections += @(
+            "========== $([System.IO.Path]::GetFileName($path)) =========="
+            $content.TrimEnd()
+        ) -join [Environment]::NewLine
     }
 
-    if ($failed -eq 0) {
-        $message = "[로그 업로드 성공] $uploaded개 로그 파일을 '$branch' Branch에 게시했습니다. 파일별 Commit으로 기록했습니다."
+    $fullContent = @(
+        "CRAI Windows Updater"
+        "Run status: $Status"
+        "Updated: $(Get-Date -Format o)"
+        ''
+        ($sections -join ([Environment]::NewLine + [Environment]::NewLine))
+    ) -join [Environment]::NewLine
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $encodedProject = [Uri]::EscapeDataString($project)
+    $filePath = 'OCI-TEST-LATEST.log'
+    $encodedFilePath = [Uri]::EscapeDataString($filePath)
+    $uri = $apiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/files/' + $encodedFilePath
+    $payload = @{
+        branch = $branch
+        content = $fullContent
+        commit_message = "chore(update): overwrite OCI-TEST-LATEST.log ($Status) [skip ci]"
+        encoding = 'text'
+    }
+    $json = $payload | ConvertTo-Json -Depth 5 -Compress
+    $response = $null
+
+    # PUT updates the existing file. This is deliberately one file and one commit.
+    foreach ($mode in @('PrivateToken', 'Bearer')) {
+        $candidate = Invoke-GitLabRequest -Uri $uri -Method 'PUT' -Token $token -Body $json -AuthMode $mode
+        Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, {1} 전체 덮어쓰기: HTTP {2}" -f $mode, $filePath, $candidate.StatusCode)
+        $response = $candidate
+        if ($candidate.StatusCode -in @(200, 201)) { break }
+        if ($candidate.StatusCode -notin @(401, 403)) { break }
+    }
+
+    if ($response.StatusCode -in @(200, 201)) {
+        $message = "[로그 업로드 성공] '$filePath' 파일 전체 내용을 덮어썼습니다. Commit: $($response.StatusCode)"
         Write-Host $message -ForegroundColor Green
         Add-Diagnostic $message
         return $true
     }
 
-    $message = "[로그 업로드 부분 실패] 성공 $uploaded개, 실패 $failed개. Repository 업데이트에는 영향을 주지 않았으며 로컬 로그를 보존했습니다."
+    $bodyText = [string]$response.Content
+    if ($bodyText.Length -gt 3000) { $bodyText = $bodyText.Substring(0, 3000) }
+    $message = "[로그 업로드 실패] '$filePath' 전체 덮어쓰기가 HTTP $($response.StatusCode)를 반환했습니다. 로컬 로그는 보존했습니다."
     Write-Warning $message
     Add-Diagnostic $message
+    if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
+        Add-Diagnostic ("[GitLab 응답 본문] " + $bodyText)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
+        Add-Diagnostic ("[네트워크 오류] " + $response.Error)
+    }
+    Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
+
+    if ($response.StatusCode -eq 403) {
+        Add-Diagnostic '[확인 항목] 기존 OCI-TEST-LATEST.log 파일에 대한 Repository Update 권한 또는 master Branch 정책을 확인하세요.'
+    }
     return $false
 }
 
