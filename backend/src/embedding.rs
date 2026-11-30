@@ -341,6 +341,11 @@ impl EmbeddingStore {
         self.records.len()
     }
 
+    /// Returns whether the store currently contains no embedding records.
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
     pub fn get(&self, chunk_id: &str) -> Option<&EmbeddingRecord> {
         self.records.get(chunk_id)
     }
@@ -693,6 +698,7 @@ mod tests {
             vec!["chunk-b".to_string()]
         );
         assert_eq!(store.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+        assert!(!store.is_empty());
     }
 
     #[test]

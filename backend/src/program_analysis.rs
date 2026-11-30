@@ -186,7 +186,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
     }
 
     fn visit_local(&mut self, node: &'ast syn::Local) {
-        if let (Pat::Ident(pattern), Some(initializer)) = (node.pat.as_ref(), node.init.as_ref()) {
+        if let (Pat::Ident(pattern), Some(initializer)) = (&node.pat, node.init.as_ref()) {
             self.record_assignment(&pattern.ident.to_string(), &initializer.expr);
         }
         visit::visit_local(self, node);
