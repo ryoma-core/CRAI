@@ -8752,11 +8752,11 @@ mod deterministic_claim_evidence_tests {
     }
 
     #[test]
-    fn numeric_mismatch_is_deterministically_contradicted() {
+    fn numeric_mismatch_is_deferred_without_semantic_proof() {
         let lines = vec![json!({"content":"The service listens on port 8082."})];
         assert_eq!(
-            deterministic_claim_evidence_status("The service listens on port 8081.", &lines).map(|result| result.0),
-            Some("contradicted")
+            deterministic_claim_evidence_status("The service listens on port 8081.", &lines),
+            None
         );
     }
 
