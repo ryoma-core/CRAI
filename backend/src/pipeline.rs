@@ -1054,9 +1054,7 @@ impl CheckpointJournal {
                             Err(error) => {
                                 // A malformed complete record is not trusted. Its
                                 // document will be reprocessed on the next build.
-                                eprintln!(
-                                    "Ignoring invalid checkpoint journal record: {error}"
-                                );
+                                eprintln!("Ignoring invalid checkpoint journal record: {error}");
                             }
                         }
                     }
@@ -2780,8 +2778,10 @@ mod tests {
 
     #[test]
     fn checkpoint_journal_recovers_complete_final_record_without_newline() {
-        let root =
-            std::env::temp_dir().join(format!("crai-checkpoint-journal-no-newline-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "crai-checkpoint-journal-no-newline-{}",
+            Uuid::new_v4()
+        ));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("checkpoint-journal.jsonl");
         let entry = CheckpointJournalEntry {

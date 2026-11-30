@@ -1,7 +1,11 @@
-use axum::{extract::{Path, State}, http::StatusCode, Json};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
 use serde::Serialize;
-use sqlx::Row;
 use serde_json::{json, Value};
+use sqlx::Row;
 use std::{collections::BTreeSet, sync::Arc};
 use syn::visit::{self, Visit};
 use syn::{Expr, FnArg, ItemFn, Pat};
@@ -63,14 +67,20 @@ impl<'ast> Visit<'ast> for ExprFacts {
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let Expr::Path(path) = node.func.as_ref() {
-            let name = path.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::");
+            let name = path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .join("::");
             if is_source_name(&name) {
                 self.source_seen = true;
             }
         }
         for argument in &node.args {
             self.visit_expr(argument);
-        };
+        }
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
@@ -84,22 +94,45 @@ impl<'ast> Visit<'ast> for ExprFacts {
 
 fn is_source_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    ["env::var", "args", "stdin", "read_line", "read_to_string", "request", "query", "payload", "body"]
-        .iter().any(|part| name.contains(part))
+    [
+        "env::var",
+        "args",
+        "stdin",
+        "read_line",
+        "read_to_string",
+        "request",
+        "query",
+        "payload",
+        "body",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
 }
 
 fn is_sink_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
-        "command::new", "process::command", "sqlx::query", "query_as",
-        "fs::write", "file::create", "tcpstream::connect", "openoptions::open",
-    ].iter().any(|part| name.contains(part))
+        "command::new",
+        "process::command",
+        "sqlx::query",
+        "query_as",
+        "fs::write",
+        "file::create",
+        "tcpstream::connect",
+        "openoptions::open",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
 }
 
 fn simple_ident(expr: &Expr) -> Option<String> {
     if let Expr::Path(path) = expr {
         if path.qself.is_none() && path.path.segments.len() == 1 {
-            return path.path.segments.first().map(|segment| segment.ident.to_string());
+            return path
+                .path
+                .segments
+                .first()
+                .map(|segment| segment.ident.to_string());
         }
     }
     None
@@ -129,14 +162,23 @@ impl FlowVisitor {
                 });
             }
         }
-        if facts.source_seen || facts.identifiers.iter().any(|name| self.tainted.contains(name)) {
+        if facts.source_seen
+            || facts
+                .identifiers
+                .iter()
+                .any(|name| self.tainted.contains(name))
+        {
             self.tainted.insert(target.to_string());
         } else {
             self.tainted.remove(target);
         }
     }
 
-    fn record_sink(&mut self, sink: &str, args: &syn::punctuated::Punctuated<Expr, syn::token::Comma>) {
+    fn record_sink(
+        &mut self,
+        sink: &str,
+        args: &syn::punctuated::Punctuated<Expr, syn::token::Comma>,
+    ) {
         let mut tainted = BTreeSet::new();
         for arg in args {
             let mut facts = ExprFacts::default();
@@ -172,8 +214,11 @@ impl<'ast> Visit<'ast> for FlowVisitor {
             if let FnArg::Typed(argument) = input {
                 if let Pat::Ident(pattern) = argument.pat.as_ref() {
                     let name = pattern.ident.to_string().to_ascii_lowercase();
-                    if ["request", "input", "query", "payload", "body", "command", "path", "args"]
-                        .iter().any(|candidate| name.contains(candidate))
+                    if [
+                        "request", "input", "query", "payload", "body", "command", "path", "args",
+                    ]
+                    .iter()
+                    .any(|candidate| name.contains(candidate))
                     {
                         self.tainted.insert(pattern.ident.to_string());
                     }
@@ -201,7 +246,13 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let Expr::Path(path) = node.func.as_ref() {
-            let sink = path.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::");
+            let sink = path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .join("::");
             if is_sink_name(&sink) {
                 self.record_sink(&sink, &node.args);
             }
@@ -270,15 +321,20 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     }
 
     visitor.edges.sort_by(|a, b| {
-        (&a.function, &a.source_variable, &a.target_variable)
-            .cmp(&(&b.function, &b.source_variable, &b.target_variable))
+        (&a.function, &a.source_variable, &a.target_variable).cmp(&(
+            &b.function,
+            &b.source_variable,
+            &b.target_variable,
+        ))
     });
     visitor.edges.dedup_by(|a, b| {
         a.function == b.function
             && a.source_variable == b.source_variable
             && a.target_variable == b.target_variable
     });
-    visitor.findings.sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
+    visitor
+        .findings
+        .sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
     visitor.control.representation = "syntax_control_flow_summary_not_executable_cfg";
 
     Ok(ProgramAnalysis {
@@ -311,8 +367,13 @@ pub fn serialize_workspace_analysis(
     if is_rust {
         let text = std::str::from_utf8(source).map_err(|e| e.to_string())?;
         let report = analyze_rust_source(text)?;
-        let object = value.as_object_mut().ok_or_else(|| "semantic analysis did not serialize as an object".to_string())?;
-        object.insert("program_analysis".to_string(), serde_json::to_value(report).map_err(|e| e.to_string())?);
+        let object = value
+            .as_object_mut()
+            .ok_or_else(|| "semantic analysis did not serialize as an object".to_string())?;
+        object.insert(
+            "program_analysis".to_string(),
+            serde_json::to_value(report).map_err(|e| e.to_string())?,
+        );
     }
     serde_json::to_string(&value).map_err(|e| e.to_string())
 }
@@ -326,10 +387,12 @@ pub async fn analyze_project(
         "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
     ).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
-    let scan_id = scan_id.ok_or_else(|| (
-        StatusCode::NOT_FOUND,
-        Json(json!({"error":"Project has no workspace scan"})),
-    ))?;
+    let scan_id = scan_id.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Project has no workspace scan"})),
+        )
+    })?;
     let rows = sqlx::query(
         "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND language='rust' AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
     ).bind(&scan_id).fetch_all(&state.agent_db).await
@@ -367,17 +430,28 @@ pub async fn analyze_project(
                     finding
                 }));
             }
-            if let Some(slice) = program.get("backward_slice_variables").and_then(Value::as_array) {
+            if let Some(slice) = program
+                .get("backward_slice_variables")
+                .and_then(Value::as_array)
+            {
                 for variable in slice.iter().filter_map(Value::as_str) {
                     backward_slice_variables.insert(variable.to_string());
                 }
             }
             if let Some(summary) = program.get("control_flow") {
-                control.functions += summary.get("functions").and_then(Value::as_u64).unwrap_or(0) as usize;
-                control.branches += summary.get("branches").and_then(Value::as_u64).unwrap_or(0) as usize;
-                control.matches += summary.get("matches").and_then(Value::as_u64).unwrap_or(0) as usize;
+                control.functions += summary
+                    .get("functions")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                control.branches +=
+                    summary.get("branches").and_then(Value::as_u64).unwrap_or(0) as usize;
+                control.matches +=
+                    summary.get("matches").and_then(Value::as_u64).unwrap_or(0) as usize;
                 control.loops += summary.get("loops").and_then(Value::as_u64).unwrap_or(0) as usize;
-                control.early_returns += summary.get("early_returns").and_then(Value::as_u64).unwrap_or(0) as usize;
+                control.early_returns += summary
+                    .get("early_returns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
             }
             files.push(path);
         }
@@ -426,9 +500,16 @@ mod tests {
         "#;
         let report = analyze_rust_source(source).unwrap();
         assert_eq!(report.taint_findings.len(), 1);
-        assert!(report.backward_slice_variables.contains(&"command".to_string()));
-        assert!(report.backward_slice_variables.contains(&"request".to_string()));
-        assert!(!report.data_flow_edges.iter().any(|edge| edge.source_variable == "new" || edge.source_variable == "var"));
+        assert!(report
+            .backward_slice_variables
+            .contains(&"command".to_string()));
+        assert!(report
+            .backward_slice_variables
+            .contains(&"request".to_string()));
+        assert!(!report
+            .data_flow_edges
+            .iter()
+            .any(|edge| edge.source_variable == "new" || edge.source_variable == "var"));
     }
 
     #[test]
@@ -440,10 +521,14 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        assert!(!report.data_flow_edges.iter().any(|edge| edge.source_variable == "OS"));
-        assert!(report.data_flow_edges.iter().any(|edge| {
-            edge.source_variable == "os_name" && edge.target_variable == "copied"
-        }));
+        assert!(!report
+            .data_flow_edges
+            .iter()
+            .any(|edge| edge.source_variable == "OS"));
+        assert!(report
+            .data_flow_edges
+            .iter()
+            .any(|edge| { edge.source_variable == "os_name" && edge.target_variable == "copied" }));
     }
 
     #[test]
@@ -465,7 +550,10 @@ mod tests {
     #[test]
     fn reports_analysis_limits_instead_of_claiming_complete_cfg() {
         let report = analyze_rust_source("fn main() {}").unwrap();
-        assert!(report.control_flow.representation.contains("not_executable_cfg"));
+        assert!(report
+            .control_flow
+            .representation
+            .contains("not_executable_cfg"));
         assert!(!report.limitations.is_empty());
     }
 }

@@ -61,9 +61,9 @@ fn extract_numbered_items(text: &str) -> Vec<NumberedItem> {
 }
 
 fn label_has_word_prefix(value: &str, prefix: &str) -> bool {
-    value.strip_prefix(prefix).is_some_and(|suffix| {
-        suffix.is_empty() || suffix.starts_with(char::is_whitespace)
-    })
+    value
+        .strip_prefix(prefix)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(char::is_whitespace))
 }
 
 fn item_matches(requested: &NumberedItem, candidate: &NumberedItem) -> bool {
@@ -100,9 +100,10 @@ pub fn validate_response(response: &mut Value, question: &str) {
     let mut matched = Vec::new();
     let mut missing = Vec::new();
     for item in &requested {
-        let candidate = answered.iter().enumerate().find(|(index, candidate)| {
-            !consumed[*index] && item_matches(item, candidate)
-        });
+        let candidate = answered
+            .iter()
+            .enumerate()
+            .find(|(index, candidate)| !consumed[*index] && item_matches(item, candidate));
         if let Some((index, _)) = candidate {
             consumed[index] = true;
             matched.push(format!("{}. {}", item.number, item.label));
@@ -240,7 +241,13 @@ mod tests {
         validate_response(&mut response, "1. Ownership\n1. Borrowing");
         assert_eq!(response["crai_completeness"]["status"], "incomplete");
         assert_eq!(response["crai_completeness"]["requested_sections"], 2);
-        assert_eq!(response["crai_completeness"]["missing_sections"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            response["crai_completeness"]["missing_sections"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -253,8 +260,20 @@ mod tests {
         });
         validate_response(&mut response, "1. Ownership\n1. Ownership");
         assert_eq!(response["crai_completeness"]["status"], "incomplete");
-        assert_eq!(response["crai_completeness"]["matched_sections"].as_array().unwrap().len(), 1);
-        assert_eq!(response["crai_completeness"]["missing_sections"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            response["crai_completeness"]["matched_sections"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            response["crai_completeness"]["missing_sections"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -267,7 +286,13 @@ mod tests {
         });
         validate_response(&mut response, "1. Ownership\n1. Ownership");
         assert_eq!(response["crai_completeness"]["status"], "complete");
-        assert_eq!(response["crai_completeness"]["matched_sections"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            response["crai_completeness"]["matched_sections"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

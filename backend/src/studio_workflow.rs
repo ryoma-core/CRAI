@@ -1068,8 +1068,13 @@ async fn claim_ready_tasks_impl(
     let expires = now.saturating_add(2 * 60 * 60);
     let (resource_parallelism, resource_decision) =
         crate::engineering_intelligence::effective_parallelism(
-            &state.agent_db, &project_id, requested, now
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            &state.agent_db,
+            &project_id,
+            requested,
+            now,
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let mut tx = state
         .agent_db
         .begin()
@@ -1344,10 +1349,19 @@ async fn claim_ready_tasks_impl(
     // The scheduler only starts work after the explicit claim API call.
     let launched_count = claimed.len();
     if let Err(error) = crate::engineering_intelligence::record_scheduler_observation(
-        &state.agent_db, &project_id, requested, effective_parallelism,
-        resource_decision, launched_count, now
-    ).await {
-        eprintln!("Engineering scheduler telemetry could not be persisted for {project_id}: {error}");
+        &state.agent_db,
+        &project_id,
+        requested,
+        effective_parallelism,
+        resource_decision,
+        launched_count,
+        now,
+    )
+    .await
+    {
+        eprintln!(
+            "Engineering scheduler telemetry could not be persisted for {project_id}: {error}"
+        );
     }
     for claim in claimed.iter().cloned() {
         let task_id = claim["task_id"].as_str().unwrap_or_default().to_string();
@@ -1792,7 +1806,7 @@ pub async fn get_dag_scheduler_status(
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let now_unix=SystemTime::now()
+    let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;

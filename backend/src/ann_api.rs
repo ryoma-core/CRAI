@@ -2,11 +2,7 @@ use crate::{
     ann_dataset::{AnnQuerySet, AnnQuerySetExpectation},
     ann_hnsw, AppState,
 };
-use axum::{
-    extract::State,
-    http::StatusCode,
-    Json,
-};
+use axum::{extract::State, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -608,15 +604,27 @@ pub async fn run_ef_sweep(
 ) -> ApiResult {
     if request.dataset_id.trim().is_empty()
         || request.dataset_id.len() > 128
-        || !request.dataset_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !request
+            .dataset_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err(error(StatusCode::BAD_REQUEST, "dataset_id contains invalid characters"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "dataset_id contains invalid characters",
+        ));
     }
     if request.ef_search_values.is_empty() || request.ef_search_values.len() > 16 {
-        return Err(error(StatusCode::BAD_REQUEST, "ef_search_values must contain between 1 and 16 values"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "ef_search_values must contain between 1 and 16 values",
+        ));
     }
     let provider = state.embedding_provider.clone().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "Embedding provider is not configured")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Embedding provider is not configured",
+        )
     })?;
     let (generation, chunks, embeddings) =
         active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
@@ -624,20 +632,35 @@ pub async fn run_ef_sweep(
     let (count, dimensions, _) = ann_hnsw::inspect_source(&embeddings, provider.model_id())
         .map_err(|e| error(StatusCode::CONFLICT, e))?;
     if count != ids.len() {
-        return Err(error(StatusCode::CONFLICT, "Embedding and Chunk counts do not match"));
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Embedding and Chunk counts do not match",
+        ));
     }
     let expected = query_set_expectation(&generation, provider.model_id(), dimensions, &ids);
-    let query_path = evaluation_dir(&state.knowledge_root).join("QuerySets").join(format!("{}.json", request.dataset_id));
+    let query_path = evaluation_dir(&state.knowledge_root)
+        .join("QuerySets")
+        .join(format!("{}.json", request.dataset_id));
     let (dataset, validation) = AnnQuerySet::load_validated(&query_path, &expected)
         .map_err(|e| error(StatusCode::CONFLICT, e))?;
     let artifact = latest_generation_artifact(&state.knowledge_root, &generation)
         .map_err(|e| error(StatusCode::CONFLICT, e))?;
     let report = ann_hnsw::run_hnsw_ef_sweep(
-        &artifact, &embeddings, &generation, &dataset, provider.as_ref(), &request.ef_search_values,
-    ).await.map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
+        &artifact,
+        &embeddings,
+        &generation,
+        &dataset,
+        provider.as_ref(),
+        &request.ef_search_values,
+    )
+    .await
+    .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
     let report_id = uuid::Uuid::new_v4().to_string();
-    let report_path = evaluation_dir(&state.knowledge_root).join("Reports").join(format!("{report_id}.json"));
-    atomic_new_json(&report_path, &report).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let report_path = evaluation_dir(&state.knowledge_root)
+        .join("Reports")
+        .join(format!("{report_id}.json"));
+    atomic_new_json(&report_path, &report)
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "success": true, "report_id": report_id, "report_path": report_path.to_string_lossy(),
         "dataset_validation": validation, "report": report, "default_retrieval_unchanged": true

@@ -49,7 +49,10 @@ Development permissions: suggest code={suggest_code}; modify files={modify_files
         suggest_code = config.project_rules.development.ai_may_suggest_code,
         modify_files = config.project_rules.development.ai_may_modify_files,
         execute_build = config.project_rules.development.ai_may_execute_build,
-        user_controls_build_testing = config.project_rules.development.user_controls_build_and_testing,
+        user_controls_build_testing = config
+            .project_rules
+            .development
+            .user_controls_build_and_testing,
     );
 
     // Keep language-specific conventions compact; apply_to_payload injects them only for engineering work.

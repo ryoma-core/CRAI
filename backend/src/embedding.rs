@@ -703,10 +703,8 @@ mod tests {
 
     #[test]
     fn save_records_atomically_replaces_an_existing_checkpoint() {
-        let root = std::env::temp_dir().join(format!(
-            "crai-embedding-replace-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("crai-embedding-replace-{}", uuid::Uuid::new_v4()));
         let path = root.join("batch.jsonl");
 
         EmbeddingStore::save_records(

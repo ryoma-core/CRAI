@@ -27,7 +27,6 @@ pub struct UpdateProfile {
     pub boundaries: Value,
 }
 
-
 /// Creates the persistent hierarchical memory index. Experience records remain
 /// the source of truth; these nodes are a rebuildable projection.
 pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
@@ -70,7 +69,8 @@ pub async fn consolidate_memories(
 ) -> ApiResult {
     let limit = request.limit.unwrap_or(256).clamp(1, 500);
     crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, limit as i64)
-        .await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let rows = sqlx::query(
         "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
@@ -83,11 +83,19 @@ pub async fn consolidate_memories(
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
          ),'quarantined')='active'
          ORDER BY created_at DESC,id LIMIT ?",
-    ).bind(limit as i64).fetch_all(&state.agent_db).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default().as_secs() as i64;
-    let mut tx = state.agent_db.begin().await
+    )
+    .bind(limit as i64)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for row in rows {
@@ -102,13 +110,30 @@ pub async fn consolidate_memories(
         let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
         let outcome_class = experience_outcome_class_with_provenance(
             &outcome,
-            row.try_get::<Option<String>,_>("source_run_id").ok().flatten().as_deref(),
-            row.try_get::<Option<String>,_>("verification_run_id").ok().flatten().as_deref(),
-            row.try_get::<Option<String>,_>("artifact_path").ok().flatten().as_deref(),
-            row.try_get::<String,_>("artifact_sha256").unwrap_or_default().as_str(),
-            row.try_get::<String,_>("verifier_identity").unwrap_or_default().as_str(),
-            row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
-            row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
+            row.try_get::<Option<String>, _>("source_run_id")
+                .ok()
+                .flatten()
+                .as_deref(),
+            row.try_get::<Option<String>, _>("verification_run_id")
+                .ok()
+                .flatten()
+                .as_deref(),
+            row.try_get::<Option<String>, _>("artifact_path")
+                .ok()
+                .flatten()
+                .as_deref(),
+            row.try_get::<String, _>("artifact_sha256")
+                .unwrap_or_default()
+                .as_str(),
+            row.try_get::<String, _>("verifier_identity")
+                .unwrap_or_default()
+                .as_str(),
+            row.try_get::<Option<i64>, _>("verified_at_unix")
+                .ok()
+                .flatten(),
+            row.try_get::<String, _>("verification_status")
+                .unwrap_or_else(|_| "unverified".into())
+                .as_str(),
         );
         let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
         let root_id = format!("tier-root:{tier}");
@@ -140,14 +165,15 @@ pub async fn consolidate_memories(
                 "decision":decision,
                 "rationale":rationale,
                 "outcome":outcome
-            })
+            }),
         };
         let content = json!({
             "representation":representation,
             "tags":tags_value,
             "reuse_policy":experience_reuse_policy(outcome_class),
             "consolidation_action":consolidation_action(tier)
-        }).to_string();
+        })
+        .to_string();
         sqlx::query(
             "INSERT INTO cognitive_memory_nodes(
                 id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
@@ -162,7 +188,9 @@ pub async fn consolidate_memories(
          .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         *counts.entry(tier.to_string()).or_default() += 1;
     }
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "consolidated":counts.values().sum::<usize>(),
         "tiers":counts,
@@ -177,22 +205,36 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
                 MAX(updated_at_unix) AS latest_update
          FROM cognitive_memory_nodes WHERE node_kind='experience'
          GROUP BY tier ORDER BY tier",
-    ).fetch_all(&state.agent_db).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let tiers: Vec<Value> = rows.into_iter().map(|row| json!({
-        "tier":row.get::<String,_>("tier"),
-        "node_count":row.get::<i64,_>("node_count"),
-        "mean_confidence":row.get::<Option<f64>,_>("mean_confidence"),
-        "latest_update_unix":row.get::<Option<i64>,_>("latest_update")
-    })).collect();
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let tiers: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "tier":row.get::<String,_>("tier"),
+                "node_count":row.get::<i64,_>("node_count"),
+                "mean_confidence":row.get::<Option<f64>,_>("mean_confidence"),
+                "latest_update_unix":row.get::<Option<i64>,_>("latest_update")
+            })
+        })
+        .collect();
     let roots = sqlx::query(
         "SELECT id,tier FROM cognitive_memory_nodes WHERE node_kind='tier_root' ORDER BY tier",
-    ).fetch_all(&state.agent_db).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let tier_roots: Vec<Value> = roots.into_iter().map(|row| json!({
-        "id":row.get::<String,_>("id"),
-        "tier":row.get::<String,_>("tier")
-    })).collect();
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let tier_roots: Vec<Value> = roots
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "tier":row.get::<String,_>("tier")
+            })
+        })
+        .collect();
     let rows = sqlx::query(
         "SELECT id,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,updated_at_unix
          FROM cognitive_memory_nodes WHERE node_kind='experience'
@@ -340,8 +382,9 @@ pub async fn list_experiences(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ExperienceQuery>,
 ) -> ApiResult {
-    crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db,128).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, 128)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
     let needle = q.q.as_deref().unwrap_or("").trim();
     if needle.len() > 512 {
@@ -472,33 +515,56 @@ pub async fn delete_experience(
     if experience_id.trim().is_empty() || experience_id.len() > 128 {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
     }
-    let mut tx=state.agent_db.begin().await
-        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let row=sqlx::query("SELECT category FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).fetch_optional(&mut *tx).await
-        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
-    let category:String=row.get("category");
-    let lifecycle_event_count:i64=sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cognitive_experience_lifecycle_events WHERE experience_id=?"
-    ).bind(&experience_id).fetch_one(&mut *tx).await
-        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let deleted=sqlx::query("DELETE FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).execute(&mut *tx).await
-        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if deleted.rows_affected()!=1{
-        return Err(err(StatusCode::CONFLICT,"Cognitive experience changed during deletion"));
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let row = sqlx::query("SELECT category FROM cognitive_experiences WHERE id=?")
+        .bind(&experience_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Cognitive experience not found"))?;
+    let category: String = row.get("category");
+    let lifecycle_event_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cognitive_experience_lifecycle_events WHERE experience_id=?",
+    )
+    .bind(&experience_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let deleted = sqlx::query("DELETE FROM cognitive_experiences WHERE id=?")
+        .bind(&experience_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if deleted.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Cognitive experience changed during deletion",
+        ));
     }
-    let deleted_at_unix=std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let deleted_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     sqlx::query(
         "INSERT INTO cognitive_experience_deletion_audit
          (id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix)
-         VALUES(?,?,?,?, 'control_operator',?)"
-    ).bind(Uuid::new_v4().to_string()).bind(&experience_id).bind(&category)
-     .bind(lifecycle_event_count).bind(deleted_at_unix).execute(&mut *tx).await
-     .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+         VALUES(?,?,?,?, 'control_operator',?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&experience_id)
+    .bind(&category)
+    .bind(lifecycle_event_count)
+    .bind(deleted_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "id":experience_id,
         "deleted":true,
@@ -520,7 +586,9 @@ pub(crate) fn experience_provenance_is_valid(
         let path = FsPath::new(value);
         !path.as_os_str().is_empty()
             && !path.is_absolute()
-            && path.components().all(|component| matches!(component, Component::Normal(_)))
+            && path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
     });
     verification_status == "verified"
         && source_run_id.is_some_and(|value| !value.trim().is_empty())
@@ -544,8 +612,13 @@ pub(crate) fn experience_outcome_class_with_provenance(
     verification_status: &str,
 ) -> &'static str {
     let valid_provenance = experience_provenance_is_valid(
-        source_run_id, verification_run_id, artifact_path, artifact_sha256,
-        verifier_identity, verified_at_unix, verification_status,
+        source_run_id,
+        verification_run_id,
+        artifact_path,
+        artifact_sha256,
+        verifier_identity,
+        verified_at_unix,
+        verification_status,
     );
     if valid_provenance && experience_outcome_class(outcome) == "reported_success_unverified" {
         "verified_success"
@@ -612,27 +685,58 @@ fn experience_outcome_class(outcome: &str) -> &'static str {
     "unknown"
 }
 
-
 /// Derived hierarchy for experiences. Promotion is deliberately conservative:
 /// procedural and semantic tiers require independently verified provenance.
-fn memory_tier(category: &str, tags: &str, confidence: f64, outcome_class: &str, age_days: f64) -> &'static str {
+fn memory_tier(
+    category: &str,
+    tags: &str,
+    confidence: f64,
+    outcome_class: &str,
+    age_days: f64,
+) -> &'static str {
     let labels = format!("{} {}", category, tags).to_lowercase();
-    let age = if age_days.is_finite() { age_days.max(0.0) } else { f64::INFINITY };
+    let age = if age_days.is_finite() {
+        age_days.max(0.0)
+    } else {
+        f64::INFINITY
+    };
     if age >= 365.0 && confidence < 0.25 {
         return "archival_candidate";
     }
     if age <= 7.0 {
         return "working";
     }
-    if outcome_class == "verified_success" && confidence >= 0.7
-        && ["procedure", "procedural", "workflow", "runbook", "howto", "recipe", "절차", "작업순서"]
-            .iter().any(|term| labels.contains(term))
+    if outcome_class == "verified_success"
+        && confidence >= 0.7
+        && [
+            "procedure",
+            "procedural",
+            "workflow",
+            "runbook",
+            "howto",
+            "recipe",
+            "절차",
+            "작업순서",
+        ]
+        .iter()
+        .any(|term| labels.contains(term))
     {
         return "procedural";
     }
-    if outcome_class == "verified_success" && confidence >= 0.8
-        && ["knowledge", "fact", "concept", "reference", "architecture", "개념", "지식", "원리"]
-            .iter().any(|term| labels.contains(term))
+    if outcome_class == "verified_success"
+        && confidence >= 0.8
+        && [
+            "knowledge",
+            "fact",
+            "concept",
+            "reference",
+            "architecture",
+            "개념",
+            "지식",
+            "원리",
+        ]
+        .iter()
+        .any(|term| labels.contains(term))
     {
         return "semantic";
     }
@@ -745,7 +849,7 @@ mod verification_weight_tests {
 
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
 pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
-    let _ = crate::engineering_intelligence::evaluate_pending_experiences(pool,128).await;
+    let _ = crate::engineering_intelligence::evaluate_pending_experiences(pool, 128).await;
     let mut sections = Vec::<String>::new();
     if let Ok(Some(row)) = sqlx::query(
         "SELECT personality_json, philosophy_json, communication_json, boundaries_json
@@ -856,23 +960,49 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
 mod context_tests {
     #[test]
     fn memory_hierarchy_requires_verified_evidence_for_semantic_and_procedural_promotion() {
-        assert_eq!(super::memory_tier("procedure", "runbook", 0.9, "reported_success_unverified", 30.0), "episodic");
-        assert_eq!(super::memory_tier("procedure", "runbook", 0.9, "verified_success", 30.0), "procedural");
-        assert_eq!(super::memory_tier("knowledge", "architecture", 0.85, "verified_success", 30.0), "semantic");
+        assert_eq!(
+            super::memory_tier(
+                "procedure",
+                "runbook",
+                0.9,
+                "reported_success_unverified",
+                30.0
+            ),
+            "episodic"
+        );
+        assert_eq!(
+            super::memory_tier("procedure", "runbook", 0.9, "verified_success", 30.0),
+            "procedural"
+        );
+        assert_eq!(
+            super::memory_tier("knowledge", "architecture", 0.85, "verified_success", 30.0),
+            "semantic"
+        );
     }
 
     #[test]
     fn memory_retrieval_prioritizes_verified_procedural_and_semantic_records() {
         assert!(super::memory_tier_weight("procedural") > super::memory_tier_weight("episodic"));
         assert!(super::memory_tier_weight("semantic") > super::memory_tier_weight("working"));
-        assert!(super::memory_tier_weight("archival_candidate") < super::memory_tier_weight("episodic"));
+        assert!(
+            super::memory_tier_weight("archival_candidate") < super::memory_tier_weight("episodic")
+        );
     }
 
     #[test]
     fn memory_hierarchy_keeps_recent_experience_working_and_flags_stale_weak_memory() {
-        assert_eq!(super::memory_tier("knowledge", "", 0.9, "verified_success", 2.0), "working");
-        assert_eq!(super::memory_tier("misc", "", 0.1, "unknown", 500.0), "archival_candidate");
-        assert_eq!(super::consolidation_action("procedural"), "eligible_for_procedural_consolidation");
+        assert_eq!(
+            super::memory_tier("knowledge", "", 0.9, "verified_success", 2.0),
+            "working"
+        );
+        assert_eq!(
+            super::memory_tier("misc", "", 0.1, "unknown", 500.0),
+            "archival_candidate"
+        );
+        assert_eq!(
+            super::consolidation_action("procedural"),
+            "eligible_for_procedural_consolidation"
+        );
     }
 
     #[test]

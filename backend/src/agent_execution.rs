@@ -401,10 +401,18 @@ fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str)
             .unwrap_or_default();
         let grounded = !refs.is_empty()
             && refs.iter().all(|item| {
-                let locator=item.get("locator").and_then(Value::as_str).unwrap_or_default();
-                let digest=item.get("sha256").and_then(Value::as_str).unwrap_or_default();
-                !locator.is_empty()&&!digest.is_empty()
-                    &&evidence_contains_exact_token(evidence_context,locator)&&evidence_contains_exact_token(evidence_context,digest)
+                let locator = item
+                    .get("locator")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let digest = item
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                !locator.is_empty()
+                    && !digest.is_empty()
+                    && evidence_contains_exact_token(evidence_context, locator)
+                    && evidence_contains_exact_token(evidence_context, digest)
             });
         if !grounded {
             return json!({
@@ -434,7 +442,7 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             .get("finding_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if finding_id.is_empty() || !evidence_contains_exact_token(evidence_context,finding_id) {
+        if finding_id.is_empty() || !evidence_contains_exact_token(evidence_context, finding_id) {
             return json!({
                 "status":"invalid",
                 "reason":"Verdict references a finding ID that is absent from the supplied specialist evidence",
@@ -451,8 +459,9 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             .unwrap_or_default();
         let grounded = !refs.is_empty()
             && refs.iter().all(|item| {
-                item.as_str()
-                    .is_some_and(|reference| evidence_contains_exact_token(evidence_context,reference))
+                item.as_str().is_some_and(|reference| {
+                    evidence_contains_exact_token(evidence_context, reference)
+                })
             });
         if !grounded {
             return json!({
@@ -528,13 +537,17 @@ fn parse_specialist_findings(content: &str, role: &str) -> Value {
         let Some(evidence) = finding.get("evidence_refs").and_then(Value::as_array) else {
             return json!({"status":"invalid","role":role,"reason":"Finding evidence_refs must be an array","findings":[]});
         };
-        let evidence_value=Value::Array(evidence.clone());
-        if evidence.is_empty()||evidence.len()>8
-            ||crate::agent_message_bus::validate_evidence_refs(&evidence_value).is_err()
-            ||evidence.iter().any(|item|{
-                !matches!(item.get("kind").and_then(Value::as_str),Some("file"|"artifact"))
-                    ||item.get("sha256").and_then(Value::as_str).is_none()
-            }){
+        let evidence_value = Value::Array(evidence.clone());
+        if evidence.is_empty()
+            || evidence.len() > 8
+            || crate::agent_message_bus::validate_evidence_refs(&evidence_value).is_err()
+            || evidence.iter().any(|item| {
+                !matches!(
+                    item.get("kind").and_then(Value::as_str),
+                    Some("file" | "artifact")
+                ) || item.get("sha256").and_then(Value::as_str).is_none()
+            })
+        {
             return json!({"status":"invalid","role":role,
                 "reason":"Each finding requires 1 to 8 project file/artifact references with a SHA-256 digest","findings":[]});
         }
@@ -562,35 +575,69 @@ fn arbitration_covers_specialist_findings(
     if arbitration.get("status").and_then(Value::as_str) != Some("validated")
         || reviewer.get("status").and_then(Value::as_str) != Some("validated")
         || tester.get("status").and_then(Value::as_str) != Some("validated")
-    { return false; }
-    let Some(verdicts) = arbitration.get("verdicts").and_then(Value::as_array) else { return false; };
+    {
+        return false;
+    }
+    let Some(verdicts) = arbitration.get("verdicts").and_then(Value::as_array) else {
+        return false;
+    };
     let mut expected = BTreeMap::<String, String>::new();
     for source in [reviewer, tester] {
-        for finding in source.get("findings").and_then(Value::as_array).into_iter().flatten() {
+        for finding in source
+            .get("findings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let (Some(id), Some(topic)) = (
                 finding.get("id").and_then(Value::as_str),
                 finding.get("topic").and_then(Value::as_str),
-            ) else { return false; };
-            if expected.insert(id.to_string(), topic.to_string()).is_some() { return false; }
+            ) else {
+                return false;
+            };
+            if expected.insert(id.to_string(), topic.to_string()).is_some() {
+                return false;
+            }
         }
     }
-    if expected.is_empty() || verdicts.len() != expected.len() { return false; }
+    if expected.is_empty() || verdicts.len() != expected.len() {
+        return false;
+    }
     let mut decisions = BTreeMap::<String, String>::new();
     for verdict in verdicts {
         let (Some(id), Some(decision)) = (
             verdict.get("finding_id").and_then(Value::as_str),
             verdict.get("decision").and_then(Value::as_str),
-        ) else { return false; };
+        ) else {
+            return false;
+        };
         if !expected.contains_key(id)
             || !matches!(decision, "accept" | "reject")
-            || decisions.insert(id.to_string(), decision.to_string()).is_some()
-        { return false; }
+            || decisions
+                .insert(id.to_string(), decision.to_string())
+                .is_some()
+        {
+            return false;
+        }
     }
-    if decisions.len() != expected.len() { return false; }
+    if decisions.len() != expected.len() {
+        return false;
+    }
     let consensus = build_conflict_consensus(reviewer, tester);
-    for topic in consensus.get("topics").and_then(Value::as_array).into_iter().flatten() {
-        if topic.get("status").and_then(Value::as_str) != Some("conflict") { continue; }
-        let ids = topic.get("findings").and_then(Value::as_array).into_iter().flatten()
+    for topic in consensus
+        .get("topics")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if topic.get("status").and_then(Value::as_str) != Some("conflict") {
+            continue;
+        }
+        let ids = topic
+            .get("findings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
             .filter_map(|finding| finding.get("id").and_then(Value::as_str));
         let mut accepted = 0usize;
         let mut rejected = 0usize;
@@ -601,7 +648,9 @@ fn arbitration_covers_specialist_findings(
                 _ => return false,
             }
         }
-        if accepted == 0 || rejected == 0 { return false; }
+        if accepted == 0 || rejected == 0 {
+            return false;
+        }
     }
     true
 }
@@ -656,12 +705,26 @@ fn independent_review_verdict(
 }
 
 fn specialist_evidence_profile(finding: &Value) -> Value {
-    let refs = finding.get("evidence_refs").and_then(Value::as_array).cloned().unwrap_or_default();
-    let digests: BTreeSet<String> = refs.iter()
-        .filter_map(|item| item.get("sha256").and_then(Value::as_str).map(str::to_ascii_lowercase))
+    let refs = finding
+        .get("evidence_refs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let digests: BTreeSet<String> = refs
+        .iter()
+        .filter_map(|item| {
+            item.get("sha256")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase)
+        })
         .collect();
-    let locators: BTreeSet<String> = refs.iter()
-        .filter_map(|item| item.get("locator").and_then(Value::as_str).map(str::to_owned))
+    let locators: BTreeSet<String> = refs
+        .iter()
+        .filter_map(|item| {
+            item.get("locator")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .collect();
     let evidence_level = if digests.len() >= 2 {
         "multi_artifact"
@@ -837,76 +900,147 @@ async fn persist_agent_role_state(
     Ok(())
 }
 
-
-fn terminal_role_recipients(role:AgentRole, task_details:Option<&Value>)->Result<Vec<&'static str>,String>{
-    if let Some(configured)=task_details.and_then(|details|details.get("recipient_roles")){
-        let roles=configured.as_array().ok_or("Task recipient_roles must be an array")?;
-        if roles.len()>4{return Err("Task recipient_roles may contain at most four roles".into())}
-        let mut recipients=Vec::with_capacity(roles.len());
-        for value in roles{
-            let role_name=value.as_str().ok_or("Task recipient_roles entries must be strings")?;
-            let recipient=match role_name{
-                "Architect"=>"Architect","Developer"=>"Developer","Reviewer"=>"Reviewer","Tester"=>"Tester",
-                _=>return Err(format!("Unsupported task recipient role: {role_name}")),
+fn terminal_role_recipients(
+    role: AgentRole,
+    task_details: Option<&Value>,
+) -> Result<Vec<&'static str>, String> {
+    if let Some(configured) = task_details.and_then(|details| details.get("recipient_roles")) {
+        let roles = configured
+            .as_array()
+            .ok_or("Task recipient_roles must be an array")?;
+        if roles.len() > 4 {
+            return Err("Task recipient_roles may contain at most four roles".into());
+        }
+        let mut recipients = Vec::with_capacity(roles.len());
+        for value in roles {
+            let role_name = value
+                .as_str()
+                .ok_or("Task recipient_roles entries must be strings")?;
+            let recipient = match role_name {
+                "Architect" => "Architect",
+                "Developer" => "Developer",
+                "Reviewer" => "Reviewer",
+                "Tester" => "Tester",
+                _ => return Err(format!("Unsupported task recipient role: {role_name}")),
             };
-            if recipient==role.as_str(){
-                return Err(format!("Task recipient role {recipient} cannot receive its own handoff"));
+            if recipient == role.as_str() {
+                return Err(format!(
+                    "Task recipient role {recipient} cannot receive its own handoff"
+                ));
             }
-            if !recipients.contains(&recipient){recipients.push(recipient);}
+            if !recipients.contains(&recipient) {
+                recipients.push(recipient);
+            }
         }
         return Ok(recipients);
     }
-    Ok(match role{
-        AgentRole::Architect=>vec!["Developer"],
-        AgentRole::Developer=>vec!["Reviewer","Tester"],
-        AgentRole::Reviewer|AgentRole::Tester=>vec!["Developer"],
-        AgentRole::AssetAgent=>Vec::new(),
+    Ok(match role {
+        AgentRole::Architect => vec!["Developer"],
+        AgentRole::Developer => vec!["Reviewer", "Tester"],
+        AgentRole::Reviewer | AgentRole::Tester => vec!["Developer"],
+        AgentRole::AssetAgent => Vec::new(),
     })
 }
 
 async fn publish_terminal_role_message(
-    tx:&mut sqlx::Transaction<'_,sqlx::Sqlite>, project_id:&str, run_id:&str,
-    task_id:&str, dispatch_id:&str, lease_epoch:i64, role:AgentRole,
-    stage:&str, cycle:usize, status:&str, output:&Value
-)->Result<(),String>{
-    if !matches!(status,"completed"|"warning"|"failed"){return Ok(())}
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    project_id: &str,
+    run_id: &str,
+    task_id: &str,
+    dispatch_id: &str,
+    lease_epoch: i64,
+    role: AgentRole,
+    stage: &str,
+    cycle: usize,
+    status: &str,
+    output: &Value,
+) -> Result<(), String> {
+    if !matches!(status, "completed" | "warning" | "failed") {
+        return Ok(());
+    }
     // details_json is nullable in legacy and test schemas. Decode the SQL NULL
     // explicitly instead of attempting to decode it as a non-null String.
-    let task_details:Option<String>=sqlx::query_scalar::<_,Option<String>>(
-        "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
-    ).bind(task_id).bind(project_id).fetch_optional(&mut **tx).await
-        .map_err(|e|e.to_string())?.flatten();
-    let parsed_details=task_details.as_deref().map(serde_json::from_str::<Value>).transpose()
-        .map_err(|e|format!("Task recipient configuration is invalid JSON: {e}"))?;
-    let recipients=terminal_role_recipients(role,parsed_details.as_ref())?;
-    if recipients.is_empty(){return Ok(())}
-    let delivery_id=Uuid::new_v4().to_string();
-    let inserted=sqlx::query("INSERT OR IGNORE INTO agent_inter_message_deliveries
+    let task_details: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?",
+    )
+    .bind(task_id)
+    .bind(project_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .flatten();
+    let parsed_details = task_details
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
+        .transpose()
+        .map_err(|e| format!("Task recipient configuration is invalid JSON: {e}"))?;
+    let recipients = terminal_role_recipients(role, parsed_details.as_ref())?;
+    if recipients.is_empty() {
+        return Ok(());
+    }
+    let delivery_id = Uuid::new_v4().to_string();
+    let inserted = sqlx::query(
+        "INSERT OR IGNORE INTO agent_inter_message_deliveries
         (id,run_id,task_id,dispatch_id,sender_role,stage,cycle,status,message_id,created_at_unix)
-        VALUES(?,?,?,?,?,?,?,?,NULL,?)")
-        .bind(&delivery_id).bind(run_id).bind(task_id).bind(dispatch_id).bind(role.as_str())
-        .bind(stage).bind(cycle as i64).bind(status).bind(now_unix())
-        .execute(&mut **tx).await.map_err(|e|e.to_string())?;
-    if inserted.rows_affected()==0{return Ok(())}
-    let encoded=serde_json::to_string(output).unwrap_or_else(|_|"{}".into());
-    let body=if encoded.len()<=16*1024{encoded}else{
-        let summary=output.get("summary").and_then(Value::as_str)
-            .or_else(||output.get("error").and_then(Value::as_str)).unwrap_or("Full output remains in role state.");
+        VALUES(?,?,?,?,?,?,?,?,NULL,?)",
+    )
+    .bind(&delivery_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(dispatch_id)
+    .bind(role.as_str())
+    .bind(stage)
+    .bind(cycle as i64)
+    .bind(status)
+    .bind(now_unix())
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if inserted.rows_affected() == 0 {
+        return Ok(());
+    }
+    let encoded = serde_json::to_string(output).unwrap_or_else(|_| "{}".into());
+    let body = if encoded.len() <= 16 * 1024 {
+        encoded
+    } else {
+        let summary = output
+            .get("summary")
+            .and_then(Value::as_str)
+            .or_else(|| output.get("error").and_then(Value::as_str))
+            .unwrap_or("Full output remains in role state.");
         json!({"truncated":true,"summary":summary.chars().take(6000).collect::<String>(),
-            "role":role.as_str(),"stage":stage,"cycle":cycle,"status":status}).to_string()
+            "role":role.as_str(),"stage":stage,"cycle":cycle,"status":status})
+        .to_string()
     };
-    let refs:Vec<Value>=output.get("evidence_refs").and_then(Value::as_array).into_iter().flatten().take(16)
-        .filter_map(|v|if let Some(s)=v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=2048){
-            Some(json!({"kind":"artifact","locator":s}))}else if v.is_object(){Some(v.clone())}else{None}).collect();
-    crate::agent_message_bus::validate_evidence_refs(&Value::Array(refs.clone()))
-        .map_err(|error|format!("Automatic inter-agent evidence references are invalid: {error}"))?;
-    let mut primary_message_id:Option<String>=None;
-    let fanout_count=recipients.len();
+    let refs: Vec<Value> = output
+        .get("evidence_refs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(16)
+        .filter_map(|v| {
+            if let Some(s) = v
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 2048)
+            {
+                Some(json!({"kind":"artifact","locator":s}))
+            } else if v.is_object() {
+                Some(v.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    crate::agent_message_bus::validate_evidence_refs(&Value::Array(refs.clone())).map_err(
+        |error| format!("Automatic inter-agent evidence references are invalid: {error}"),
+    )?;
+    let mut primary_message_id: Option<String> = None;
+    let fanout_count = recipients.len();
     for recipient in recipients {
         let sequence:i64=sqlx::query_scalar("INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
             VALUES(?,?,1) ON CONFLICT(run_id,task_id) DO UPDATE SET last_sequence=last_sequence+1 RETURNING last_sequence")
             .bind(run_id).bind(task_id).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
-        let id=Uuid::new_v4().to_string();
+        let id = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO agent_inter_messages
             (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
@@ -914,178 +1048,307 @@ async fn publish_terminal_role_message(
             .bind(sequence).bind(role.as_str()).bind(recipient).bind(if status=="failed"{"finding"}else{"handoff"})
             .bind(&body).bind(Value::Array(refs.clone()).to_string()).bind(now_unix())
             .execute(&mut **tx).await.map_err(|e|e.to_string())?;
-        if primary_message_id.is_none(){primary_message_id=Some(id.clone());}
+        if primary_message_id.is_none() {
+            primary_message_id = Some(id.clone());
+        }
         crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
-            tx,project_id,Some(run_id),Some(task_id),"multi_agent","handoff_published",
-            if status=="failed"{"warning"}else{"info"},None,
+            tx,
+            project_id,
+            Some(run_id),
+            Some(task_id),
+            "multi_agent",
+            "handoff_published",
+            if status == "failed" {
+                "warning"
+            } else {
+                "info"
+            },
+            None,
             json!({"message_id":id,"sender_role":role.as_str(),"recipient_role":recipient,
                 "stage":stage,"cycle":cycle,"status":status,"delivery_id":delivery_id,
-                "fanout_count":fanout_count,"evidence_ref_count":refs.len()})
-        ).await.map_err(|e|e.to_string())?;
+                "fanout_count":fanout_count,"evidence_ref_count":refs.len()}),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         crate::agent_control::record_event_in_transaction(&mut **tx,project_id,"agent.message_published",Some(&id),
             json!({"run_id":run_id,"task_id":task_id,"sequence":sequence,"sender_role":role.as_str(),
             "recipient_role":recipient,"stage":stage,"cycle":cycle,"status":status,"automatic":true,
             "delivery_id":delivery_id.clone(),"fanout_count":fanout_count}))
             .await.map_err(|e|e.to_string())?;
     }
-    if let Some(primary_id)=primary_message_id{
+    if let Some(primary_id) = primary_message_id {
         sqlx::query("UPDATE agent_inter_message_deliveries SET message_id=? WHERE id=?")
-            .bind(primary_id).bind(&delivery_id).execute(&mut **tx).await.map_err(|e|e.to_string())?;
+            .bind(primary_id)
+            .bind(&delivery_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 async fn verify_inter_agent_evidence_refs(
-    canonical_root:Option<&FsPath>,
-    references:Value,
-    remaining_bytes:&mut u64,
-    remaining_refs:&mut usize,
-)->Value{
-    let Some(items)=references.as_array() else{return json!([])};
-    let take_count=items.len().min(16).min(*remaining_refs);
-    let mut verified=Vec::with_capacity(take_count);
-    for item in items.iter().take(take_count){
-        *remaining_refs=(*remaining_refs).saturating_sub(1);
-        let mut enriched=item.clone();
-        let kind=item.get("kind").and_then(Value::as_str).unwrap_or("");
-        let locator=item.get("locator").and_then(Value::as_str).unwrap_or("");
-        let result=if matches!(kind,"file"|"artifact"){
-            if !valid_relative_path(locator)||sensitive_project_path(locator){
+    canonical_root: Option<&FsPath>,
+    references: Value,
+    remaining_bytes: &mut u64,
+    remaining_refs: &mut usize,
+) -> Value {
+    let Some(items) = references.as_array() else {
+        return json!([]);
+    };
+    let take_count = items.len().min(16).min(*remaining_refs);
+    let mut verified = Vec::with_capacity(take_count);
+    for item in items.iter().take(take_count) {
+        *remaining_refs = (*remaining_refs).saturating_sub(1);
+        let mut enriched = item.clone();
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
+        let result = if matches!(kind, "file" | "artifact") {
+            if !valid_relative_path(locator) || sensitive_project_path(locator) {
                 json!({"status":"rejected","reason":"invalid_or_sensitive_project_path"})
-            }else if let Some(root)=canonical_root{
-                match tokio::fs::canonicalize(root.join(locator)).await{
-                    Ok(path) if path.starts_with(root)=>{
-                        if sensitive_project_path(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy()){
+            } else if let Some(root) = canonical_root {
+                match tokio::fs::canonicalize(root.join(locator)).await {
+                    Ok(path) if path.starts_with(root) => {
+                        if sensitive_project_path(
+                            &path.strip_prefix(root).unwrap_or(&path).to_string_lossy(),
+                        ) {
                             json!({"status":"rejected","reason":"resolved_target_is_sensitive"})
-                        }else{
-                            match tokio::fs::metadata(&path).await{
-                                Ok(metadata) if metadata.is_file()&&metadata.len()<=MAX_READ_BYTES=>{
-                                    if metadata.len()>*remaining_bytes{
+                        } else {
+                            match tokio::fs::metadata(&path).await {
+                                Ok(metadata)
+                                    if metadata.is_file() && metadata.len() <= MAX_READ_BYTES =>
+                                {
+                                    if metadata.len() > *remaining_bytes {
                                         json!({"status":"skipped_budget","reason":"recipient_evidence_byte_budget_exhausted"})
-                                    }else{
-                                        match tokio::fs::File::open(&path).await{
-                                            Ok(file)=>{
-                                                let mut reader=file.take(MAX_READ_BYTES+1);
-                                                let mut bytes=Vec::new();
-                                                match reader.read_to_end(&mut bytes).await{
-                                                    Ok(_) if bytes.len() as u64<=MAX_READ_BYTES&&bytes.len() as u64<=*remaining_bytes=>{
-                                                        *remaining_bytes=(*remaining_bytes).saturating_sub(bytes.len() as u64);
-                                                        let actual=hex::encode(Sha256::digest(&bytes));
-                                                        let expected=item.get("sha256").and_then(Value::as_str);
-                                                        let status=match expected{
-                                                            Some(value) if value.eq_ignore_ascii_case(&actual)=>"verified",
-                                                            Some(_)=>"hash_mismatch",
-                                                            None=>"resolved_unpinned",
+                                    } else {
+                                        match tokio::fs::File::open(&path).await {
+                                            Ok(file) => {
+                                                let mut reader = file.take(MAX_READ_BYTES + 1);
+                                                let mut bytes = Vec::new();
+                                                match reader.read_to_end(&mut bytes).await {
+                                                    Ok(_)
+                                                        if bytes.len() as u64 <= MAX_READ_BYTES
+                                                            && bytes.len() as u64
+                                                                <= *remaining_bytes =>
+                                                    {
+                                                        *remaining_bytes = (*remaining_bytes)
+                                                            .saturating_sub(bytes.len() as u64);
+                                                        let actual =
+                                                            hex::encode(Sha256::digest(&bytes));
+                                                        let expected = item
+                                                            .get("sha256")
+                                                            .and_then(Value::as_str);
+                                                        let status = match expected {
+                                                            Some(value)
+                                                                if value.eq_ignore_ascii_case(
+                                                                    &actual,
+                                                                ) =>
+                                                            {
+                                                                "verified"
+                                                            }
+                                                            Some(_) => "hash_mismatch",
+                                                            None => "resolved_unpinned",
                                                         };
-                                                        let preview=std::str::from_utf8(&bytes).ok()
-                                                            .map(|text|text.chars().take(2048).collect::<String>());
+                                                        let preview = std::str::from_utf8(&bytes)
+                                                            .ok()
+                                                            .map(|text| {
+                                                                text.chars()
+                                                                    .take(2048)
+                                                                    .collect::<String>()
+                                                            });
                                                         json!({"status":status,"sha256":actual,"byte_length":bytes.len(),"preview":preview})
-                                                    },
-                                                    Ok(_)=>json!({"status":"skipped_budget","reason":"file_grew_beyond_evidence_budget"}),
-                                                    Err(error)=>json!({"status":"unavailable","reason":error.to_string()}),
+                                                    }
+                                                    Ok(_) => {
+                                                        json!({"status":"skipped_budget","reason":"file_grew_beyond_evidence_budget"})
+                                                    }
+                                                    Err(error) => {
+                                                        json!({"status":"unavailable","reason":error.to_string()})
+                                                    }
                                                 }
-                                            },
-                                            Err(error)=>json!({"status":"unavailable","reason":error.to_string()}),
+                                            }
+                                            Err(error) => {
+                                                json!({"status":"unavailable","reason":error.to_string()})
+                                            }
                                         }
                                     }
-                                },
-                                Ok(_)=>json!({"status":"rejected","reason":"not_a_regular_file_or_file_exceeds_1_mib"}),
-                                Err(error)=>json!({"status":"unavailable","reason":error.to_string()}),
+                                }
+                                Ok(_) => {
+                                    json!({"status":"rejected","reason":"not_a_regular_file_or_file_exceeds_1_mib"})
+                                }
+                                Err(error) => {
+                                    json!({"status":"unavailable","reason":error.to_string()})
+                                }
                             }
                         }
-                    },
-                    Ok(_)=>json!({"status":"rejected","reason":"resolved_path_escapes_project_root"}),
-                    Err(error)=>json!({"status":"unavailable","reason":error.to_string()}),
+                    }
+                    Ok(_) => {
+                        json!({"status":"rejected","reason":"resolved_path_escapes_project_root"})
+                    }
+                    Err(error) => json!({"status":"unavailable","reason":error.to_string()}),
                 }
-            }else{
+            } else {
                 json!({"status":"unavailable","reason":"project_root_not_connected"})
             }
-        }else{
+        } else {
             json!({"status":"unverified","reason":"no_trusted_resolver_for_evidence_kind"})
         };
-        if let Some(object)=enriched.as_object_mut(){object.insert("verification".into(),result);}
+        if let Some(object) = enriched.as_object_mut() {
+            object.insert("verification".into(), result);
+        }
         verified.push(enriched);
     }
     Value::Array(verified)
 }
 
 async fn verify_specialist_findings_evidence(
-    pool:&sqlx::SqlitePool,project_id:&str,findings:Value
-)->Value{
-    if findings.get("status").and_then(Value::as_str)!=Some("validated"){return findings}
-    let root_row=sqlx::query("SELECT root_path FROM projects WHERE id=?")
-        .bind(project_id).fetch_optional(pool).await.ok().flatten();
-    let root=root_row.and_then(|row|row.try_get::<Option<String>,_>("root_path").ok().flatten());
-    let canonical_root=match root{Some(path)=>tokio::fs::canonicalize(path).await.ok(),None=>None};
-    let mut remaining_bytes=4*1024*1024u64;
-    let mut remaining_refs=32usize;
-    let mut output=findings;
-    let has_findings=output.get("findings").and_then(Value::as_array)
-        .is_some_and(|items|!items.is_empty());
-    if !has_findings{
-        if let Some(object)=output.as_object_mut(){
-            object.insert("status".into(),json!("evidence_unverified"));
-            object.insert("evidence_verification".into(),json!({
-                "all_references_verified":false,
-                "reference_count":0,
-                "reason":"no_specialist_findings"
-            }));
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    findings: Value,
+) -> Value {
+    if findings.get("status").and_then(Value::as_str) != Some("validated") {
+        return findings;
+    }
+    let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    let root =
+        root_row.and_then(|row| row.try_get::<Option<String>, _>("root_path").ok().flatten());
+    let canonical_root = match root {
+        Some(path) => tokio::fs::canonicalize(path).await.ok(),
+        None => None,
+    };
+    let mut remaining_bytes = 4 * 1024 * 1024u64;
+    let mut remaining_refs = 32usize;
+    let mut output = findings;
+    let has_findings = output
+        .get("findings")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    if !has_findings {
+        if let Some(object) = output.as_object_mut() {
+            object.insert("status".into(), json!("evidence_unverified"));
+            object.insert(
+                "evidence_verification".into(),
+                json!({
+                    "all_references_verified":false,
+                    "reference_count":0,
+                    "reason":"no_specialist_findings"
+                }),
+            );
         }
         return output;
     }
-    let Some(items)=output.get_mut("findings").and_then(Value::as_array_mut) else{return output};
-    let mut all_verified=true;
-    let mut total_refs=0usize;
-    for finding in items.iter_mut(){
-        let references=finding.get("evidence_refs").cloned().unwrap_or(json!([]));
-        let expected_ref_count=references.as_array().map_or(usize::MAX,Vec::len);
-        total_refs=total_refs.saturating_add(expected_ref_count.min(usize::MAX-total_refs));
-        let resolved=verify_inter_agent_evidence_refs(
-            canonical_root.as_deref(),references,&mut remaining_bytes,&mut remaining_refs
-        ).await;
-        let refs_verified=resolved.as_array().is_some_and(|refs|expected_ref_count>0
-            &&refs.len()==expected_ref_count
-            &&refs.iter().all(|reference|reference.pointer("/verification/status").and_then(Value::as_str)==Some("verified")));
-        all_verified&=refs_verified;
-        if let Some(object)=finding.as_object_mut(){
-            object.insert("evidence_refs".into(),resolved);
-            object.insert("evidence_verified".into(),json!(refs_verified));
+    let Some(items) = output.get_mut("findings").and_then(Value::as_array_mut) else {
+        return output;
+    };
+    let mut all_verified = true;
+    let mut total_refs = 0usize;
+    for finding in items.iter_mut() {
+        let references = finding.get("evidence_refs").cloned().unwrap_or(json!([]));
+        let expected_ref_count = references.as_array().map_or(usize::MAX, Vec::len);
+        total_refs = total_refs.saturating_add(expected_ref_count.min(usize::MAX - total_refs));
+        let resolved = verify_inter_agent_evidence_refs(
+            canonical_root.as_deref(),
+            references,
+            &mut remaining_bytes,
+            &mut remaining_refs,
+        )
+        .await;
+        let refs_verified = resolved.as_array().is_some_and(|refs| {
+            expected_ref_count > 0
+                && refs.len() == expected_ref_count
+                && refs.iter().all(|reference| {
+                    reference
+                        .pointer("/verification/status")
+                        .and_then(Value::as_str)
+                        == Some("verified")
+                })
+        });
+        all_verified &= refs_verified;
+        if let Some(object) = finding.as_object_mut() {
+            object.insert("evidence_refs".into(), resolved);
+            object.insert("evidence_verified".into(), json!(refs_verified));
         }
     }
-    all_verified&=remaining_refs>0||total_refs<=32;
-    if let Some(object)=output.as_object_mut(){
-        object.insert("status".into(),json!(if all_verified{"validated"}else{"evidence_unverified"}));
-        object.insert("evidence_verification".into(),json!({
-            "all_references_verified":all_verified,
-            "reference_count":total_refs,
-            "remaining_read_budget_bytes":remaining_bytes
-        }));
+    all_verified &= remaining_refs > 0 || total_refs <= 32;
+    if let Some(object) = output.as_object_mut() {
+        object.insert(
+            "status".into(),
+            json!(if all_verified {
+                "validated"
+            } else {
+                "evidence_unverified"
+            }),
+        );
+        object.insert(
+            "evidence_verification".into(),
+            json!({
+                "all_references_verified":all_verified,
+                "reference_count":total_refs,
+                "remaining_read_budget_bytes":remaining_bytes
+            }),
+        );
     }
     output
 }
 
-async fn build_agent_message_bus_context(pool:&sqlx::SqlitePool,project_id:&str,run_id:&str,
-    task_id:Option<&str>,role:AgentRole)->String{
-    let Some(task_id)=task_id else{return String::new()};
-    let rows=match sqlx::query("SELECT sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix
+async fn build_agent_message_bus_context(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    task_id: Option<&str>,
+    role: AgentRole,
+) -> String {
+    let Some(task_id) = task_id else {
+        return String::new();
+    };
+    let rows = match sqlx::query(
+        "SELECT sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix
         FROM agent_inter_messages WHERE project_id=? AND run_id=? AND task_id=? AND recipient_role=?
-        ORDER BY sequence DESC LIMIT 20").bind(project_id).bind(run_id).bind(task_id).bind(role.as_str())
-        .fetch_all(pool).await{Ok(v)=>v,Err(_)=>return String::new()};
-    if rows.is_empty(){return String::new()}
-    let root_row=sqlx::query("SELECT root_path FROM projects WHERE id=?")
-        .bind(project_id).fetch_optional(pool).await.ok().flatten();
-    let root=root_row.and_then(|row|row.try_get::<Option<String>,_>("root_path").ok().flatten());
-    let canonical_root=match root{Some(path)=>tokio::fs::canonicalize(path).await.ok(),None=>None};
+        ORDER BY sequence DESC LIMIT 20",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(role.as_str())
+    .fetch_all(pool)
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => return String::new(),
+    };
+    if rows.is_empty() {
+        return String::new();
+    }
+    let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    let root =
+        root_row.and_then(|row| row.try_get::<Option<String>, _>("root_path").ok().flatten());
+    let canonical_root = match root {
+        Some(path) => tokio::fs::canonicalize(path).await.ok(),
+        None => None,
+    };
     // Bound all file reads across the complete recipient context, not per message.
-    let mut remaining_evidence_bytes=8*1024*1024u64;
-    let mut remaining_evidence_refs=64usize;
-    let mut items=Vec::with_capacity(rows.len());
-    for row in rows.into_iter().rev(){
-        let encoded:String=row.get("evidence_refs_json");
-        let references=serde_json::from_str::<Value>(&encoded).unwrap_or(json!([]));
-        let evidence_refs=verify_inter_agent_evidence_refs(
-            canonical_root.as_deref(),references,&mut remaining_evidence_bytes,&mut remaining_evidence_refs
-        ).await;
+    let mut remaining_evidence_bytes = 8 * 1024 * 1024u64;
+    let mut remaining_evidence_refs = 64usize;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows.into_iter().rev() {
+        let encoded: String = row.get("evidence_refs_json");
+        let references = serde_json::from_str::<Value>(&encoded).unwrap_or(json!([]));
+        let evidence_refs = verify_inter_agent_evidence_refs(
+            canonical_root.as_deref(),
+            references,
+            &mut remaining_evidence_bytes,
+            &mut remaining_evidence_refs,
+        )
+        .await;
         items.push(json!({"sequence":row.get::<i64,_>("sequence"),"sender_role":row.get::<String,_>("sender_role"),
             "message_type":row.get::<String,_>("message_type"),"body":row.get::<String,_>("body"),
             "evidence_refs":evidence_refs,"created_at_unix":row.get::<i64,_>("created_at_unix")}));
@@ -1212,9 +1475,21 @@ async fn persist_agent_role_state_fenced(
             ));
         }
     }
-    publish_terminal_role_message(&mut tx,project_id,run_id,task_id,dispatch_id,lease_epoch,
-        role,stage,cycle,status,output).await?;
-    tx.commit().await.map_err(|error|error.to_string())?;
+    publish_terminal_role_message(
+        &mut tx,
+        project_id,
+        run_id,
+        task_id,
+        dispatch_id,
+        lease_epoch,
+        role,
+        stage,
+        cycle,
+        status,
+        output,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -4229,14 +4504,21 @@ async fn run_tool_followup_inner(
     let route_intent = request_payload
         .get("crai_cognitive_intent")
         .and_then(Value::as_str)
-        .or_else(|| request_payload.get("crai_task_intent").and_then(Value::as_str))
+        .or_else(|| {
+            request_payload
+                .get("crai_task_intent")
+                .and_then(Value::as_str)
+        })
         .unwrap_or("");
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
     let runtime_url = role.runtime_url_for_request(request_payload, &state.runtime_url);
     if route_plan.isolation_required
         && route_plan.runtime_key.is_some()
         && runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/')
-        && role.runtime_env_key().and_then(|key| std::env::var(key).ok()).is_some()
+        && role
+            .runtime_env_key()
+            .and_then(|key| std::env::var(key).ok())
+            .is_some()
     {
         return Err(format!(
             "{} capability route is configured as isolated but resolved to the shared runtime",
@@ -4318,13 +4600,27 @@ async fn run_tool_followup_inner(
             messages.insert(0, json!({"role":"system","content":experience_context}));
         }
     }
-    let bus_context=build_agent_message_bus_context(&state.agent_db,project_id,run_id,
-        request_payload.get("crai_active_task_id").or_else(||request_payload.get("crai_task_id")).and_then(Value::as_str),role).await;
-    if !bus_context.is_empty(){
-        if let Some(system)=messages.iter_mut().find(|message|message["role"].as_str()==Some("system")){
-            let existing=system["content"].as_str().unwrap_or_default();
-            system["content"]=json!(format!("{existing}{bus_context}"));
-        }else{messages.insert(0,json!({"role":"system","content":bus_context}));}
+    let bus_context = build_agent_message_bus_context(
+        &state.agent_db,
+        project_id,
+        run_id,
+        request_payload
+            .get("crai_active_task_id")
+            .or_else(|| request_payload.get("crai_task_id"))
+            .and_then(Value::as_str),
+        role,
+    )
+    .await;
+    if !bus_context.is_empty() {
+        if let Some(system) = messages
+            .iter_mut()
+            .find(|message| message["role"].as_str() == Some("system"))
+        {
+            let existing = system["content"].as_str().unwrap_or_default();
+            system["content"] = json!(format!("{existing}{bus_context}"));
+        } else {
+            messages.insert(0, json!({"role":"system","content":bus_context}));
+        }
     }
     if !role_state_context.is_empty() {
         if let Some(system) = messages
@@ -4525,11 +4821,24 @@ async fn run_tool_followup_inner(
         request_payload,
     )
     .await?;
-    let observability_task_id=request_payload.get("crai_active_task_id").and_then(Value::as_str);
-    if let Err(error)=crate::engineering_intelligence::record_agent_runtime_event(
-        &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
-        "request_started","info",None,json!({"runtime_identity":runtime_identity.clone(),"stage":stage})
-    ).await{eprintln!("Agent runtime observability start event failed: {error}");}
+    let observability_task_id = request_payload
+        .get("crai_active_task_id")
+        .and_then(Value::as_str);
+    if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
+        &state.agent_db,
+        project_id,
+        run_id,
+        observability_task_id,
+        role.as_str(),
+        "request_started",
+        "info",
+        None,
+        json!({"runtime_identity":runtime_identity.clone(),"stage":stage}),
+    )
+    .await
+    {
+        eprintln!("Agent runtime observability start event failed: {error}");
+    }
     if matches!(role, AgentRole::Reviewer | AgentRole::Tester)
         && runtime_identity
             .get("identity_verified")
@@ -4557,11 +4866,22 @@ async fn run_tool_followup_inner(
     }
     eprintln!("Agent follow-up context budget: {budget}");
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
-        let error=format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
-        if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-            &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
-            "request_failed","warning",Some(0),json!({"error":truncate_text(&error,1200),"reason":"context_budget_exceeded"})
-        ).await{eprintln!("Agent runtime budget failure event failed: {record_error}");}
+        let error = format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
+        if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
+            &state.agent_db,
+            project_id,
+            run_id,
+            observability_task_id,
+            role.as_str(),
+            "request_failed",
+            "warning",
+            Some(0),
+            json!({"error":truncate_text(&error,1200),"reason":"context_budget_exceeded"}),
+        )
+        .await
+        {
+            eprintln!("Agent runtime budget failure event failed: {record_error}");
+        }
         return Err(error);
     }
     let url = format!("{runtime_url}/v1/chat/completions");
@@ -4602,14 +4922,30 @@ async fn run_tool_followup_inner(
         run_id,
         Duration::from_secs(timeout_seconds),
         request,
-    ).await {
-        Ok(result)=>result,
-        Err(error)=>{
-            let elapsed=runtime_request_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-            if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-                &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
-                "request_failed","error",Some(elapsed),json!({"error":truncate_text(&error,1200),"stage":stage})
-            ).await{eprintln!("Agent runtime observability failure event failed: {record_error}");}
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            let elapsed = runtime_request_started
+                .elapsed()
+                .as_millis()
+                .min(i64::MAX as u128) as i64;
+            if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
+                &state.agent_db,
+                project_id,
+                run_id,
+                observability_task_id,
+                role.as_str(),
+                "request_failed",
+                "error",
+                Some(elapsed),
+                json!({"error":truncate_text(&error,1200),"stage":stage}),
+            )
+            .await
+            {
+                eprintln!("Agent runtime observability failure event failed: {record_error}");
+            }
             return Err(error);
         }
     };
@@ -4625,19 +4961,36 @@ async fn run_tool_followup_inner(
     budget["runtime_identity"] = runtime_identity.clone();
     require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
     if !status.is_success() {
-        let error=format!("Tool feedback completion returned HTTP {}",status.as_u16());
-        let elapsed=runtime_request_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        let error = format!("Tool feedback completion returned HTTP {}", status.as_u16());
+        let elapsed = runtime_request_started
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
             &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
             "request_failed","error",Some(elapsed),json!({"error":error,"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()})
         ).await{eprintln!("Agent runtime observability HTTP failure event failed: {record_error}");}
         return Err(error);
     }
-    let elapsed=runtime_request_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-    if let Err(error)=crate::engineering_intelligence::record_agent_runtime_event(
-        &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
-        "request_completed","info",Some(elapsed),json!({"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()})
-    ).await{eprintln!("Agent runtime observability completion event failed: {error}");}
+    let elapsed = runtime_request_started
+        .elapsed()
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
+        &state.agent_db,
+        project_id,
+        run_id,
+        observability_task_id,
+        role.as_str(),
+        "request_completed",
+        "info",
+        Some(elapsed),
+        json!({"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()}),
+    )
+    .await
+    {
+        eprintln!("Agent runtime observability completion event failed: {error}");
+    }
     if let Some(actual_model) = body.get("model").and_then(Value::as_str) {
         runtime_identity["response_model"] = json!(actual_model);
         let requested_matches = runtime_identity
@@ -4678,19 +5031,30 @@ async fn run_tool_followup_inner(
         let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
         let evidence_context = format!("{}\n{}", previous_answer, result_evidence);
         validate_arbitration_evidence(parsed, &evidence_context)
-    } else { Value::Null };
-    if role == AgentRole::Developer
-        && previous_answer.contains("[Independent Reviewer findings]")
-    {
-        let reviewer_text = extract_marked_section(previous_answer,
-            "[Independent Reviewer findings]", "[Independent Tester findings]").unwrap_or_default();
-        let tester_text = extract_marked_section(previous_answer,
-            "[Independent Tester findings]", "[Structured cross-role consensus]").unwrap_or_default();
+    } else {
+        Value::Null
+    };
+    if role == AgentRole::Developer && previous_answer.contains("[Independent Reviewer findings]") {
+        let reviewer_text = extract_marked_section(
+            previous_answer,
+            "[Independent Reviewer findings]",
+            "[Independent Tester findings]",
+        )
+        .unwrap_or_default();
+        let tester_text = extract_marked_section(
+            previous_answer,
+            "[Independent Tester findings]",
+            "[Structured cross-role consensus]",
+        )
+        .unwrap_or_default();
         let reviewer = parse_specialist_findings(reviewer_text, "Reviewer");
         let tester = parse_specialist_findings(tester_text, "Tester");
-        let arbitration_complete = arbitration_covers_specialist_findings(&arbitration, &reviewer, &tester);
+        let arbitration_complete =
+            arbitration_covers_specialist_findings(&arbitration, &reviewer, &tester);
         if !arbitration_complete {
-            if !next_actions.is_empty() { deferred = true; }
+            if !next_actions.is_empty() {
+                deferred = true;
+            }
             next_actions.clear();
             if let Some(object) = arbitration.as_object_mut() {
                 object.insert("automatic_actions_blocked".into(), json!(true));
@@ -5084,11 +5448,11 @@ async fn run_additional_action_cycles(
                 (reviewer, tester)
             };
             let independent_consultation_is_complete = independent_consultation_succeeded(
-            parallel_consultation,
-            reviewer_result.is_ok(),
-            tester_result.is_ok(),
-        );
-        let reviewer_feedback = match reviewer_result {
+                parallel_consultation,
+                reviewer_result.is_ok(),
+                tester_result.is_ok(),
+            );
+            let reviewer_feedback = match reviewer_result {
                 Ok((text, _, _, budget)) => {
                     if !budget.is_null() {
                         context_budgets.push(budget);
@@ -5379,14 +5743,19 @@ async fn run_additional_action_cycles(
             }
         };
         let reviewer_findings = verify_specialist_findings_evidence(
-            &state.agent_db,project_id,parse_specialist_findings(&reviewer_feedback,"Reviewer")
-        ).await;
+            &state.agent_db,
+            project_id,
+            parse_specialist_findings(&reviewer_feedback, "Reviewer"),
+        )
+        .await;
         let tester_findings = verify_specialist_findings_evidence(
-            &state.agent_db,project_id,parse_specialist_findings(&tester_feedback,"Tester")
-        ).await;
+            &state.agent_db,
+            project_id,
+            parse_specialist_findings(&tester_feedback, "Tester"),
+        )
+        .await;
         let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
-        consensus["independent_runtime_consultation"] =
-            json!(independent_final_review_is_complete);
+        consensus["independent_runtime_consultation"] = json!(independent_final_review_is_complete);
         let verdict = independent_review_verdict(
             &reviewer_findings,
             &tester_findings,
@@ -6358,8 +6727,11 @@ async fn claim_repair_attempt(
     Ok(true)
 }
 
-fn completion_judge_required_for_run(dispatched_task_count:i64,acceptance_link_count:i64)->bool{
-    dispatched_task_count>0||acceptance_link_count>0
+fn completion_judge_required_for_run(
+    dispatched_task_count: i64,
+    acceptance_link_count: i64,
+) -> bool {
+    dispatched_task_count > 0 || acceptance_link_count > 0
 }
 
 async fn finalize_agent_run(
@@ -6441,40 +6813,61 @@ async fn finalize_agent_run(
         *error_text = Some("Agent Run cancelled by user".to_string());
         *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
     }
-    if !cancelled && requested_status=="completed" {
-        let dispatched_task_count:i64=sqlx::query_scalar(
+    if !cancelled && requested_status == "completed" {
+        let dispatched_task_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(DISTINCT task_id) FROM agent_task_dispatches
-             WHERE project_id=? AND agent_run_id=?"
-        ).bind(project_id).bind(run_id).fetch_one(&mut *tx).await
-            .map_err(|error|format!("Could not inspect dispatched completion tasks: {error}"))?;
-        let mapped_acceptance_count:i64=sqlx::query_scalar(
+             WHERE project_id=? AND agent_run_id=?",
+        )
+        .bind(project_id)
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| format!("Could not inspect dispatched completion tasks: {error}"))?;
+        let mapped_acceptance_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM acceptance_test_links l
              JOIN agent_task_dispatches d ON d.project_id=l.project_id AND d.task_id=l.task_id
-             WHERE d.project_id=? AND d.agent_run_id=?"
-        ).bind(project_id).bind(run_id).fetch_one(&mut *tx).await
-            .map_err(|error|format!("Could not inspect completion acceptance mappings: {error}"))?;
+             WHERE d.project_id=? AND d.agent_run_id=?",
+        )
+        .bind(project_id)
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| format!("Could not inspect completion acceptance mappings: {error}"))?;
         // New task-dispatch runs must fail closed even when a mapping is missing.
         // Only genuinely legacy runs with no dispatch records remain advisory.
-        let completion_judge_required=completion_judge_required_for_run(
-            dispatched_task_count,mapped_acceptance_count
-        );
-        let candidate_results=Value::Array(compact_action_results(results));
+        let completion_judge_required =
+            completion_judge_required_for_run(dispatched_task_count, mapped_acceptance_count);
+        let candidate_results = Value::Array(compact_action_results(results));
         match crate::engineering_intelligence::record_completion_judgement_in_transaction(
-            &mut tx,project_id,run_id,"completed",&candidate_results
-        ).await {
-            Ok(judgement)=>{
-                let verdict=judgement.get("verdict").and_then(Value::as_str).unwrap_or("defer");
+            &mut tx,
+            project_id,
+            run_id,
+            "completed",
+            &candidate_results,
+        )
+        .await
+        {
+            Ok(judgement) => {
+                let verdict = judgement
+                    .get("verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("defer");
                 if completion_judge_required {
-                    if let Some(gate_status)=crate::engineering_intelligence::completion_judge_enforced_status(
-                        verdict,mapped_acceptance_count as usize
-                    ) {
-                        status=gate_status.to_string();
-                        let reason=judgement.get("rationale").and_then(Value::as_str)
+                    if let Some(gate_status) =
+                        crate::engineering_intelligence::completion_judge_enforced_status(
+                            verdict,
+                            mapped_acceptance_count as usize,
+                        )
+                    {
+                        status = gate_status.to_string();
+                        let reason = judgement
+                            .get("rationale")
+                            .and_then(Value::as_str)
                             .unwrap_or("Independent completion evidence is incomplete.");
-                        *error_text=Some(reason.to_string());
-                        *final_answer=if gate_status=="failed" {
+                        *error_text = Some(reason.to_string());
+                        *final_answer = if gate_status == "failed" {
                             format!("Independent completion judge rejected this run. {reason}")
-                        }else{
+                        } else {
                             format!("Completion is waiting for acceptance evidence. {reason}")
                         };
                         results.push(json!({
@@ -6487,16 +6880,25 @@ async fn finalize_agent_run(
                     }
                 }
                 agent_control::record_event_in_transaction(
-                    &mut tx,project_id,"agent_run.completion_judged",Some(run_id),
+                    &mut tx,
+                    project_id,
+                    "agent_run.completion_judged",
+                    Some(run_id),
                     json!({"verdict":verdict,"enforced":completion_judge_required,
                         "dispatched_task_count":dispatched_task_count,
                         "acceptance_link_count":mapped_acceptance_count,
-                        "judge_identity":"crai-deterministic-evidence-judge/1"})
-                ).await.map_err(|error|format!("Completion judge audit event could not be recorded: {error}"))?;
+                        "judge_identity":"crai-deterministic-evidence-judge/1"}),
+                )
+                .await
+                .map_err(|error| {
+                    format!("Completion judge audit event could not be recorded: {error}")
+                })?;
             }
-            Err(error)=>{
+            Err(error) => {
                 if completion_judge_required {
-                    return Err(format!("Task-dispatch completion judgement failed closed: {error}"));
+                    return Err(format!(
+                        "Task-dispatch completion judgement failed closed: {error}"
+                    ));
                 }
                 eprintln!("Advisory completion judge failed for unmapped run {run_id}: {error}");
             }
@@ -7943,14 +8345,18 @@ pub async fn attach_verification(
     let linked_batches = sqlx::query_scalar::<_, String>(
         "SELECT b.id FROM agent_run_patch_batches l
          JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-         WHERE l.project_id=? AND l.run_id=? ORDER BY b.created_at ASC,b.id ASC"
+         WHERE l.project_id=? AND l.run_id=? ORDER BY b.created_at ASC,b.id ASC",
     )
     .bind(&project_id)
     .bind(&run_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Could not load Patch Batches for verification lineage: {error}")))?;
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not load Patch Batches for verification lineage: {error}"),
+        )
+    })?;
     for batch_id in linked_batches {
         crate::semantic_repair_lineage::record_in_transaction(
             &mut *tx,
@@ -7969,11 +8375,15 @@ pub async fn attach_verification(
                 "timed_out":timed_out != 0,
                 "output_limited":output_limited != 0,
                 "diagnostic_count":diagnostic_count
-            })
+            }),
         )
         .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Repair verification lineage recording failed: {error}")))?;
+        .map_err(|error| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Repair verification lineage recording failed: {error}"),
+            )
+        })?;
     }
 
     agent_control::record_event_in_transaction(
@@ -11974,16 +12384,16 @@ mod tests {
         let primary = "a".repeat(64);
         let reviewer = "b".repeat(64);
         let tester = "c".repeat(64);
-        assert!(model_fingerprints_are_independent(&primary, &reviewer, &tester));
+        assert!(model_fingerprints_are_independent(
+            &primary, &reviewer, &tester
+        ));
         assert!(!model_fingerprints_are_independent(
             &primary,
             &reviewer,
             &"B".repeat(64)
         ));
         assert!(!model_fingerprints_are_independent(
-            "missing",
-            &reviewer,
-            &tester
+            "missing", &reviewer, &tester
         ));
     }
 
@@ -12620,11 +13030,11 @@ mod tests {
 
     #[test]
     fn reviewer_tester_findings_must_reference_tool_feedback() {
-        let legacy_path_line=parse_specialist_findings(
+        let legacy_path_line = parse_specialist_findings(
             r#"<crai_findings>{"version":1,"findings":[{"id":"R-0","topic":"legacy citation","severity":"low","claim":"Legacy path-line citation.","evidence_refs":["src/lib.rs:42"]}]}</crai_findings>"#,
             "Reviewer",
         );
-        assert_eq!(legacy_path_line["status"],"invalid");
+        assert_eq!(legacy_path_line["status"], "invalid");
         let parsed = parse_specialist_findings(
             r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"null dereference","severity":"high","claim":"Potential null dereference exists.","evidence_refs":[{"kind":"file","locator":"backend/src/agent.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Reviewer",
@@ -12655,12 +13065,27 @@ mod tests {
 
     #[test]
     fn evidence_matching_rejects_substring_collisions() {
-        assert!(evidence_contains_exact_token("finding R-1 confirmed", "R-1"));
-        assert!(!evidence_contains_exact_token("finding R-10 confirmed", "R-1"));
-        assert!(!evidence_contains_exact_token("prefixsrc/lib.rs suffix", "src/lib.rs"));
+        assert!(evidence_contains_exact_token(
+            "finding R-1 confirmed",
+            "R-1"
+        ));
+        assert!(!evidence_contains_exact_token(
+            "finding R-10 confirmed",
+            "R-1"
+        ));
+        assert!(!evidence_contains_exact_token(
+            "prefixsrc/lib.rs suffix",
+            "src/lib.rs"
+        ));
         let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        assert!(evidence_contains_exact_token(&format!("sha256 {digest}"), digest));
-        assert!(!evidence_contains_exact_token(&format!("x{digest}y"), digest));
+        assert!(evidence_contains_exact_token(
+            &format!("sha256 {digest}"),
+            digest
+        ));
+        assert!(!evidence_contains_exact_token(
+            &format!("x{digest}y"),
+            digest
+        ));
     }
 
     #[test]
@@ -12849,16 +13274,16 @@ mod tests {
             {"kind":"file","locator":"src/b.rs","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
         ]});
         let profile = specialist_evidence_profile(&finding);
-        assert_eq!(profile["reference_count"],2);
-        assert_eq!(profile["distinct_artifact_count"],2);
-        assert_eq!(profile["distinct_locator_count"],2);
-        assert_eq!(profile["evidence_level"],"multi_artifact");
+        assert_eq!(profile["reference_count"], 2);
+        assert_eq!(profile["distinct_artifact_count"], 2);
+        assert_eq!(profile["distinct_locator_count"], 2);
+        assert_eq!(profile["evidence_level"], "multi_artifact");
         assert!(profile.get("confidence_score").is_none());
 
         let one = specialist_evidence_profile(&json!({"evidence_refs":[
             {"kind":"file","locator":"src/a.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
         ]}));
-        assert_eq!(one["evidence_level"],"single_artifact");
+        assert_eq!(one["evidence_level"], "single_artifact");
     }
 
     #[test]
@@ -12872,25 +13297,53 @@ mod tests {
         let resolved = json!({"status":"validated","verdicts":[
             {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"reject"}
         ]});
-        assert!(arbitration_covers_specialist_findings(&resolved,&reviewer,&tester));
+        assert!(arbitration_covers_specialist_findings(
+            &resolved, &reviewer, &tester
+        ));
         let unresolved = json!({"status":"validated","verdicts":[
             {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"accept"}
         ]});
-        assert!(!arbitration_covers_specialist_findings(&unresolved,&reviewer,&tester));
-        let omitted = json!({"status":"validated","verdicts":[{"finding_id":"R-1","decision":"accept"}]});
-        assert!(!arbitration_covers_specialist_findings(&omitted,&reviewer,&tester));
+        assert!(!arbitration_covers_specialist_findings(
+            &unresolved,
+            &reviewer,
+            &tester
+        ));
+        let omitted =
+            json!({"status":"validated","verdicts":[{"finding_id":"R-1","decision":"accept"}]});
+        assert!(!arbitration_covers_specialist_findings(
+            &omitted, &reviewer, &tester
+        ));
         let deferred = json!({"status":"validated","verdicts":[
             {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"defer"}
         ]});
-        assert!(!arbitration_covers_specialist_findings(&deferred,&reviewer,&tester));
+        assert!(!arbitration_covers_specialist_findings(
+            &deferred, &reviewer, &tester
+        ));
     }
 
     #[test]
     fn arbitration_section_extraction_is_bounded_by_exact_markers() {
         let content = "[Independent Reviewer findings] reviewer [Independent Tester findings] tester [Structured cross-role consensus] {}";
-        assert_eq!(extract_marked_section(content,"[Independent Reviewer findings]","[Independent Tester findings]"),Some("reviewer"));
-        assert_eq!(extract_marked_section(content,"[Independent Tester findings]","[Structured cross-role consensus]"),Some("tester"));
-        assert_eq!(extract_marked_section(content,"missing","[Structured cross-role consensus]"),None);
+        assert_eq!(
+            extract_marked_section(
+                content,
+                "[Independent Reviewer findings]",
+                "[Independent Tester findings]"
+            ),
+            Some("reviewer")
+        );
+        assert_eq!(
+            extract_marked_section(
+                content,
+                "[Independent Tester findings]",
+                "[Structured cross-role consensus]"
+            ),
+            Some("tester")
+        );
+        assert_eq!(
+            extract_marked_section(content, "missing", "[Structured cross-role consensus]"),
+            None
+        );
     }
 
     #[test]
@@ -12959,7 +13412,10 @@ mod tests {
         let corroborated = build_conflict_consensus(&reviewer, &tester);
         assert_eq!(corroborated["summary"]["corroborated_topics"], 1);
         assert_eq!(corroborated["summary"]["conflict_topics"], 0);
-        assert_eq!(corroborated["debate"]["status"], "corroborated_pending_evidence_gate");
+        assert_eq!(
+            corroborated["debate"]["status"],
+            "corroborated_pending_evidence_gate"
+        );
         assert_eq!(corroborated["debate"]["arbitrator"], "Developer");
 
         let conflicting_tester = parse_specialist_findings(
@@ -12969,7 +13425,10 @@ mod tests {
         let conflict = build_conflict_consensus(&reviewer, &conflicting_tester);
         assert_eq!(conflict["status"], "conflicts_present");
         assert_eq!(conflict["summary"]["conflict_topics"], 1);
-        assert_eq!(conflict["debate"]["status"], "conflict_requires_developer_arbitration");
+        assert_eq!(
+            conflict["debate"]["status"],
+            "conflict_requires_developer_arbitration"
+        );
         assert_eq!(conflict["debate"]["arbitration_required"], true);
         let severity_disagreement = parse_specialist_findings(
             r#"<crai_findings>{"version":1,"findings":[{"id":"T-3","topic":"task isolation","severity":"low","claim":"Task state is scoped by task id.","evidence_refs":[{"kind":"file","locator":"backend/tests/agent.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
@@ -13445,7 +13904,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod inter_agent_context_tests {
     use super::*;
@@ -13453,15 +13911,21 @@ mod inter_agent_context_tests {
 
     #[tokio::test]
     async fn message_context_is_task_and_recipient_scoped_and_bounded() {
-        let pool = SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE agent_inter_messages(
                 project_id TEXT, run_id TEXT, task_id TEXT, recipient_role TEXT,
                 sequence INTEGER, sender_role TEXT, message_type TEXT, body TEXT,
                 evidence_refs_json TEXT, created_at_unix INTEGER
-            )"
-        ).execute(&pool).await.unwrap();
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         for sequence in 1..=22_i64 {
             sqlx::query(
                 "INSERT INTO agent_inter_messages
@@ -13478,8 +13942,13 @@ mod inter_agent_context_tests {
         ).execute(&pool).await.unwrap();
 
         let context = build_agent_message_bus_context(
-            &pool, "project-1", "run-1", Some("task-1"), AgentRole::Reviewer
-        ).await;
+            &pool,
+            "project-1",
+            "run-1",
+            Some("task-1"),
+            AgentRole::Reviewer,
+        )
+        .await;
         assert!(context.contains("task-message-3"));
         assert!(context.contains("task-message-22"));
         assert!(!context.contains("\"body\":\"task-message-2\""));
@@ -13487,11 +13956,16 @@ mod inter_agent_context_tests {
         assert!(!context.contains("wrong-recipient"));
         assert!(context.find("task-message-3").unwrap() < context.find("task-message-22").unwrap());
         assert!(build_agent_message_bus_context(
-            &pool, "project-1", "run-1", None, AgentRole::Reviewer
-        ).await.is_empty());
+            &pool,
+            "project-1",
+            "run-1",
+            None,
+            AgentRole::Reviewer
+        )
+        .await
+        .is_empty());
     }
 }
-
 
 #[cfg(test)]
 mod inter_agent_delivery_tests {
@@ -13500,8 +13974,11 @@ mod inter_agent_delivery_tests {
 
     #[tokio::test]
     async fn terminal_message_publication_is_idempotent_and_audited() {
-        let pool = SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE project_tasks(
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, details_json TEXT
@@ -13536,8 +14013,11 @@ mod inter_agent_delivery_tests {
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,run_id TEXT,task_id TEXT,
                 component TEXT NOT NULL,event_type TEXT NOT NULL,severity TEXT NOT NULL,
                 duration_ms INTEGER,details_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL
-            );"
-        ).execute(&pool).await.unwrap();
+            );",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let output = json!({
             "summary":"Implementation completed",
@@ -13546,68 +14026,121 @@ mod inter_agent_delivery_tests {
         for _ in 0..2 {
             let mut tx = pool.begin().await.unwrap();
             publish_terminal_role_message(
-                &mut tx, "project-1", "run-1", "task-1", "dispatch-1",
-                3, AgentRole::Developer, "implementation", 0, "completed", &output
-            ).await.unwrap();
+                &mut tx,
+                "project-1",
+                "run-1",
+                "task-1",
+                "dispatch-1",
+                3,
+                AgentRole::Developer,
+                "implementation",
+                0,
+                "completed",
+                &output,
+            )
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
         }
 
-        let message_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM agent_inter_messages"
-        ).fetch_one(&pool).await.unwrap();
-        let delivery_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM agent_inter_message_deliveries"
-        ).fetch_one(&pool).await.unwrap();
+        let message_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_inter_messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let delivery_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_inter_message_deliveries")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit
-             WHERE event_type='agent.message_published'"
-        ).fetch_one(&pool).await.unwrap();
+             WHERE event_type='agent.message_published'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let message = sqlx::query(
             "SELECT sequence,sender_role,recipient_role,message_type,evidence_refs_json
-             FROM agent_inter_messages"
-        ).fetch_one(&pool).await.unwrap();
+             FROM agent_inter_messages",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(message_count, 2);
         assert_eq!(delivery_count, 1);
         assert_eq!(audit_count, 2);
         let observability_count:i64=sqlx::query_scalar(
             "SELECT COUNT(*) FROM engineering_observability_events WHERE component='multi_agent' AND event_type='handoff_published'"
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!(observability_count,2);
-        let recipients:Vec<String>=sqlx::query_scalar(
-            "SELECT recipient_role FROM agent_inter_messages ORDER BY sequence"
-        ).fetch_all(&pool).await.unwrap();
-        assert_eq!(recipients,vec!["Reviewer".to_string(),"Tester".to_string()]);
-        assert_eq!(message.get::<String,_>("sender_role"), "Developer");
-        assert_eq!(message.get::<String,_>("message_type"), "handoff");
-        let refs: Value = serde_json::from_str(&message.get::<String,_>("evidence_refs_json")).unwrap();
+        assert_eq!(observability_count, 2);
+        let recipients: Vec<String> =
+            sqlx::query_scalar("SELECT recipient_role FROM agent_inter_messages ORDER BY sequence")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            recipients,
+            vec!["Reviewer".to_string(), "Tester".to_string()]
+        );
+        assert_eq!(message.get::<String, _>("sender_role"), "Developer");
+        assert_eq!(message.get::<String, _>("message_type"), "handoff");
+        let refs: Value =
+            serde_json::from_str(&message.get::<String, _>("evidence_refs_json")).unwrap();
         assert_eq!(refs[0]["locator"], "src/lib.rs");
-        let reviewer_context=build_agent_message_bus_context(
-            &pool,"project-1","run-1",Some("task-1"),AgentRole::Reviewer
-        ).await;
-        let tester_context=build_agent_message_bus_context(
-            &pool,"project-1","run-1",Some("task-1"),AgentRole::Tester
-        ).await;
+        let reviewer_context = build_agent_message_bus_context(
+            &pool,
+            "project-1",
+            "run-1",
+            Some("task-1"),
+            AgentRole::Reviewer,
+        )
+        .await;
+        let tester_context = build_agent_message_bus_context(
+            &pool,
+            "project-1",
+            "run-1",
+            Some("task-1"),
+            AgentRole::Tester,
+        )
+        .await;
         assert!(reviewer_context.contains("Implementation completed"));
         assert!(tester_context.contains("Implementation completed"));
 
         // A task-level recipient override must control the actual persisted fan-out,
         // not merely the pure routing helper.
-        sqlx::query("UPDATE project_tasks SET details_json=? WHERE id='task-1' AND project_id='project-1'")
-            .bind(json!({"recipient_roles":["Architect","Tester","Architect"]}).to_string())
-            .execute(&pool).await.unwrap();
-        let mut tx=pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE project_tasks SET details_json=? WHERE id='task-1' AND project_id='project-1'",
+        )
+        .bind(json!({"recipient_roles":["Architect","Tester","Architect"]}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
         publish_terminal_role_message(
-            &mut tx,"project-1","run-1","task-1","dispatch-2",
-            4,AgentRole::Developer,"implementation",1,"completed",&output
-        ).await.unwrap();
+            &mut tx,
+            "project-1",
+            "run-1",
+            "task-1",
+            "dispatch-2",
+            4,
+            AgentRole::Developer,
+            "implementation",
+            1,
+            "completed",
+            &output,
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         let configured_recipients:Vec<String>=sqlx::query_scalar(
             "SELECT recipient_role FROM agent_inter_messages WHERE dispatch_id='dispatch-2' ORDER BY sequence"
         ).fetch_all(&pool).await.unwrap();
-        assert_eq!(configured_recipients,vec!["Architect".to_string(),"Tester".to_string()]);
+        assert_eq!(
+            configured_recipients,
+            vec!["Architect".to_string(), "Tester".to_string()]
+        );
     }
 }
-
 
 #[cfg(test)]
 mod inter_agent_dispatch_fence_tests {
@@ -13616,15 +14149,21 @@ mod inter_agent_dispatch_fence_tests {
 
     #[tokio::test]
     async fn role_checkpoint_rejects_dispatch_bound_to_another_task() {
-        let pool = SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE agent_task_dispatches(
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
                 status TEXT NOT NULL, lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
                 lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL
-            )"
-        ).execute(&pool).await.unwrap();
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO agent_task_dispatches
              (id,project_id,task_id,status,lease_owner,lease_epoch,lease_expires_at_unix,updated_at_unix)
@@ -13638,11 +14177,18 @@ mod inter_agent_dispatch_fence_tests {
             "crai_task_lease_epoch":7
         });
         let error = persist_agent_role_state_fenced(
-            &pool, "project-1", "run-1", AgentRole::Developer,
-            "implementation", 0, "completed",
+            &pool,
+            "project-1",
+            "run-1",
+            AgentRole::Developer,
+            "implementation",
+            0,
+            "completed",
             &json!({"summary":"must not persist","task_id":"task-attacker"}),
-            &request
-        ).await.unwrap_err();
+            &request,
+        )
+        .await
+        .unwrap_err();
         assert!(error.contains("lease expired or was reassigned"));
         let state_table_exists: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_role_states'"
@@ -13653,126 +14199,177 @@ mod inter_agent_dispatch_fence_tests {
 
 #[cfg(test)]
 mod dynamic_recipient_tests {
-    use super::{terminal_role_recipients,AgentRole};
+    use super::{terminal_role_recipients, AgentRole};
     use serde_json::json;
 
     #[test]
     fn default_recipient_policy_preserves_existing_fanout() {
-        assert_eq!(terminal_role_recipients(AgentRole::Developer,None).unwrap(),vec!["Reviewer","Tester"]);
-        assert_eq!(terminal_role_recipients(AgentRole::Architect,None).unwrap(),vec!["Developer"]);
-        assert_eq!(terminal_role_recipients(AgentRole::Reviewer,None).unwrap(),vec!["Developer"]);
-        assert!(terminal_role_recipients(AgentRole::AssetAgent,None).unwrap().is_empty());
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, None).unwrap(),
+            vec!["Reviewer", "Tester"]
+        );
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Architect, None).unwrap(),
+            vec!["Developer"]
+        );
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Reviewer, None).unwrap(),
+            vec!["Developer"]
+        );
+        assert!(terminal_role_recipients(AgentRole::AssetAgent, None)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
     fn task_configuration_can_select_and_deduplicate_recipients() {
-        let details=json!({"recipient_roles":["Tester","Reviewer","Tester"]});
-        assert_eq!(terminal_role_recipients(AgentRole::Developer,Some(&details)).unwrap(),vec!["Tester","Reviewer"]);
-        let no_recipients=json!({"recipient_roles":[]});
-        assert!(terminal_role_recipients(AgentRole::Developer,Some(&no_recipients)).unwrap().is_empty());
+        let details = json!({"recipient_roles":["Tester","Reviewer","Tester"]});
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, Some(&details)).unwrap(),
+            vec!["Tester", "Reviewer"]
+        );
+        let no_recipients = json!({"recipient_roles":[]});
+        assert!(
+            terminal_role_recipients(AgentRole::Developer, Some(&no_recipients))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn task_configuration_rejects_unknown_and_self_recipients() {
-        let unknown=json!({"recipient_roles":["Shell"]});
-        assert!(terminal_role_recipients(AgentRole::Developer,Some(&unknown)).is_err());
-        let self_target=json!({"recipient_roles":["Developer"]});
-        assert!(terminal_role_recipients(AgentRole::Developer,Some(&self_target)).is_err());
-        let wrong_shape=json!({"recipient_roles":"Reviewer"});
-        assert!(terminal_role_recipients(AgentRole::Developer,Some(&wrong_shape)).is_err());
+        let unknown = json!({"recipient_roles":["Shell"]});
+        assert!(terminal_role_recipients(AgentRole::Developer, Some(&unknown)).is_err());
+        let self_target = json!({"recipient_roles":["Developer"]});
+        assert!(terminal_role_recipients(AgentRole::Developer, Some(&self_target)).is_err());
+        let wrong_shape = json!({"recipient_roles":"Reviewer"});
+        assert!(terminal_role_recipients(AgentRole::Developer, Some(&wrong_shape)).is_err());
     }
 }
 
-
 #[cfg(test)]
 mod inter_agent_evidence_resolution_tests {
-    use super::{verify_inter_agent_evidence_refs,verify_specialist_findings_evidence};
+    use super::{verify_inter_agent_evidence_refs, verify_specialist_findings_evidence};
     use serde_json::json;
-    use sha2::{Digest,Sha256};
+    use sha2::{Digest, Sha256};
     use sqlx::sqlite::SqlitePoolOptions;
     use uuid::Uuid;
 
     #[tokio::test]
     async fn file_evidence_is_root_confined_and_sha256_checked() {
-        let root=std::env::temp_dir().join(format!("crai-evidence-{}",Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("crai-evidence-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(root.join("src")).await.unwrap();
-        let content=b"pub fn verified_evidence() -> bool { true }";
-        tokio::fs::write(root.join("src/lib.rs"),content).await.unwrap();
+        let content = b"pub fn verified_evidence() -> bool { true }";
+        tokio::fs::write(root.join("src/lib.rs"), content)
+            .await
+            .unwrap();
 
-        let canonical_root=tokio::fs::canonicalize(&root).await.unwrap();
-        let mut byte_budget=1024*1024u64;
-        let mut ref_budget=16usize;
-        let digest=hex::encode(Sha256::digest(content));
-        let result=verify_inter_agent_evidence_refs(Some(&canonical_root),json!([
-            {"kind":"file","locator":"src/lib.rs","sha256":digest.clone()},
-            {"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)},
-            {"kind":"file","locator":"../outside.txt"},
-            {"kind":"symbol","locator":"verified_evidence"}
-        ]),&mut byte_budget,&mut ref_budget).await;
+        let canonical_root = tokio::fs::canonicalize(&root).await.unwrap();
+        let mut byte_budget = 1024 * 1024u64;
+        let mut ref_budget = 16usize;
+        let digest = hex::encode(Sha256::digest(content));
+        let result = verify_inter_agent_evidence_refs(
+            Some(&canonical_root),
+            json!([
+                {"kind":"file","locator":"src/lib.rs","sha256":digest.clone()},
+                {"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)},
+                {"kind":"file","locator":"../outside.txt"},
+                {"kind":"symbol","locator":"verified_evidence"}
+            ]),
+            &mut byte_budget,
+            &mut ref_budget,
+        )
+        .await;
 
-        assert_eq!(result[0]["verification"]["status"],"verified");
-        assert_eq!(result[0]["verification"]["byte_length"],content.len());
-        assert_eq!(result[1]["verification"]["status"],"hash_mismatch");
-        assert_eq!(result[2]["verification"]["status"],"rejected");
-        assert_eq!(result[3]["verification"]["status"],"unverified");
+        assert_eq!(result[0]["verification"]["status"], "verified");
+        assert_eq!(result[0]["verification"]["byte_length"], content.len());
+        assert_eq!(result[1]["verification"]["status"], "hash_mismatch");
+        assert_eq!(result[2]["verification"]["status"], "rejected");
+        assert_eq!(result[3]["verification"]["status"], "unverified");
 
-        let mut tiny_budget=1u64;
-        let mut one_ref=1usize;
-        let budget_result=verify_inter_agent_evidence_refs(
-            Some(&canonical_root),json!([{"kind":"file","locator":"src/lib.rs","sha256":digest}]),
-            &mut tiny_budget,&mut one_ref
-        ).await;
-        assert_eq!(budget_result[0]["verification"]["status"],"skipped_budget");
+        let mut tiny_budget = 1u64;
+        let mut one_ref = 1usize;
+        let budget_result = verify_inter_agent_evidence_refs(
+            Some(&canonical_root),
+            json!([{"kind":"file","locator":"src/lib.rs","sha256":digest}]),
+            &mut tiny_budget,
+            &mut one_ref,
+        )
+        .await;
+        assert_eq!(budget_result[0]["verification"]["status"], "skipped_budget");
 
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
     #[tokio::test]
     async fn specialist_findings_are_verified_against_current_project_file_hashes() {
-        let root=std::env::temp_dir().join(format!("crai-specialist-evidence-{}",Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-specialist-evidence-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(root.join("src")).await.unwrap();
-        let content=b"pub fn evidence() -> bool { true }";
-        tokio::fs::write(root.join("src/lib.rs"),content).await.unwrap();
-        let pool=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let content = b"pub fn evidence() -> bool { true }";
+        tokio::fs::write(root.join("src/lib.rs"), content)
+            .await
+            .unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY,root_path TEXT)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO projects(id,root_path) VALUES('p',?)")
-            .bind(root.to_string_lossy().to_string()).execute(&pool).await.unwrap();
-        let digest=hex::encode(Sha256::digest(content));
-        let findings=json!({"status":"validated","role":"Reviewer","findings":[{
+            .bind(root.to_string_lossy().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let digest = hex::encode(Sha256::digest(content));
+        let findings = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-1","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":digest.clone()}]
         }]});
-        let verified=verify_specialist_findings_evidence(&pool,"p",findings).await;
-        assert_eq!(verified["status"],"validated");
-        assert_eq!(verified["findings"][0]["evidence_verified"],true);
-        let forged=json!({"status":"validated","role":"Reviewer","findings":[{
+        let verified = verify_specialist_findings_evidence(&pool, "p", findings).await;
+        assert_eq!(verified["status"], "validated");
+        assert_eq!(verified["findings"][0]["evidence_verified"], true);
+        let forged = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-2","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)}]
         }]});
-        let rejected=verify_specialist_findings_evidence(&pool,"p",forged).await;
-        assert_eq!(rejected["status"],"evidence_unverified");
-        assert_eq!(rejected["findings"][0]["evidence_verified"],false);
+        let rejected = verify_specialist_findings_evidence(&pool, "p", forged).await;
+        assert_eq!(rejected["status"], "evidence_unverified");
+        assert_eq!(rejected["findings"][0]["evidence_verified"], false);
 
-        let excessive_refs=(0..17).map(|_|json!({
-            "kind":"file","locator":"src/lib.rs","sha256":digest.clone()
-        })).collect::<Vec<_>>();
-        let excessive=json!({"status":"validated","role":"Reviewer","findings":[{
+        let excessive_refs = (0..17)
+            .map(|_| {
+                json!({
+                    "kind":"file","locator":"src/lib.rs","sha256":digest.clone()
+                })
+            })
+            .collect::<Vec<_>>();
+        let excessive = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-3","evidence_refs":excessive_refs
         }]});
-        let truncated=verify_specialist_findings_evidence(&pool,"p",excessive).await;
-        assert_eq!(truncated["status"],"evidence_unverified");
-        assert_eq!(truncated["findings"][0]["evidence_refs"].as_array().unwrap().len(),16);
-        assert_eq!(truncated["findings"][0]["evidence_verified"],false);
+        let truncated = verify_specialist_findings_evidence(&pool, "p", excessive).await;
+        assert_eq!(truncated["status"], "evidence_unverified");
+        assert_eq!(
+            truncated["findings"][0]["evidence_refs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
+        assert_eq!(truncated["findings"][0]["evidence_verified"], false);
 
-        let empty=json!({"status":"validated","role":"Reviewer","findings":[]});
-        let empty_result=verify_specialist_findings_evidence(&pool,"p",empty).await;
-        assert_eq!(empty_result["status"],"evidence_unverified");
-        assert_eq!(empty_result["evidence_verification"]["reason"],"no_specialist_findings");
+        let empty = json!({"status":"validated","role":"Reviewer","findings":[]});
+        let empty_result = verify_specialist_findings_evidence(&pool, "p", empty).await;
+        assert_eq!(empty_result["status"], "evidence_unverified");
+        assert_eq!(
+            empty_result["evidence_verification"]["reason"],
+            "no_specialist_findings"
+        );
         pool.close().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }
-
 
 #[cfg(test)]
 mod completion_judge_dispatch_policy_tests {
@@ -13780,9 +14377,9 @@ mod completion_judge_dispatch_policy_tests {
 
     #[test]
     fn unmapped_dispatched_runs_still_require_the_judge() {
-        assert!(!completion_judge_required_for_run(0,0));
-        assert!(completion_judge_required_for_run(1,0));
-        assert!(completion_judge_required_for_run(3,0));
-        assert!(completion_judge_required_for_run(0,1));
+        assert!(!completion_judge_required_for_run(0, 0));
+        assert!(completion_judge_required_for_run(1, 0));
+        assert!(completion_judge_required_for_run(3, 0));
+        assert!(completion_judge_required_for_run(0, 1));
     }
 }

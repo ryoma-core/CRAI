@@ -54,7 +54,6 @@ impl QueryPlan {
     }
 }
 
-
 /// Query-aware retrieval policy. It adjusts candidate breadth without changing
 /// query text or weakening evidence verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,16 +67,40 @@ pub struct AdaptiveRetrievalProfile {
 impl AdaptiveRetrievalProfile {
     pub fn for_question(question: &str, base_top_k: usize) -> Self {
         let q = question.to_lowercase();
-        let diagnostic = ["why", "root cause", "diagnos", "troubleshoot", "오류", "원인", "장애", "분석"]
-            .iter().any(|term| q.contains(term));
+        let diagnostic = [
+            "why",
+            "root cause",
+            "diagnos",
+            "troubleshoot",
+            "오류",
+            "원인",
+            "장애",
+            "분석",
+        ]
+        .iter()
+        .any(|term| q.contains(term));
         let comparative = ["compare", "versus", " vs ", "차이", "비교", "trade-off"]
-            .iter().any(|term| q.contains(term));
-        let implementation = ["implement", "code", "function", "struct", "구현", "코드", "함수", "컴파일"]
-            .iter().any(|term| q.contains(term));
+            .iter()
+            .any(|term| q.contains(term));
+        let implementation = [
+            "implement",
+            "code",
+            "function",
+            "struct",
+            "구현",
+            "코드",
+            "함수",
+            "컴파일",
+        ]
+        .iter()
+        .any(|term| q.contains(term));
         let explicit_multi_part = QueryPlan::from_question(question).decomposed;
         let long = question.chars().count() > 420;
-        let complexity = (diagnostic as u8) + (comparative as u8)
-            + (implementation as u8) + (explicit_multi_part as u8) + (long as u8);
+        let complexity = (diagnostic as u8)
+            + (comparative as u8)
+            + (implementation as u8)
+            + (explicit_multi_part as u8)
+            + (long as u8);
 
         let (intent, strategy, factor) = if diagnostic {
             ("diagnostic", "expanded_hybrid_candidates", 1.5)
@@ -91,8 +114,14 @@ impl AdaptiveRetrievalProfile {
             ("general", "balanced_hybrid_candidates", 1.0)
         };
         let recommended_top_k = ((base_top_k.clamp(8, 32) as f64) * factor)
-            .round().clamp(8.0, 40.0) as usize;
-        Self { intent, strategy, complexity, recommended_top_k }
+            .round()
+            .clamp(8.0, 40.0) as usize;
+        Self {
+            intent,
+            strategy,
+            complexity,
+            recommended_top_k,
+        }
     }
 
     pub fn as_json(&self) -> serde_json::Value {
@@ -142,7 +171,8 @@ mod tests {
 
     #[test]
     fn adaptive_retrieval_expands_diagnostic_and_focuses_short_lookup() {
-        let diagnostic = AdaptiveRetrievalProfile::for_question("Rust 서버 장애의 root cause를 분석해 줘", 20);
+        let diagnostic =
+            AdaptiveRetrievalProfile::for_question("Rust 서버 장애의 root cause를 분석해 줘", 20);
         let lookup = AdaptiveRetrievalProfile::for_question("Rust", 20);
         assert_eq!(diagnostic.intent, "diagnostic");
         assert!(diagnostic.recommended_top_k > lookup.recommended_top_k);
@@ -151,7 +181,8 @@ mod tests {
 
     #[test]
     fn adaptive_retrieval_selects_multi_part_strategy() {
-        let profile = AdaptiveRetrievalProfile::for_question("비교해 줘.\n- BM25\n- Vector Search", 20);
+        let profile =
+            AdaptiveRetrievalProfile::for_question("비교해 줘.\n- BM25\n- Vector Search", 20);
         assert_eq!(profile.intent, "multi_part");
         assert_eq!(profile.strategy, "multi_query_hybrid_rrf");
     }

@@ -85,7 +85,8 @@ const HOOKS: &[HookDescriptor] = &[
         id: "memory_context",
         stage: HookStage::MemoryContext,
         engine: "cognitive_memory",
-        description: "Attach relevant persistent cognitive context where the chat path supports it.",
+        description:
+            "Attach relevant persistent cognitive context where the chat path supports it.",
     },
     HookDescriptor {
         id: "parallel_review",
@@ -97,7 +98,8 @@ const HOOKS: &[HookDescriptor] = &[
         id: "dag_execution",
         stage: HookStage::DagExecution,
         engine: "studio_workflow",
-        description: "Route project-scoped multi-step engineering work toward persistent DAG execution.",
+        description:
+            "Route project-scoped multi-step engineering work toward persistent DAG execution.",
     },
 ];
 
@@ -111,8 +113,8 @@ pub fn plan_request(
     has_project_context: bool,
 ) -> Value {
     let knowledge_relevant = !matches!(intent, "general_conversation");
-    let project_work = matches!(intent, "code_engineering" | "troubleshooting")
-        && has_project_context;
+    let project_work =
+        matches!(intent, "code_engineering" | "troubleshooting") && has_project_context;
     let memory_relevant = !matches!(intent, "general_conversation");
 
     let selected: Vec<(&HookDescriptor, &'static str)> = HOOKS
@@ -238,7 +240,6 @@ mod tests {
     }
 }
 
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LifecycleEventKind {
     RequestReceived,
@@ -357,11 +358,13 @@ pub fn dispatch_engine_event(
         "retrieval_completed" => LifecycleEventKind::RetrievalCompleted,
         "generation_completed" => LifecycleEventKind::GenerationCompleted,
         "generation_failed" => LifecycleEventKind::GenerationFailed,
-        _ => return json!({
-            "status": "rejected",
-            "reason": "unsupported_lifecycle_event",
-            "event": event_name
-        }),
+        _ => {
+            return json!({
+                "status": "rejected",
+                "reason": "unsupported_lifecycle_event",
+                "event": event_name
+            })
+        }
     };
     let event = LifecycleEvent {
         id: request_id.to_owned(),
@@ -374,11 +377,13 @@ pub fn dispatch_engine_event(
     let receipts = LIFECYCLE_HANDLERS
         .iter()
         .filter(|handler| handler.listens_to == event.kind)
-        .map(|handler| json!({
-            "handler_id": handler.id,
-            "event": event.kind.as_str(),
-            "receipt": (handler.callback)(&event)
-        }))
+        .map(|handler| {
+            json!({
+                "handler_id": handler.id,
+                "event": event.kind.as_str(),
+                "receipt": (handler.callback)(&event)
+            })
+        })
         .collect::<Vec<_>>();
     let receipt_count = receipts.len();
     json!({
@@ -451,7 +456,6 @@ pub fn dispatch_request_lifecycle(
     })
 }
 
-
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
@@ -506,7 +510,6 @@ mod lifecycle_tests {
     }
 }
 
-
 #[cfg(test)]
 mod engine_completion_tests {
     use super::*;
@@ -535,16 +538,11 @@ mod engine_completion_tests {
         assert_eq!(generation["event"], "generation_completed");
         assert_eq!(generation["receipt_count"], 1);
 
-        let unsupported = dispatch_engine_event(
-            "request-1",
-            "agent_started",
-            "code_engineering",
-            json!({}),
-        );
+        let unsupported =
+            dispatch_engine_event("request-1", "agent_started", "code_engineering", json!({}));
         assert_eq!(unsupported["status"], "rejected");
     }
 }
-
 
 #[cfg(test)]
 mod engine_failure_tests {

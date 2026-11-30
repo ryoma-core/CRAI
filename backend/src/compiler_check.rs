@@ -117,11 +117,15 @@ pub struct CreateCheckRequest {
     pub command: Option<String>,
 }
 
-fn requested_command_spec(command: Option<&str>) -> Option<(&'static str, &'static [&'static str], bool)> {
+fn requested_command_spec(
+    command: Option<&str>,
+) -> Option<(&'static str, &'static [&'static str], bool)> {
     match command {
         None => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
         Some(value) if value == COMMAND_DISPLAY => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
-        Some(value) if value == CARGO_TEST_DISPLAY => Some((CARGO_TEST_DISPLAY, CARGO_TEST_ARGS, true)),
+        Some(value) if value == CARGO_TEST_DISPLAY => {
+            Some((CARGO_TEST_DISPLAY, CARGO_TEST_ARGS, true))
+        }
         _ => None,
     }
 }
@@ -500,7 +504,11 @@ async fn authorize_and_record_start(
     append_audit_in_transaction(
         &mut tx,
         project_id,
-        if command_display==CARGO_TEST_DISPLAY { "cargo_test.started" } else { "compiler_check.started" },
+        if command_display == CARGO_TEST_DISPLAY {
+            "cargo_test.started"
+        } else {
+            "compiler_check.started"
+        },
         Some(check_id),
         json!({
             "command": command_display,
@@ -988,38 +996,55 @@ fn run_bounded_command(
 }
 
 async fn auto_attach_acceptance_evidence(
-    tx:&mut sqlx::Transaction<'_,sqlx::Sqlite>,
-    project_id:&str,
-    check_id:&str,
-    command_display:&str,
-    is_test:bool,
-    output:&ExecutionOutput,
-    started_at_unix:i64,
-    finished_at_unix:i64,
-)->Result<usize,sqlx::Error>{
-    let rows=sqlx::query(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    project_id: &str,
+    check_id: &str,
+    command_display: &str,
+    is_test: bool,
+    output: &ExecutionOutput,
+    started_at_unix: i64,
+    finished_at_unix: i64,
+) -> Result<usize, sqlx::Error> {
+    let rows = sqlx::query(
         "SELECT id,task_id,test_kind FROM acceptance_test_links
          WHERE project_id=? AND test_ref=?
            AND ((?=1 AND test_kind IN ('cargo_test','integration_test'))
              OR (?=0 AND test_kind='compiler_check'))
-         ORDER BY task_id,criterion_id,id"
-    ).bind(project_id).bind(command_display).bind(if is_test{1_i64}else{0_i64})
-     .bind(if is_test{1_i64}else{0_i64}).fetch_all(&mut **tx).await?;
-    let mut attached=0usize;
-    for row in rows{
-        let link_id:String=row.get("id");
-        let task_id:String=row.get("task_id");
-        let test_kind:String=row.get("test_kind");
-        let latest_patch_at:Option<i64>=sqlx::query_scalar(
+         ORDER BY task_id,criterion_id,id",
+    )
+    .bind(project_id)
+    .bind(command_display)
+    .bind(if is_test { 1_i64 } else { 0_i64 })
+    .bind(if is_test { 1_i64 } else { 0_i64 })
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut attached = 0usize;
+    for row in rows {
+        let link_id: String = row.get("id");
+        let task_id: String = row.get("task_id");
+        let test_kind: String = row.get("test_kind");
+        let latest_patch_at: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER))
              FROM project_patch_batches
-             WHERE project_id=? AND task_id=? AND status='applied'"
-        ).bind(project_id).bind(&task_id).fetch_one(&mut **tx).await?;
-        let fresh=latest_patch_at.is_none_or(|patched_at|started_at_unix>patched_at);
-        let succeeded=output.status=="succeeded"&&output.exit_code==Some(0)
-            &&!output.timed_out&&!output.output_limited;
-        let evidence_status=if !fresh{"stale"}else if succeeded{"passed"}else{"failed"};
-        let evidence=json!({
+             WHERE project_id=? AND task_id=? AND status='applied'",
+        )
+        .bind(project_id)
+        .bind(&task_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let fresh = latest_patch_at.is_none_or(|patched_at| started_at_unix > patched_at);
+        let succeeded = output.status == "succeeded"
+            && output.exit_code == Some(0)
+            && !output.timed_out
+            && !output.output_limited;
+        let evidence_status = if !fresh {
+            "stale"
+        } else if succeeded {
+            "passed"
+        } else {
+            "failed"
+        };
+        let evidence = json!({
             "check_id":check_id,"execution_kind":test_kind.clone(),"command":command_display,
             "status":output.status,"exit_code":output.exit_code,
             "timed_out":output.timed_out,"output_limited":output.output_limited,
@@ -1027,37 +1052,67 @@ async fn auto_attach_acceptance_evidence(
             "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":fresh,
             "automatic_attachment":true
         });
-        let updated=sqlx::query(
+        let updated = sqlx::query(
             "UPDATE acceptance_test_links
              SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND task_id=? AND test_kind=? AND test_ref=?"
-        ).bind(evidence_status).bind(check_id).bind(evidence.to_string()).bind(finished_at_unix)
-         .bind(&link_id).bind(project_id).bind(&task_id).bind(&test_kind).bind(command_display)
-         .execute(&mut **tx).await?;
-        if updated.rows_affected()==1{
-            attached+=1;
+             WHERE id=? AND project_id=? AND task_id=? AND test_kind=? AND test_ref=?",
+        )
+        .bind(evidence_status)
+        .bind(check_id)
+        .bind(evidence.to_string())
+        .bind(finished_at_unix)
+        .bind(&link_id)
+        .bind(project_id)
+        .bind(&task_id)
+        .bind(&test_kind)
+        .bind(command_display)
+        .execute(&mut **tx)
+        .await?;
+        if updated.rows_affected() == 1 {
+            attached += 1;
             crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
-                tx,project_id,None,Some(&task_id),"acceptance","evidence_auto_attached",
-                if evidence_status=="passed"{"info"}else{"warning"},None,
+                tx,
+                project_id,
+                None,
+                Some(&task_id),
+                "acceptance",
+                "evidence_auto_attached",
+                if evidence_status == "passed" {
+                    "info"
+                } else {
+                    "warning"
+                },
+                None,
                 json!({"link_id":link_id.clone(),"check_id":check_id,"test_kind":test_kind.clone(),
-                    "status":evidence_status,"fresh_after_latest_patch":fresh})
-            ).await?;
+                    "status":evidence_status,"fresh_after_latest_patch":fresh}),
+            )
+            .await?;
             agent_control::record_event_in_transaction(
-                &mut **tx,project_id,"acceptance.evidence_auto_attached",Some(&link_id),
+                &mut **tx,
+                project_id,
+                "acceptance.evidence_auto_attached",
+                Some(&link_id),
                 json!({"task_id":task_id.clone(),"check_id":check_id,"status":evidence_status,
-                    "fresh_after_latest_patch":fresh,"automatic":true})
-            ).await?;
+                    "fresh_after_latest_patch":fresh,"automatic":true}),
+            )
+            .await?;
             let linked_batches=sqlx::query_scalar::<_,String>(
                 "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
             ).bind(project_id).bind(&task_id).fetch_all(&mut **tx).await?;
-            for batch_id in linked_batches{
+            for batch_id in linked_batches {
                 crate::semantic_repair_lineage::record_in_transaction(
-                    &mut **tx,project_id,Some(task_id.as_str()),&batch_id,"verification_attached",
+                    &mut **tx,
+                    project_id,
+                    Some(task_id.as_str()),
+                    &batch_id,
+                    "verification_attached",
                     "Automated Cargo verification evidence attached to the task",
                     json!({"acceptance_link_id":link_id.clone(),"check_id":check_id,
                         "execution_kind":test_kind,"command":command_display,
-                        "status":evidence_status,"fresh_after_latest_patch":fresh})
-                ).await.map_err(sqlx::Error::Protocol)?;
+                        "status":evidence_status,"fresh_after_latest_patch":fresh}),
+                )
+                .await
+                .map_err(sqlx::Error::Protocol)?;
             }
         }
     }
@@ -1106,14 +1161,26 @@ async fn persist_check_result(
     // Every matching task mapping receives the same immutable, server-created check record.
     // Freshness is evaluated independently for each task so an old check cannot pass a
     // mapping whose Patch Batch was applied later.
-    let auto_attached_count=auto_attach_acceptance_evidence(
-        &mut tx,project_id,check_id,command_display,is_test,output,started_at_unix,finished_at_unix
-    ).await?;
+    let auto_attached_count = auto_attach_acceptance_evidence(
+        &mut tx,
+        project_id,
+        check_id,
+        command_display,
+        is_test,
+        output,
+        started_at_unix,
+        finished_at_unix,
+    )
+    .await?;
 
     append_audit_in_transaction(
         &mut tx,
         project_id,
-        if is_test { "cargo_test.completed" } else { "compiler_check.completed" },
+        if is_test {
+            "cargo_test.completed"
+        } else {
+            "compiler_check.completed"
+        },
         Some(check_id),
         json!({
             "command": command_display,
@@ -1162,7 +1229,8 @@ pub async fn create_check(
     })?;
 
     let requested_command = payload.as_ref().and_then(|value| value.command.as_deref());
-    let Some((command_display, command_args, is_test)) = requested_command_spec(requested_command) else {
+    let Some((command_display, command_args, is_test)) = requested_command_spec(requested_command)
+    else {
         return Err(reject_with_audit(
             &state,
             &project_id,
@@ -1205,7 +1273,8 @@ pub async fn create_check(
     };
 
     let check_id = Uuid::new_v4().to_string();
-    let project_root = authorize_and_record_start(&state, &project_id, &check_id, command_display).await?;
+    let project_root =
+        authorize_and_record_start(&state, &project_id, &check_id, command_display).await?;
     let started_at_unix = now_unix();
     let started = Instant::now();
 
@@ -1248,7 +1317,10 @@ pub async fn create_check(
     };
 
     let parsed = if is_test {
-        ParsedDiagnostics { diagnostics: Vec::new(), malformed_json_lines: 0 }
+        ParsedDiagnostics {
+            diagnostics: Vec::new(),
+            malformed_json_lines: 0,
+        }
     } else {
         parse_cargo_json_lines(&output.stdout)
     };
@@ -1517,7 +1589,10 @@ mod tests {
         assert!(!requested_command_is_allowed(Some("cargo test --all")));
         assert!(!requested_command_is_allowed(Some("cargo check")));
         assert!(!requested_command_is_allowed(Some("sh -c cargo check")));
-        assert_eq!(requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,true);
+        assert_eq!(
+            requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,
+            true
+        );
     }
 
     #[test]
@@ -1634,10 +1709,18 @@ mod tests {
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>()
         );
-        let test_command=build_cargo_command(Path::new("."),CARGO_TEST_ARGS);
-        let test_args:Vec<String>=test_command.get_args()
-            .map(|value|value.to_string_lossy().into_owned()).collect();
-        assert_eq!(test_args,CARGO_TEST_ARGS.iter().map(|arg|arg.to_string()).collect::<Vec<_>>());
+        let test_command = build_cargo_command(Path::new("."), CARGO_TEST_ARGS);
+        let test_args: Vec<String> = test_command
+            .get_args()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            test_args,
+            CARGO_TEST_ARGS
+                .iter()
+                .map(|arg| arg.to_string())
+                .collect::<Vec<_>>()
+        );
 
         for (key, _) in command.get_envs() {
             let key = key.to_string_lossy();
@@ -1868,31 +1951,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn successful_cargo_test_auto_attaches_fresh_acceptance_evidence(){
-        let (_temp,pool)=test_pool().await;
+    async fn successful_cargo_test_auto_attaches_fresh_acceptance_evidence() {
+        let (_temp, pool) = test_pool().await;
         sqlx::query(
             "INSERT INTO acceptance_test_links(
                 id,project_id,task_id,criterion_id,test_kind,test_ref,status,evidence_json,updated_at_unix
              ) VALUES('link-1','test-project','task-1','criterion-1','cargo_test',?,'pending','{}',0)"
         ).bind(CARGO_TEST_DISPLAY).execute(&pool).await.unwrap();
-        let output=ExecutionOutput{
-            status:"succeeded".into(),exit_code:Some(0),timed_out:false,output_limited:false,
-            stdout:"test result: ok".into(),stderr:String::new(),error_code:None
+        let output = ExecutionOutput {
+            status: "succeeded".into(),
+            exit_code: Some(0),
+            timed_out: false,
+            output_limited: false,
+            stdout: "test result: ok".into(),
+            stderr: String::new(),
+            error_code: None,
         };
-        let parsed=ParsedDiagnostics{diagnostics:Vec::new(),malformed_json_lines:0};
-        persist_check_result(&pool,"test-project","cargo-test-1",CARGO_TEST_DISPLAY,true,
-            &output,&parsed,100,110,10).await.unwrap();
+        let parsed = ParsedDiagnostics {
+            diagnostics: Vec::new(),
+            malformed_json_lines: 0,
+        };
+        persist_check_result(
+            &pool,
+            "test-project",
+            "cargo-test-1",
+            CARGO_TEST_DISPLAY,
+            true,
+            &output,
+            &parsed,
+            100,
+            110,
+            10,
+        )
+        .await
+        .unwrap();
         let row=sqlx::query("SELECT status,compiler_check_id,evidence_json FROM acceptance_test_links WHERE id='link-1'")
             .fetch_one(&pool).await.unwrap();
-        assert_eq!(row.get::<String,_>("status"),"passed");
-        assert_eq!(row.get::<String,_>("compiler_check_id"),"cargo-test-1");
-        let evidence:Value=serde_json::from_str(&row.get::<String,_>("evidence_json")).unwrap();
-        assert_eq!(evidence["execution_kind"],"cargo_test");
-        assert_eq!(evidence["fresh_after_latest_patch"],true);
-        let auto_events:i64=sqlx::query_scalar("SELECT COUNT(*) FROM project_execution_audit
-            WHERE event_type='acceptance.evidence_auto_attached' AND resource_id='link-1'")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(auto_events,1);
+        assert_eq!(row.get::<String, _>("status"), "passed");
+        assert_eq!(row.get::<String, _>("compiler_check_id"), "cargo-test-1");
+        let evidence: Value = serde_json::from_str(&row.get::<String, _>("evidence_json")).unwrap();
+        assert_eq!(evidence["execution_kind"], "cargo_test");
+        assert_eq!(evidence["fresh_after_latest_patch"], true);
+        let auto_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+            WHERE event_type='acceptance.evidence_auto_attached' AND resource_id='link-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(auto_events, 1);
         pool.close().await;
     }
 
@@ -1911,16 +2018,18 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod acceptance_auto_link_tests {
-    use super::{auto_attach_acceptance_evidence,ExecutionOutput};
+    use super::{auto_attach_acceptance_evidence, ExecutionOutput};
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
     async fn completed_checks_auto_attach_per_task_and_preserve_stale_state() {
-        let pool=SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE acceptance_test_links(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
@@ -1958,32 +2067,51 @@ mod acceptance_auto_link_tests {
         sqlx::query("INSERT INTO project_patch_batches(id,project_id,task_id,status,updated_at) VALUES('b2','p','t2','applied','1970-01-01 00:05:50')")
             .execute(&pool).await.unwrap();
 
-        let output=ExecutionOutput{
-            status:"succeeded".into(),exit_code:Some(0),timed_out:false,output_limited:false,
-            stdout:String::new(),stderr:String::new(),error_code:None
+        let output = ExecutionOutput {
+            status: "succeeded".into(),
+            exit_code: Some(0),
+            timed_out: false,
+            output_limited: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            error_code: None,
         };
-        let mut tx=pool.begin().await.unwrap();
-        let attached=auto_attach_acceptance_evidence(
-            &mut tx,"p","check-1","cargo test --locked --all-targets --no-fail-fast",
-            true,&output,300,400
-        ).await.unwrap();
-        assert_eq!(attached,2);
+        let mut tx = pool.begin().await.unwrap();
+        let attached = auto_attach_acceptance_evidence(
+            &mut tx,
+            "p",
+            "check-1",
+            "cargo test --locked --all-targets --no-fail-fast",
+            true,
+            &output,
+            300,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(attached, 2);
         tx.commit().await.unwrap();
 
-        let statuses:Vec<(String,Option<String>)>=sqlx::query_as(
-            "SELECT status,compiler_check_id FROM acceptance_test_links ORDER BY id"
-        ).fetch_all(&pool).await.unwrap();
-        assert_eq!(statuses[0],("passed".into(),Some("check-1".into())));
-        assert_eq!(statuses[1],("stale".into(),Some("check-1".into())));
-        assert_eq!(statuses[2],("pending".into(),None));
+        let statuses: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT status,compiler_check_id FROM acceptance_test_links ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(statuses[0], ("passed".into(), Some("check-1".into())));
+        assert_eq!(statuses[1], ("stale".into(), Some("check-1".into())));
+        assert_eq!(statuses[2], ("pending".into(), None));
         let event_count:i64=sqlx::query_scalar(
             "SELECT COUNT(*) FROM engineering_observability_events WHERE component='acceptance' AND event_type='evidence_auto_attached'"
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!(event_count,2);
-        let lineage_count:i64=sqlx::query_scalar(
-            "SELECT COUNT(*) FROM semantic_repair_lineage WHERE event_type='verification_attached'"
-        ).fetch_one(&pool).await.unwrap();
-        assert_eq!(lineage_count,1);
+        assert_eq!(event_count, 2);
+        let lineage_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM semantic_repair_lineage WHERE event_type='verification_attached'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(lineage_count, 1);
         pool.close().await;
     }
 }

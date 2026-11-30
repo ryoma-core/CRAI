@@ -20,19 +20,30 @@ fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) 
 }
 
 fn now_unix() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn authorize(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
     let expected = std::env::var("CRAI_CONTROL_TOKEN").unwrap_or_default();
-    let supplied = headers.get("x-crai-control-token")
-        .and_then(|value| value.to_str().ok()).unwrap_or_default();
-    if !(32..=256).contains(&expected.len()) || supplied.len() != expected.len()
-        || !expected.bytes().zip(supplied.bytes())
-            .fold(0u8, |diff, (a,b)| diff | (a ^ b)).eq(&0)
+    let supplied = headers
+        .get("x-crai-control-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !(32..=256).contains(&expected.len())
+        || supplied.len() != expected.len()
+        || !expected
+            .bytes()
+            .zip(supplied.bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            .eq(&0)
     {
-        return Err(err(StatusCode::UNAUTHORIZED, "Valid CRAI control token required"));
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "Valid CRAI control token required",
+        ));
     }
     Ok(())
 }
@@ -43,16 +54,23 @@ fn valid_role(role: &str) -> bool {
 
 pub(crate) fn validate_evidence_refs(value: &Value) -> Result<(), &'static str> {
     let refs = value.as_array().ok_or("evidence_refs must be an array")?;
-    if refs.len() > 16 { return Err("At most 16 evidence references are allowed"); }
+    if refs.len() > 16 {
+        return Err("At most 16 evidence references are allowed");
+    }
     if value.to_string().len() > 16 * 1024 {
         return Err("Serialized evidence_refs must not exceed 16384 bytes");
     }
     for item in refs {
-        let object = item.as_object().ok_or("Each evidence reference must be an object")?;
+        let object = item
+            .as_object()
+            .ok_or("Each evidence reference must be an object")?;
         let kind = object.get("kind").and_then(Value::as_str).unwrap_or("");
         let locator = object.get("locator").and_then(Value::as_str).unwrap_or("");
-        if !matches!(kind, "file" | "symbol" | "test" | "command" | "artifact" | "url" | "message")
-            || locator.trim().is_empty() || locator.len() > 2048
+        if !matches!(
+            kind,
+            "file" | "symbol" | "test" | "command" | "artifact" | "url" | "message"
+        ) || locator.trim().is_empty()
+            || locator.len() > 2048
         {
             return Err("Evidence reference requires a supported kind and non-empty locator (max 2048 bytes)");
         }
@@ -91,26 +109,44 @@ pub async fn send_message(
     Json(input): Json<SendMessage>,
 ) -> ApiResult {
     authorize(&headers)?;
-    if input.task_id.trim().is_empty() || input.task_id.len() > 128
-        || input.dispatch_id.trim().is_empty() || input.dispatch_id.len() > 128
-        || input.lease_owner.trim().is_empty() || input.lease_owner.len() > 256
+    if input.task_id.trim().is_empty()
+        || input.task_id.len() > 128
+        || input.dispatch_id.trim().is_empty()
+        || input.dispatch_id.len() > 128
+        || input.lease_owner.trim().is_empty()
+        || input.lease_owner.len() > 256
         || input.lease_epoch < 1
     {
-        return Err(err(StatusCode::BAD_REQUEST, "Invalid task or dispatch lease identity"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid task or dispatch lease identity",
+        ));
     }
     if !valid_role(&input.sender_role) || !valid_role(&input.recipient_role) {
-        return Err(err(StatusCode::BAD_REQUEST, "Unsupported sender or recipient role"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported sender or recipient role",
+        ));
     }
-    if !matches!(input.message_type.as_str(), "request" | "response" | "finding" | "decision" | "handoff" | "status") {
+    if !matches!(
+        input.message_type.as_str(),
+        "request" | "response" | "finding" | "decision" | "handoff" | "status"
+    ) {
         return Err(err(StatusCode::BAD_REQUEST, "Unsupported message_type"));
     }
     if input.body.trim().is_empty() || input.body.len() > 16 * 1024 {
-        return Err(err(StatusCode::BAD_REQUEST, "Message body must contain 1 to 16384 bytes"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Message body must contain 1 to 16384 bytes",
+        ));
     }
     validate_evidence_refs(&input.evidence_refs)
         .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
 
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let lease = sqlx::query(
         "SELECT d.agent_role,d.lease_epoch,d.lease_owner,d.lease_expires_at_unix,d.status,d.agent_run_id
@@ -123,7 +159,10 @@ pub async fn send_message(
     .fetch_optional(&mut *tx).await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let Some(lease) = lease else {
-        return Err(err(StatusCode::NOT_FOUND, "Matching task dispatch/run was not found"));
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "Matching task dispatch/run was not found",
+        ));
     };
     let lease_role: String = lease.get("agent_role");
     let lease_epoch: i64 = lease.get("lease_epoch");
@@ -132,25 +171,39 @@ pub async fn send_message(
     let status: String = lease.get("status");
     let linked_run: Option<String> = lease.get("agent_run_id");
     if linked_run.as_deref() != Some(run_id.as_str()) {
-        return Err(err(StatusCode::CONFLICT, "Dispatch is not linked to this Agent Run"));
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Dispatch is not linked to this Agent Run",
+        ));
     }
     if lease_role != input.sender_role {
-        return Err(err(StatusCode::FORBIDDEN, "Sender role does not own this dispatch"));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Sender role does not own this dispatch",
+        ));
     }
-    if status != "running" || lease_epoch != input.lease_epoch
-        || lease_owner != input.lease_owner || expires < now_unix()
+    if status != "running"
+        || lease_epoch != input.lease_epoch
+        || lease_owner != input.lease_owner
+        || expires < now_unix()
     {
-        return Err(err(StatusCode::CONFLICT, "Dispatch lease expired or was reassigned; stale message rejected"));
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Dispatch lease expired or was reassigned; stale message rejected",
+        ));
     }
     let sequence: i64 = sqlx::query_scalar(
         "INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
          VALUES(?,?,1)
          ON CONFLICT(run_id,task_id) DO UPDATE
          SET last_sequence=last_sequence+1
-         RETURNING last_sequence"
-    ).bind(&run_id).bind(&input.task_id)
-     .fetch_one(&mut *tx).await
-     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+         RETURNING last_sequence",
+    )
+    .bind(&run_id)
+    .bind(&input.task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let id = Uuid::new_v4().to_string();
     let created = now_unix();
     let refs_json = input.evidence_refs.to_string();
@@ -172,10 +225,14 @@ pub async fn send_message(
             "message_type":input.message_type,"dispatch_id":input.dispatch_id,
             "lease_epoch":input.lease_epoch,"evidence_ref_count":input.evidence_refs.as_array().map(Vec::len).unwrap_or(0)})
     ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"message_id":id,"project_id":project_id,"run_id":run_id,
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({"message_id":id,"project_id":project_id,"run_id":run_id,
         "task_id":input.task_id,"sequence":sequence,"status":"published",
-        "immutable":true,"lease_fenced":true})))
+        "immutable":true,"lease_fenced":true}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -193,10 +250,13 @@ pub async fn list_messages(
 ) -> ApiResult {
     authorize(&headers)?;
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
-    let run_exists: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM agent_runs WHERE id=? AND project_id=?"
-    ).bind(&run_id).bind(&project_id).fetch_optional(&state.agent_db).await
-     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let run_exists: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM agent_runs WHERE id=? AND project_id=?")
+            .bind(&run_id)
+            .bind(&project_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if run_exists.is_none() {
         return Err(err(StatusCode::NOT_FOUND, "Agent Run not found"));
     }
@@ -229,8 +289,10 @@ pub async fn list_messages(
             "created_at_unix":row.get::<i64,_>("created_at_unix")
         })
     }).collect();
-    Ok(Json(json!({"project_id":project_id,"run_id":run_id,"messages":messages,
-        "append_only":true,"sequence_scope":"per_run_and_task","lease_fenced":true})))
+    Ok(Json(
+        json!({"project_id":project_id,"run_id":run_id,"messages":messages,
+        "append_only":true,"sequence_scope":"per_run_and_task","lease_fenced":true}),
+    ))
 }
 
 #[cfg(test)]
@@ -239,27 +301,40 @@ mod tests {
 
     #[test]
     fn evidence_reference_validation_accepts_grounded_refs() {
-        assert!(validate_evidence_refs(&json!([{"kind":"file","locator":"src/main.rs","sha256":"a".repeat(64)}])).is_ok());
+        assert!(validate_evidence_refs(
+            &json!([{"kind":"file","locator":"src/main.rs","sha256":"a".repeat(64)}])
+        )
+        .is_ok());
     }
 
     #[test]
     fn evidence_reference_validation_rejects_unknown_or_unbounded_refs() {
         assert!(validate_evidence_refs(&json!([{"kind":"secret","locator":"x"}])).is_err());
         let too_many = std::iter::repeat(json!({"kind":"file","locator":"x"}))
-            .take(17).collect::<Vec<_>>();
+            .take(17)
+            .collect::<Vec<_>>();
         assert!(validate_evidence_refs(&json!(too_many)).is_err());
     }
 
     #[test]
     fn evidence_reference_validation_rejects_invalid_digest() {
-        assert!(validate_evidence_refs(&json!([{"kind":"file","locator":"src/lib.rs","sha256":"bad"}])).is_err());
+        assert!(validate_evidence_refs(
+            &json!([{"kind":"file","locator":"src/lib.rs","sha256":"bad"}])
+        )
+        .is_err());
     }
 
     #[test]
     fn role_and_message_type_are_closed_sets() {
         assert!(valid_role("Reviewer"));
         assert!(!valid_role("Shell"));
-        assert!(matches!("finding", "request" | "response" | "finding" | "decision" | "handoff" | "status"));
-        assert!(!matches!("execute", "request" | "response" | "finding" | "decision" | "handoff" | "status"));
+        assert!(matches!(
+            "finding",
+            "request" | "response" | "finding" | "decision" | "handoff" | "status"
+        ));
+        assert!(!matches!(
+            "execute",
+            "request" | "response" | "finding" | "decision" | "handoff" | "status"
+        ));
     }
 }

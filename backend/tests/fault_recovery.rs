@@ -8,7 +8,6 @@ use std::{
 };
 use uuid::Uuid;
 
-
 #[tokio::test]
 async fn child_process_holds_uncommitted_transaction_until_killed() {
     let Ok(raw_path) = std::env::var("CRAI_FAULT_TEST_DB") else {
@@ -83,7 +82,9 @@ async fn killing_worker_process_rolls_back_uncommitted_sqlite_state() {
         panic!("child did not reach the uncommitted transaction");
     }
 
-    child.kill().expect("terminate child while transaction is uncommitted");
+    child
+        .kill()
+        .expect("terminate child while transaction is uncommitted");
     let _ = child.wait();
 
     let options = SqliteConnectOptions::new()
@@ -98,7 +99,10 @@ async fn killing_worker_process_rolls_back_uncommitted_sqlite_state() {
         .fetch_one(&pool)
         .await
         .expect("read recovered database");
-    assert_eq!(rows, 0, "uncommitted worker state must not survive process death");
+    assert_eq!(
+        rows, 0,
+        "uncommitted worker state must not survive process death"
+    );
     pool.close().await;
 
     let _ = fs::remove_dir_all(&root);

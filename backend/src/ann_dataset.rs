@@ -235,8 +235,7 @@ impl AnnQuerySet {
                     case.query_id
                 ));
             }
-            if case.origin != "user_observed" && case.origin != "synthetic"
-            {
+            if case.origin != "user_observed" && case.origin != "synthetic" {
                 return Err(format!(
                     "ANN Query Set case '{}' has unsupported origin '{}'",
                     case.query_id, case.origin

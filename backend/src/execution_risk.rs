@@ -68,13 +68,11 @@ pub async fn assess_project(
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
 
-    let exists = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM projects WHERE id = ?",
-    )
-    .bind(&project_id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if exists == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
@@ -138,7 +136,11 @@ pub async fn assess_project(
 
     let scan_is_partial = scan_summary.as_ref().is_some_and(|value| {
         value.get("truncated").and_then(Value::as_bool) == Some(true)
-            || value.get("scan_errors").and_then(Value::as_i64).unwrap_or(0) > 0
+            || value
+                .get("scan_errors")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                > 0
     });
 
     let mut items = Vec::<Value>::with_capacity(task_rows.len());
@@ -201,8 +203,8 @@ pub async fn assess_project(
                 json!({"field": "test_plan"}),
             );
         }
-        let has_related_files = has_content(details.get("related_files"))
-            || has_content(details.get("file_paths"));
+        let has_related_files =
+            has_content(details.get("related_files")) || has_content(details.get("file_paths"));
         if !has_related_files {
             add_factor(
                 &mut score,

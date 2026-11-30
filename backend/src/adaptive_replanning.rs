@@ -61,10 +61,17 @@ fn validate_dag(tasks: &BTreeMap<String, TaskState>) -> Result<(), String> {
 
     for (task_id, task) in tasks {
         indegree.insert(task_id.clone(), 0);
-        let dependencies = task.details
+        let dependencies = task
+            .details
             .get("depends_on")
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         let mut seen = BTreeSet::new();
         for dependency in dependencies {
@@ -72,13 +79,20 @@ fn validate_dag(tasks: &BTreeMap<String, TaskState>) -> Result<(), String> {
                 return Err(format!("Task {task_id} cannot depend on itself"));
             }
             if !seen.insert(dependency.clone()) {
-                return Err(format!("Task {task_id} contains duplicate dependency {dependency}"));
+                return Err(format!(
+                    "Task {task_id} contains duplicate dependency {dependency}"
+                ));
             }
             if !tasks.contains_key(&dependency) {
-                return Err(format!("Task {task_id} references missing dependency {dependency}"));
+                return Err(format!(
+                    "Task {task_id} references missing dependency {dependency}"
+                ));
             }
             *indegree.get_mut(task_id).expect("task was inserted") += 1;
-            dependents.entry(dependency).or_default().push(task_id.clone());
+            dependents
+                .entry(dependency)
+                .or_default()
+                .push(task_id.clone());
         }
     }
 
@@ -108,12 +122,17 @@ fn validate_dag(tasks: &BTreeMap<String, TaskState>) -> Result<(), String> {
 }
 
 fn snapshot_tasks(tasks: &BTreeMap<String, TaskState>) -> Value {
-    let items: Vec<Value> = tasks.values().map(|task| json!({
-        "id": task.id,
-        "title": task.title,
-        "status": task.status,
-        "details": task.details
-    })).collect();
+    let items: Vec<Value> = tasks
+        .values()
+        .map(|task| {
+            json!({
+                "id": task.id,
+                "title": task.title,
+                "status": task.status,
+                "details": task.details
+            })
+        })
+        .collect();
     json!({"schema_version": 1, "tasks": items})
 }
 
@@ -155,15 +174,30 @@ pub async fn replan(
             || update.task_id.len() > 128
             || !seen_updates.insert(update.task_id.clone())
         {
-            return Err(api_error(StatusCode::BAD_REQUEST, "Task updates contain an invalid or duplicate task_id"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Task updates contain an invalid or duplicate task_id",
+            ));
         }
-        if update.priority.is_some_and(|priority| !(1..=5).contains(&priority)) {
-            return Err(api_error(StatusCode::BAD_REQUEST, "Task priority must be between 1 and 5"));
+        if update
+            .priority
+            .is_some_and(|priority| !(1..=5).contains(&priority))
+        {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Task priority must be between 1 and 5",
+            ));
         }
         if update.depends_on.as_ref().is_some_and(|items| {
-            items.len() > 100 || items.iter().any(|item| item.trim().is_empty() || item.len() > 128)
+            items.len() > 100
+                || items
+                    .iter()
+                    .any(|item| item.trim().is_empty() || item.len() > 128)
         }) {
-            return Err(api_error(StatusCode::BAD_REQUEST, "depends_on must contain at most 100 valid task IDs"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "depends_on must contain at most 100 valid task IDs",
+            ));
         }
         for (name, value) in [
             ("acceptance_criteria", update.acceptance_criteria.as_ref()),
@@ -172,12 +206,18 @@ pub async fn replan(
             ("related_files", update.related_files.as_ref()),
         ] {
             if value.is_some_and(|item| item.to_string().len() > 16 * 1024) {
-                return Err(api_error(StatusCode::BAD_REQUEST, format!("{name} must be 16 KiB or smaller")));
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("{name} must be 16 KiB or smaller"),
+                ));
             }
         }
     }
 
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let project_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
@@ -200,7 +240,10 @@ pub async fn replan(
     if current_revision != payload.expected_revision {
         return Err(api_error(
             StatusCode::CONFLICT,
-            format!("Plan revision changed: expected {}, current {}", payload.expected_revision, current_revision),
+            format!(
+                "Plan revision changed: expected {}, current {}",
+                payload.expected_revision, current_revision
+            ),
         ));
     }
 
@@ -219,20 +262,39 @@ pub async fn replan(
         let status: String = row.get("status");
         let raw_details: Option<String> = row.get("details_json");
         let details = match raw_details {
-            Some(raw) => serde_json::from_str::<Value>(&raw)
-                .map_err(|_| api_error(StatusCode::CONFLICT, format!("Task {id} has malformed details_json; refusing to overwrite it")))?,
+            Some(raw) => serde_json::from_str::<Value>(&raw).map_err(|_| {
+                api_error(
+                    StatusCode::CONFLICT,
+                    format!("Task {id} has malformed details_json; refusing to overwrite it"),
+                )
+            })?,
             None => json!({}),
         };
-        tasks.insert(id.clone(), TaskState { id, title, status, details });
+        tasks.insert(
+            id.clone(),
+            TaskState {
+                id,
+                title,
+                status,
+                details,
+            },
+        );
     }
 
     if !tasks.contains_key(trigger_task_id) {
-        return Err(api_error(StatusCode::NOT_FOUND, "Trigger task does not exist in this project"));
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Trigger task does not exist in this project",
+        ));
     }
 
     for update in &payload.updates {
-        let task = tasks.get_mut(&update.task_id)
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, format!("Task {} does not exist in this project", update.task_id)))?;
+        let task = tasks.get_mut(&update.task_id).ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                format!("Task {} does not exist in this project", update.task_id),
+            )
+        })?;
 
         // Never rewrite active, implemented, verified, completed, or cancelled work.
         // A blocked task may be replanned, but its lifecycle status remains blocked
@@ -253,7 +315,13 @@ pub async fn replan(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if active_dispatches > 0 {
-            return Err(api_error(StatusCode::CONFLICT, format!("Task {} has an active dispatch lease and cannot be replanned", task.id)));
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                format!(
+                    "Task {} has an active dispatch lease and cannot be replanned",
+                    task.id
+                ),
+            ));
         }
 
         if let Some(priority) = update.priority {
@@ -279,7 +347,9 @@ pub async fn replan(
     validate_dag(&tasks).map_err(|message| api_error(StatusCode::CONFLICT, message))?;
 
     for update in &payload.updates {
-        let task = tasks.get(&update.task_id).expect("validated update task exists");
+        let task = tasks
+            .get(&update.task_id)
+            .expect("validated update task exists");
         let result = sqlx::query(
             "UPDATE project_tasks SET details_json = ?, updated_at = CURRENT_TIMESTAMP
              WHERE id = ? AND project_id = ? AND status = ?",
@@ -292,7 +362,13 @@ pub async fn replan(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if result.rows_affected() != 1 {
-            return Err(api_error(StatusCode::CONFLICT, format!("Task {} changed concurrently; reload before replanning", task.id)));
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                format!(
+                    "Task {} changed concurrently; reload before replanning",
+                    task.id
+                ),
+            ));
         }
     }
 
@@ -314,7 +390,12 @@ pub async fn replan(
     .bind(now_unix())
     .execute(&mut *tx)
     .await
-    .map_err(|error| api_error(StatusCode::CONFLICT, format!("Could not persist plan revision: {error}")))?;
+    .map_err(|error| {
+        api_error(
+            StatusCode::CONFLICT,
+            format!("Could not persist plan revision: {error}"),
+        )
+    })?;
 
     agent_control::record_event_in_transaction(
         &mut tx,
@@ -333,7 +414,8 @@ pub async fn replan(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
@@ -367,18 +449,21 @@ pub async fn list_revisions(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let items: Vec<Value> = rows.into_iter().map(|row| {
-        let raw: String = row.get("plan_json");
-        json!({
-            "id": row.get::<String,_>("id"),
-            "revision": row.get::<i64,_>("revision"),
-            "base_revision": row.get::<i64,_>("base_revision"),
-            "trigger_task_id": row.get::<Option<String>,_>("trigger_task_id"),
-            "reason": row.get::<String,_>("reason"),
-            "plan": serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
-            "created_at_unix": row.get::<i64,_>("created_at_unix")
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let raw: String = row.get("plan_json");
+            json!({
+                "id": row.get::<String,_>("id"),
+                "revision": row.get::<i64,_>("revision"),
+                "base_revision": row.get::<i64,_>("base_revision"),
+                "trigger_task_id": row.get::<Option<String>,_>("trigger_task_id"),
+                "reason": row.get::<String,_>("reason"),
+                "plan": serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
+                "created_at_unix": row.get::<i64,_>("created_at_unix")
+            })
         })
-    }).collect();
+        .collect();
 
     Ok(Json(json!({
         "project_id": project_id,
@@ -424,9 +509,16 @@ mod tests {
     #[test]
     fn rejects_missing_and_duplicate_dependencies() {
         let missing = BTreeMap::from([("a".to_string(), task("a", &["missing"]))]);
-        assert!(validate_dag(&missing).unwrap_err().contains("missing dependency"));
+        assert!(validate_dag(&missing)
+            .unwrap_err()
+            .contains("missing dependency"));
 
-        let duplicate = BTreeMap::from([("a".to_string(), task("a", &["b", "b"])), ("b".to_string(), task("b", &[]))]);
-        assert!(validate_dag(&duplicate).unwrap_err().contains("duplicate dependency"));
+        let duplicate = BTreeMap::from([
+            ("a".to_string(), task("a", &["b", "b"])),
+            ("b".to_string(), task("b", &[])),
+        ]);
+        assert!(validate_dag(&duplicate)
+            .unwrap_err()
+            .contains("duplicate dependency"));
     }
 }

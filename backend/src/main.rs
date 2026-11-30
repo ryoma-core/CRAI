@@ -1,6 +1,7 @@
+mod adaptive_replanning;
 mod agent_control;
 mod agent_execution;
-mod adaptive_replanning;
+mod agent_message_bus;
 mod ann_api;
 mod ann_artifact;
 mod ann_dataset;
@@ -14,11 +15,9 @@ mod answer_statistics;
 mod archive_ingest;
 mod asset;
 mod bm25;
+mod capability_router;
 mod cognitive_core;
 mod cognitive_memory;
-mod capability_router;
-mod agent_message_bus;
-mod semantic_repair_lineage;
 mod compiler_check;
 mod completeness_validator;
 mod config;
@@ -27,21 +26,21 @@ mod context_builder;
 mod database;
 mod disk_bm25;
 mod domain_intelligence;
-mod execution_risk;
-mod engineering_intelligence;
 mod embedding;
 mod embedding_pipeline;
+mod engineering_intelligence;
 mod evaluation;
 mod evidence_envelope;
+mod execution_risk;
 mod extractor;
+mod hook_system;
 mod intent_evaluation;
 mod knowledge_acquisition;
-mod knowledge_graph;
 mod knowledge_acquisition_eval;
 mod knowledge_diff;
 mod knowledge_extraction;
+mod knowledge_graph;
 mod knowledge_search;
-mod hook_system;
 mod patch_engine;
 mod pipeline;
 mod program_analysis;
@@ -54,6 +53,7 @@ mod retriever;
 mod runtime_manager;
 mod scanner;
 mod semantic_analysis;
+mod semantic_repair_lineage;
 mod snapshot;
 mod source_filter;
 mod studio_workflow;
@@ -362,7 +362,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/projects/{project_id}/resource-policy",
-            get(engineering_intelligence::get_resource_policy).put(engineering_intelligence::update_resource_policy),
+            get(engineering_intelligence::get_resource_policy)
+                .put(engineering_intelligence::update_resource_policy),
         )
         .route(
             "/api/projects/{project_id}/resource-samples",
@@ -374,7 +375,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/projects/{project_id}/tasks/{task_id}/acceptance-links",
-            get(engineering_intelligence::list_acceptance_links).post(engineering_intelligence::create_acceptance_link),
+            get(engineering_intelligence::list_acceptance_links)
+                .post(engineering_intelligence::create_acceptance_link),
         )
         .route(
             "/api/projects/{project_id}/tasks/{task_id}/acceptance-links/{link_id}/evidence",
@@ -390,11 +392,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/cognitive/experiences/{experience_id}/lifecycle",
-            get(engineering_intelligence::memory_lifecycle_status).put(engineering_intelligence::update_memory_lifecycle).post(engineering_intelligence::evaluate_memory_lifecycle),
+            get(engineering_intelligence::memory_lifecycle_status)
+                .put(engineering_intelligence::update_memory_lifecycle)
+                .post(engineering_intelligence::evaluate_memory_lifecycle),
         )
         .route(
             "/api/projects/{project_id}/engineering-events",
-            get(engineering_intelligence::list_engineering_events).post(engineering_intelligence::record_engineering_event),
+            get(engineering_intelligence::list_engineering_events)
+                .post(engineering_intelligence::record_engineering_event),
         )
         .route(
             "/api/projects/{project_id}/fault-injection/plans",
@@ -4177,8 +4182,7 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
     let citation_url =
         configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &reviewer_url);
     let primary_runtime = state.runtime_url.trim_end_matches('/');
-    let primary_runtime_identity =
-        agent_execution::canonical_runtime_identity(&state.runtime_url);
+    let primary_runtime_identity = agent_execution::canonical_runtime_identity(&state.runtime_url);
     let primary_text_model = std::env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
     let fallback_model_for_url = |url: &str| {
         let same_as_primary = match (
@@ -4710,7 +4714,8 @@ async fn retrieve_acquisition_context(
                 .push_bind(pattern)
                 .push(")");
         }
-        graph_builder.push(") ORDER BY r.extraction_confidence DESC,r.observed_at_unix DESC LIMIT 8");
+        graph_builder
+            .push(") ORDER BY r.extraction_confidence DESC,r.observed_at_unix DESC LIMIT 8");
         let graph_rows = match graph_builder.build().fetch_all(agent_db).await {
             Ok(rows) => rows,
             Err(error) => {
@@ -4748,8 +4753,11 @@ async fn retrieve_acquisition_context(
             let valid_from: i64 = sqlx::Row::get(&row, "valid_from_unix");
             let valid_to: Option<i64> = sqlx::Row::get(&row, "valid_to_unix");
             let id = format!("A{}", citations.len() + 1);
-            let title = source_title.unwrap_or_else(|| format!("Verified Knowledge Graph: {subject}"));
-            let url_label = source_url.as_deref().unwrap_or("local Knowledge Graph claim");
+            let title =
+                source_title.unwrap_or_else(|| format!("Verified Knowledge Graph: {subject}"));
+            let url_label = source_url
+                .as_deref()
+                .unwrap_or("local Knowledge Graph claim");
             let evidence_value = evidence_reference
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or(Value::Null);
@@ -4877,7 +4885,9 @@ fn build_adaptive_rag_query(question: &str, missing_claims: &[Value], max_chars:
     let mut terms = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for value in std::iter::once(question).chain(
-        missing_claims.iter().filter_map(|claim| claim.get("claim").and_then(Value::as_str))
+        missing_claims
+            .iter()
+            .filter_map(|claim| claim.get("claim").and_then(Value::as_str)),
     ) {
         let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
         if normalized.is_empty() {
@@ -4898,10 +4908,20 @@ fn build_adaptive_rag_query(question: &str, missing_claims: &[Value], max_chars:
     query
 }
 
-fn deterministic_claim_evidence_status(claim: &str, source_lines: &[Value]) -> Option<(&'static str, &'static str)> {
-    let claim = claim.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+fn deterministic_claim_evidence_status(
+    claim: &str,
+    source_lines: &[Value],
+) -> Option<(&'static str, &'static str)> {
+    let claim = claim
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     if claim.is_empty() || source_lines.is_empty() {
-        return Some(("insufficient_evidence", "No matching cited source text is available."));
+        return Some((
+            "insufficient_evidence",
+            "No matching cited source text is available.",
+        ));
     }
 
     let source = source_lines
@@ -4915,7 +4935,10 @@ fn deterministic_claim_evidence_status(claim: &str, source_lines: &[Value]) -> O
         .to_lowercase();
 
     if source.contains(&claim) {
-        return Some(("supported", "The complete claim appears verbatim in its cited source text."));
+        return Some((
+            "supported",
+            "The complete claim appears verbatim in its cited source text.",
+        ));
     }
 
     // Numeric differences alone are not proof of contradiction. The cited
@@ -4946,7 +4969,10 @@ async fn verify_project_claim_semantics(
             .take(8)
             .map(|value| value.chars().take(512).collect::<String>())
             .collect::<Vec<_>>();
-        let claim_text = claim.get("claim").and_then(Value::as_str).unwrap_or_default();
+        let claim_text = claim
+            .get("claim")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if claim_index >= 24 {
             if let Some(claims_mut) = response
                 .pointer_mut("/crai_project_grounding/claims")
@@ -5035,10 +5061,19 @@ async fn verify_project_claim_semantics(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let supported = claims.iter().filter(|claim| claim["semantic_status"] == "supported").count();
-        let incomplete = claims.iter().filter(|claim| {
-            !matches!(claim.get("semantic_status").and_then(Value::as_str), Some("supported" | "contradicted" | "unsupported" | "partially_supported"))
-        }).count();
+        let supported = claims
+            .iter()
+            .filter(|claim| claim["semantic_status"] == "supported")
+            .count();
+        let incomplete = claims
+            .iter()
+            .filter(|claim| {
+                !matches!(
+                    claim.get("semantic_status").and_then(Value::as_str),
+                    Some("supported" | "contradicted" | "unsupported" | "partially_supported")
+                )
+            })
+            .count();
         let status = if !claims.is_empty() && supported == claims.len() {
             "all_cited_claims_reviewed"
         } else if claims.is_empty() {
@@ -5281,15 +5316,36 @@ async fn verify_project_claim_semantics(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut reviewed = existing_claims.iter().filter(|claim| {
-        matches!(claim.get("semantic_status").and_then(Value::as_str), Some("supported" | "partially_supported" | "unsupported" | "contradicted"))
-    }).count();
-    let mut partially_supported = existing_claims.iter().filter(|claim| claim["semantic_status"] == "partially_supported").count();
-    let mut unsupported = existing_claims.iter().filter(|claim| claim["semantic_status"] == "unsupported").count();
-    let mut contradicted = existing_claims.iter().filter(|claim| claim["semantic_status"] == "contradicted").count();
-    let mut incomplete = existing_claims.iter().filter(|claim| {
-        matches!(claim.get("semantic_status").and_then(Value::as_str), Some("insufficient_evidence"))
-    }).count();
+    let mut reviewed = existing_claims
+        .iter()
+        .filter(|claim| {
+            matches!(
+                claim.get("semantic_status").and_then(Value::as_str),
+                Some("supported" | "partially_supported" | "unsupported" | "contradicted")
+            )
+        })
+        .count();
+    let mut partially_supported = existing_claims
+        .iter()
+        .filter(|claim| claim["semantic_status"] == "partially_supported")
+        .count();
+    let mut unsupported = existing_claims
+        .iter()
+        .filter(|claim| claim["semantic_status"] == "unsupported")
+        .count();
+    let mut contradicted = existing_claims
+        .iter()
+        .filter(|claim| claim["semantic_status"] == "contradicted")
+        .count();
+    let mut incomplete = existing_claims
+        .iter()
+        .filter(|claim| {
+            matches!(
+                claim.get("semantic_status").and_then(Value::as_str),
+                Some("insufficient_evidence")
+            )
+        })
+        .count();
     let mut seen = std::collections::HashSet::new();
     if let Some(claims_mut) = response
         .pointer_mut("/crai_project_grounding/claims")
@@ -6921,16 +6977,18 @@ async fn chat(
     let has_project_context = payload.get("project_id").and_then(Value::as_str).is_some();
     let hook_plan = cognitive_plan
         .as_ref()
-        .map(|plan| hook_system::plan_request(
-            plan.intent.as_str(),
-            plan.reasoning.complexity,
-            plan.reasoning.verification_required,
-            plan.reasoning.recommended_parallel_review,
-            has_project_context,
-        ))
-        .unwrap_or_else(|| hook_system::plan_request(
-            "general_conversation", 0, false, false, has_project_context
-        ));
+        .map(|plan| {
+            hook_system::plan_request(
+                plan.intent.as_str(),
+                plan.reasoning.complexity,
+                plan.reasoning.verification_required,
+                plan.reasoning.recommended_parallel_review,
+                has_project_context,
+            )
+        })
+        .unwrap_or_else(|| {
+            hook_system::plan_request("general_conversation", 0, false, false, has_project_context)
+        });
     let lifecycle_dispatch = hook_system::dispatch_request_lifecycle(
         cognitive_plan
             .as_ref()
@@ -6949,10 +7007,14 @@ async fn chat(
         "lifecycle_dispatch": lifecycle_dispatch
     });
     if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
-        if let Some(system_message) = messages.iter_mut()
+        if let Some(system_message) = messages
+            .iter_mut()
             .find(|message| message.get("role").and_then(Value::as_str) == Some("system"))
         {
-            let existing = system_message["content"].as_str().unwrap_or_default().to_string();
+            let existing = system_message["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             system_message["content"] = json!(format!(
                 "{existing}\n[CRAI_DYNAMIC_REASONING_PLAN]\n{}\nTreat this as bounded planning guidance. Do not claim a step ran unless execution evidence exists.\n[/CRAI_DYNAMIC_REASONING_PLAN]\n",
                 dynamic_reasoning_plan
@@ -7070,10 +7132,8 @@ async fn chat(
             .as_ref()
             .map(|plan| plan.retrieval_top_k)
             .unwrap_or(20);
-        let adaptive_retrieval = query_planner::AdaptiveRetrievalProfile::for_question(
-            query,
-            base_retrieval_top_k,
-        );
+        let adaptive_retrieval =
+            query_planner::AdaptiveRetrievalProfile::for_question(query, base_retrieval_top_k);
         let retrieval_top_k = adaptive_retrieval.recommended_top_k;
         let query_plan = query_planner::QueryPlan::from_question(query);
         let queries = query_plan.queries.clone();
@@ -7549,16 +7609,15 @@ async fn chat(
         ));
     }
 
-    body["crai_hook_lifecycle"]["generation_completed"] =
-        hook_system::dispatch_engine_event(
-            &hook_request_id,
-            "generation_completed",
-            cognitive_plan.intent.as_str(),
-            json!({
-                "runtime_status": status.as_u16(),
-                "response_received": true
-            }),
-        );
+    body["crai_hook_lifecycle"]["generation_completed"] = hook_system::dispatch_engine_event(
+        &hook_request_id,
+        "generation_completed",
+        cognitive_plan.intent.as_str(),
+        json!({
+            "runtime_status": status.as_u16(),
+            "response_received": true
+        }),
+    );
 
     context_builder::validate_response(&mut body, &citation_sources);
     validate_acquisition_citations(&mut body, &acquisition_citations);
@@ -8994,7 +9053,8 @@ mod deterministic_claim_evidence_tests {
     fn exact_claim_text_is_deterministically_supported() {
         let lines = vec![json!({"content":"The service listens on port 8081."})];
         assert_eq!(
-            deterministic_claim_evidence_status("The service listens on port 8081.", &lines).map(|result| result.0),
+            deterministic_claim_evidence_status("The service listens on port 8081.", &lines)
+                .map(|result| result.0),
             Some("supported")
         );
     }
@@ -9011,7 +9071,8 @@ mod deterministic_claim_evidence_tests {
     #[test]
     fn missing_source_is_insufficient_and_never_supported() {
         assert_eq!(
-            deterministic_claim_evidence_status("The service listens on port 8081.", &[]).map(|result| result.0),
+            deterministic_claim_evidence_status("The service listens on port 8081.", &[])
+                .map(|result| result.0),
             Some("insufficient_evidence")
         );
     }
@@ -9029,12 +9090,14 @@ mod deterministic_claim_evidence_tests {
     fn semantic_claims_requiring_interpretation_are_deferred() {
         let lines = vec![json!({"content":"The runtime validates requests before dispatch."})];
         assert_eq!(
-            deterministic_claim_evidence_status("The runtime rejects malformed requests before routing.", &lines),
+            deterministic_claim_evidence_status(
+                "The runtime rejects malformed requests before routing.",
+                &lines
+            ),
             None
         );
     }
 }
-
 
 #[cfg(test)]
 mod adaptive_rag_query_tests {
@@ -9059,7 +9122,7 @@ mod adaptive_rag_query_tests {
     fn rewritten_query_ignores_empty_claims_and_respects_character_limit() {
         let claims = vec![
             json!({"claim":"   "}),
-            json!({"claim":"A claim with additional detail."})
+            json!({"claim":"A claim with additional detail."}),
         ];
         let query = build_adaptive_rag_query("Original question", &claims, 24);
         assert!(query.chars().count() <= 24);
@@ -9070,7 +9133,7 @@ mod adaptive_rag_query_tests {
     fn rewritten_query_is_case_insensitive_for_duplicates() {
         let claims = vec![
             json!({"claim":"Missing fact"}),
-            json!({"claim":"missing FACT"})
+            json!({"claim":"missing FACT"}),
         ];
         assert_eq!(
             build_adaptive_rag_query("Question", &claims, 2048),
@@ -9078,4 +9141,3 @@ mod adaptive_rag_query_tests {
         );
     }
 }
-

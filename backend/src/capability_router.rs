@@ -53,23 +53,36 @@ impl RoutePlan {
 fn intent_capabilities(intent: &str) -> Vec<Capability> {
     let value = intent.to_ascii_lowercase();
     let mut required = Vec::new();
-    if ["implement", "code", "patch", "refactor", "fix", "수정", "구현", "코드"]
-        .iter().any(|needle| value.contains(needle))
+    if [
+        "implement",
+        "code",
+        "patch",
+        "refactor",
+        "fix",
+        "수정",
+        "구현",
+        "코드",
+    ]
+    .iter()
+    .any(|needle| value.contains(needle))
     {
         required.push(Capability::CodeChange);
     }
     if ["test", "verify", "verification", "검증", "테스트", "빌드"]
-        .iter().any(|needle| value.contains(needle))
+        .iter()
+        .any(|needle| value.contains(needle))
     {
         required.push(Capability::Verification);
     }
     if ["review", "audit", "security", "reviewer", "검토", "보안"]
-        .iter().any(|needle| value.contains(needle))
+        .iter()
+        .any(|needle| value.contains(needle))
     {
         required.push(Capability::CriticalReview);
     }
     if ["architecture", "design", "dependency", "설계", "아키텍처"]
-        .iter().any(|needle| value.contains(needle))
+        .iter()
+        .any(|needle| value.contains(needle))
     {
         required.push(Capability::Architecture);
     }
@@ -125,7 +138,9 @@ mod tests {
     fn developer_intent_adds_verification_capability_without_changing_role() {
         let route = plan("Developer", "implement code and add tests").unwrap();
         assert_eq!(route.primary_capability, Capability::CodeChange);
-        assert!(route.required_capabilities.contains(&Capability::Verification));
+        assert!(route
+            .required_capabilities
+            .contains(&Capability::Verification));
         assert_eq!(route.role, "Developer");
     }
 

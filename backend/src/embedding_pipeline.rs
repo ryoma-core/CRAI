@@ -548,15 +548,15 @@ fn load_checkpoint_store(
         let total_files = fs::read_dir(&directory)
             .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
             .try_fold(0usize, |count, entry| {
-                let entry = entry.map_err(|error| {
-                    format!("Embedding checkpoint entry read failed: {error}")
-                })?;
-                let file_type = entry.file_type().map_err(|error| {
-                    format!("Embedding checkpoint entry type failed: {error}")
-                })?;
+                let entry = entry
+                    .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
+                let file_type = entry
+                    .file_type()
+                    .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?;
                 Ok::<_, String>(
                     if file_type.is_file()
-                        && entry.path().extension().and_then(|value| value.to_str()) == Some("jsonl")
+                        && entry.path().extension().and_then(|value| value.to_str())
+                            == Some("jsonl")
                     {
                         count + 1
                     } else {
@@ -646,8 +646,8 @@ fn checkpoint_model_id(checkpoint_dir: &Path) -> Result<Option<String>, String> 
     // model identity. The first non-empty record is enough to identify it;
     // full shard validation still occurs when the store is restored.
     for entry in paths {
-        let entry = entry
-            .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
+        let entry =
+            entry.map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
         let file_type = entry
             .file_type()
             .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?;
@@ -949,7 +949,10 @@ mod tests {
 
         let mut resumed = EmbeddingStore::new("test-model").unwrap();
         load_checkpoint_store(&knowledge_root, "test-model", &mut resumed).unwrap();
-        assert_eq!(resumed.get("shared-chunk").unwrap().embedding, expected_shared);
+        assert_eq!(
+            resumed.get("shared-chunk").unwrap().embedding,
+            expected_shared
+        );
 
         fs::remove_dir_all(root).unwrap();
     }

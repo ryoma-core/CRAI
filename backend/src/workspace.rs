@@ -2849,15 +2849,19 @@ pub async fn schedule_project_task(
 fn dependency_graph_missing_reference_count(
     graph: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> usize {
-    graph.values().map(|dependencies| {
-        let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
-        unique.into_iter().filter(|dependency| !graph.contains_key(*dependency)).count()
-    }).sum()
+    graph
+        .values()
+        .map(|dependencies| {
+            let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
+            unique
+                .into_iter()
+                .filter(|dependency| !graph.contains_key(*dependency))
+                .count()
+        })
+        .sum()
 }
 
-fn dependency_graph_has_cycle(
-    graph: &std::collections::BTreeMap<String, Vec<String>>,
-) -> bool {
+fn dependency_graph_has_cycle(graph: &std::collections::BTreeMap<String, Vec<String>>) -> bool {
     let mut indegree = std::collections::BTreeMap::<String, usize>::new();
     let mut dependents = std::collections::BTreeMap::<String, Vec<String>>::new();
     for id in graph.keys() {
@@ -2868,11 +2872,15 @@ fn dependency_graph_has_cycle(
         for dependency in unique {
             if graph.contains_key(dependency) {
                 *indegree.entry(task.clone()).or_default() += 1;
-                dependents.entry(dependency.clone()).or_default().push(task.clone());
+                dependents
+                    .entry(dependency.clone())
+                    .or_default()
+                    .push(task.clone());
             }
         }
     }
-    let mut queue: std::collections::VecDeque<String> = indegree.iter()
+    let mut queue: std::collections::VecDeque<String> = indegree
+        .iter()
         .filter(|(_, degree)| **degree == 0)
         .map(|(id, _)| id.clone())
         .collect();
@@ -2927,7 +2935,13 @@ pub async fn list_ready_project_tasks(
         let dependencies: Vec<String> = details
             .get("depends_on")
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
         dependency_graph.insert(id.clone(), dependencies.clone());
         if status != "planned" && status != "in_progress" {
@@ -2937,7 +2951,8 @@ pub async fn list_ready_project_tasks(
         let blocked_by: Vec<String> = dependencies
             .iter()
             .filter(|dependency| {
-                states.get(*dependency)
+                states
+                    .get(*dependency)
                     .is_none_or(|value| value != "completed" && value != "verified")
             })
             .cloned()
@@ -2957,12 +2972,16 @@ pub async fn list_ready_project_tasks(
         }
     }
     ready.sort_by(|a, b| {
-        a["priority"].as_i64().unwrap_or(3)
+        a["priority"]
+            .as_i64()
+            .unwrap_or(3)
             .cmp(&b["priority"].as_i64().unwrap_or(3))
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
     blocked.sort_by(|a, b| {
-        a["priority"].as_i64().unwrap_or(3)
+        a["priority"]
+            .as_i64()
+            .unwrap_or(3)
             .cmp(&b["priority"].as_i64().unwrap_or(3))
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
@@ -3632,9 +3651,21 @@ pub async fn create_patch_batch(
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     crate::semantic_repair_lineage::record_in_transaction(
-        &mut *tx,&project_id,payload.task_id.as_deref(),&batch_id,"proposed",
-        "Patch Batch proposal created",json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes})
-    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Repair lineage proposal recording failed: {error}")))?;
+        &mut *tx,
+        &project_id,
+        payload.task_id.as_deref(),
+        &batch_id,
+        "proposed",
+        "Patch Batch proposal created",
+        json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes}),
+    )
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Repair lineage proposal recording failed: {error}"),
+        )
+    })?;
     agent_control::record_event_in_transaction(
         &mut tx,
         &project_id,
@@ -4120,9 +4151,21 @@ pub async fn approve_patch_batch(
         ));
     }
     crate::semantic_repair_lineage::record_in_transaction(
-        &mut *tx,&project_id,None,&batch_id,"approved",
-        "Patch Batch explicitly approved for supervised application",json!({"file_count":expected_count})
-    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Repair lineage approval recording failed: {error}")))?;
+        &mut *tx,
+        &project_id,
+        None,
+        &batch_id,
+        "approved",
+        "Patch Batch explicitly approved for supervised application",
+        json!({"file_count":expected_count}),
+    )
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Repair lineage approval recording failed: {error}"),
+        )
+    })?;
     agent_control::record_event_in_transaction(
         &mut *tx,
         &project_id,
@@ -4441,7 +4484,7 @@ pub async fn apply_patch_batch(
             "SELECT EXISTS(
                 SELECT 1 FROM sqlite_master
                 WHERE type='table' AND name='acceptance_test_links'
-            )"
+            )",
         )
         .fetch_one(&mut *tx)
         .await;
@@ -4452,7 +4495,7 @@ pub async fn apply_patch_batch(
                      SET status='stale',updated_at_unix=CAST(strftime('%s','now') AS INTEGER)
                      WHERE project_id=? AND task_id=(
                          SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?
-                     ) AND status='passed'"
+                     ) AND status='passed'",
                 )
                 .bind(&project_id)
                 .bind(&batch_id)
@@ -4551,7 +4594,6 @@ pub async fn apply_patch_batch(
     })))
 }
 
-
 #[cfg(test)]
 mod scheduler_diagnostics_tests {
     use super::{dependency_graph_has_cycle, dependency_graph_missing_reference_count};
@@ -4570,7 +4612,10 @@ mod scheduler_diagnostics_tests {
     #[test]
     fn counts_missing_dependencies_without_misclassifying_them_as_cycles() {
         let graph = BTreeMap::from([
-            ("a".to_string(), vec!["missing".to_string(), "missing".to_string()]),
+            (
+                "a".to_string(),
+                vec!["missing".to_string(), "missing".to_string()],
+            ),
             ("b".to_string(), vec!["a".to_string()]),
         ]);
         assert!(!dependency_graph_has_cycle(&graph));

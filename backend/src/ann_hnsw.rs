@@ -1744,10 +1744,8 @@ fn safe_component(value: &str) -> String {
 mod tests {
     #[test]
     fn streamed_chunk_id_validation_normalizes_ids_and_rejects_duplicates() {
-        let root = std::env::temp_dir().join(format!(
-            "crai-ann-chunk-id-scan-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("crai-ann-chunk-id-scan-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let source = root.join("embeddings.jsonl");
 
