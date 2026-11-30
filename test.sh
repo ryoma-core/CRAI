@@ -251,17 +251,17 @@ backend_cargo_check_with_lock_recovery() {
     local backup="$LOG_DIR/Cargo.lock.before-resolution"
 
     log "[INFO] First, verify the committed dependency lockfile."
-    if cargo check --locked --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"; then
+    cargo check --locked --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"
+    local locked_status=${PIPESTATUS[0]}
+    if [ "$locked_status" -eq 0 ]; then
         log "[OK] Cargo.lock is consistent with Cargo.toml."
         return 0
-    else
-        local locked_status=${PIPESTATUS[0]}
-        if ! grep -Fq "because --locked was passed to prevent this" "$PIPELINE_LOG"; then
-            log "[ERROR] cargo check --locked failed for a reason other than a lockfile update."
-            return "$locked_status"
-        fi
-        log "[WARN] Cargo.lock is stale. Starting automatic lockfile diagnosis and resolution."
     fi
+    if ! grep -Fq "because --locked was passed to prevent this" "$PIPELINE_LOG"; then
+        log "[ERROR] cargo check --locked failed for a reason other than a lockfile update."
+        return "$locked_status"
+    fi
+    log "[WARN] Cargo.lock is stale. Starting automatic lockfile diagnosis and resolution."
 
     if [ -f "$lockfile" ]; then
         cp "$lockfile" "$backup" || {
@@ -274,8 +274,9 @@ backend_cargo_check_with_lock_recovery() {
     fi
 
     log "[INFO] Running cargo check without --locked to resolve dependencies and update Cargo.lock."
-    if ! cargo check --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"; then
-        local resolve_status=${PIPESTATUS[0]}
+    cargo check --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"
+    local resolve_status=${PIPESTATUS[0]}
+    if [ "$resolve_status" -ne 0 ]; then
         log "[ERROR] Cargo dependency resolution/check failed (exit=$resolve_status)."
         return "$resolve_status"
     fi
