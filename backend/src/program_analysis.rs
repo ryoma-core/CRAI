@@ -1,5 +1,6 @@
 use axum::{extract::{Path, State}, http::StatusCode, Json};
 use serde::Serialize;
+use sqlx::Row;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, sync::Arc};
 use syn::visit::{self, Visit};
@@ -344,8 +345,8 @@ pub async fn analyze_project(
     };
     let mut malformed = 0usize;
     for row in rows {
-        let path: String = sqlx::Row::get(&row, "path");
-        let raw: String = sqlx::Row::get(&row, "analysis_json");
+        let path: String = row.get("path");
+        let raw: String = row.get("analysis_json");
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             malformed += 1;
             continue;
