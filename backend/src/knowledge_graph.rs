@@ -1,0 +1,277 @@
+use crate::AppState;
+use axum::{extract::{Query, State}, http::StatusCode, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use uuid::Uuid;
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({"error": message.to_string()})))
+}
+fn now_unix() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
+}
+fn canonical_key(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+fn evidence_factor(status: &str) -> Option<f64> {
+    match status {
+        "verified" => Some(1.0),
+        "unverified" => Some(0.5),
+        "conflicted" => Some(0.25),
+        "rejected" => None,
+        _ => None,
+    }
+}
+fn valid_temporal_interval(from: i64, to: Option<i64>) -> bool {
+    to.map_or(true, |end| end >= from)
+}
+
+/// Idempotent, additive schema for an evidence-backed temporal knowledge graph.
+pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS knowledge_graph_entities (
+            id TEXT PRIMARY KEY,
+            entity_type TEXT NOT NULL,
+            canonical_name TEXT NOT NULL,
+            canonical_key TEXT NOT NULL,
+            aliases_json TEXT NOT NULL DEFAULT '[]',
+            created_at_unix INTEGER NOT NULL,
+            updated_at_unix INTEGER NOT NULL,
+            UNIQUE(entity_type, canonical_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_graph_entities_type
+            ON knowledge_graph_entities(entity_type, canonical_key);
+        CREATE TABLE IF NOT EXISTS knowledge_graph_relations (
+            id TEXT PRIMARY KEY,
+            subject_entity_id TEXT NOT NULL,
+            predicate TEXT NOT NULL,
+            object_entity_id TEXT NOT NULL,
+            source_claim_id TEXT NOT NULL,
+            extraction_confidence REAL NOT NULL CHECK(extraction_confidence BETWEEN 0 AND 1),
+            confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1),
+            valid_from_unix INTEGER NOT NULL,
+            valid_to_unix INTEGER,
+            observed_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(subject_entity_id) REFERENCES knowledge_graph_entities(id) ON DELETE RESTRICT,
+            FOREIGN KEY(object_entity_id) REFERENCES knowledge_graph_entities(id) ON DELETE RESTRICT,
+            FOREIGN KEY(source_claim_id) REFERENCES knowledge_claims(id) ON DELETE RESTRICT,
+            UNIQUE(subject_entity_id,predicate,object_entity_id,source_claim_id,valid_from_unix),
+            CHECK(valid_to_unix IS NULL OR valid_to_unix >= valid_from_unix)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_graph_relations_subject
+            ON knowledge_graph_relations(subject_entity_id,valid_from_unix,valid_to_unix);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_graph_relations_object
+            ON knowledge_graph_relations(object_entity_id,valid_from_unix,valid_to_unix);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_graph_relations_claim
+            ON knowledge_graph_relations(source_claim_id);
+        "#,
+    ).execute(pool).await?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GraphEntityInput {
+    pub name: String,
+    pub entity_type: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+pub struct GraphRelationInput {
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+    pub source_claim_id: String,
+    pub extraction_confidence: f64,
+    pub valid_from_unix: Option<i64>,
+    pub valid_to_unix: Option<i64>,
+}
+#[derive(Debug, Deserialize)]
+pub struct GraphIngestRequest {
+    pub entities: Vec<GraphEntityInput>,
+    pub relations: Vec<GraphRelationInput>,
+}
+
+async fn ensure_entity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    input: &GraphEntityInput,
+    now: i64,
+) -> Result<String, String> {
+    let name = input.name.trim();
+    let entity_type = input.entity_type.trim().to_lowercase();
+    let key = canonical_key(name);
+    if name.is_empty() || name.len() > 256 || key.is_empty()
+        || entity_type.is_empty() || entity_type.len() > 64
+        || input.aliases.len() > 32
+        || input.aliases.iter().any(|v| v.trim().is_empty() || v.len() > 256)
+    {
+        return Err("Entity name, type, or aliases exceed validation bounds".into());
+    }
+    let aliases = input.aliases.iter().map(|v| v.trim()).collect::<Vec<_>>();
+    sqlx::query(
+        "INSERT INTO knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,aliases_json,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,?)
+         ON CONFLICT(entity_type,canonical_key) DO UPDATE SET
+           aliases_json=excluded.aliases_json, updated_at_unix=excluded.updated_at_unix",
+    )
+    .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key)
+    .bind(json!(aliases).to_string()).bind(now).bind(now)
+    .execute(&mut **tx).await.map_err(|e| e.to_string())?;
+    sqlx::query("SELECT id FROM knowledge_graph_entities WHERE entity_type=? AND canonical_key=?")
+        .bind(entity_type).bind(key).fetch_one(&mut **tx).await
+        .map(|row| row.get::<String, _>("id")).map_err(|e| e.to_string())
+}
+
+pub async fn ingest(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<GraphIngestRequest>,
+) -> ApiResult {
+    if request.entities.is_empty() || request.entities.len() > 256
+        || request.relations.is_empty() || request.relations.len() > 512
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Graph ingest requires 1..=256 entities and 1..=512 relations"));
+    }
+    let now = now_unix();
+    let mut tx = state.agent_db.begin().await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut entity_ids = std::collections::HashMap::<String, String>::new();
+    for entity in &request.entities {
+        let id = ensure_entity(&mut tx, entity, now).await
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        entity_ids.insert(canonical_key(&entity.name), id);
+    }
+    let mut inserted = 0usize;
+    for relation in &request.relations {
+        let subject_key = canonical_key(&relation.subject);
+        let object_key = canonical_key(&relation.object);
+        let subject_id = entity_ids.get(&subject_key)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Unknown subject entity: {}", relation.subject)))?;
+        let object_id = entity_ids.get(&object_key)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Unknown object entity: {}", relation.object)))?;
+        let predicate = relation.predicate.trim().to_lowercase();
+        if predicate.is_empty() || predicate.len() > 128
+            || relation.source_claim_id.trim().is_empty()
+            || !relation.extraction_confidence.is_finite()
+            || !(0.0..=1.0).contains(&relation.extraction_confidence)
+        {
+            return Err(err(StatusCode::BAD_REQUEST, "Relation predicate, source claim, or extraction confidence is invalid"));
+        }
+        let from = relation.valid_from_unix.unwrap_or(now);
+        if !valid_temporal_interval(from, relation.valid_to_unix) {
+            return Err(err(StatusCode::BAD_REQUEST, "Relation valid_to_unix must not precede valid_from_unix"));
+        }
+        let claim = sqlx::query("SELECT validation_status FROM knowledge_claims WHERE id=?")
+            .bind(&relation.source_claim_id).fetch_optional(&mut *tx).await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Source claim not found: {}", relation.source_claim_id)))?;
+        let status: String = claim.get("validation_status");
+        let factor = evidence_factor(&status)
+            .ok_or_else(|| err(StatusCode::CONFLICT, "Rejected or unsupported claims cannot support graph relations"))?;
+        let confidence = (relation.extraction_confidence * factor).clamp(0.0, 1.0);
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO knowledge_graph_relations(
+                id,subject_entity_id,predicate,object_entity_id,source_claim_id,
+                extraction_confidence,confidence,valid_from_unix,valid_to_unix,observed_at_unix
+             ) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        )
+        .bind(Uuid::new_v4().to_string()).bind(subject_id).bind(predicate).bind(object_id)
+        .bind(&relation.source_claim_id).bind(relation.extraction_confidence).bind(confidence)
+        .bind(from).bind(relation.valid_to_unix).bind(now)
+        .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        inserted += result.rows_affected() as usize;
+    }
+    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({
+        "inserted_relations": inserted,
+        "entity_count": entity_ids.len(),
+        "confidence_policy": "extraction_confidence multiplied by claim-validation factor",
+        "temporal_policy": "valid-time interval plus immutable observed-at timestamp"
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GraphQuery {
+    pub entity_type: Option<String>,
+    pub as_of_unix: Option<i64>,
+    pub limit: Option<usize>,
+}
+pub async fn list_graph(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<GraphQuery>,
+) -> ApiResult {
+    if query.entity_type.as_deref().is_some_and(|v| v.trim().is_empty() || v.len() > 64) {
+        return Err(err(StatusCode::BAD_REQUEST, "entity_type must be a bounded non-empty value"));
+    }
+    let as_of = query.as_of_unix.unwrap_or_else(now_unix);
+    let limit = query.limit.unwrap_or(500).clamp(1, 2000) as i64;
+    let entities = sqlx::query(
+        "SELECT id,entity_type,canonical_name,aliases_json,created_at_unix,updated_at_unix
+         FROM knowledge_graph_entities WHERE (? IS NULL OR entity_type=?)
+         ORDER BY entity_type,canonical_key LIMIT ?",
+    ).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
+     .fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let relations = sqlx::query(
+        "SELECT r.id,r.predicate,r.confidence,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,
+                r.observed_at_unix,r.source_claim_id,s.canonical_name AS subject,o.canonical_name AS object
+         FROM knowledge_graph_relations r
+         JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id
+         JOIN knowledge_graph_entities o ON o.id=r.object_entity_id
+         WHERE r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
+           AND (? IS NULL OR s.entity_type=?)
+         ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?",
+    ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
+     .fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let nodes: Vec<Value> = entities.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),
+        "entity_type":row.get::<String,_>("entity_type"),
+        "name":row.get::<String,_>("canonical_name"),
+        "aliases":serde_json::from_str::<Value>(&row.get::<String,_>("aliases_json")).unwrap_or(json!([])),
+        "created_at_unix":row.get::<i64,_>("created_at_unix"),
+        "updated_at_unix":row.get::<i64,_>("updated_at_unix")
+    })).collect();
+    let edges: Vec<Value> = relations.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),
+        "subject":row.get::<String,_>("subject"),
+        "predicate":row.get::<String,_>("predicate"),
+        "object":row.get::<String,_>("object"),
+        "confidence":row.get::<f64,_>("confidence"),
+        "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
+        "source_claim_id":row.get::<String,_>("source_claim_id"),
+        "valid_from_unix":row.get::<i64,_>("valid_from_unix"),
+        "valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),
+        "observed_at_unix":row.get::<i64,_>("observed_at_unix")
+    })).collect();
+    let node_count = nodes.len();
+    let edge_count = edges.len();
+    Ok(Json(json!({
+        "as_of_unix":as_of,"nodes":nodes,"edges":edges,
+        "node_count":node_count,"edge_count":edge_count,
+        "semantics":"Only relations supported by non-rejected claims are admitted; confidence is evidence-adjusted."
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_key_collapses_whitespace_and_case() {
+        assert_eq!(canonical_key("  Active   Directory "), "active directory");
+    }
+    #[test]
+    fn rejected_claims_cannot_support_edges() {
+        assert_eq!(evidence_factor("rejected"), None);
+        assert_eq!(evidence_factor("verified"), Some(1.0));
+        assert_eq!(evidence_factor("conflicted"), Some(0.25));
+    }
+    #[test]
+    fn temporal_interval_must_be_ordered() {
+        assert!(valid_temporal_interval(10, Some(10)));
+        assert!(valid_temporal_interval(10, None));
+        assert!(!valid_temporal_interval(11, Some(10)));
+    }
+}
