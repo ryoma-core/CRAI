@@ -190,6 +190,7 @@ function Test-GitLabLogUploadAccess {
 
     foreach ($mode in $authModes) {
         $candidate = Invoke-GitLabRequest -Uri $userUri -Method 'GET' -Token $Token -AuthMode $mode
+        Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식: HTTP {1}" -f $mode, $candidate.StatusCode)
         $lastResponse = $candidate
         if ($candidate.StatusCode -eq 200) {
             try { $identity = $candidate.Content | ConvertFrom-Json }
@@ -199,7 +200,8 @@ function Test-GitLabLogUploadAccess {
                 break
             }
         }
-        if ($candidate.StatusCode -ne 401) { break }
+        # GitLab 환경/Token 종류에 따라 PRIVATE-TOKEN과 Bearer 처리 결과가 다를 수 있으므로
+        # 401뿐 아니라 403 등 실패 응답에서도 두 인증 헤더 방식을 모두 시험합니다.
     }
 
     if ($null -eq $identity -or [string]::IsNullOrWhiteSpace($selectedAuthMode)) {
