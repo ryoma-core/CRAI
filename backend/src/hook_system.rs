@@ -244,6 +244,8 @@ enum LifecycleEventKind {
     RequestReceived,
     IntentResolved,
     HookPlanCreated,
+    RetrievalCompleted,
+    GenerationCompleted,
 }
 
 impl LifecycleEventKind {
@@ -252,6 +254,8 @@ impl LifecycleEventKind {
             Self::RequestReceived => "request_received",
             Self::IntentResolved => "intent_resolved",
             Self::HookPlanCreated => "hook_plan_created",
+            Self::RetrievalCompleted => "retrieval_completed",
+            Self::GenerationCompleted => "generation_completed",
         }
     }
 }
@@ -262,6 +266,7 @@ struct LifecycleEvent {
     intent: String,
     has_project_context: bool,
     selected_hook_count: usize,
+    details: Value,
 }
 
 type LifecycleCallback = fn(&LifecycleEvent) -> Value;
@@ -297,6 +302,14 @@ fn observe_hook_plan_created(event: &LifecycleEvent) -> Value {
     })
 }
 
+fn observe_engine_completion(event: &LifecycleEvent) -> Value {
+    json!({
+        "request_id": event.id,
+        "details": event.details,
+        "status": "observed"
+    })
+}
+
 const LIFECYCLE_HANDLERS: &[LifecycleHandler] = &[
     LifecycleHandler {
         id: "request_boundary_observer",
@@ -313,7 +326,59 @@ const LIFECYCLE_HANDLERS: &[LifecycleHandler] = &[
         listens_to: LifecycleEventKind::HookPlanCreated,
         callback: observe_hook_plan_created,
     },
+    LifecycleHandler {
+        id: "retrieval_completion_observer",
+        listens_to: LifecycleEventKind::RetrievalCompleted,
+        callback: observe_engine_completion,
+    },
+    LifecycleHandler {
+        id: "generation_completion_observer",
+        listens_to: LifecycleEventKind::GenerationCompleted,
+        callback: observe_engine_completion,
+    },
 ];
+
+/// Dispatch a lifecycle event from an actual engine completion boundary.
+/// The caller must invoke this only after the engine has returned successfully.
+pub fn dispatch_engine_completion(
+    request_id: &str,
+    event_name: &str,
+    intent: &str,
+    details: Value,
+) -> Value {
+    let kind = match event_name {
+        "retrieval_completed" => LifecycleEventKind::RetrievalCompleted,
+        "generation_completed" => LifecycleEventKind::GenerationCompleted,
+        _ => return json!({
+            "status": "rejected",
+            "reason": "unsupported_lifecycle_event",
+            "event": event_name
+        }),
+    };
+    let event = LifecycleEvent {
+        id: request_id.to_owned(),
+        kind,
+        intent: intent.to_owned(),
+        has_project_context: false,
+        selected_hook_count: 0,
+        details,
+    };
+    let receipts = LIFECYCLE_HANDLERS
+        .iter()
+        .filter(|handler| handler.listens_to == event.kind)
+        .map(|handler| json!({
+            "handler_id": handler.id,
+            "event": event.kind.as_str(),
+            "receipt": (handler.callback)(&event)
+        }))
+        .collect::<Vec<_>>();
+    json!({
+        "event": event.kind.as_str(),
+        "request_id": request_id,
+        "receipts": receipts,
+        "receipt_count": receipts.len()
+    })
+}
 
 /// Dispatch built-in lifecycle observers for the request planning boundary.
 /// These handlers are intentionally side-effect-free; engine execution remains
@@ -332,6 +397,7 @@ pub fn dispatch_request_lifecycle(
             intent: intent.to_owned(),
             has_project_context,
             selected_hook_count: 0,
+            details: json!({}),
         },
         LifecycleEvent {
             id: request_id.clone(),
@@ -346,6 +412,7 @@ pub fn dispatch_request_lifecycle(
             intent: intent.to_owned(),
             has_project_context,
             selected_hook_count,
+            details: json!({}),
         },
     ];
 

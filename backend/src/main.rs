@@ -6939,6 +6939,10 @@ async fn chat(
         has_project_context,
         &hook_plan,
     );
+    let hook_request_id = lifecycle_dispatch["request_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     let dynamic_reasoning_plan = json!({
         "reasoning": cognitive_plan.as_ref().map(|plan| plan.reasoning.as_json()).unwrap_or_else(|| json!({})),
         "hook_plan": hook_plan,
@@ -7115,7 +7119,18 @@ async fn chat(
             .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
             .await;
         let vector_usable = retriever.vector_index_usable();
+        let retrieval_hook_event = hook_system::dispatch_engine_completion(
+            &hook_request_id,
+            "retrieval_completed",
+            cognitive_plan.intent.as_str(),
+            json!({
+                "candidate_count": chunks.len(),
+                "vector_channel_available": vector_usable,
+                "retrieval_strategy": "multi_query_hybrid_rrf"
+            }),
+        );
         retrieval_run_metadata = Some(json!({
+            "hook_lifecycle": retrieval_hook_event,
             "schema": "cr-retrieval-run/1.0.0",
             "strategy": adaptive_retrieval.strategy,
             "adaptive_retrieval": adaptive_retrieval.as_json(),
@@ -7503,6 +7518,17 @@ async fn chat(
             })),
         ));
     }
+
+    body["crai_hook_lifecycle"]["generation_completed"] =
+        hook_system::dispatch_engine_completion(
+            &hook_request_id,
+            "generation_completed",
+            cognitive_plan.intent.as_str(),
+            json!({
+                "runtime_status": status.as_u16(),
+                "response_received": true
+            }),
+        );
 
     context_builder::validate_response(&mut body, &citation_sources);
     validate_acquisition_citations(&mut body, &acquisition_citations);
