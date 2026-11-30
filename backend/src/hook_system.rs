@@ -246,6 +246,7 @@ enum LifecycleEventKind {
     HookPlanCreated,
     RetrievalCompleted,
     GenerationCompleted,
+    GenerationFailed,
 }
 
 impl LifecycleEventKind {
@@ -256,6 +257,7 @@ impl LifecycleEventKind {
             Self::HookPlanCreated => "hook_plan_created",
             Self::RetrievalCompleted => "retrieval_completed",
             Self::GenerationCompleted => "generation_completed",
+            Self::GenerationFailed => "generation_failed",
         }
     }
 }
@@ -336,6 +338,11 @@ const LIFECYCLE_HANDLERS: &[LifecycleHandler] = &[
         listens_to: LifecycleEventKind::GenerationCompleted,
         callback: observe_engine_completion,
     },
+    LifecycleHandler {
+        id: "generation_failure_observer",
+        listens_to: LifecycleEventKind::GenerationFailed,
+        callback: observe_engine_completion,
+    },
 ];
 
 /// Dispatch a lifecycle event from an actual engine completion boundary.
@@ -349,6 +356,7 @@ pub fn dispatch_engine_completion(
     let kind = match event_name {
         "retrieval_completed" => LifecycleEventKind::RetrievalCompleted,
         "generation_completed" => LifecycleEventKind::GenerationCompleted,
+        "generation_failed" => LifecycleEventKind::GenerationFailed,
         _ => return json!({
             "status": "rejected",
             "reason": "unsupported_lifecycle_event",

@@ -7487,11 +7487,21 @@ async fn chat(
         .send()
         .await
         .map_err(|error| {
+            let lifecycle_event = hook_system::dispatch_engine_completion(
+                &hook_request_id,
+                "generation_failed",
+                cognitive_plan.intent.as_str(),
+                json!({
+                    "failure_stage": "runtime_transport",
+                    "error": error.to_string()
+                }),
+            );
             (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({
                     "error": "Failed to communicate with llama.cpp",
-                    "details": error.to_string()
+                    "details": error.to_string(),
+                    "crai_hook_lifecycle": lifecycle_event
                 })),
             )
         })?;
@@ -7509,12 +7519,22 @@ async fn chat(
     })?;
 
     if !status.is_success() {
+        let lifecycle_event = hook_system::dispatch_engine_completion(
+            &hook_request_id,
+            "generation_failed",
+            cognitive_plan.intent.as_str(),
+            json!({
+                "failure_stage": "runtime_http",
+                "runtime_status": status.as_u16()
+            }),
+        );
         return Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({
                 "error": "llama.cpp returned an error",
                 "runtime_status": status.as_u16(),
-                "details": body
+                "details": body,
+                "crai_hook_lifecycle": lifecycle_event
             })),
         ));
     }
