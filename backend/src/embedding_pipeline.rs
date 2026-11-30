@@ -540,19 +540,20 @@ fn load_checkpoint_store(
     }
 
     let current_checkpoint_dir = checkpoint_directory(knowledge_root, model_id);
-    // Visit model directories directly instead of collecting a Vec<PathBuf>.
-    // This keeps recovery memory independent of the number of model directories.
-    let directories = fs::read_dir(&checkpoint_root)
-        .map_err(|error| format!("Embedding checkpoint root read failed: {error}"))?;
-    for directory_entry in directories {
-        let directory_entry = directory_entry
-            .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
-        let directory = directory_entry.path();
-        if !directory_entry
-            .file_type()
-            .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?
-            .is_dir()
-        {
+    // Keep model-directory traversal deterministic. The directory list is small
+    // (one entry per model identity), while sorting prevents filesystem iteration
+    // order from changing which compatible checkpoint directory is applied last.
+    let mut directories = fs::read_dir(&checkpoint_root)
+        .map_err(|error| format!("Embedding checkpoint root read failed: {error}"))?
+        .map(|entry| {
+            entry
+                .map(|entry| entry.path())
+                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    directories.sort();
+    for directory in directories {
+        if !directory.is_dir() {
             continue;
         }
 
@@ -605,21 +606,23 @@ fn load_checkpoint_store(
             total_files
         );
 
-        let paths = fs::read_dir(&directory)
-            .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?;
-        for entry in paths {
-            let entry = entry
-                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
-            let file_type = entry
-                .file_type()
-                .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?;
-            let path = entry.path();
-            if !file_type.is_file()
-                || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
-            {
-                continue;
-            }
-
+        // Preserve the historical lexicographic shard-application order.
+        // Only paths are retained, never the shard contents/vectors; this keeps
+        // peak memory far below loading all checkpoint stores simultaneously.
+        let mut shard_paths = fs::read_dir(&directory)
+            .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
+            .map(|entry| {
+                entry
+                    .map(|entry| entry.path())
+                    .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        shard_paths.retain(|path| {
+            path.extension().and_then(|value| value.to_str()) == Some("jsonl")
+                && path.is_file()
+        });
+        shard_paths.sort();
+        for path in shard_paths {
             let batch = EmbeddingStore::load_with_model_alias(
                 &path,
                 model_id,
@@ -915,6 +918,78 @@ mod tests {
         assert_eq!(resumed.get("chunk-c").unwrap().embedding, vec![0.5, 0.6]);
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_shard_restore_uses_deterministic_path_order_for_overlapping_ids() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-embedding-checkpoint-order-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let knowledge_root = root.join("Knowledge");
+        let checkpoint_dir = checkpoint_directory(&knowledge_root, "test-model");
+
+        let first_batch = vec![
+            EmbeddingRecord {
+                chunk_id: "shared-chunk".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.1, 0.2],
+            },
+            EmbeddingRecord {
+                chunk_id: "first-only".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.3, 0.4],
+            },
+        ];
+        let second_batch = vec![
+            EmbeddingRecord {
+                chunk_id: "shared-chunk".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.8, 0.9],
+            },
+            EmbeddingRecord {
+                chunk_id: "second-only".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.5, 0.6],
+            },
+        ];
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &first_batch, None).unwrap();
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &second_batch, Some(2)).unwrap();
+
+        let mut expected_paths = fs::read_dir(&checkpoint_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        expected_paths.sort();
+        let expected_shared = if expected_paths[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(
+                &hex::encode({
+                    let mut hasher = Sha256::new();
+                    for record in &first_batch {
+                        hasher.update(record.chunk_id.as_bytes());
+                        hasher.update([0]);
+                    }
+                    hasher.finalize()
+                })[..16],
+            )
+        {
+            vec![0.8, 0.9]
+        } else {
+            vec![0.1, 0.2]
+        };
+
+        let mut resumed = EmbeddingStore::new("test-model").unwrap();
+        load_checkpoint_store(&knowledge_root, "test-model", &mut resumed).unwrap();
+        assert_eq!(resumed.get("shared-chunk").unwrap().embedding, expected_shared);
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
