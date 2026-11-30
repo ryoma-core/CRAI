@@ -4338,16 +4338,39 @@ pub async fn apply_patch_batch(
         }
     }
     if db_error.is_none() {
-        // Any previously passed acceptance evidence predates this newly applied patch.
-        // Keep its provenance, but invalidate the pass state until fresh verification is attached.
-        let stale_acceptance = sqlx::query(
-            "UPDATE acceptance_test_links SET status='stale',updated_at_unix=CAST(strftime('%s','now') AS INTEGER)
-             WHERE project_id=? AND task_id=(
-                 SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?
-             ) AND status='passed'"
-        ).bind(&project_id).bind(&batch_id).bind(&project_id).execute(&mut *tx).await;
-        if let Err(error)=stale_acceptance {
-            db_error=Some(format!("Acceptance evidence invalidation failed: {error}"));
+        // Older Agent DB schemas may not contain acceptance evidence storage yet.
+        // In that case there can be no persisted acceptance links to invalidate.
+        // Once the table exists, invalidate prior pass results in the same transaction.
+        let acceptance_table_exists = sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS(
+                SELECT 1 FROM sqlite_master
+                WHERE type='table' AND name='acceptance_test_links'
+            )"
+        )
+        .fetch_one(&mut *tx)
+        .await;
+        match acceptance_table_exists {
+            Ok(1) => {
+                let stale_acceptance = sqlx::query(
+                    "UPDATE acceptance_test_links
+                     SET status='stale',updated_at_unix=CAST(strftime('%s','now') AS INTEGER)
+                     WHERE project_id=? AND task_id=(
+                         SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?
+                     ) AND status='passed'"
+                )
+                .bind(&project_id)
+                .bind(&batch_id)
+                .bind(&project_id)
+                .execute(&mut *tx)
+                .await;
+                if let Err(error) = stale_acceptance {
+                    db_error = Some(format!("Acceptance evidence invalidation failed: {error}"));
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                db_error = Some(format!("Acceptance evidence schema check failed: {error}"));
+            }
         }
     }
     if db_error.is_none() {
