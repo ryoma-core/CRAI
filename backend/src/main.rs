@@ -4697,16 +4697,17 @@ async fn retrieve_acquisition_context(
                AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=CAST(strftime('%s','now') AS INTEGER))
                AND (",
         );
-        {
-            let mut separated = graph_builder.separated(" OR ");
-            for term in terms.iter().take(12) {
-                let pattern = format!("%{term}%");
-                separated.push_unseparated("(e.canonical_key LIKE ");
-                separated.push_bind(pattern.clone());
-                separated.push_unseparated(" OR e.aliases_json LIKE ");
-                separated.push_bind(pattern);
-                separated.push_unseparated(")");
+        for (index, term) in terms.iter().take(12).enumerate() {
+            if index > 0 {
+                graph_builder.push(" OR ");
             }
+            let pattern = format!("%{term}%");
+            graph_builder
+                .push("(e.canonical_key LIKE ")
+                .push_bind(pattern.clone())
+                .push(" OR e.aliases_json LIKE ")
+                .push_bind(pattern)
+                .push(")");
         }
         graph_builder.push(") ORDER BY r.extraction_confidence DESC,r.observed_at_unix DESC LIMIT 2");
         let graph_rows = match graph_builder.build().fetch_all(agent_db).await {
