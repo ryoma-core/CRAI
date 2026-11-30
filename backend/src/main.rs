@@ -6809,14 +6809,14 @@ async fn chat(
         {
             let existing = system_message["content"].as_str().unwrap_or_default().to_string();
             system_message["content"] = json!(format!(
-                "{existing}\\n[CRAI_DYNAMIC_REASONING_PLAN]\\n{}\\nTreat this as bounded planning guidance. Do not claim a step ran unless execution evidence exists.\\n[/CRAI_DYNAMIC_REASONING_PLAN]\\n",
+                "{existing}\n[CRAI_DYNAMIC_REASONING_PLAN]\n{}\nTreat this as bounded planning guidance. Do not claim a step ran unless execution evidence exists.\n[/CRAI_DYNAMIC_REASONING_PLAN]\n",
                 dynamic_reasoning_plan
             ));
         } else {
             messages.insert(0, json!({
                 "role":"system",
                 "content":format!(
-                    "[CRAI_DYNAMIC_REASONING_PLAN]\\n{}\\nDo not claim a step ran unless execution evidence exists.\\n[/CRAI_DYNAMIC_REASONING_PLAN]",
+                    "[CRAI_DYNAMIC_REASONING_PLAN]\n{}\nDo not claim a step ran unless execution evidence exists.\n[/CRAI_DYNAMIC_REASONING_PLAN]",
                     dynamic_reasoning_plan
                 )
             }));
