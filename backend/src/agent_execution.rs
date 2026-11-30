@@ -741,10 +741,26 @@ fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
         };
         topics.push(json!({"topic":topic,"status":status,"findings":findings}));
     }
+    let debate_status = if conflicts > 0 {
+        "conflict_requires_developer_arbitration"
+    } else if single_source > 0 {
+        "single_source_requires_independent_review"
+    } else if corroborated > 0 {
+        "corroborated_pending_evidence_gate"
+    } else {
+        "no_findings"
+    };
     json!({
         "schema_version":1,
         "status":if conflicts>0 {"conflicts_present"} else {"aggregated"},
         "summary":{"corroborated_topics":corroborated,"conflict_topics":conflicts,"single_source_topics":single_source},
+        "debate":{
+            "status":debate_status,
+            "specialist_roles":["Reviewer","Tester"],
+            "arbitrator":"Developer",
+            "arbitration_required":!topics.is_empty(),
+            "automatic_followup_requires_evidence_backed_verdict_for_every_finding":true
+        },
         "topics":topics,
         "policy":"Corroboration is not proof. Conflicts require evidence review; single-source findings remain unconfirmed."
     })
