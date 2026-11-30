@@ -221,10 +221,16 @@ pub async fn ingest(
             .ok_or_else(|| err(StatusCode::CONFLICT, "Rejected or unsupported claims cannot support graph relations"))?;
         let confidence = (relation.extraction_confidence * factor).clamp(0.0, 1.0);
         let result = sqlx::query(
-            "INSERT OR IGNORE INTO knowledge_graph_relations(
+            "INSERT INTO knowledge_graph_relations(
                 id,subject_entity_id,predicate,object_entity_id,source_claim_id,
                 extraction_confidence,confidence,valid_from_unix,valid_to_unix,observed_at_unix
-             ) VALUES(?,?,?,?,?,?,?,?,?,?)",
+             ) VALUES(?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(subject_entity_id,predicate,object_entity_id,source_claim_id,valid_from_unix)
+             DO UPDATE SET
+                valid_to_unix=COALESCE(excluded.valid_to_unix,knowledge_graph_relations.valid_to_unix),
+                extraction_confidence=excluded.extraction_confidence,
+                confidence=excluded.confidence,
+                observed_at_unix=excluded.observed_at_unix",
         )
         .bind(Uuid::new_v4().to_string()).bind(subject_id).bind(predicate).bind(object_id)
         .bind(&relation.source_claim_id).bind(relation.extraction_confidence).bind(confidence)
@@ -234,7 +240,7 @@ pub async fn ingest(
     }
     tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
-        "inserted_relations": inserted,
+        "written_relations": inserted,
         "entity_count": entity_ids.len(),
         "identity_policy": "caller-supplied stable identity_key; display-name equality never merges entities",
         "confidence_policy": "extraction_confidence multiplied by claim-validation factor",
