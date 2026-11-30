@@ -124,7 +124,26 @@ async fn ensure_entity(
     if existing_type.as_deref().is_some_and(|existing| existing != entity_type) {
         return Err("An identity_key cannot be reassigned to a different entity_type".into());
     }
-    let aliases = input.aliases.iter().map(|v| v.trim()).collect::<Vec<_>>();
+    let existing_aliases: Option<String> = sqlx::query_scalar(
+        "SELECT aliases_json FROM knowledge_graph_entities WHERE identity_key=?",
+    )
+    .bind(identity_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut alias_set = std::collections::BTreeSet::<String>::new();
+    for alias in input.aliases.iter().map(|value| value.trim()) {
+        alias_set.insert(alias.to_string());
+    }
+    if let Some(raw) = existing_aliases {
+        if let Ok(previous) = serde_json::from_str::<Vec<String>>(&raw) {
+            alias_set.extend(previous.into_iter().filter(|value| !value.trim().is_empty() && value.len() <= 256));
+        }
+    }
+    if alias_set.len() > 64 {
+        return Err("An entity may retain at most 64 aliases".into());
+    }
+    let aliases = alias_set.into_iter().collect::<Vec<_>>();
     sqlx::query(
         "INSERT INTO knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,identity_key,aliases_json,created_at_unix,updated_at_unix)
          VALUES(?,?,?,?,?,?,?,?)
