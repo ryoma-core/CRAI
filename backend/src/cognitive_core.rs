@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn dynamic_reasoning_plan_recommends_review_for_complex_code_work() {
-        let plan = CognitivePlan::from_question("Rust 코드 구현해 줘. 다음 작업을 상세하게 수행하고 각 변경 사항의 근거와 영향을 검토하며 테스트 계획까지 세워 줘.\n- Data Flow\n- Taint Analysis\n- Program Slicing");
+        let plan = CognitivePlan::from_question("Rust 코드 구현해 줘. 이번 작업은 기존 아키텍처를 유지하면서 각 모듈의 의존성과 데이터 흐름을 분석하고, 변경 영향 범위를 확인한 뒤 독립적인 테스트와 검증 절차를 설계해야 해. 모든 근거와 제한 사항도 기록해 줘.\n- Data Flow\n- Taint Analysis\n- Program Slicing");
         assert!(plan.reasoning.recommended_parallel_review);
         assert_eq!(plan.reasoning.mode, "decomposed");
     }

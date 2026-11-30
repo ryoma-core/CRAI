@@ -6799,6 +6799,29 @@ async fn chat(
                 &prompt_question,
             ))
         });
+    let dynamic_reasoning_plan = cognitive_plan
+        .as_ref()
+        .map(|plan| plan.reasoning.as_json())
+        .unwrap_or_else(|| json!({}));
+    if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+        if let Some(system_message) = messages.iter_mut()
+            .find(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+        {
+            let existing = system_message["content"].as_str().unwrap_or_default().to_string();
+            system_message["content"] = json!(format!(
+                "{existing}\\n[CRAI_DYNAMIC_REASONING_PLAN]\\n{}\\nTreat this as bounded planning guidance. Do not claim a step ran unless execution evidence exists.\\n[/CRAI_DYNAMIC_REASONING_PLAN]\\n",
+                dynamic_reasoning_plan
+            ));
+        } else {
+            messages.insert(0, json!({
+                "role":"system",
+                "content":format!(
+                    "[CRAI_DYNAMIC_REASONING_PLAN]\\n{}\\nDo not claim a step ran unless execution evidence exists.\\n[/CRAI_DYNAMIC_REASONING_PLAN]",
+                    dynamic_reasoning_plan
+                )
+            }));
+        }
+    }
 
     // Apply permanent configuration.
     let prompt_policy_context = context_builder::PromptPolicyContext {
@@ -6954,7 +6977,7 @@ async fn chat(
         retrieval_run_metadata = Some(json!({
             "schema": "cr-retrieval-run/1.0.0",
             "strategy": adaptive_retrieval.strategy,
-            "adaptive_retrieval": adaptive_retrieval.as_json(),
+            "adaptive_retrieval": adaptive_retrieval.as_json(),\n            "dynamic_reasoning_plan": dynamic_reasoning_plan,
             "query_plan": {
                 "decomposed": query_plan.decomposed,
                 "queries": queries,
