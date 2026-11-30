@@ -70,7 +70,9 @@ impl<'ast> Visit<'ast> for ExprFacts {
             }
             self.calls.push(name);
         }
-        visit::visit_expr_call(self, node);
+        for argument in &node.args {
+            self.visit_expr(argument);
+        };
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
