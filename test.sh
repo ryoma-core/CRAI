@@ -278,10 +278,27 @@ log "[INFO] Rustc: $(rustc --version 2>&1)"
 log "[INFO] Docker: $(docker --version 2>&1)"
 
 # Keep Rust compilation within the memory budget of the OCI instance.
+# Development validation is fast by default. Use full for release validation.
+CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
+CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
+case "$CRAI_TEST_MODE" in
+    fast|targeted|full) ;;
+    *)
+        log "[ERROR] Invalid CRAI_TEST_MODE='$CRAI_TEST_MODE' (expected fast, targeted, or full)."
+        exit 2
+        ;;
+esac
+
+# Keep one compiler job on the 1 GiB OCI host; incremental builds reuse artifacts.
 export CARGO_BUILD_JOBS="${CRAI_CARGO_BUILD_JOBS:-1}"
-export CARGO_INCREMENTAL="${CRAI_CARGO_INCREMENTAL:-0}"
+export CARGO_INCREMENTAL="${CRAI_CARGO_INCREMENTAL:-1}"
+log "[INFO] Test mode: $CRAI_TEST_MODE"
 log "[INFO] Cargo build jobs: $CARGO_BUILD_JOBS"
 log "[INFO] Cargo incremental: $CARGO_INCREMENTAL"
+if [ "$CRAI_TEST_MODE" = "targeted" ] && [ -z "$CRAI_TEST_FILTER" ]; then
+    log "[ERROR] CRAI_TEST_MODE=targeted requires CRAI_TEST_FILTER (a Rust test-name substring)."
+    exit 2
+fi
 
 backend_cargo_check_with_lock_recovery() {
     local manifest="$ROOT_DIR/backend/Cargo.toml"
@@ -358,7 +375,14 @@ log "[INFO] Cargo test debug info: $CARGO_PROFILE_TEST_DEBUG"
 log "[INFO] Cargo test codegen units: $CARGO_PROFILE_TEST_CODEGEN_UNITS"
 log "[INFO] Rust test threads: $CARGO_TEST_THREADS"
 
-run_step "Backend Cargo Test (locked, memory constrained)" cargo test --locked --manifest-path backend/Cargo.toml -- --test-threads="$CARGO_TEST_THREADS"
+if [ "$CRAI_TEST_MODE" = "full" ]; then
+    run_step "Backend Cargo Test (full suite, locked, memory constrained)" cargo test --locked --manifest-path backend/Cargo.toml -- --test-threads="$CARGO_TEST_THREADS"
+elif [ "$CRAI_TEST_MODE" = "targeted" ]; then
+    log "[INFO] Running Rust tests matching filter: $CRAI_TEST_FILTER"
+    run_step "Backend Cargo Test (targeted: $CRAI_TEST_FILTER)" cargo test --locked --manifest-path backend/Cargo.toml "$CRAI_TEST_FILTER" -- --test-threads="$CARGO_TEST_THREADS"
+else
+    record_skip "Backend Cargo Test (full Rust suite)" "fast mode; use CRAI_TEST_MODE=full ./test.sh before release"
+fi
 
 if command -v python3 >/dev/null 2>&1 && [ -d "$ROOT_DIR/asset-agent/tests" ]; then
     run_step "Asset Agent Python QA Unit Tests" python3 -m unittest discover -s asset-agent/tests -p 'test_*.py'
