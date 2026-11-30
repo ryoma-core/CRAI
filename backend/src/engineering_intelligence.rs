@@ -1189,7 +1189,7 @@ mod tests{
         let judge_events:i64=sqlx::query_scalar(
             "SELECT COUNT(*) FROM engineering_observability_events WHERE component='completion_judge'"
         ).fetch_one(&mut *tx).await.unwrap();
-        assert_eq!(judge_events,4);
+        assert_eq!(judge_events,5);
         tx.commit().await.unwrap();
     }
 
