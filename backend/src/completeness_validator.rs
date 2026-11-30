@@ -53,11 +53,7 @@ fn extract_numbered_items(text: &str) -> Vec<NumberedItem> {
 
     for line in text.lines() {
         if let Some(item) = parse_numbered_line(line) {
-            if !items.iter().any(|existing: &NumberedItem| {
-                existing.number == item.number && existing.label == item.label
-            }) {
-                items.push(item);
-            }
+            items.push(item);
         }
     }
 
@@ -70,16 +66,14 @@ fn label_has_word_prefix(value: &str, prefix: &str) -> bool {
     })
 }
 
-fn item_matches(requested: &NumberedItem, answered: &[NumberedItem]) -> bool {
-    answered.iter().any(|candidate| {
-        if candidate.number != requested.number {
-            return false;
-        }
+fn item_matches(requested: &NumberedItem, candidate: &NumberedItem) -> bool {
+    if candidate.number != requested.number {
+        return false;
+    }
 
-        candidate.label == requested.label
-            || label_has_word_prefix(&candidate.label, &requested.label)
-            || label_has_word_prefix(&requested.label, &candidate.label)
-    })
+    candidate.label == requested.label
+        || label_has_word_prefix(&candidate.label, &requested.label)
+        || label_has_word_prefix(&requested.label, &candidate.label)
 }
 
 pub fn validate_response(response: &mut Value, question: &str) {
@@ -100,17 +94,22 @@ pub fn validate_response(response: &mut Value, question: &str) {
         .unwrap_or("unknown")
         .to_owned();
 
-    let matched: Vec<String> = requested
-        .iter()
-        .filter(|item| item_matches(item, &answered))
-        .map(|item| format!("{}. {}", item.number, item.label))
-        .collect();
-
-    let missing: Vec<String> = requested
-        .iter()
-        .filter(|item| !item_matches(item, &answered))
-        .map(|item| format!("{}. {}", item.number, item.label))
-        .collect();
+    // Match each requested section to at most one answer heading. This prevents
+    // one heading from satisfying repeated acceptance criteria.
+    let mut consumed = vec![false; answered.len()];
+    let mut matched = Vec::new();
+    let mut missing = Vec::new();
+    for item in &requested {
+        let candidate = answered.iter().enumerate().find(|(index, candidate)| {
+            !consumed[*index] && item_matches(item, candidate)
+        });
+        if let Some((index, _)) = candidate {
+            consumed[index] = true;
+            matched.push(format!("{}. {}", item.number, item.label));
+        } else {
+            missing.push(format!("{}. {}", item.number, item.label));
+        }
+    }
 
     let status = if finish_reason == "length" {
         "truncated"
@@ -242,6 +241,33 @@ mod tests {
         assert_eq!(response["crai_completeness"]["status"], "incomplete");
         assert_eq!(response["crai_completeness"]["requested_sections"], 2);
         assert_eq!(response["crai_completeness"]["missing_sections"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_answer_heading_cannot_satisfy_repeated_acceptance_criteria() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "1. Ownership" }
+            }]
+        });
+        validate_response(&mut response, "1. Ownership\n1. Ownership");
+        assert_eq!(response["crai_completeness"]["status"], "incomplete");
+        assert_eq!(response["crai_completeness"]["matched_sections"].as_array().unwrap().len(), 1);
+        assert_eq!(response["crai_completeness"]["missing_sections"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn repeated_acceptance_criteria_require_distinct_answer_headings() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "1. Ownership\n1. Ownership" }
+            }]
+        });
+        validate_response(&mut response, "1. Ownership\n1. Ownership");
+        assert_eq!(response["crai_completeness"]["status"], "complete");
+        assert_eq!(response["crai_completeness"]["matched_sections"].as_array().unwrap().len(), 2);
     }
 
     #[test]
