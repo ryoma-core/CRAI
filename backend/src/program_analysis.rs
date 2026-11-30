@@ -1,0 +1,429 @@
+use axum::{extract::{Path, State}, http::StatusCode, Json};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, sync::Arc};
+use syn::visit::{self, Visit};
+use syn::{Expr, FnArg, ItemFn, Pat};
+
+use crate::{agent_control, AppState};
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ProgramAnalysis {
+    pub language: &'static str,
+    pub data_flow_edges: Vec<DataFlowEdge>,
+    pub control_flow: ControlFlowSummary,
+    pub taint_findings: Vec<TaintFinding>,
+    pub backward_slice_variables: Vec<String>,
+    pub limitations: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DataFlowEdge {
+    pub function: String,
+    pub source_variable: String,
+    pub target_variable: String,
+    pub relation: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ControlFlowSummary {
+    pub functions: usize,
+    pub branches: usize,
+    pub matches: usize,
+    pub loops: usize,
+    pub early_returns: usize,
+    pub representation: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TaintFinding {
+    pub function: String,
+    pub sink: String,
+    pub tainted_variables: Vec<String>,
+    pub severity: &'static str,
+    pub confidence: &'static str,
+}
+
+#[derive(Default)]
+struct ExprFacts {
+    identifiers: BTreeSet<String>,
+    calls: Vec<String>,
+    source_seen: bool,
+}
+
+impl<'ast> Visit<'ast> for ExprFacts {
+    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        if node.qself.is_none() {
+            if let Some(segment) = node.path.segments.last() {
+                self.identifiers.insert(segment.ident.to_string());
+            }
+        }
+        visit::visit_expr_path(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if let Expr::Path(path) = node.func.as_ref() {
+            let name = path.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::");
+            if is_source_name(&name) {
+                self.source_seen = true;
+            }
+            self.calls.push(name);
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        let name = node.method.to_string();
+        if is_source_name(&name) {
+            self.source_seen = true;
+        }
+        self.calls.push(name);
+        visit::visit_expr_method_call(self, node);
+    }
+}
+
+fn is_source_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["env::var", "args", "stdin", "read_line", "read_to_string", "request", "query", "payload", "body"]
+        .iter().any(|part| name.contains(part))
+}
+
+fn is_sink_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "command::new", "process::command", "sqlx::query", "query_as",
+        "fs::write", "file::create", "tcpstream::connect", "openoptions::open",
+    ].iter().any(|part| name.contains(part))
+}
+
+fn simple_ident(expr: &Expr) -> Option<String> {
+    if let Expr::Path(path) = expr {
+        if path.qself.is_none() && path.path.segments.len() == 1 {
+            return path.path.segments.first().map(|segment| segment.ident.to_string());
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct FlowVisitor {
+    function: String,
+    tainted: BTreeSet<String>,
+    edges: Vec<DataFlowEdge>,
+    findings: Vec<TaintFinding>,
+    control: ControlFlowSummary,
+    slice: BTreeSet<String>,
+}
+
+impl FlowVisitor {
+    fn record_assignment(&mut self, target: &str, expr: &Expr) {
+        let mut facts = ExprFacts::default();
+        facts.visit_expr(expr);
+        for source in &facts.identifiers {
+            if source != target {
+                self.edges.push(DataFlowEdge {
+                    function: self.function.clone(),
+                    source_variable: source.clone(),
+                    target_variable: target.to_string(),
+                    relation: "value_dependency",
+                });
+            }
+        }
+        if facts.source_seen || facts.identifiers.iter().any(|name| self.tainted.contains(name)) {
+            self.tainted.insert(target.to_string());
+        } else {
+            self.tainted.remove(target);
+        }
+    }
+
+    fn record_sink(&mut self, sink: &str, args: &syn::punctuated::Punctuated<Expr, syn::token::Comma>) {
+        let mut tainted = BTreeSet::new();
+        for arg in args {
+            let mut facts = ExprFacts::default();
+            facts.visit_expr(arg);
+            for identifier in facts.identifiers {
+                if self.tainted.contains(&identifier) {
+                    tainted.insert(identifier);
+                }
+            }
+            if facts.source_seen {
+                tainted.insert("<direct-source>".to_string());
+            }
+        }
+        if !tainted.is_empty() {
+            self.slice.extend(tainted.iter().cloned());
+            self.findings.push(TaintFinding {
+                function: self.function.clone(),
+                sink: sink.to_string(),
+                tainted_variables: tainted.into_iter().collect(),
+                severity: "review_required",
+                confidence: "heuristic",
+            });
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for FlowVisitor {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        let previous_function = std::mem::replace(&mut self.function, node.sig.ident.to_string());
+        let previous_tainted = std::mem::take(&mut self.tainted);
+        self.control.functions += 1;
+        for input in &node.sig.inputs {
+            if let FnArg::Typed(argument) = input {
+                if let Pat::Ident(pattern) = argument.pat.as_ref() {
+                    let name = pattern.ident.to_string().to_ascii_lowercase();
+                    if ["request", "input", "query", "payload", "body", "command", "path", "args"]
+                        .iter().any(|candidate| name.contains(candidate))
+                    {
+                        self.tainted.insert(pattern.ident.to_string());
+                    }
+                }
+            }
+        }
+        visit::visit_item_fn(self, node);
+        self.tainted = previous_tainted;
+        self.function = previous_function;
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        if let (Pat::Ident(pattern), Some(initializer)) = (node.pat.as_ref(), node.init.as_ref()) {
+            self.record_assignment(&pattern.ident.to_string(), &initializer.expr);
+        }
+        visit::visit_local(self, node);
+    }
+
+    fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+        if let Some(target) = simple_ident(&node.left) {
+            self.record_assignment(&target, &node.right);
+        }
+        visit::visit_expr_assign(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if let Expr::Path(path) = node.func.as_ref() {
+            let sink = path.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::");
+            if is_sink_name(&sink) {
+                self.record_sink(&sink, &node.args);
+            }
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        let sink = node.method.to_string();
+        if is_sink_name(&sink) {
+            self.record_sink(&sink, &node.args);
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        self.control.branches += 1;
+        visit::visit_expr_if(self, node);
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+        self.control.matches += 1;
+        self.control.branches += node.arms.len();
+        visit::visit_expr_match(self, node);
+    }
+
+    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        self.control.loops += 1;
+        visit::visit_expr_for_loop(self, node);
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
+        self.control.loops += 1;
+        visit::visit_expr_while(self, node);
+    }
+
+    fn visit_expr_loop(&mut self, node: &'ast syn::ExprLoop) {
+        self.control.loops += 1;
+        visit::visit_expr_loop(self, node);
+    }
+
+    fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
+        self.control.early_returns += 1;
+        visit::visit_expr_return(self, node);
+    }
+}
+
+/// Conservative Rust AST analysis. This is a review aid, not a compiler CFG,
+/// proof of taint reachability, or substitute for borrow/type checking.
+pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
+    let syntax = syn::parse_file(source).map_err(|e| e.to_string())?;
+    let mut visitor = FlowVisitor::default();
+    visitor.control.representation = "syntax_control_flow_summary_not_executable_cfg";
+    visitor.visit_file(&syntax);
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for edge in visitor.edges.iter().rev() {
+            if visitor.slice.contains(&edge.target_variable)
+                && visitor.slice.insert(edge.source_variable.clone())
+            {
+                changed = true;
+            }
+        }
+    }
+
+    visitor.edges.sort_by(|a, b| {
+        (&a.function, &a.source_variable, &a.target_variable)
+            .cmp(&(&b.function, &b.source_variable, &b.target_variable))
+    });
+    visitor.edges.dedup_by(|a, b| {
+        a.function == b.function
+            && a.source_variable == b.source_variable
+            && a.target_variable == b.target_variable
+    });
+    visitor.findings.sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
+    visitor.control.representation = "syntax_control_flow_summary_not_executable_cfg";
+
+    Ok(ProgramAnalysis {
+        language: "rust",
+        data_flow_edges: visitor.edges,
+        control_flow: visitor.control,
+        taint_findings: visitor.findings,
+        backward_slice_variables: visitor.slice.into_iter().collect(),
+        limitations: vec![
+            "Rust only; other languages are not analyzed by this pass.",
+            "Control-flow output counts AST constructs and is not a path-sensitive CFG.",
+            "Taint sources and sinks are conservative name-based heuristics and require human review.",
+            "Alias analysis, interprocedural propagation, sanitizers, macros, and trait dispatch are not modeled.",
+        ],
+    })
+}
+
+pub async fn analyze_project(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let scan_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
+    ).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
+    let scan_id = scan_id.ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error":"Project has no workspace scan"})),
+    ))?;
+    let rows = sqlx::query(
+        "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND language='rust' AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
+    ).bind(&scan_id).fetch_all(&state.agent_db).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
+    let mut files = Vec::new();
+    let mut data_flow_edges = Vec::new();
+    let mut taint_findings = Vec::new();
+    let mut backward_slice_variables = BTreeSet::new();
+    let mut control = ControlFlowSummary {
+        representation: "syntax_control_flow_summary_not_executable_cfg",
+        ..ControlFlowSummary::default()
+    };
+    let mut malformed = 0usize;
+    for row in rows {
+        let path: String = sqlx::Row::get(&row, "path");
+        let raw: String = sqlx::Row::get(&row, "analysis_json");
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            malformed += 1;
+            continue;
+        };
+        if let Some(program) = value.get("program_analysis") {
+            if let Some(edges) = program.get("data_flow_edges").and_then(Value::as_array) {
+                data_flow_edges.extend(edges.iter().cloned());
+            }
+            if let Some(findings) = program.get("taint_findings").and_then(Value::as_array) {
+                taint_findings.extend(findings.iter().cloned().map(|mut finding| {
+                    if let Some(object) = finding.as_object_mut() {
+                        object.insert("path".into(), json!(path));
+                    }
+                    finding
+                }));
+            }
+            if let Some(slice) = program.get("backward_slice_variables").and_then(Value::as_array) {
+                for variable in slice.iter().filter_map(Value::as_str) {
+                    backward_slice_variables.insert(variable.to_string());
+                }
+            }
+            if let Some(summary) = program.get("control_flow") {
+                control.functions += summary.get("functions").and_then(Value::as_u64).unwrap_or(0) as usize;
+                control.branches += summary.get("branches").and_then(Value::as_u64).unwrap_or(0) as usize;
+                control.matches += summary.get("matches").and_then(Value::as_u64).unwrap_or(0) as usize;
+                control.loops += summary.get("loops").and_then(Value::as_u64).unwrap_or(0) as usize;
+                control.early_returns += summary.get("early_returns").and_then(Value::as_u64).unwrap_or(0) as usize;
+            }
+            files.push(path);
+        }
+    }
+    Ok(Json(json!({
+        "project_id":project_id,
+        "scan_id":scan_id,
+        "summary":{
+            "analyzed_rust_files":files.len(),
+            "data_flow_edges":data_flow_edges.len(),
+            "taint_findings":taint_findings.len(),
+            "backward_slice_variables":backward_slice_variables.len(),
+            "functions":control.functions,
+            "branches":control.branches,
+            "matches":control.matches,
+            "loops":control.loops,
+            "early_returns":control.early_returns,
+            "malformed_records":malformed
+        },
+        "files":files,
+        "control_flow":control,
+        "data_flow_edges":data_flow_edges,
+        "taint_findings":taint_findings,
+        "backward_slice_variables":backward_slice_variables.into_iter().collect::<Vec<_>>(),
+        "limitations":[
+            "Analysis currently covers Rust files only.",
+            "Control-flow output is a structural AST summary, not an executable or path-sensitive CFG.",
+            "Taint findings are heuristic review candidates, not confirmed vulnerabilities.",
+            "A complete program slice requires alias-aware and interprocedural analysis, which is not yet implemented."
+        ]
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_taint_through_local_assignments_to_command_sink() {
+        let source = r#"
+            fn launch(request: String) {
+                let command = request;
+                let args = command;
+                std::process::Command::new(args);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert_eq!(report.taint_findings.len(), 1);
+        assert!(report.backward_slice_variables.contains(&"command".to_string()));
+        assert!(report.backward_slice_variables.contains(&"request".to_string()));
+    }
+
+    #[test]
+    fn summarizes_branches_loops_and_returns() {
+        let source = r#"
+            fn inspect(input: String) {
+                if input.is_empty() { return; }
+                for item in input.lines() { let _copy = item; }
+                match input.len() { 0 => {}, _ => {} }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert_eq!(report.control_flow.functions, 1);
+        assert_eq!(report.control_flow.branches, 3);
+        assert_eq!(report.control_flow.loops, 1);
+        assert_eq!(report.control_flow.early_returns, 1);
+    }
+
+    #[test]
+    fn reports_analysis_limits_instead_of_claiming_complete_cfg() {
+        let report = analyze_rust_source("fn main() {}").unwrap();
+        assert!(report.control_flow.representation.contains("not_executable_cfg"));
+        assert!(!report.limitations.is_empty());
+    }
+}
