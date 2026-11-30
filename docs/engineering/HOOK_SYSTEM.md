@@ -58,3 +58,23 @@ actual engine call sites and persist those outcomes with correlation IDs.
 
 External hooks must not receive unrestricted filesystem, network, database, or process
 access. They should invoke narrowly scoped CRAI capabilities.
+
+## Lifecycle dispatcher (in-process)
+
+The request boundary now dispatches three typed lifecycle events through a
+static built-in handler registry:
+
+- `request_received`
+- `intent_resolved`
+- `hook_plan_created`
+
+Each handler returns an observation receipt carrying the same request correlation
+ID. The dispatch result is attached to the dynamic reasoning metadata. These initial
+observers are synchronous and side-effect-free; they prove that lifecycle dispatch
+occurred, not that retrieval, generation, agents, or verification ran. Engine
+execution must be instrumented at its actual call sites before those outcomes can
+be reported.
+
+The request planner also exposes `parallel_review` and `dag_execution` as
+conditional hook candidates. They are routing recommendations only and do not
+start agent or DAG work from the chat path.

@@ -6931,9 +6931,18 @@ async fn chat(
         .unwrap_or_else(|| hook_system::plan_request(
             "general_conversation", 0, false, false, has_project_context
         ));
+    let lifecycle_dispatch = hook_system::dispatch_request_lifecycle(
+        cognitive_plan
+            .as_ref()
+            .map(|plan| plan.intent.as_str())
+            .unwrap_or("general_conversation"),
+        has_project_context,
+        &hook_plan,
+    );
     let dynamic_reasoning_plan = json!({
         "reasoning": cognitive_plan.as_ref().map(|plan| plan.reasoning.as_json()).unwrap_or_else(|| json!({})),
-        "hook_plan": hook_plan
+        "hook_plan": hook_plan,
+        "lifecycle_dispatch": lifecycle_dispatch
     });
     if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
         if let Some(system_message) = messages.iter_mut()

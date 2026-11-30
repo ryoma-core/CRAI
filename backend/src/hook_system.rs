@@ -16,6 +16,8 @@ enum HookStage {
     VerificationRecommended,
     ProjectWorkflow,
     MemoryContext,
+    ParallelReview,
+    DagExecution,
 }
 
 impl HookStage {
@@ -28,6 +30,8 @@ impl HookStage {
             Self::VerificationRecommended => "on_verification_recommended",
             Self::ProjectWorkflow => "on_project_workflow",
             Self::MemoryContext => "on_memory_context",
+            Self::ParallelReview => "on_parallel_review_recommended",
+            Self::DagExecution => "on_dag_execution_recommended",
         }
     }
 }
@@ -83,6 +87,18 @@ const HOOKS: &[HookDescriptor] = &[
         engine: "cognitive_memory",
         description: "Attach relevant persistent cognitive context where the chat path supports it.",
     },
+    HookDescriptor {
+        id: "parallel_review",
+        stage: HookStage::ParallelReview,
+        engine: "agent_execution",
+        description: "Recommend independent reviewer or tester work for complex requests.",
+    },
+    HookDescriptor {
+        id: "dag_execution",
+        stage: HookStage::DagExecution,
+        engine: "studio_workflow",
+        description: "Route project-scoped multi-step engineering work toward persistent DAG execution.",
+    },
 ];
 
 /// Resolve the hook chain for one request without changing existing engine
@@ -117,6 +133,12 @@ pub fn plan_request(
                 }
                 "memory_context" if memory_relevant => {
                     Some("non-trivial requests may use relevant persistent experience")
+                }
+                "parallel_review" if parallel_review_recommended => {
+                    Some("Cognitive Core recommends independent parallel review")
+                }
+                "dag_execution" if project_work && complexity >= 3 => {
+                    Some("complex project work is a candidate for persistent DAG execution")
                 }
                 _ => None,
             }?;
@@ -214,4 +236,139 @@ mod tests {
             assert_eq!(hook["dispatch"], "existing_engine");
         }
     }
+}
+
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LifecycleEventKind {
+    RequestReceived,
+    IntentResolved,
+    HookPlanCreated,
+}
+
+impl LifecycleEventKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::RequestReceived => "request_received",
+            Self::IntentResolved => "intent_resolved",
+            Self::HookPlanCreated => "hook_plan_created",
+        }
+    }
+}
+
+struct LifecycleEvent {
+    id: String,
+    kind: LifecycleEventKind,
+    intent: String,
+    has_project_context: bool,
+    selected_hook_count: usize,
+}
+
+type LifecycleCallback = fn(&LifecycleEvent) -> Value;
+
+struct LifecycleHandler {
+    id: &'static str,
+    listens_to: LifecycleEventKind,
+    callback: LifecycleCallback,
+}
+
+fn observe_request_received(event: &LifecycleEvent) -> Value {
+    json!({
+        "request_id": event.id,
+        "intent": event.intent,
+        "project_scoped": event.has_project_context,
+        "status": "observed"
+    })
+}
+
+fn observe_intent_resolved(event: &LifecycleEvent) -> Value {
+    json!({
+        "request_id": event.id,
+        "resolved_intent": event.intent,
+        "status": "observed"
+    })
+}
+
+fn observe_hook_plan_created(event: &LifecycleEvent) -> Value {
+    json!({
+        "request_id": event.id,
+        "selected_hook_count": event.selected_hook_count,
+        "status": "observed"
+    })
+}
+
+const LIFECYCLE_HANDLERS: &[LifecycleHandler] = &[
+    LifecycleHandler {
+        id: "request_boundary_observer",
+        listens_to: LifecycleEventKind::RequestReceived,
+        callback: observe_request_received,
+    },
+    LifecycleHandler {
+        id: "intent_boundary_observer",
+        listens_to: LifecycleEventKind::IntentResolved,
+        callback: observe_intent_resolved,
+    },
+    LifecycleHandler {
+        id: "hook_plan_observer",
+        listens_to: LifecycleEventKind::HookPlanCreated,
+        callback: observe_hook_plan_created,
+    },
+];
+
+/// Dispatch built-in lifecycle observers for the request planning boundary.
+/// These handlers are intentionally side-effect-free; engine execution remains
+/// owned by the existing subsystem call sites.
+pub fn dispatch_request_lifecycle(
+    intent: &str,
+    has_project_context: bool,
+    hook_plan: &Value,
+) -> Value {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let selected_hook_count = hook_plan["selected_count"].as_u64().unwrap_or(0) as usize;
+    let events = [
+        LifecycleEvent {
+            id: request_id.clone(),
+            kind: LifecycleEventKind::RequestReceived,
+            intent: intent.to_owned(),
+            has_project_context,
+            selected_hook_count: 0,
+        },
+        LifecycleEvent {
+            id: request_id.clone(),
+            kind: LifecycleEventKind::IntentResolved,
+            intent: intent.to_owned(),
+            has_project_context,
+            selected_hook_count: 0,
+        },
+        LifecycleEvent {
+            id: request_id.clone(),
+            kind: LifecycleEventKind::HookPlanCreated,
+            intent: intent.to_owned(),
+            has_project_context,
+            selected_hook_count,
+        },
+    ];
+
+    let mut receipts = Vec::new();
+    for event in &events {
+        for handler in LIFECYCLE_HANDLERS
+            .iter()
+            .filter(|handler| handler.listens_to == event.kind)
+        {
+            receipts.push(json!({
+                "handler_id": handler.id,
+                "event": event.kind.as_str(),
+                "receipt": (handler.callback)(event)
+            }));
+        }
+    }
+
+    json!({
+        "schema": "crai-hook-lifecycle/1.0.0",
+        "request_id": request_id,
+        "dispatch_mode": "synchronous_observer",
+        "side_effects": false,
+        "receipts": receipts,
+        "receipt_count": receipts.len()
+    })
 }
