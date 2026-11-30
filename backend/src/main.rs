@@ -36,6 +36,7 @@ mod evidence_envelope;
 mod extractor;
 mod intent_evaluation;
 mod knowledge_acquisition;
+mod knowledge_graph;
 mod knowledge_acquisition_eval;
 mod knowledge_diff;
 mod knowledge_extraction;
@@ -241,6 +242,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     engineering_intelligence::initialize(&databases.agent).await?;
+    knowledge_graph::initialize(&databases.agent).await?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
@@ -558,6 +560,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/knowledge/acquisition/search-sources",
             post(search_knowledge_sources),
+        )
+        .route(
+            "/api/knowledge/graph",
+            get(knowledge_graph::list_graph).post(knowledge_graph::ingest),
         )
         .route(
             "/api/cognitive/profile",
@@ -6878,10 +6884,15 @@ async fn chat(
         query_execution_id = Some(Uuid::new_v4().to_string());
         retrieval_run_id = Some(Uuid::new_v4().to_string());
         let retriever = state.retriever.read().await.clone();
-        let retrieval_top_k = cognitive_plan
+        let base_retrieval_top_k = cognitive_plan
             .as_ref()
             .map(|plan| plan.retrieval_top_k)
             .unwrap_or(20);
+        let adaptive_retrieval = query_planner::AdaptiveRetrievalProfile::for_question(
+            query,
+            base_retrieval_top_k,
+        );
+        let retrieval_top_k = adaptive_retrieval.recommended_top_k;
         let query_plan = query_planner::QueryPlan::from_question(query);
         let queries = query_plan.queries.clone();
         let query_count = queries.len();
@@ -6928,7 +6939,8 @@ async fn chat(
         let vector_usable = retriever.vector_index_usable();
         retrieval_run_metadata = Some(json!({
             "schema": "cr-retrieval-run/1.0.0",
-            "strategy": "multi_query_hybrid_rrf",
+            "strategy": adaptive_retrieval.strategy,
+            "adaptive_retrieval": adaptive_retrieval.as_json(),
             "query_plan": {
                 "decomposed": query_plan.decomposed,
                 "queries": queries,
