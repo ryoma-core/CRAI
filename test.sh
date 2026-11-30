@@ -182,10 +182,30 @@ run_step() {
         if [ -s "$metric_file" ]; then
             cat "$metric_file" | tee -a "$PIPELINE_LOG"
         fi
+    elif command -v python3 >/dev/null 2>&1; then
+        # OCI images may omit /usr/bin/time. Python's resource module provides
+        # child CPU time and peak RSS without changing the wrapped command.
+        python3 -c '
+import resource, subprocess, sys, time
+started = time.monotonic()
+completed = subprocess.run(sys.argv[1:])
+usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+elapsed = time.monotonic() - started
+print(
+    "[METRIC] elapsed_seconds={:.3f} user_seconds={:.3f} "
+    "system_seconds={:.3f} peak_rss_kb={} exit_code={}".format(
+        elapsed, usage.ru_utime, usage.ru_stime, int(usage.ru_maxrss),
+        completed.returncode
+    ),
+    flush=True,
+)
+sys.exit(completed.returncode)
+' "$@" 2>&1 | tee -a "$PIPELINE_LOG"
+        status=${PIPESTATUS[0]}
     else
         "$@" 2>&1 | tee -a "$PIPELINE_LOG"
         status=${PIPESTATUS[0]}
-        log "[METRIC] per-step resource metrics unavailable (/usr/bin/time not found)"
+        log "[METRIC] per-step resource metrics unavailable (/usr/bin/time and python3 not found)"
     fi
     if [ "$status" -eq 0 ]; then
         PASSED=$((PASSED + 1))
