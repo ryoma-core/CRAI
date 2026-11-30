@@ -620,20 +620,56 @@ fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4()))
 }
 
+#[cfg(windows)]
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
-    std::fs::rename(source, target)
-        .map_err(|error| {
-            let parent = target.parent();
-            format!(
-                "Embedding store replacement failed: {error}; source={} (exists={}); target={} (exists={}); parent={} (exists={})",
-                source.display(),
-                source.is_file(),
-                target.display(),
-                target.exists(),
-                parent.map(|path| path.display().to_string()).unwrap_or_else(|| "<none>".into()),
-                parent.is_some_and(Path::is_dir),
-            )
-        })
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing_name: *const u16, new_name: *const u16, flags: u32) -> i32;
+    }
+
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // The temporary file is created beside the target, so replacement stays
+    // on the same volume and does not require a copy-and-delete fallback.
+    let replaced = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            target_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if replaced == 0 {
+        return Err(format!(
+            "Embedding store replacement failed: {}; source={} (exists={}); target={} (exists={})",
+            std::io::Error::last_os_error(),
+            source.display(),
+            source.is_file(),
+            target.display(),
+            target.exists(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
+    std::fs::rename(source, target).map_err(|error| {
+        let parent = target.parent();
+        format!(
+            "Embedding store replacement failed: {error}; source={} (exists={}); target={} (exists={}); parent={} (exists={})",
+            source.display(),
+            source.is_file(),
+            target.display(),
+            target.exists(),
+            parent.map(|path| path.display().to_string()).unwrap_or_else(|| "<none>".into()),
+            parent.is_some_and(Path::is_dir),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -661,6 +697,41 @@ mod tests {
             vec!["chunk-b".to_string()]
         );
         assert_eq!(store.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+    }
+
+    #[test]
+    fn save_records_atomically_replaces_an_existing_checkpoint() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-embedding-replace-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = root.join("batch.jsonl");
+
+        EmbeddingStore::save_records(
+            &path,
+            "test-model",
+            &[record("chunk-a", "test-model", &[0.1, 0.2])],
+            None,
+        )
+        .unwrap();
+        EmbeddingStore::save_records(
+            &path,
+            "test-model",
+            &[record("chunk-a", "test-model", &[0.8, 0.9])],
+            None,
+        )
+        .unwrap();
+
+        let loaded = EmbeddingStore::load(&path, "test-model").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded.get("chunk-a").unwrap().embedding, vec![0.8, 0.9]);
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            1,
+            "successful replacement must not leave its temporary file behind"
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
