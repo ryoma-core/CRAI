@@ -1768,7 +1768,7 @@ mod tests {
         let mut bytes = Vec::new();
         for record in records {
             serde_json::to_writer(&mut bytes, &record).unwrap();
-            bytes.push(b'\\n');
+            bytes.push(b'\n');
         }
         fs::write(&source, &bytes).unwrap();
 
@@ -1784,7 +1784,7 @@ mod tests {
             embedding: vec![0.5, 0.5],
         };
         serde_json::to_writer(&mut bytes, &duplicate).unwrap();
-        bytes.push(b'\\n');
+        bytes.push(b'\n');
         fs::write(&source, bytes).unwrap();
         assert!(read_source_chunk_ids(&source, "test-model")
             .unwrap_err()
