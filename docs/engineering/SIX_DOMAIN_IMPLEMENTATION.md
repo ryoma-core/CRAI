@@ -56,7 +56,7 @@ Existing foundations retained:
 - Dependency cycle rejection during task scheduling and replanning.
 
 Added:
-- Ready-task response now reports blocked tasks, dependency-cycle state, expired leases, and scheduler stall candidates.
+- Ready-task response now reports blocked tasks, dependency-cycle state, missing dependency references, expired leases, and scheduler stall candidates.
 - Cycle detection uses Kahn's topological algorithm.
 - A dependency stall is not mislabeled as a runtime mutex deadlock.
 
