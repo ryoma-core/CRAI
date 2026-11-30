@@ -497,3 +497,42 @@ mod lifecycle_tests {
         assert!(!simple_ids.contains(&"dag_execution"));
     }
 }
+
+
+#[cfg(test)]
+mod engine_completion_tests {
+    use super::*;
+
+    #[test]
+    fn engine_completion_events_are_dispatched_only_for_supported_boundaries() {
+        let retrieval = dispatch_engine_completion(
+            "request-1",
+            "retrieval_completed",
+            "knowledge_lookup",
+            json!({"candidate_count": 7, "vector_channel_available": true}),
+        );
+        assert_eq!(retrieval["event"], "retrieval_completed");
+        assert_eq!(retrieval["receipt_count"], 1);
+        assert_eq!(
+            retrieval["receipts"][0]["receipt"]["details"]["candidate_count"],
+            7
+        );
+
+        let generation = dispatch_engine_completion(
+            "request-1",
+            "generation_completed",
+            "knowledge_lookup",
+            json!({"runtime_status": 200, "response_received": true}),
+        );
+        assert_eq!(generation["event"], "generation_completed");
+        assert_eq!(generation["receipt_count"], 1);
+
+        let unsupported = dispatch_engine_completion(
+            "request-1",
+            "agent_started",
+            "code_engineering",
+            json!({}),
+        );
+        assert_eq!(unsupported["status"], "rejected");
+    }
+}

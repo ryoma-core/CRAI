@@ -61,20 +61,25 @@ access. They should invoke narrowly scoped CRAI capabilities.
 
 ## Lifecycle dispatcher (in-process)
 
-The request boundary now dispatches three typed lifecycle events through a
-static built-in handler registry:
+The request boundary dispatches three typed lifecycle events through a static
+built-in handler registry:
 
 - `request_received`
 - `intent_resolved`
 - `hook_plan_created`
 
-Each handler returns an observation receipt carrying the same request correlation
-ID. The dispatch result is attached to the dynamic reasoning metadata. These initial
-observers are synchronous and side-effect-free; they prove that lifecycle dispatch
-occurred, not that retrieval, generation, agents, or verification ran. Engine
-execution must be instrumented at its actual call sites before those outcomes can
-be reported.
+The actual hybrid retrieval call site emits `retrieval_completed` after the
+retriever returns. The primary chat runtime call site emits `generation_completed`
+only after a successful HTTP response. These completion events carry the same
+request correlation ID and bounded execution metadata (candidate count, vector
+availability, runtime status). They are attached to retrieval-run metadata or the
+response envelope.
 
-The request planner also exposes `parallel_review` and `dag_execution` as
-conditional hook candidates. They are routing recommendations only and do not
-start agent or DAG work from the chat path.
+All current handlers are synchronous, side-effect-free observers. A completion
+receipt proves that the corresponding call site returned successfully; it does not
+claim that agents, DAG execution, or semantic verification ran. Failure events and
+instrumentation of those other engine boundaries remain future work.
+
+The request planner exposes `parallel_review` and `dag_execution` as conditional
+hook candidates. They are routing recommendations only and do not start agent or
+DAG work from the chat path.
