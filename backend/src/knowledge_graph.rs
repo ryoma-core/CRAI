@@ -39,6 +39,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             entity_type TEXT NOT NULL,
             canonical_name TEXT NOT NULL,
             canonical_key TEXT NOT NULL,
+            identity_key TEXT NOT NULL UNIQUE,
             aliases_json TEXT NOT NULL DEFAULT '[]',
             created_at_unix INTEGER NOT NULL,
             updated_at_unix INTEGER NOT NULL
