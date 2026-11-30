@@ -173,8 +173,20 @@ run_step() {
     TOTAL=$((TOTAL + 1))
     log ""
     log "========== $name =========="
-    "$@" 2>&1 | tee -a "$PIPELINE_LOG"
-    local status=${PIPESTATUS[0]}
+    local metric_file="$LOG_DIR/step-${TOTAL}.time"
+    local status=0
+    if [ -x /usr/bin/time ]; then
+        /usr/bin/time -f '[METRIC] elapsed_seconds=%e user_seconds=%U system_seconds=%S peak_rss_kb=%M exit_code=%x' \
+            -o "$metric_file" "$@" 2>&1 | tee -a "$PIPELINE_LOG"
+        status=${PIPESTATUS[0]}
+        if [ -s "$metric_file" ]; then
+            cat "$metric_file" | tee -a "$PIPELINE_LOG"
+        fi
+    else
+        "$@" 2>&1 | tee -a "$PIPELINE_LOG"
+        status=${PIPESTATUS[0]}
+        log "[METRIC] per-step resource metrics unavailable (/usr/bin/time not found)"
+    fi
     if [ "$status" -eq 0 ]; then
         PASSED=$((PASSED + 1))
         log "[PASS] $name"
@@ -321,6 +333,12 @@ log "[INFO] Cargo test codegen units: $CARGO_PROFILE_TEST_CODEGEN_UNITS"
 log "[INFO] Rust test threads: $CARGO_TEST_THREADS"
 
 run_step "Backend Cargo Test (locked, memory constrained)" cargo test --locked --manifest-path backend/Cargo.toml -- --test-threads="$CARGO_TEST_THREADS"
+
+if command -v python3 >/dev/null 2>&1 && [ -d "$ROOT_DIR/asset-agent/tests" ]; then
+    run_step "Asset Agent Python QA Unit Tests" python3 -m unittest discover -s asset-agent/tests -p 'test_*.py'
+else
+    record_skip "Asset Agent Python QA Unit Tests" "python3 or asset-agent/tests is unavailable"
+fi
 
 if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
     LOCKFILE_SHA_AFTER="$(sha256sum "$LOCKFILE" | awk '{print $1}')"
