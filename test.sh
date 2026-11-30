@@ -131,8 +131,17 @@ try:
     status, response_body, _ = send(
         "PUT", "chore(test): refresh OCI validation log [skip ci]"
     )
-    if status == 404:
-        print("[UPLOAD-INFO] File not found; retrying as file creation.")
+    # GitLab may report a missing file on PUT as HTTP 400, not HTTP 404.
+    missing_file = (status == 404)
+    if status == 400:
+        try:
+            error_payload = json.loads(response_body)
+            missing_file = error_payload.get("message") == "A file with this name doesn't exist"
+        except (TypeError, ValueError):
+            missing_file = False
+
+    if missing_file:
+        print("[UPLOAD-INFO] Target file does not exist; retrying with POST create.")
         status, response_body, _ = send(
             "POST", "chore(test): add OCI validation log [skip ci]"
         )
