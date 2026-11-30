@@ -477,8 +477,7 @@ function Select-ValidationTests {
         return @($AvailableTests)
     }
 
-    # Use parallel arrays instead of inline hashtable literals here.
-    # This keeps the menu parser-compatible with Windows PowerShell 5.1.
+    # Parallel arrays avoid inline hashtable parsing edge cases in Windows PowerShell 5.1.
     $menuNumbers = @('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12')
     $menuNames = @(
         'All',
@@ -518,7 +517,17 @@ function Select-ValidationTests {
     Write-Host ''
     $choice = Read-Host 'Select one or more numbers separated by commas (example: 4,11), or A for all'
     if ([string]::IsNullOrWhiteSpace($choice) -or $choice.Trim() -eq '0') { return @() }
-    if ($choice.Trim() -match '^(?i:a|all)
+    if ($choice.Trim() -match '^(?i:a|all)$') { return @($AvailableTests) }
+
+    $selected = @()
+    foreach ($number in ($choice -split ',' | ForEach-Object { $_.Trim() })) {
+        $menuIndex = [array]::IndexOf($menuNumbers, $number)
+        if ($menuIndex -lt 0) { throw "Invalid menu selection '$number'." }
+        $selectedName = $menuNames[$menuIndex]
+        if ($selectedName -eq 'All') { return @($AvailableTests) }
+        if ($selected -notcontains $selectedName) { $selected += $selectedName }
+    }
+    return $selected
 }
 
 try {
