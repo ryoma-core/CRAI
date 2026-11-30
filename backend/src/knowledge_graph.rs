@@ -407,12 +407,13 @@ pub async fn search_graph(
         }
     }
     let matches: Vec<Value> = grouped.into_values().collect();
+    let match_count = matches.len();
     Ok(Json(json!({
         "query":query.q,
         "normalized_query":needle,
         "as_of_unix":as_of,
         "matches":matches,
-        "match_count":matches.len(),
+        "match_count":match_count,
         "limit":limit,
         "policy":"Only relations supported by non-rejected claims are returned. Claim status and evidence references remain visible; substring matching is lexical, not semantic."
     })))
