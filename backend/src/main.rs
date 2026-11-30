@@ -7119,7 +7119,7 @@ async fn chat(
             .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
             .await;
         let vector_usable = retriever.vector_index_usable();
-        let retrieval_hook_event = hook_system::dispatch_engine_completion(
+        let retrieval_hook_event = hook_system::dispatch_engine_event(
             &hook_request_id,
             "retrieval_completed",
             cognitive_plan.intent.as_str(),
@@ -7487,7 +7487,7 @@ async fn chat(
         .send()
         .await
         .map_err(|error| {
-            let lifecycle_event = hook_system::dispatch_engine_completion(
+            let lifecycle_event = hook_system::dispatch_engine_event(
                 &hook_request_id,
                 "generation_failed",
                 cognitive_plan.intent.as_str(),
@@ -7519,7 +7519,7 @@ async fn chat(
     })?;
 
     if !status.is_success() {
-        let lifecycle_event = hook_system::dispatch_engine_completion(
+        let lifecycle_event = hook_system::dispatch_engine_event(
             &hook_request_id,
             "generation_failed",
             cognitive_plan.intent.as_str(),
@@ -7540,7 +7540,7 @@ async fn chat(
     }
 
     body["crai_hook_lifecycle"]["generation_completed"] =
-        hook_system::dispatch_engine_completion(
+        hook_system::dispatch_engine_event(
             &hook_request_id,
             "generation_completed",
             cognitive_plan.intent.as_str(),

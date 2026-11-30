@@ -83,3 +83,8 @@ instrumentation of those other engine boundaries remain future work.
 The request planner exposes `parallel_review` and `dag_execution` as conditional
 hook candidates. They are routing recommendations only and do not start agent or
 DAG work from the chat path.
+
+
+The primary chat runtime path also emits `generation_failed` for transport errors
+and non-success HTTP responses. Failure receipts are returned with the API error
+envelope and preserve the request correlation ID plus a bounded failure stage/status.

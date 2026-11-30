@@ -304,7 +304,7 @@ fn observe_hook_plan_created(event: &LifecycleEvent) -> Value {
     })
 }
 
-fn observe_engine_completion(event: &LifecycleEvent) -> Value {
+fn observe_engine_event(event: &LifecycleEvent) -> Value {
     json!({
         "request_id": event.id,
         "details": event.details,
@@ -331,23 +331,23 @@ const LIFECYCLE_HANDLERS: &[LifecycleHandler] = &[
     LifecycleHandler {
         id: "retrieval_completion_observer",
         listens_to: LifecycleEventKind::RetrievalCompleted,
-        callback: observe_engine_completion,
+        callback: observe_engine_event,
     },
     LifecycleHandler {
         id: "generation_completion_observer",
         listens_to: LifecycleEventKind::GenerationCompleted,
-        callback: observe_engine_completion,
+        callback: observe_engine_event,
     },
     LifecycleHandler {
         id: "generation_failure_observer",
         listens_to: LifecycleEventKind::GenerationFailed,
-        callback: observe_engine_completion,
+        callback: observe_engine_event,
     },
 ];
 
 /// Dispatch a lifecycle event from an actual engine completion boundary.
 /// The caller must invoke this only after the engine has returned successfully.
-pub fn dispatch_engine_completion(
+pub fn dispatch_engine_event(
     request_id: &str,
     event_name: &str,
     intent: &str,
@@ -513,7 +513,7 @@ mod engine_completion_tests {
 
     #[test]
     fn engine_completion_events_are_dispatched_only_for_supported_boundaries() {
-        let retrieval = dispatch_engine_completion(
+        let retrieval = dispatch_engine_event(
             "request-1",
             "retrieval_completed",
             "knowledge_lookup",
@@ -526,7 +526,7 @@ mod engine_completion_tests {
             7
         );
 
-        let generation = dispatch_engine_completion(
+        let generation = dispatch_engine_event(
             "request-1",
             "generation_completed",
             "knowledge_lookup",
@@ -535,12 +535,34 @@ mod engine_completion_tests {
         assert_eq!(generation["event"], "generation_completed");
         assert_eq!(generation["receipt_count"], 1);
 
-        let unsupported = dispatch_engine_completion(
+        let unsupported = dispatch_engine_event(
             "request-1",
             "agent_started",
             "code_engineering",
             json!({}),
         );
         assert_eq!(unsupported["status"], "rejected");
+    }
+}
+
+
+#[cfg(test)]
+mod engine_failure_tests {
+    use super::*;
+
+    #[test]
+    fn generation_failure_events_preserve_failure_stage_and_correlation() {
+        let event = dispatch_engine_event(
+            "request-failed-1",
+            "generation_failed",
+            "code_engineering",
+            json!({"failure_stage": "runtime_transport"}),
+        );
+        assert_eq!(event["event"], "generation_failed");
+        assert_eq!(event["request_id"], "request-failed-1");
+        assert_eq!(
+            event["receipts"][0]["receipt"]["details"]["failure_stage"],
+            "runtime_transport"
+        );
     }
 }
