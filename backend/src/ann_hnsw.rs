@@ -1336,11 +1336,7 @@ pub async fn run_hnsw_ef_sweep(
         return Err("HNSW ef sweep requires at least one Query Set case".into());
     }
     validate_ef_sweep_values(query_set.k, ef_search_values)?;
-    let (source_vectors, _) = read_source_vectors(embeddings_path, provider.model_id())?;
-    let available_chunk_ids = source_vectors
-        .into_iter()
-        .map(|vector| vector.chunk_id)
-        .collect::<std::collections::HashSet<_>>();
+    let available_chunk_ids = read_source_chunk_ids(embeddings_path, provider.model_id())?;
     let validation = query_set.validate(&crate::ann_dataset::AnnQuerySetExpectation {
         generation_id,
         embedding_model_id: provider.model_id(),
@@ -1534,6 +1530,68 @@ pub fn inspect_source(
     }
     let dimensions = dimensions.ok_or("Embedding source is empty")?;
     Ok((count, dimensions, hex::encode(hasher.finalize())))
+}
+
+/// Reads only canonical Chunk IDs for Query Set validation. Keeping the
+/// embedding vectors out of this pass avoids materializing the full corpus
+/// twice when an ef_search sweep subsequently builds its exact baseline.
+fn read_source_chunk_ids(
+    path: &Path,
+    expected_model: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let file =
+        File::open(path).map_err(|error| format!("Embedding source open failed: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let mut chunk_ids = std::collections::HashSet::new();
+    let mut dimensions = None;
+    let mut line_number = 0usize;
+
+    loop {
+        let mut line = String::new();
+        let bytes = reader
+            .read_line(&mut line)
+            .map_err(|error| format!("Embedding source read failed: {error}"))?;
+        if bytes == 0 {
+            break;
+        }
+        line_number += 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+
+        let record: EmbeddingRecord = serde_json::from_str(&line)
+            .map_err(|error| format!("Invalid embedding JSON at line {line_number}: {error}"))?;
+        if record.chunk_id.trim().is_empty()
+            || record.model_id != expected_model
+            || record.embedding.is_empty()
+            || record.dimensions != record.embedding.len()
+            || !record.embedding.iter().all(|value| value.is_finite())
+        {
+            return Err(format!(
+                "Invalid embedding identity/model/vector at line {line_number}"
+            ));
+        }
+        match dimensions {
+            Some(expected) if expected != record.dimensions => {
+                return Err(format!(
+                    "Embedding dimension mismatch at line {line_number}"
+                ));
+            }
+            None => dimensions = Some(record.dimensions),
+            _ => {}
+        }
+
+        // Match the canonical Chunk ID normalization used by retrieval.
+        let chunk_id = record.chunk_id.trim().to_string();
+        if !chunk_ids.insert(chunk_id.clone()) {
+            return Err(format!("Duplicate embedding Chunk ID: {chunk_id}"));
+        }
+    }
+
+    if chunk_ids.is_empty() {
+        return Err("Embedding source is empty".into());
+    }
+    Ok(chunk_ids)
 }
 
 fn read_source_vectors(
