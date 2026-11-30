@@ -610,6 +610,17 @@ fn memory_tier(category: &str, tags: &str, confidence: f64, outcome_class: &str,
     "episodic"
 }
 
+fn memory_tier_weight(tier: &str) -> f64 {
+    match tier {
+        "procedural" => 1.15,
+        "semantic" => 1.10,
+        "working" => 1.0,
+        "episodic" => 0.95,
+        "archival_candidate" => 0.5,
+        _ => 1.0,
+    }
+}
+
 fn consolidation_action(tier: &str) -> &'static str {
     match tier {
         "working" => "retain_in_working_memory",
@@ -781,9 +792,10 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                     &terms, &category, &situation, &decision, &rationale, &outcome,
                     &tags, confidence, age_days
                 );
-                let score = apply_experience_verification_weight(base_score,outcome_class);
+                let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+                let score = apply_experience_verification_weight(base_score,outcome_class)
+                    * memory_tier_weight(tier);
                 if score > 0.0 && confidence >= 0.2 {
-                    let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
                     let example = json!({
                         "category":category, "situation":situation, "decision":decision,
                         "memory_tier":tier,"consolidation_action":consolidation_action(tier),
@@ -818,6 +830,13 @@ mod context_tests {
         assert_eq!(super::memory_tier("procedure", "runbook", 0.9, "reported_success_unverified", 30.0), "episodic");
         assert_eq!(super::memory_tier("procedure", "runbook", 0.9, "verified_success", 30.0), "procedural");
         assert_eq!(super::memory_tier("knowledge", "architecture", 0.85, "verified_success", 30.0), "semantic");
+    }
+
+    #[test]
+    fn memory_retrieval_prioritizes_verified_procedural_and_semantic_records() {
+        assert!(super::memory_tier_weight("procedural") > super::memory_tier_weight("episodic"));
+        assert!(super::memory_tier_weight("semantic") > super::memory_tier_weight("working"));
+        assert!(super::memory_tier_weight("archival_candidate") < super::memory_tier_weight("episodic"));
     }
 
     #[test]
