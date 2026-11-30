@@ -372,11 +372,12 @@ pub fn dispatch_engine_completion(
             "receipt": (handler.callback)(&event)
         }))
         .collect::<Vec<_>>();
+    let receipt_count = receipts.len();
     json!({
         "event": event.kind.as_str(),
         "request_id": request_id,
         "receipts": receipts,
-        "receipt_count": receipts.len()
+        "receipt_count": receipt_count
     })
 }
 
@@ -405,6 +406,7 @@ pub fn dispatch_request_lifecycle(
             intent: intent.to_owned(),
             has_project_context,
             selected_hook_count: 0,
+            details: json!({}),
         },
         LifecycleEvent {
             id: request_id.clone(),
