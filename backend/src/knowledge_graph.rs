@@ -264,13 +264,24 @@ pub async fn list_graph(
     ).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
      .fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let relations = sqlx::query(
-        "SELECT r.id,r.predicate,r.confidence,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,
-                r.observed_at_unix,r.source_claim_id,s.canonical_name AS subject,o.canonical_name AS object,
+        "SELECT r.id,r.predicate,
+                CASE c.validation_status
+                    WHEN 'verified' THEN r.extraction_confidence
+                    WHEN 'unverified' THEN r.extraction_confidence * 0.5
+                    WHEN 'conflicted' THEN r.extraction_confidence * 0.25
+                    ELSE 0.0
+                END AS confidence,
+                r.confidence AS confidence_at_ingest,r.extraction_confidence,
+                r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,
+                c.validation_status AS source_claim_status,
+                s.canonical_name AS subject,o.canonical_name AS object,
                 s.entity_type AS subject_type,o.entity_type AS object_type
          FROM knowledge_graph_relations r
          JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id
          JOIN knowledge_graph_entities o ON o.id=r.object_entity_id
-         WHERE r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
+         JOIN knowledge_claims c ON c.id=r.source_claim_id
+         WHERE c.validation_status IN ('verified','unverified','conflicted')
+           AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
            AND (? IS NULL OR s.entity_type=? OR o.entity_type=?)
          ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?",
     ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
@@ -291,6 +302,8 @@ pub async fn list_graph(
         "object":row.get::<String,_>("object"),
         "object_type":row.get::<String,_>("object_type"),
         "confidence":row.get::<f64,_>("confidence"),
+        "confidence_at_ingest":row.get::<f64,_>("confidence_at_ingest"),
+        "source_claim_status":row.get::<String,_>("source_claim_status"),
         "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
         "source_claim_id":row.get::<String,_>("source_claim_id"),
         "valid_from_unix":row.get::<i64,_>("valid_from_unix"),
