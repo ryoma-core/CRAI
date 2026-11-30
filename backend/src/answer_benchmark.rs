@@ -1253,7 +1253,10 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
         }
     }
 
-    if let Some(audit) = response.pointer("/crai_grounding/semantic_verification") {
+    if response.get("crai_grounding").is_some() {
+        let Some(audit) = response.pointer("/crai_grounding/semantic_verification") else {
+            return Some("knowledge_semantic_review_missing".to_string());
+        };
         let claims = audit
             .get("claims")
             .and_then(Value::as_array)
@@ -1318,6 +1321,36 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
 mod answer_gate_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn answer_gate_rejects_grounding_payload_when_semantic_review_is_missing() {
+        let response = json!({
+            "crai_grounding": {
+                "claims": [{"text":"A factual claim without reviewer output"}]
+            }
+        });
+        assert_eq!(
+            answer_gate_rejection_reason(&response).as_deref(),
+            Some("knowledge_semantic_review_missing")
+        );
+    }
+
+    #[test]
+    fn answer_gate_rejects_grounding_payload_with_missing_claim_audit() {
+        let response = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"all_claims_supported",
+                    "independent_from_primary":true,
+                    "completeness":{"status":"complete"}
+                }
+            }
+        });
+        assert_eq!(
+            answer_gate_rejection_reason(&response).as_deref(),
+            Some("knowledge_semantic_review_has_no_claims:all_claims_supported")
+        );
+    }
 
     #[test]
     fn repeated_benchmark_requires_two_to_ten_runs() {
