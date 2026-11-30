@@ -1743,6 +1743,58 @@ fn safe_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn streamed_chunk_id_validation_normalizes_ids_and_rejects_duplicates() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-ann-chunk-id-scan-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("embeddings.jsonl");
+
+        let records = [
+            EmbeddingRecord {
+                chunk_id: " chunk-a ".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![1.0, 0.0],
+            },
+            EmbeddingRecord {
+                chunk_id: "chunk-b".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.0, 1.0],
+            },
+        ];
+        let mut bytes = Vec::new();
+        for record in records {
+            serde_json::to_writer(&mut bytes, &record).unwrap();
+            bytes.push(b'\\n');
+        }
+        fs::write(&source, &bytes).unwrap();
+
+        let ids = read_source_chunk_ids(&source, "test-model").unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains("chunk-a"));
+        assert!(ids.contains("chunk-b"));
+
+        let duplicate = EmbeddingRecord {
+            chunk_id: "chunk-a".into(),
+            model_id: "test-model".into(),
+            dimensions: 2,
+            embedding: vec![0.5, 0.5],
+        };
+        serde_json::to_writer(&mut bytes, &duplicate).unwrap();
+        bytes.push(b'\\n');
+        fs::write(&source, bytes).unwrap();
+        assert!(read_source_chunk_ids(&source, "test-model")
+            .unwrap_err()
+            .contains("Duplicate embedding Chunk ID"));
+
+        assert!(read_source_chunk_ids(&source, "other-model").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn hnsw_search_parameters_require_ef_at_least_top_k() {
         assert!(super::validate_search_parameters(0, 64).is_err());
         assert!(super::validate_search_parameters(10, 9).is_err());
