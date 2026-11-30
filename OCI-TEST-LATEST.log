@@ -1,6 +1,6 @@
 ==================================================
 CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
-Started (UTC): 20261130_061339_UTC
+Started (UTC): 20261130_062402_UTC
 Project: /home/ubuntu/CRAI
 ==================================================
 
@@ -8,7 +8,7 @@ Project: /home/ubuntu/CRAI
 [INFO] Host: rust-server
 [INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 [INFO] Git branch: master
-[INFO] Git commit: 1664c3c510d0c8a68c68ceb8c7abf2939d0e6cea
+[INFO] Git commit: 2306a0f8b10354875e5d02e825c42cd045d86617
 [INFO] Git status:
 ?? test-logs/
 ?? update.sh
@@ -22,17 +22,17 @@ ID_LIKE=debian
 HOME_URL="https://www.ubuntu.com/"
 [INFO] CPU cores: 2
                total        used        free      shared  buff/cache   available
-Mem:           952Mi       361Mi        64Mi       4.0Mi       665Mi       590Mi
-Swap:          4.0Gi       166Mi       3.8Gi
+Mem:           952Mi       360Mi        71Mi       4.0Mi       659Mi       591Mi
+Swap:          4.0Gi       167Mi       3.8Gi
 Filesystem      Size  Used Avail Use% Mounted on
 /dev/sda1        45G   27G   18G  60% /
 [OK] cargo: /home/ubuntu/.cargo/bin/cargo
 [OK] rustc: /home/ubuntu/.cargo/bin/rustc
-[OK] docker: /usr/bin/docker
 [INFO] Cargo: cargo 1.99.1 (5f94df478 2026-08-27)
 [INFO] Rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
 [INFO] Docker: Docker version 29.10.0, build fdd4b8e
 [INFO] Test mode: fast
+[INFO] Test group: backend-check
 [INFO] Cargo build jobs: 1
 [INFO] Cargo incremental: 1
 
@@ -41,6 +41,62 @@ Filesystem      Size  Used Avail Use% Mounted on
 [INFO] First, verify the committed dependency lockfile.
     Checking crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
     Checking crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
+warning: unused imports: `AnnQueryCase` and `RelevanceLabelStatus`
+ --> src/ann_api.rs:2:19
+  |
+2 | ...::{AnnQueryCase, AnnQuerySet, AnnQuerySetExpectation, RelevanceLabelStatus},
+  |       ^^^^^^^^^^^^                                       ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Query`
+ --> src/ann_api.rs:6:15
+  |
+6 |     extract::{Query, State},
+  |               ^^^^^
+
+warning: unused imports: `BufReader` and `File`
+  --> src/ann_api.rs:14:16
+   |
+14 |     fs::{self, File, OpenOptions},
+   |                ^^^^
+15 |     io::{BufRead, BufReader, Write},
+   |                   ^^^^^^^^^
+
+warning: unused imports: `AnnQueryCase` and `RelevanceLabelStatus`
+ --> src/ann_api.rs:2:19
+  |
+2 | ...::{AnnQueryCase, AnnQuerySet, AnnQuerySetExpectation, RelevanceLabelStatus},
+  |       ^^^^^^^^^^^^                                       ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Query`
+ --> src/ann_api.rs:6:15
+  |
+6 |     extract::{Query, State},
+  |               ^^^^^
+
+warning: unused imports: `BufReader` and `File`
+  --> src/ann_api.rs:14:16
+   |
+14 |     fs::{self, File, OpenOptions},
+   |                ^^^^
+15 |     io::{BufRead, BufReader, Write},
+   |                   ^^^^^^^^^
+
+warning: unused import: `BufRead`
+  --> src/ann_api.rs:15:10
+   |
+15 |     io::{BufRead, BufReader, Write},
+   |          ^^^^^^^
+
+warning: unused import: `BufRead`
+  --> src/ann_api.rs:15:10
+   |
+15 |     io::{BufRead, BufReader, Write},
+   |          ^^^^^^^
+
 warning: function `validate_ef_sweep_values` is never used
    --> src/ann_hnsw.rs:782:4
     |
@@ -48,6 +104,26 @@ warning: function `validate_ef_sweep_values` is never used
     |    ^^^^^^^^^^^^^^^^^^^^^^^^
     |
     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `validate_ef_sweep_values` is never used
+   --> src/ann_hnsw.rs:782:4
+    |
+782 | fn validate_ef_sweep_values(k: usize, ef_search_values: &[usize]) -> Re...
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `paired_search_after_reload_ef_sweep` is never used
+    --> src/ann_hnsw.rs:1110:8
+     |
+1110 | pub fn paired_search_after_reload_ef_sweep(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `AnnHnswEfSweepEntry` is never constructed
+    --> src/ann_hnsw.rs:1304:12
+     |
+1304 | pub struct AnnHnswEfSweepEntry {
+     |            ^^^^^^^^^^^^^^^^^^^
 
 warning: function `paired_search_after_reload_ef_sweep` is never used
     --> src/ann_hnsw.rs:1110:8
@@ -79,26 +155,6 @@ warning: function `read_source_chunk_ids` is never used
 1538 | fn read_source_chunk_ids(
      |    ^^^^^^^^^^^^^^^^^^^^^
 
-warning: function `validate_ef_sweep_values` is never used
-   --> src/ann_hnsw.rs:782:4
-    |
-782 | fn validate_ef_sweep_values(k: usize, ef_search_values: &[usize]) -> Re...
-    |    ^^^^^^^^^^^^^^^^^^^^^^^^
-    |
-    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
-warning: function `paired_search_after_reload_ef_sweep` is never used
-    --> src/ann_hnsw.rs:1110:8
-     |
-1110 | pub fn paired_search_after_reload_ef_sweep(
-     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: struct `AnnHnswEfSweepEntry` is never constructed
-    --> src/ann_hnsw.rs:1304:12
-     |
-1304 | pub struct AnnHnswEfSweepEntry {
-     |            ^^^^^^^^^^^^^^^^^^^
-
 warning: struct `AnnHnswEfSweepReport` is never constructed
     --> src/ann_hnsw.rs:1310:12
      |
@@ -116,17 +172,6 @@ warning: function `read_source_chunk_ids` is never used
      |
 1538 | fn read_source_chunk_ids(
      |    ^^^^^^^^^^^^^^^^^^^^^
-
-warning: variant `GeneralReasoning` is never constructed
-  --> src/capability_router.rs:10:5
-   |
- 4 | pub enum Capability {
-   |          ---------- variant in this enum
-...
-10 |     GeneralReasoning,
-   |     ^^^^^^^^^^^^^^^^
-   |
-   = note: `Capability` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 warning: variant `GeneralReasoning` is never constructed
   --> src/capability_router.rs:10:5
@@ -142,7 +187,18 @@ warning: variant `GeneralReasoning` is never constructed
 warning: method `as_str` is never used
   --> src/capability_router.rs:14:8
    |
-13 | impl Capability {
+13warning: variant `GeneralReasoning` is never constructed
+  --> src/capability_router.rs:10:5
+   |
+ 4 | pub enum Capability {
+   |          ---------- variant in this enum
+...
+10 |     GeneralReasoning,
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `Capability` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+ | impl Capability {
    | --------------- method in this implementation
 14 |     fn as_str(self) -> &'static str {
    |        ^^^^^^
@@ -160,7 +216,21 @@ warning: method `as_json` is never used
    |
 37 | impl RoutePlan {
    | -------------- method in this implementation
+38 |warning: method `as_json` is never used
+  --> src/capability_router.rs:38:12
+   |
+37 | impl RoutePlan {
+   | -------------- method in this implementation
 38 |     pub fn as_json(&self, intent: &str) -> Value {
+   |            ^^^^^^^
+
+warning: function `requested_command_is_allowed` is never used
+   --> src/compiler_check.rs:129:4
+    |
+129 | fn requested_command_is_allowed(command: Option<&str>) -> bool {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+     pub fn as_json(&self, intent: &str) -> Value {
    |            ^^^^^^^
 
 warning: function `requested_command_is_allowed` is never used
@@ -205,26 +275,6 @@ warning: method `is_empty` is never used
 344 |     pub fn is_empty(&self) -> bool {
     |            ^^^^^^^^
 
-warning: function `latest_published_embeddings_path` is never used
-   --> src/embedding_pipeline.rs:412:4
-    |
-412 | fn latest_published_embeddings_path(knowledge_root: &Path) -> Result<Op...
-    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: method `as_json` is never used
-  --> src/capability_router.rs:38:12
-   |
-37 | impl RoutePlan {
-   | -------------- method in this implementation
-38 |     pub fn as_json(&self, intent: &str) -> Value {
-   |            ^^^^^^^
-
-warning: function `requested_command_is_allowed` is never used
-   --> src/compiler_check.rs:129:4
-    |
-129 | fn requested_command_is_allowed(command: Option<&str>) -> bool {
-    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
 warning: field `development` is never read
   --> src/config.rs:69:9
    |
@@ -267,10 +317,16 @@ warning: function `latest_published_embeddings_path` is never used
 412 | fn latest_published_embeddings_path(knowledge_root: &Path) -> Result<Op...
     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: `crai-backend` (bin "crai-backend") generated 14 warnings
-warning: `crai-backend` (bin "crai-backend") generated 14 warnings
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 10s
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 10s
+warning: function `latest_published_embeddings_path` is never used
+   --> src/embedding_pipeline.rs:412:4
+    |
+412 | fn latest_published_embeddings_path(knowledge_root: &Path) -> Result<Op...
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `crai-backend` (bin "crai-backend") generated 18 warnings (run `cargo fix --bin "crai-backend" -p crai-backend` to apply 3 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4m 13s
+warning: `crai-backend` (bin "crai-backend") generated 18 warnings (run `cargo fix --bin "crai-backend" -p crai-backend` to apply 3 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4m 13s
 [OK] Cargo.lock is consistent with Cargo.toml.
 [OK] Cargo.lock is consistent with Cargo.toml.
 [METRIC] Python resource wrapper skipped for shell function: backend_cargo_check_with_lock_recovery
@@ -278,109 +334,20 @@ warning: `crai-backend` (bin "crai-backend") generated 14 warnings
 [INFO] Cargo test debug info: 0
 [INFO] Cargo test codegen units: 16
 [INFO] Rust test threads: 1
-[SKIP] Backend Cargo Test (full Rust suite): fast mode; use CRAI_TEST_MODE=full ./test.sh before release
-
-========== Asset Agent Python QA Unit Tests ==========
-..................
-----------------------------------------------------------------------
-Ran 18 tests in 0.001s
-
-OK
-[METRIC] elapsed_seconds=0.256 user_seconds=0.146 system_seconds=0.034 peak_rss_kb=15340 exit_code=0
-[PASS] Asset Agent Python QA Unit Tests
+[SKIP] Backend Cargo Test: group backend-check selected
+[SKIP] Asset Agent Python QA Unit Tests: group not selected, python3 or asset-agent/tests unavailable
 [OK] backend/Cargo.lock unchanged.
-
-========== OCI Docker Compose Configuration ==========
-[METRIC] elapsed_seconds=0.782 user_seconds=0.289 system_seconds=0.245 peak_rss_kb=32264 exit_code=0
-[PASS] OCI Docker Compose Configuration
-
-========== OCI Frontend Docker Image Build ==========
- Image crai-frontend-ui:local Building 
-#1 [internal] load local bake definitions
-#1 reading from stdin 530B done
-#1 DONE 0.0s
-
-#2 [internal] load build definition from Dockerfile
-#2 transferring dockerfile: 1.06kB 0.1s done
-#2 DONE 0.1s
-
-#3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
-#3 DONE 3.0s
-
-#4 [internal] load metadata for docker.io/library/node:22-bookworm-slim
-#4 DONE 3.0s
-
-#5 [internal] load .dockerignore
-#5 transferring context: 131B 0.0s done
-#5 DONE 0.0s
-
-#6 [internal] load build context
-#6 DONE 0.0s
-
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 ...
-
-#6 [internal] load build context
-#6 transferring context: 1.55kB 0.1s done
-#6 DONE 0.3s
-
-#8 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.7s done
-#8 DONE 0.9s
-
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.8s done
-#7 DONE 1.6s
-
-#9 [frontend-build 6/6] RUN npm run build
-#9 CACHED
-
-#10 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
-#10 CACHED
-
-#11 [frontend-build 2/6] WORKDIR /app
-#11 CACHED
-
-#12 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
-#12 CACHED
-
-#13 [frontend-build 4/6] RUN npm ci
-#13 CACHED
-
-#14 [frontend-build 5/6] COPY frontend/ ./
-#14 CACHED
-
-#15 [frontend-runtime 3/3] COPY nginx.conf /etc/nginx/conf.d/default.conf
-#15 CACHED
-
-#16 exporting to image
-#16 exporting layers 0.1s done
-#16 exporting manifest sha256:ef0b84a73ea5dba782240e192137a4a80b5a01cf5cf6f26a16dc6f634efef1f6 done
-#16 exporting config sha256:9ba3c5e49a0991e6827ed10f98e62ee07926feb9c566439b017daf7c8d5a76a2 done
-#16 exporting attestation manifest sha256:8b223362f35ee3beedff8d2e09fd198ccb8aa99e2c8e0c24bf28196d8f8c23c6
-#16 exporting attestation manifest sha256:8b223362f35ee3beedff8d2e09fd198ccb8aa99e2c8e0c24bf28196d8f8c23c6 0.0s done
-#16 exporting manifest list sha256:540b65c4476d7ebf8e73b125158ca2b63f22fb6b905f9c3f19ff7908b1434ef8 0.1s done
-#16 naming to docker.io/library/crai-frontend-ui:local
-#16 naming to docker.io/library/crai-frontend-ui:local done
-#16 unpacking to docker.io/library/crai-frontend-ui:local 0.1s done
-#16 DONE 0.8s
-
-#17 resolving provenance for metadata file
-#17 DONE 0.1s
- Image crai-frontend-ui:local Built 
-[METRIC] elapsed_seconds=11.401 user_seconds=0.765 system_seconds=0.533 peak_rss_kb=58840 exit_code=0
-[PASS] OCI Frontend Docker Image Build
+[SKIP] OCI Docker Compose Configuration: group backend-check selected
+[SKIP] OCI Frontend Docker Image Build: group backend-check selected
 
 ==================================================
 CRAI PIPELINE SUMMARY
 ==================================================
-Total steps : 4
-Passed      : 4
+Total steps : 1
+Passed      : 1
 Failed      : 0
-Skipped     : 1
-Local logs  : /home/ubuntu/CRAI/test-logs/20261130_061339_UTC
+Skipped     : 4
+Local logs  : /home/ubuntu/CRAI/test-logs/20261130_062402_UTC
 [SUCCESS] CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
 
 [EXIT] test.sh exit code: 0
