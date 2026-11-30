@@ -521,47 +521,6 @@ pub fn cleanup_embedding_checkpoints(knowledge_root: &Path, model_id: &str) -> R
     Ok(())
 }
 
-fn cleanup_stale_checkpoint_temps(directory: &Path) -> Result<usize, String> {
-    let entries = fs::read_dir(directory)
-        .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?;
-    let mut removed = 0usize;
-
-    for entry in entries {
-        let entry = entry
-            .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
-        if !entry
-            .file_type()
-            .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?
-            .is_file()
-        {
-            continue;
-        }
-
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Some((_, suffix)) = name.rsplit_once(".jsonl.") else {
-            continue;
-        };
-        let Some(token) = suffix.strip_suffix(".tmp") else {
-            continue;
-        };
-        if uuid::Uuid::parse_str(token).is_err() {
-            continue;
-        }
-
-        fs::remove_file(entry.path()).map_err(|error| {
-            format!(
-                "Stale embedding checkpoint temp cleanup failed for {}: {error}",
-                entry.path().display()
-            )
-        })?;
-        removed += 1;
-    }
-
-    Ok(removed)
-}
-
 fn load_checkpoint_store(
     knowledge_root: &Path,
     model_id: &str,
@@ -619,18 +578,6 @@ fn load_checkpoint_store(
             }
             Some(candidate_model_id)
         };
-
-        // A process crash before the atomic rename can leave a uniquely named
-        // temporary file. The knowledge build lock guarantees no concurrent
-        // checkpoint writer owns these files during restore.
-        let stale_temps = cleanup_stale_checkpoint_temps(&directory)?;
-        if stale_temps > 0 {
-            eprintln!(
-                "Knowledge embedding checkpoint stale temp files removed: directory={}, files={}",
-                directory.display(),
-                stale_temps
-            );
-        }
 
         // Count files in a lightweight first pass so progress remains useful.
         // The second pass retains only path metadata to restore shards in the
@@ -829,32 +776,6 @@ fn save_checkpoint_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn checkpoint_restore_removes_only_uuid_named_stale_temp_files() {
-        let root = std::env::temp_dir().join(format!(
-            "crai-checkpoint-temp-cleanup-{}",
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&root).unwrap();
-
-        let stale = root.join(format!(
-            "batch.jsonl.{}.tmp",
-            uuid::Uuid::new_v4()
-        ));
-        let unrelated = root.join("notes.jsonl.keep.tmp");
-        let checkpoint = root.join("valid.jsonl");
-        fs::write(&stale, b"partial checkpoint").unwrap();
-        fs::write(&unrelated, b"keep").unwrap();
-        fs::write(&checkpoint, b"{}\n").unwrap();
-
-        assert_eq!(cleanup_stale_checkpoint_temps(&root).unwrap(), 1);
-        assert!(!stale.exists());
-        assert!(unrelated.exists());
-        assert!(checkpoint.exists());
-
-        fs::remove_dir_all(root).unwrap();
-    }
 
     #[test]
     fn adaptive_batch_size_grows_and_shrinks_with_provider_latency() {
