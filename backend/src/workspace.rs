@@ -2846,6 +2846,44 @@ pub async fn schedule_project_task(
     ))
 }
 
+fn dependency_graph_has_cycle(
+    graph: &std::collections::BTreeMap<String, Vec<String>>,
+) -> bool {
+    let mut indegree = std::collections::BTreeMap::<String, usize>::new();
+    let mut dependents = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for id in graph.keys() {
+        indegree.insert(id.clone(), 0);
+    }
+    for (task, dependencies) in graph {
+        let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
+        for dependency in unique {
+            if graph.contains_key(dependency) {
+                *indegree.entry(task.clone()).or_default() += 1;
+                dependents.entry(dependency.clone()).or_default().push(task.clone());
+            }
+        }
+    }
+    let mut queue: std::collections::VecDeque<String> = indegree.iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut visited = 0usize;
+    while let Some(node) = queue.pop_front() {
+        visited += 1;
+        if let Some(children) = dependents.get(&node) {
+            for child in children {
+                if let Some(degree) = indegree.get_mut(child) {
+                    *degree = degree.saturating_sub(1);
+                    if *degree == 0 {
+                        queue.push_back(child.clone());
+                    }
+                }
+            }
+        }
+    }
+    visited < graph.len()
+}
+
 pub async fn list_ready_project_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -2920,41 +2958,7 @@ pub async fn list_ready_project_tasks(
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
 
-    // Kahn's algorithm detects cycles that may have entered through legacy or
-    // externally modified task records, even though new schedules reject them.
-    let mut indegree = std::collections::BTreeMap::<String, usize>::new();
-    let mut dependents = std::collections::BTreeMap::<String, Vec<String>>::new();
-    for id in dependency_graph.keys() {
-        indegree.insert(id.clone(), 0);
-    }
-    for (task, dependencies) in &dependency_graph {
-        let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
-        for dependency in unique {
-            if dependency_graph.contains_key(dependency) {
-                *indegree.entry(task.clone()).or_default() += 1;
-                dependents.entry(dependency.clone()).or_default().push(task.clone());
-            }
-        }
-    }
-    let mut queue: std::collections::VecDeque<String> = indegree.iter()
-        .filter(|(_, degree)| **degree == 0)
-        .map(|(id, _)| id.clone())
-        .collect();
-    let mut visited = 0usize;
-    while let Some(node) = queue.pop_front() {
-        visited += 1;
-        if let Some(children) = dependents.get(&node) {
-            for child in children {
-                if let Some(degree) = indegree.get_mut(child) {
-                    *degree = degree.saturating_sub(1);
-                    if *degree == 0 {
-                        queue.push_back(child.clone());
-                    }
-                }
-            }
-        }
-    }
-    let cycle_detected = visited < dependency_graph.len();
+    let cycle_detected = dependency_graph_has_cycle(&dependency_graph);
     let active_dispatch_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=? AND status IN ('claimed','running')",
     ).bind(&project_id).fetch_one(&state.agent_db).await
@@ -4532,4 +4536,31 @@ pub async fn apply_patch_batch(
         "files": prepared.iter().map(|patch| json!({"patch_id":patch.id,"path":patch.path,"sha256":patch.proposed_hash})).collect::<Vec<_>>(),
         "note": "All file hashes were checked before writes. A failed write triggers hash-guarded restoration of files already changed."
     })))
+}
+
+
+#[cfg(test)]
+mod scheduler_diagnostics_tests {
+    use super::dependency_graph_has_cycle;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn detects_dependency_cycle_in_legacy_graph() {
+        let graph = BTreeMap::from([
+            ("a".to_string(), vec!["b".to_string()]),
+            ("b".to_string(), vec!["c".to_string()]),
+            ("c".to_string(), vec!["a".to_string()]),
+        ]);
+        assert!(dependency_graph_has_cycle(&graph));
+    }
+
+    #[test]
+    fn accepts_acyclic_graph_and_ignores_missing_dependency_for_cycle_test() {
+        let graph = BTreeMap::from([
+            ("a".to_string(), vec![]),
+            ("b".to_string(), vec!["a".to_string()]),
+            ("c".to_string(), vec!["missing".to_string()]),
+        ]);
+        assert!(!dependency_graph_has_cycle(&graph));
+    }
 }
