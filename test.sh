@@ -165,7 +165,7 @@ if command -v df >/dev/null 2>&1; then
 fi
 
 missing=0
-for command_name in cargo rustc docker curl; do
+for command_name in cargo rustc docker; do
     if command -v "$command_name" >/dev/null 2>&1; then
         log "[OK] $command_name: $(command -v "$command_name")"
     else
