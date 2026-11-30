@@ -41,8 +41,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             canonical_key TEXT NOT NULL,
             aliases_json TEXT NOT NULL DEFAULT '[]',
             created_at_unix INTEGER NOT NULL,
-            updated_at_unix INTEGER NOT NULL,
-            UNIQUE(entity_type, canonical_key)
+            updated_at_unix INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_knowledge_graph_entities_type
             ON knowledge_graph_entities(entity_type, canonical_key);
@@ -115,12 +114,22 @@ async fn ensure_entity(
     {
         return Err("Entity name, type, or aliases exceed validation bounds".into());
     }
+    let existing_type: Option<String> = sqlx::query_scalar(
+        "SELECT entity_type FROM knowledge_graph_entities WHERE identity_key=?",
+    )
+    .bind(identity_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if existing_type.as_deref().is_some_and(|existing| existing != entity_type) {
+        return Err("An identity_key cannot be reassigned to a different entity_type".into());
+    }
     let aliases = input.aliases.iter().map(|v| v.trim()).collect::<Vec<_>>();
     sqlx::query(
         "INSERT INTO knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,identity_key,aliases_json,created_at_unix,updated_at_unix)
          VALUES(?,?,?,?,?,?,?,?)
          ON CONFLICT(identity_key) DO UPDATE SET
-           entity_type=excluded.entity_type, canonical_name=excluded.canonical_name,
+           canonical_name=excluded.canonical_name,
            canonical_key=excluded.canonical_key, aliases_json=excluded.aliases_json,
            updated_at_unix=excluded.updated_at_unix",
     )
