@@ -540,9 +540,8 @@ fn load_checkpoint_store(
     }
 
     let current_checkpoint_dir = checkpoint_directory(knowledge_root, model_id);
-    // Count candidate model directories first, then visit them directly.
-    // Checkpoint roots normally contain very few model identities, but avoiding
-    // a Vec<PathBuf> also keeps recovery memory independent of directory size.
+    // Visit model directories directly instead of collecting a Vec<PathBuf>.
+    // This keeps recovery memory independent of the number of model directories.
     let directories = fs::read_dir(&checkpoint_root)
         .map_err(|error| format!("Embedding checkpoint root read failed: {error}"))?;
     for directory_entry in directories {
@@ -587,12 +586,13 @@ fn load_checkpoint_store(
                     format!("Embedding checkpoint entry type failed: {error}")
                 })?;
                 Ok::<_, String>(
-                    count
-                        + usize::from(
-                            file_type.is_file()
-                                && entry.path().extension().and_then(|value| value.to_str())
-                                    == Some("jsonl"),
-                        ),
+                    if file_type.is_file()
+                        && entry.path().extension().and_then(|value| value.to_str()) == Some("jsonl")
+                    {
+                        count + 1
+                    } else {
+                        count
+                    },
                 )
             })?;
         let directory_started = Instant::now();
