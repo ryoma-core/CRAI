@@ -49,7 +49,7 @@ The acquisition lexical index is stored in `knowledge_artifact_terms` in the Age
 ### Still intentionally deferred
 - PDF and Office extraction. The current locked dependency set has no hardened PDF/ZIP/Office parser. Adding one requires a deliberate dependency and lockfile update plus resource limits and hostile-document tests; raw downloaded files must not be passed to arbitrary converters.
 - Independent semantic truth verification. Local-LLM assessments remain advisory and all claims stay unverified; authoritative verification needs human review or an independent trusted validation source.
-- A curated Golden Dataset with human-authored expected quotes and expected source/version labels. The reusable dataset API exists, but no expected answers are fabricated.
+- A centrally maintained Golden Dataset is intentionally out of scope. Operator-provided evidence fixtures remain optional and are not promoted into a shared ground-truth corpus.
 - Heading-aware semantic version diff. Current diff is exact section-position text comparison.
 - Scheduled source refresh and change notifications. Refresh is currently explicit/on-demand.
 - True score-level fusion of acquisition retrieval with the existing BM25/vector RRF. Acquired results are injected as a separately cited context stream; the primary Knowledge generation remains untouched.

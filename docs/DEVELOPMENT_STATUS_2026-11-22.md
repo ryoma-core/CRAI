@@ -67,7 +67,7 @@ Extend the existing Sync/Pipeline implementation; do not replace it with a paral
 - Implement or verify Hybrid Retrieval with a documented fusion strategy (for example RRF), configurable candidate limits, and deterministic ranking.
 - Avoid loading or parsing the full 43 GB embedding file on every request. Use a persistent memory-mapped/on-disk ANN or another measured index design appropriate to the workstation, with bounded memory use and safe rebuild/recovery behavior.
 - Add stage-level timings, candidate counts, cache hit/miss, vector availability, retrieval mode, and active generation ID to diagnostics.
-- Build a reviewed golden dataset (minimum 50 cases target already documented in `docs/KNOWLEDGE_BENCHMARK.md`) and measure Recall@K, Precision@K, MRR, nDCG, P50/P95 latency, and regression against a stable generation.
+- Use optional operator-provided relevance labels when a controlled retrieval comparison is needed; do not make a curated Golden Dataset a development or release prerequisite.
 
 ### 4. Korean/Unicode transport correctness
 

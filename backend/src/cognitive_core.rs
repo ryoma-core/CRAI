@@ -119,7 +119,7 @@ impl CognitivePlan {
 
         // Initial intent-aware candidate budgets. These control retrieval
         // breadth, not answer length. Keep the policy explicit and covered by
-        // tests so evaluation can tune it against the same golden dataset.
+        // tests so evaluation can compare it against the same operator-provided relevance dataset.
         let retrieval_top_k = match intent {
             TaskIntent::Troubleshooting => 32,
             TaskIntent::CodeEngineering => 28,

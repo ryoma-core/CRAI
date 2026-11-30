@@ -95,7 +95,7 @@ const PACKS: &[DomainPack] = &[
     DomainPack {
         id: "ai-knowledge-systems", name: "AI and Knowledge Systems",
         description: "Local LLM serving, RAG, extraction, chunking, embeddings, retrieval and evaluation.",
-        focus: &["model serving and context budgeting", "document extraction and chunking", "hybrid/vector retrieval and reranking", "golden datasets and evaluation metrics"],
+        focus: &["model serving and context budgeting", "document extraction and chunking", "hybrid/vector retrieval and reranking", "operator-provided evaluation datasets and metrics"],
         source_policy: &["Prefer official model, runtime, framework and benchmark documentation.", "Record model revision, quantization, context length and embedding model.", "Keep source provenance and evaluation datasets reproducible."],
         evaluation: &["Recall@K, Precision@K, MRR and nDCG", "citation/evidence correctness", "latency and memory budget", "regression against a fixed dataset"],
         instructions: "For local AI and RAG, identify the model, quantization, context window, embedding model and retrieval pipeline. Separate retrieval quality from generation quality. Evaluate changes against the same versioned dataset and report latency, memory and evidence/citation correctness. Never treat plausible generation as proof of retrieval."
@@ -268,7 +268,7 @@ pub fn contexts_for_question(question: &str) -> Vec<String> {
                 "qwen",
                 "chunking",
                 "reranking",
-                "golden dataset",
+                "evaluation dataset",
             ],
         ),
         (

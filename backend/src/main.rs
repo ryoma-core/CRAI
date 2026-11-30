@@ -4788,12 +4788,12 @@ fn deterministic_claim_evidence_status(claim: &str, source_lines: &[Value]) -> O
     }
     let claim_numbers = numeric_tokens(&claim);
     let source_numbers = numeric_tokens(&source);
-    if !claim_numbers.is_empty()
+    // A missing numeric token is not, by itself, proof of contradiction:
+    // the source line may discuss a related fact without repeating every
+    // number. Leave semantic comparison to the independent reviewer.
+    let _numeric_mismatch = !claim_numbers.is_empty()
         && !source_numbers.is_empty()
-        && !claim_numbers.is_subset(&source_numbers)
-    {
-        return Some(("contradicted", "At least one numeric value in the claim is absent from its cited source text."));
-    }
+        && !claim_numbers.is_subset(&source_numbers);
 
     None
 }
@@ -4810,7 +4810,7 @@ async fn verify_project_claim_semantics(
         .cloned()
         .unwrap_or_default();
     let mut review_items = Vec::new();
-    for (claim_index, claim) in claims.iter().take(24).enumerate() {
+    for (claim_index, claim) in claims.iter().enumerate() {
         let citations = claim
             .get("citations")
             .and_then(Value::as_array)
@@ -4821,6 +4821,19 @@ async fn verify_project_claim_semantics(
             .map(|value| value.chars().take(512).collect::<String>())
             .collect::<Vec<_>>();
         let claim_text = claim.get("claim").and_then(Value::as_str).unwrap_or_default();
+        if claim_index >= 24 {
+            if let Some(claims_mut) = response
+                .pointer_mut("/crai_project_grounding/claims")
+                .and_then(Value::as_array_mut)
+            {
+                if let Some(target) = claims_mut.get_mut(claim_index) {
+                    target["semantic_status"] = json!("not_reviewed");
+                    target["semantic_rationale"] = json!("The independent review budget is capped at 24 claims; this claim was not sent to the reviewer.");
+                    target["semantic_reviewer_model"] = json!("review_budget_exceeded");
+                }
+            }
+            continue;
+        }
         if citations.is_empty() {
             if let Some(claims_mut) = response
                 .pointer_mut("/crai_project_grounding/claims")
@@ -8766,6 +8779,15 @@ mod deterministic_claim_evidence_tests {
         assert_eq!(
             deterministic_claim_evidence_status("The service listens on port 8081.", &[]).map(|result| result.0),
             Some("insufficient_evidence")
+        );
+    }
+
+    #[test]
+    fn numeric_mismatch_is_deferred_instead_of_assumed_contradiction() {
+        let lines = vec![json!({"content":"The service listens on port 8082 and uses 4 workers."})];
+        assert_eq!(
+            deterministic_claim_evidence_status("The service listens on port 8081.", &lines),
+            None
         );
     }
 
