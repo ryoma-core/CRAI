@@ -230,14 +230,14 @@ pub async fn list_graph(
      .fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let relations = sqlx::query(
         "SELECT r.id,r.predicate,r.confidence,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,
-                r.observed_at_unix,r.source_claim_id,s.canonical_name AS subject,o.canonical_name AS object
+                r.observed_at_unix,r.source_claim_id,s.canonical_name AS subject,o.canonical_name AS object,\n                s.entity_type AS subject_type,o.entity_type AS object_type
          FROM knowledge_graph_relations r
          JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id
          JOIN knowledge_graph_entities o ON o.id=r.object_entity_id
          WHERE r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
            AND (? IS NULL OR s.entity_type=?)
          ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?",
-    ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
+    ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
      .fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let nodes: Vec<Value> = entities.into_iter().map(|row| json!({
         "id":row.get::<String,_>("id"),
