@@ -43,6 +43,7 @@ mod knowledge_extraction;
 mod knowledge_search;
 mod patch_engine;
 mod pipeline;
+mod program_analysis;
 mod project_evidence;
 mod provenance;
 mod query_planner;
@@ -803,6 +804,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{id}/impact",
             get(workspace_intelligence::analyze_impact),
+        )
+        .route(
+            "/api/projects/{id}/program-analysis",
+            get(program_analysis::analyze_project),
         )
         .route(
             "/api/projects/{id}/dependencies",

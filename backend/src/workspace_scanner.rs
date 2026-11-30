@@ -353,7 +353,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                 match fs::read(entry.path()) {
                     Ok(source) => {
                         match crate::semantic_analysis::analyze_source(&relative_path, &source) {
-                            Ok(analysis) => match serde_json::to_string(&analysis) {
+                            Ok(analysis) => match crate::program_analysis::serialize_workspace_analysis(&analysis, &relative_path, &source) {
                                 Ok(analysis_json) => {
                                     semantic_analyzed_files += 1;
                                     semantic_records.push(SemanticFileRecord {
