@@ -88,7 +88,7 @@ retrieval-mode comparison.
 
 A relevance dataset can be useful when a specific retrieval change needs a controlled offline comparison. Source relevance labels evaluate retrieval; optional human review of complete generated answers is a separate diagnostic workflow. Neither requires a centrally maintained Golden Dataset.
 
-- Build the answer-accuracy dataset toward 500 human-reviewed cases; record progress by domain and label completeness.
+- Answer benchmarks may include up to 500 operator-supplied cases per run. This is a request-size limit, not a target or a centrally maintained dataset.
 - Do not write expected answer claims or verdicts merely to make a benchmark pass.
 - If an experiment uses `expected_sources`, record who supplied the relevance judgments, the corpus/Generation fingerprint, and the dataset version. Treat the result as scoped to that experiment.
 - A path existence check proves only that a file is present in the corpus. It does not prove that the file is relevant or that an answer is correct.

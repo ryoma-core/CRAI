@@ -4778,23 +4778,9 @@ fn deterministic_claim_evidence_status(claim: &str, source_lines: &[Value]) -> O
         return Some(("supported", "The complete claim appears verbatim in its cited source text."));
     }
 
-    fn numeric_tokens(text: &str) -> std::collections::HashSet<String> {
-        text.split(|character: char| {
-            !character.is_ascii_digit() && character != '.' && character != '-'
-        })
-        .filter(|token| token.chars().any(|character| character.is_ascii_digit()))
-        .map(str::to_string)
-        .collect()
-    }
-    let claim_numbers = numeric_tokens(&claim);
-    let source_numbers = numeric_tokens(&source);
-    // A missing numeric token is not, by itself, proof of contradiction:
-    // the source line may discuss a related fact without repeating every
-    // number. Leave semantic comparison to the independent reviewer.
-    let _numeric_mismatch = !claim_numbers.is_empty()
-        && !source_numbers.is_empty()
-        && !claim_numbers.is_subset(&source_numbers);
-
+    // Numeric differences alone are not proof of contradiction. The cited
+    // line may discuss a related fact without repeating every number, so
+    // semantic comparison is delegated to the independent reviewer.
     None
 }
 

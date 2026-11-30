@@ -643,7 +643,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn four_retrieval_modes_use_the_same_golden_dataset_and_generation() {
+    async fn four_retrieval_modes_use_the_same_operator_dataset_and_generation() {
         use crate::embedding::{EmbeddingRecord, EmbeddingStore};
         use std::sync::Arc;
 
@@ -690,7 +690,7 @@ mod tests {
         )
         .unwrap();
         let dataset = EvaluationDataset {
-            version: "same-golden-fixture-v1".into(),
+            version: "operator-relevance-fixture-v1".into(),
             cases: vec![EvaluationCase {
                 id: "alpha-case".into(),
                 question: "alpha authentication".into(),
@@ -713,7 +713,7 @@ mod tests {
         for (report, expected_mode) in reports.iter().zip(modes) {
             assert_eq!(report.retrieval_mode, expected_mode);
             assert_eq!(&report.dataset_fingerprint, fingerprint);
-            assert_eq!(report.dataset_version, "same-golden-fixture-v1");
+            assert_eq!(report.dataset_version, "operator-relevance-fixture-v1");
             assert_eq!(
                 report.generation_id.as_deref(),
                 chunks_path

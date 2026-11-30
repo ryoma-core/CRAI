@@ -16,7 +16,7 @@ const API = '/api'
 export default function EvaluationWorkspace() {
   const [datasets, setDatasets] = useState<DatasetSummary[]>([])
   const [reports, setReports] = useState<ReportSummary[]>([])
-  const [fileName, setFileName] = useState('golden-engineering-v1.json')
+  const [fileName, setFileName] = useState('engineering-relevance-v1.json')
   const [version, setVersion] = useState('1.0.0')
   const [casesText, setCasesText] = useState('[\n  {\n    "id": "kerberos-ticket",\n    "question": "Kerberos ticket authentication",\n    "expected_sources": ["Windows/ActiveDirectory/kerberos.md"]\n  }\n]')
   const [topK, setTopK] = useState(5)
@@ -222,7 +222,7 @@ export default function EvaluationWorkspace() {
             <label className="evaluation-field"><span>Version</span><input value={version} onChange={(event) => setVersion(event.target.value)} /></label>
             <label className="evaluation-field evaluation-json-field"><span>Cases JSON</span><textarea rows={12} value={casesText} onChange={(event) => setCasesText(event.target.value)} spellCheck={false} /></label>
           </div>
-          <button className="new-chat-button evaluation-create-button" onClick={() => void createDataset()} disabled={busy || !fileName.trim() || !version.trim()}>Create immutable dataset</button>
+          <button className="new-chat-button evaluation-create-button" onClick={() => void createDataset()} disabled={busy || !fileName.trim() || !version.trim()}>Save optional relevance dataset</button>
           <h3>Datasets · {datasets.length}</h3>
           {datasets.map((dataset) => <article className="knowledge-result" key={dataset.file_name}>
             <strong>{dataset.file_name}</strong><span>v{dataset.version} · {dataset.case_count} cases</span>
