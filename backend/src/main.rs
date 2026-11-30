@@ -244,6 +244,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     engineering_intelligence::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
+    cognitive_memory::initialize(&databases.agent).await?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
@@ -569,6 +570,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/cognitive/profile",
             get(cognitive_memory::get_profile).put(cognitive_memory::update_profile),
+        )
+        .route(
+            "/api/cognitive/memory/hierarchy",
+            get(cognitive_memory::memory_hierarchy),
+        )
+        .route(
+            "/api/cognitive/memory/consolidate",
+            post(cognitive_memory::consolidate_memories),
         )
         .route(
             "/api/cognitive/experiences",
