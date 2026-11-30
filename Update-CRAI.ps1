@@ -199,8 +199,12 @@ function Publish-RunLogs {
         return $false
     }
 
-    $actions = @()
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $encodedProject = [Uri]::EscapeDataString($project)
+    $uploaded = 0
+    $failed = 0
     $maxBytes = 8MB
+
     foreach ($path in $Paths) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "로그 파일을 찾을 수 없습니다: $path"
@@ -216,81 +220,82 @@ function Publish-RunLogs {
             $content = [System.Text.Encoding]::UTF8.GetString($bytes)
         }
 
-        $actions += @{
-            action = 'create'
-            file_path = 'update-logs/' + (Split-Path -Leaf $path)
+        $filePath = 'update-logs/' + (Split-Path -Leaf $path)
+        $encodedFilePath = [Uri]::EscapeDataString($filePath)
+        $uri = $apiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/files/' + $encodedFilePath
+        $payload = @{
+            branch = $branch
             content = $content
+            commit_message = "chore(update): upload updater log ($Status) [skip ci]"
             encoding = 'text'
         }
+        $json = $payload | ConvertTo-Json -Depth 5 -Compress
+        $response = $null
+
+        # Fine-grained token permission mapping:
+        # POST /repository/files/:file_path requires Repository -> Create.
+        # This matches the existing CRAI updater token permissions.
+        foreach ($mode in @('PrivateToken', 'Bearer')) {
+            $candidate = Invoke-GitLabRequest -Uri $uri -Method 'POST' -Token $token -Body $json -AuthMode $mode
+            Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, Repository Files API ({1}): HTTP {2}" -f $mode, (Split-Path -Leaf $path), $candidate.StatusCode)
+            $response = $candidate
+
+            if ($candidate.StatusCode -in @(200, 201)) { break }
+            if ($candidate.StatusCode -notin @(401, 403)) { break }
+        }
+
+        if ($response.StatusCode -in @(200, 201)) {
+            $uploaded++
+            Add-Diagnostic ("[로그 파일 업로드 성공] {0}" -f (Split-Path -Leaf $path))
+            continue
+        }
+
+        $bodyText = [string]$response.Content
+        if ($bodyText.Length -gt 2000) { $bodyText = $bodyText.Substring(0, 2000) }
+        $failed++
+        Add-Diagnostic ("[로그 파일 업로드 실패] {0}, HTTP {1}" -f (Split-Path -Leaf $path), $response.StatusCode)
+        if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
+            Add-Diagnostic ("[GitLab 응답 본문] " + $bodyText)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
+            Add-Diagnostic ("[네트워크 오류] " + $response.Error)
+        }
+        Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
+
+        # A file created by a previous interrupted run can be updated using
+        # the token's existing Repository -> Update permission.
+        if ($response.StatusCode -eq 400 -and $bodyText -match '(?i)already exists|has already been taken') {
+            $updatePayload = @{
+                branch = $branch
+                content = $content
+                commit_message = "chore(update): refresh updater log ($Status) [skip ci]"
+                encoding = 'text'
+            } | ConvertTo-Json -Depth 5 -Compress
+            foreach ($mode in @('PrivateToken', 'Bearer')) {
+                $candidate = Invoke-GitLabRequest -Uri $uri -Method 'PUT' -Token $token -Body $updatePayload -AuthMode $mode
+                Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, Repository Files Update API ({1}): HTTP {2}" -f $mode, (Split-Path -Leaf $path), $candidate.StatusCode)
+                $response = $candidate
+                if ($candidate.StatusCode -in @(200, 201)) { break }
+                if ($candidate.StatusCode -notin @(401, 403)) { break }
+            }
+            if ($response.StatusCode -in @(200, 201)) {
+                $failed--
+                $uploaded++
+                Add-Diagnostic ("[기존 로그 파일 갱신 성공] {0}" -f (Split-Path -Leaf $path))
+            }
+        }
     }
 
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $encodedProject = [Uri]::EscapeDataString($project)
-    $uri = $apiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/commits'
-    $payload = @{
-        branch = $branch
-        commit_message = "chore(update): upload Windows updater logs ($Status) [skip ci]"
-        actions = $actions
-    }
-    $json = $payload | ConvertTo-Json -Depth 8 -Compress
-    # The Commit API itself is the authoritative permission check. Avoid separate
-    # /user or Branch GET calls, which can be forbidden for restricted tokens.
-    $response = $null
-    $selectedAuthMode = $null
-    foreach ($mode in @('PrivateToken', 'Bearer')) {
-        $candidate = Invoke-GitLabRequest -Uri $uri -Method 'POST' -Token $token -Body $json -AuthMode $mode
-        Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, Commit API: HTTP {1}" -f $mode, $candidate.StatusCode)
-        $response = $candidate
-        if ($candidate.StatusCode -in @(200, 201)) {
-            $selectedAuthMode = $mode
-            break
-        }
-        # Retry with the alternate header only when GitLab explicitly rejected
-        # the request. Do not retry ambiguous transport/server failures.
-        if ($candidate.StatusCode -notin @(401, 403)) { break }
-    }
-
-    if ($response.StatusCode -in @(200, 201)) {
-        $commit = 'created'
-        try {
-            $parsed = $response.Content | ConvertFrom-Json
-            if ($parsed.short_id) { $commit = $parsed.short_id }
-            elseif ($parsed.id) { $commit = $parsed.id.Substring(0, 8) }
-        }
-        catch { }
-        $message = "[로그 업로드 성공] $($actions.Count)개 로그 파일을 '$branch' Branch에 게시했습니다. Commit: $commit"
+    if ($failed -eq 0) {
+        $message = "[로그 업로드 성공] $uploaded개 로그 파일을 '$branch' Branch에 게시했습니다. 파일별 Commit으로 기록했습니다."
         Write-Host $message -ForegroundColor Green
         Add-Diagnostic $message
         return $true
     }
 
-    $bodyText = [string]$response.Content
-    if ($bodyText.Length -gt 3000) { $bodyText = $bodyText.Substring(0, 3000) }
-    $message = "[로그 업로드 실패] GitLab Commit API가 HTTP $($response.StatusCode)를 반환했습니다. 로컬 로그는 보존했습니다."
+    $message = "[로그 업로드 부분 실패] 성공 $uploaded개, 실패 $failed개. Repository 업데이트에는 영향을 주지 않았으며 로컬 로그를 보존했습니다."
     Write-Warning $message
     Add-Diagnostic $message
-    if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
-        Add-Diagnostic ("[GitLab 응답 본문] " + $bodyText)
-    }
-    if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
-        Add-Diagnostic ("[네트워크 오류] " + $response.Error)
-    }
-    Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
-
-    if ($response.StatusCode -eq 401) {
-        Add-Diagnostic '[확인 항목] Token이 잘못되었거나 만료되었습니다. GitLab Token 상태를 확인하세요.'
-    }
-    elseif ($response.StatusCode -eq 403) {
-        if ($bodyText -match '(?i)protected branch|not allowed to push') {
-            Add-Diagnostic '[확인 항목] Token 소유자에게 보호된 master Branch Push 권한이 있는지 GitLab Protected Branch 정책을 확인하세요.'
-        }
-        elseif ($bodyText -match '(?i)scope|insufficient_scope|not enough permissions') {
-            Add-Diagnostic '[확인 항목] Repository Commits API 쓰기 권한이 부족합니다. Personal Access Token의 api scope를 확인하세요.'
-        }
-        else {
-            Add-Diagnostic '[분석] GitLab Commit API가 요청을 거부했습니다. Token의 api 또는 Fine-grained Repository write 권한, 프로젝트 멤버십, Protected Branch 정책을 확인하세요.'
-        }
-    }
     return $false
 }
 
