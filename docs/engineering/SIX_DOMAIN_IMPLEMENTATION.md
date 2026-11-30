@@ -94,6 +94,6 @@ cognitive_experiences remains the source of truth. The hierarchy table is a rebu
 
 ## Validation
 
-All changes in this increment were committed directly to master with [skip ci], in accordance with the repository workflow. The target OCI environment has not yet run the updated code. No compile, unit-test, integration-test, or runtime success is claimed for this increment.
+All changes in this increment were committed directly to master with [skip ci], in accordance with the repository workflow. The latest uploaded OCI Full Test log was generated from source commit b5840e33. It failed Backend Cargo Check and Backend Cargo Test on a missing closing delimiter in backend/src/workspace.rs:2982; the delimiter was corrected in e4c061ac. Subsequent scheduler, graph retrieval, memory-ranking, and analysis changes have not yet been run on OCI. No compile, unit-test, integration-test, or runtime success is claimed for the current HEAD.
 
 After pulling the latest master on the OCI host, run ./test.sh and select Full Test (menu option 8). Validate the new endpoints with a disposable project/database before enabling them in a production workspace.
