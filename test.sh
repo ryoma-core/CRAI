@@ -27,10 +27,10 @@ log() {
 }
 
 upload_latest_log() {
-    local token="\${CRAI_GITLAB_TOKEN:-}"
-    local project="\${CRAI_GITLAB_PROJECT:-jim186918/CRAI}"
-    local branch="\${CRAI_GITLAB_BRANCH:-master}"
-    local api_base="\${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
+    local token="${CRAI_GITLAB_TOKEN:-}"
+    local project="${CRAI_GITLAB_PROJECT:-jim186918/CRAI}"
+    local branch="${CRAI_GITLAB_BRANCH:-master}"
+    local api_base="${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
 
     if [ -z "$token" ]; then
         log "[UPLOAD-SKIP] CRAI_GITLAB_TOKEN is not configured; local log: $PIPELINE_LOG"
