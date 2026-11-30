@@ -4741,7 +4741,7 @@ async fn retrieve_acquisition_context(
             let valid_to: Option<i64> = sqlx::Row::get(&row, "valid_to_unix");
             let id = format!("A{}", citations.len() + 1);
             let title = source_title.unwrap_or_else(|| format!("Verified Knowledge Graph: {subject}"));
-            let url = source_url.unwrap_or_else(|| format!("crai://knowledge-graph/claim/{claim_id}"));
+            let url_label = source_url.as_deref().unwrap_or("local Knowledge Graph claim");
             let evidence_value = evidence_reference
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or(Value::Null);
@@ -4751,7 +4751,7 @@ async fn retrieve_acquisition_context(
                 evidence_value
             );
             let entry = format!(
-                "\n[{id}]\nTitle: {title}\nURL: {url}\nSource SHA-256: {}\n{snippet}\n",
+                "\n[{id}]\nTitle: {title}\nSource: {url_label}\nClaim ID: {claim_id}\nSource SHA-256: {}\n{snippet}\n",
                 source_hash.as_deref().unwrap_or("unavailable")
             );
             let remaining = 4200usize.saturating_sub(total_chars);
@@ -4760,7 +4760,7 @@ async fn retrieve_acquisition_context(
             context.push_str(&bounded);
             citations.push(json!({
                 "id":id,
-                "source_url":url,
+                "source_url":source_url,
                 "title":title,
                 "source_sha256":source_hash,
                 "source_claim_id":claim_id.clone(),
