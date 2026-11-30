@@ -1080,6 +1080,16 @@ mod context_tests {
     }
 
     #[test]
+    fn hierarchy_weight_changes_the_retrieval_score() {
+        let verified_base = super::apply_experience_verification_weight(12.0, "verified_success");
+        let procedural_score = verified_base * super::memory_tier_weight("procedural");
+        let episodic_score = verified_base * super::memory_tier_weight("episodic");
+        let archival_score = verified_base * super::memory_tier_weight("archival_candidate");
+        assert!(procedural_score > episodic_score);
+        assert!(episodic_score > archival_score);
+    }
+
+    #[test]
     fn experience_relevance_uses_token_boundaries_instead_of_substrings() {
         let terms = vec!["rust".to_string(), "인증".to_string()];
         let false_positive = super::experience_relevance_score(

@@ -400,6 +400,40 @@ pub async fn list_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn initialize_migrates_legacy_entity_identity_without_losing_rows() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY)")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE knowledge_graph_entities(
+                id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,canonical_name TEXT NOT NULL,
+                canonical_key TEXT NOT NULL,aliases_json TEXT NOT NULL DEFAULT '[]',
+                created_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+            )"
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO knowledge_graph_entities
+             (id,entity_type,canonical_name,canonical_key,aliases_json,created_at_unix,updated_at_unix)
+             VALUES('legacy-1','service','Domain Controller','domain controller','[]',1,1)"
+        ).execute(&pool).await.unwrap();
+
+        initialize(&pool).await.unwrap();
+
+        let identity: String = sqlx::query_scalar(
+            "SELECT identity_key FROM knowledge_graph_entities WHERE id='legacy-1'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(identity, "legacy:legacy-1");
+        let index_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_knowledge_graph_entities_identity'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(index_exists, 1);
+    }
+
     #[test]
     fn canonical_key_collapses_whitespace_and_case_for_display_only() {
         assert_eq!(canonical_key("  Active   Directory "), "active directory");

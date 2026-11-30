@@ -432,6 +432,21 @@ mod tests {
     }
 
     #[test]
+    fn ignores_qualified_paths_as_local_data_flow_variables() {
+        let source = r#"
+            fn platform() {
+                let os_name = std::env::consts::OS;
+                let copied = os_name;
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(!report.data_flow_edges.iter().any(|edge| edge.source_variable == "OS"));
+        assert!(report.data_flow_edges.iter().any(|edge| {
+            edge.source_variable == "os_name" && edge.target_variable == "copied"
+        }));
+    }
+
+    #[test]
     fn summarizes_branches_loops_and_returns() {
         let source = r#"
             fn inspect(input: String) {
