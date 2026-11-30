@@ -2871,47 +2871,126 @@ pub async fn list_ready_project_tasks(
         states.insert(id.clone(), status.clone());
         tasks.push((id, title, status, details));
     }
+
     let mut ready = Vec::new();
+    let mut blocked = Vec::new();
+    let mut dependency_graph = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut pending_count = 0usize;
     for (id, title, status, details) in tasks {
-        if status != "planned" && status != "in_progress" {
-            continue;
-        }
         let dependencies: Vec<String> = details
             .get("depends_on")
             .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .unwrap_or_default();
+        dependency_graph.insert(id.clone(), dependencies.clone());
+        if status != "planned" && status != "in_progress" {
+            continue;
+        }
+        pending_count += 1;
         let blocked_by: Vec<String> = dependencies
             .iter()
             .filter(|dependency| {
-                states
-                    .get(*dependency)
+                states.get(*dependency)
                     .is_none_or(|value| value != "completed" && value != "verified")
             })
             .cloned()
             .collect();
         if blocked_by.is_empty() {
-            ready.push(json!({"id":id,"title":title,"status":status,
+            ready.push(json!({
+                "id":id,"title":title,"status":status,
                 "priority":details.get("priority").and_then(Value::as_i64).unwrap_or(3),
-                "depends_on":dependencies}));
+                "depends_on":dependencies
+            }));
+        } else {
+            blocked.push(json!({
+                "id":id,"title":title,"status":status,
+                "priority":details.get("priority").and_then(Value::as_i64).unwrap_or(3),
+                "depends_on":dependencies,"blocked_by":blocked_by
+            }));
         }
     }
     ready.sort_by(|a, b| {
-        a["priority"]
-            .as_i64()
-            .unwrap_or(3)
+        a["priority"].as_i64().unwrap_or(3)
             .cmp(&b["priority"].as_i64().unwrap_or(3))
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
-    Ok(Json(
-        json!({"project_id":project_id,"ready_tasks":ready,"ready_count":ready.len()}),
-    ))
+    blocked.sort_by(|a, b| {
+        a["priority"].as_i64().unwrap_or(3)
+            .cmp(&b["priority"].as_i64().unwrap_or(3))
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+
+    // Kahn's algorithm detects cycles that may have entered through legacy or
+    // externally modified task records, even though new schedules reject them.
+    let mut indegree = std::collections::BTreeMap::<String, usize>::new();
+    let mut dependents = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for id in dependency_graph.keys() {
+        indegree.insert(id.clone(), 0);
+    }
+    for (task, dependencies) in &dependency_graph {
+        let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
+        for dependency in unique {
+            if dependency_graph.contains_key(dependency) {
+                *indegree.entry(task.clone()).or_default() += 1;
+                dependents.entry(dependency.clone()).or_default().push(task.clone());
+            }
+        }
+    }
+    let mut queue: std::collections::VecDeque<String> = indegree.iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut visited = 0usize;
+    while let Some(node) = queue.pop_front() {
+        visited += 1;
+        if let Some(children) = dependents.get(&node) {
+            for child in children {
+                if let Some(degree) = indegree.get_mut(child) {
+                    *degree = degree.saturating_sub(1);
+                    if *degree == 0 {
+                        queue.push_back(child.clone());
+                    }
+                }
+            }
+        }
+    }
+    let cycle_detected = visited < dependency_graph.len();
+    let active_dispatch_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=? AND status IN ('claimed','running')",
+    ).bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let expired_lease_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < CAST(strftime('%s','now') AS INTEGER)",
+    ).bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let stalled = pending_count > 0 && ready.is_empty() && active_dispatch_count == 0;
+    let health = if cycle_detected {
+        "dependency_cycle_detected"
+    } else if expired_lease_count > 0 {
+        "lease_recovery_required"
+    } else if stalled {
+        "dependency_stall_or_manual_gate"
+    } else {
+        "healthy_or_idle"
+    };
+    let deadlock_suspected = cycle_detected || (stalled && !blocked.is_empty());
+    Ok(Json(json!({
+        "project_id":project_id,
+        "ready_tasks":ready,
+        "ready_count":ready.len(),
+        "blocked_tasks":blocked,
+        "blocked_count":blocked.len(),
+        "scheduler_health":{
+            "state":health,
+            "pending_tasks":pending_count,
+            "active_dispatches":active_dispatch_count,
+            "expired_leases":expired_lease_count,
+            "dependency_cycle_detected":cycle_detected,
+            "deadlock_suspected":deadlock_suspected,
+            "interpretation":"A blocked dependency graph without active dispatches is a stall candidate, not proof of a runtime mutex deadlock."
+        }
+    }))
 }
 
 #[derive(Deserialize)]
