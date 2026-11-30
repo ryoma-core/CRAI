@@ -425,7 +425,8 @@ pub async fn search_graph(
         "as_of_unix":as_of,
         "matches":matches,
         "match_count":match_count,
-        "limit":limit,
+        "row_limit":limit,
+        "row_truncated":row_truncated,
         "policy":"Only relations supported by non-rejected claims are returned. Claim status and evidence references remain visible; substring matching is lexical, not semantic."
     })))
 }
