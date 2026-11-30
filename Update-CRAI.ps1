@@ -33,18 +33,6 @@ $AvailableTests = @(
     'FrontendBuild'
 )
 
-if ($ListTests) {
-    Write-Host 'CRAI 검증 테스트 식별자:'
-    $AvailableTests | ForEach-Object { Write-Host ("  {0}" -f $_) }
-    Write-Host ''
-    Write-Host '실행 예시:'
-    Write-Host '  .\Update-CRAI.ps1 -Test BackendUnit'
-    Write-Host '  .\Update-CRAI.ps1 -Test BackendUnit,FrontendBuild'
-    Write-Host '  .\Update-CRAI.ps1 -Test All'
-    Write-Host '  .\Update-CRAI.ps1 -UpdateOnly'
-    exit 0
-}
-
 function Add-Diagnostic {
     param([string]$Message)
     Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $Message
@@ -303,7 +291,7 @@ function Publish-RunLogs {
     $maxBytes = 8MB
     foreach ($path in $Paths) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw "Log file is missing: $path"
+            throw "로그 파일을 찾을 수 없습니다: $path"
         }
 
         $bytes = [System.IO.File]::ReadAllBytes($path)
@@ -524,7 +512,7 @@ function Select-ValidationTests {
     $selected = @()
     foreach ($number in ($choice -split ',' | ForEach-Object { $_.Trim() })) {
         $menuIndex = [array]::IndexOf($menuNumbers, $number)
-        if ($menuIndex -lt 0) { throw "Invalid menu selection '$number'." }
+        if ($menuIndex -lt 0) { throw "잘못된 메뉴 번호입니다: '$number'." }
         $selectedName = $menuNames[$menuIndex]
         if ($selectedName -eq 'All') { return @($AvailableTests) }
         if ($selected -notcontains $selectedName) { $selected += $selectedName }
@@ -608,7 +596,20 @@ try {
         exit [int]$restartProcess.ExitCode
     }
 
-    $selectedTests = @(Select-ValidationTests -Requested @($Test))
+    if ($ListTests) {
+        Write-Host 'CRAI 검증 테스트 식별자:'
+        $AvailableTests | ForEach-Object { Write-Host ("  {0}" -f $_) }
+        Write-Host ''
+        Write-Host '실행 예시:'
+        Write-Host '  .\Update-CRAI.ps1 -Test BackendUnit'
+        Write-Host '  .\Update-CRAI.ps1 -Test BackendUnit,FrontendBuild'
+        Write-Host '  .\Update-CRAI.ps1 -Test All'
+        Write-Host '  .\Update-CRAI.ps1 -UpdateOnly'
+        $selectedTests = @()
+    }
+    else {
+        $selectedTests = @(Select-ValidationTests -Requested @($Test))
+    }
     if ($SkipFrontendInstall) {
         $selectedTests = @($selectedTests | Where-Object { $_ -ne 'FrontendInstall' })
     }
@@ -644,44 +645,44 @@ try {
             $Python = (Get-Command python).Source
         }
         else {
-            throw 'AssetPython was selected, but no Python interpreter (py, python3, python) was found.'
+            throw 'AssetPython 테스트를 선택했지만 Python 인터프리터(py, python3, python)를 찾지 못했습니다.'
         }
     }
 
     foreach ($testName in $selectedTests) {
         switch ($testName) {
             'BackendFormat' {
-                [void](Invoke-Check 'Backend Rust format' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot)
+                [void](Invoke-Check 'Backend Rust 형식 검사' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot)
             }
             'BackendDependencyRefresh' {
-                [void](Invoke-Check 'Backend dependency lockfile refresh' $Cargo @('check', '--manifest-path', 'backend/Cargo.toml') $RepoRoot)
+                [void](Invoke-Check 'Backend 의존성 확인 및 cargo check' $Cargo @('check', '--manifest-path', 'backend/Cargo.toml') $RepoRoot)
             }
             'BackendUnit' {
-                [void](Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot)
+                [void](Invoke-Check 'Backend 단위 테스트' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot)
             }
             'BackendRelease' {
-                [void](Invoke-Check 'Backend release build' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot)
+                [void](Invoke-Check 'Backend Release 빌드' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot)
             }
             'AssetPython' {
-                [void](Invoke-Check 'Asset Agent Python tests' $Python ($pythonPrefix + @('-m', 'unittest', 'discover', '-s', 'asset-agent/tests', '-v')) $RepoRoot)
+                [void](Invoke-Check 'Asset Agent Python 테스트' $Python ($pythonPrefix + @('-m', 'unittest', 'discover', '-s', 'asset-agent/tests', '-v')) $RepoRoot)
             }
             'AssetRustFormat' {
-                [void](Invoke-Check 'Asset Agent Rust format' $Cargo @('fmt', '--manifest-path', 'asset-agent/Cargo.toml', '--', '--check') $RepoRoot)
+                [void](Invoke-Check 'Asset Agent Rust 형식 검사' $Cargo @('fmt', '--manifest-path', 'asset-agent/Cargo.toml', '--', '--check') $RepoRoot)
             }
             'AssetRustTest' {
-                [void](Invoke-Check 'Asset Agent Rust tests' $Cargo @('test', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot)
+                [void](Invoke-Check 'Asset Agent Rust 테스트' $Cargo @('test', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot)
             }
             'AssetRustCheck' {
-                [void](Invoke-Check 'Asset Agent Rust check' $Cargo @('check', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot)
+                [void](Invoke-Check 'Asset Agent Rust 검사' $Cargo @('check', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot)
             }
             'FrontendInstall' {
-                [void](Invoke-Check 'Frontend npm ci' $Npm @('ci', '--prefix', 'frontend') $RepoRoot)
+                [void](Invoke-Check 'Frontend npm ci 설치' $Npm @('ci', '--prefix', 'frontend') $RepoRoot)
             }
             'FrontendLint' {
-                [void](Invoke-Check 'Frontend lint' $Npm @('run', 'lint', '--prefix', 'frontend') $RepoRoot)
+                [void](Invoke-Check 'Frontend Lint 검사' $Npm @('run', 'lint', '--prefix', 'frontend') $RepoRoot)
             }
             'FrontendBuild' {
-                [void](Invoke-Check 'Frontend production build' $Npm @('run', 'build', '--prefix', 'frontend') $RepoRoot)
+                [void](Invoke-Check 'Frontend 배포용 빌드' $Npm @('run', 'build', '--prefix', 'frontend') $RepoRoot)
             }
         }
     }
