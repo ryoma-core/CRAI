@@ -86,12 +86,23 @@ function ConvertTo-ProcessArgument {
     return $builder.ToString()
 }
 
+function ConvertTo-SafeGitLabText {
+    param([AllowNull()][string]$Text, [string]$Token)
+    if ($null -eq $Text) { return '' }
+    if (-not [string]::IsNullOrEmpty($Token)) {
+        $Text = $Text.Replace($Token, '[REDACTED]')
+    }
+    return $Text
+}
+
 function Invoke-GitLabRequest {
     param(
         [string]$Uri,
         [string]$Method,
         [string]$Token,
-        [string]$Body
+        [string]$Body,
+        [ValidateSet('PrivateToken', 'Bearer')]
+        [string]$AuthMode = 'PrivateToken'
     )
 
     $result = [ordered]@{
@@ -102,10 +113,18 @@ function Invoke-GitLabRequest {
     }
 
     try {
+        $headers = @{ Accept = 'application/json' }
+        if ($AuthMode -eq 'Bearer') {
+            $headers.Authorization = 'Bearer ' + $Token
+        }
+        else {
+            $headers['PRIVATE-TOKEN'] = $Token
+        }
+
         $parameters = @{
             Uri = $Uri
             Method = $Method
-            Headers = @{ 'PRIVATE-TOKEN' = $Token; Accept = 'application/json' }
+            Headers = $headers
             UseBasicParsing = $true
             TimeoutSec = 120
             ErrorAction = 'Stop'
@@ -121,29 +140,112 @@ function Invoke-GitLabRequest {
         $result.Headers = $response.Headers
     }
     catch {
-        $result.Error = $_.Exception.Message
+        $result.Error = ConvertTo-SafeGitLabText -Text $_.Exception.Message -Token $Token
         $webResponse = $_.Exception.Response
         if ($null -ne $webResponse) {
             try {
                 $result.StatusCode = [int]$webResponse.StatusCode
                 $result.Headers = $webResponse.Headers
-                $stream = $webResponse.GetResponseStream()
-                if ($null -ne $stream) {
-                    $reader = New-Object System.IO.StreamReader($stream)
-                    try { $result.Content = $reader.ReadToEnd() }
-                    finally {
-                        $reader.Dispose()
-                        $stream.Dispose()
+                if ($webResponse -is [System.Net.HttpWebResponse]) {
+                    $stream = $webResponse.GetResponseStream()
+                    if ($null -ne $stream) {
+                        $reader = New-Object System.IO.StreamReader($stream)
+                        try { $result.Content = $reader.ReadToEnd() }
+                        finally {
+                            $reader.Dispose()
+                            $stream.Dispose()
+                        }
                     }
+                }
+                elseif ($null -ne $webResponse.Content) {
+                    $result.Content = $webResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
                 }
             }
             catch {
-                $result.Error += '; response body read failed: ' + $_.Exception.Message
+                $result.Error += '; response body read failed: ' + (ConvertTo-SafeGitLabText -Text $_.Exception.Message -Token $Token)
             }
         }
     }
 
+    $result.Content = ConvertTo-SafeGitLabText -Text ([string]$result.Content) -Token $Token
     return [pscustomobject]$result
+}
+
+function Test-GitLabLogUploadAccess {
+    param(
+        [string]$ApiBase,
+        [string]$Project,
+        [string]$Branch,
+        [string]$Token
+    )
+
+    $userUri = $ApiBase.TrimEnd('/') + '/user'
+    $authModes = @('PrivateToken', 'Bearer')
+    $identity = $null
+    $selectedAuthMode = $null
+    $lastResponse = $null
+
+    foreach ($mode in $authModes) {
+        $candidate = Invoke-GitLabRequest -Uri $userUri -Method 'GET' -Token $Token -AuthMode $mode
+        $lastResponse = $candidate
+        if ($candidate.StatusCode -eq 200) {
+            try { $identity = $candidate.Content | ConvertFrom-Json }
+            catch { $identity = $null }
+            if ($null -ne $identity -and $identity.id) {
+                $selectedAuthMode = $mode
+                break
+            }
+        }
+        if ($candidate.StatusCode -ne 401) { break }
+    }
+
+    if ($null -eq $identity -or [string]::IsNullOrWhiteSpace($selectedAuthMode)) {
+        $safeBody = [string]$lastResponse.Content
+        if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
+        Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Token identity validation failed. HTTP {0}." -f $lastResponse.StatusCode)
+        if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
+            Add-Diagnostic ("[UPLOAD-PREFLIGHT-RESPONSE] " + $safeBody)
+        }
+        if ($lastResponse.StatusCode -eq 401) {
+            Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Token is invalid/expired or is not accepted in either supported auth header.'
+        }
+        elseif ($lastResponse.StatusCode -eq 403) {
+            Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Token authenticated but cannot read the current-user API. Verify token type and API scopes; a Personal Access Token with api scope is recommended.'
+        }
+        else {
+            Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Check API URL, network access, token type, and GitLab API permissions.'
+        }
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $null; Username = $null; UserId = $null }
+    }
+
+    $encodedProject = [Uri]::EscapeDataString($Project)
+    $encodedBranch = [Uri]::EscapeDataString($Branch)
+    $branchUri = $ApiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/branches/' + $encodedBranch
+    $branchResponse = Invoke-GitLabRequest -Uri $branchUri -Method 'GET' -Token $Token -AuthMode $selectedAuthMode
+
+    if ($branchResponse.StatusCode -ne 200) {
+        $safeBody = [string]$branchResponse.Content
+        if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
+        Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Could not inspect target branch permissions. HTTP {0}." -f $branchResponse.StatusCode)
+        if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
+            Add-Diagnostic ("[UPLOAD-PREFLIGHT-RESPONSE] " + $safeBody)
+        }
+        Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Confirm the project path, token read_api/api permission, and access to the target repository.'
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id }
+    }
+
+    try { $branchInfo = $branchResponse.Content | ConvertFrom-Json }
+    catch { $branchInfo = $null }
+
+    if ($null -eq $branchInfo -or $branchInfo.can_push -ne $true) {
+        Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Token identity '{0}' (id {1}) cannot push to protected branch '{2}'." -f $identity.username, $identity.id, $Branch)
+        Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Update the GitLab protected-branch Allowed to push policy or use a token owned by a user permitted to push. The updater will not bypass branch protection.'
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id }
+    }
+
+    $authLabel = if ($selectedAuthMode -eq 'Bearer') { 'Bearer' } else { 'PRIVATE-TOKEN' }
+    Add-Diagnostic ("[UPLOAD-PREFLIGHT] Token identity: {0} (id {1}); branch: {2}; can_push=true; auth={3}" -f $identity.username, $identity.id, $Branch, $authLabel)
+    return [pscustomobject]@{ Allowed = $true; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id }
 }
 
 function Publish-RunLogs {
@@ -168,6 +270,12 @@ function Publish-RunLogs {
         $message = "[UPLOAD-FAIL] Refusing to publish logs to non-master branch '$branch'."
         Write-Warning $message
         Add-Diagnostic $message
+        return $false
+    }
+
+    $preflight = Test-GitLabLogUploadAccess -ApiBase $apiBase -Project $project -Branch $branch -Token $token
+    if (-not $preflight.Allowed) {
+        Write-Warning '[UPLOAD-FAIL] GitLab preflight rejected log publishing. Local logs were preserved.'
         return $false
     }
 
@@ -205,7 +313,7 @@ function Publish-RunLogs {
         actions = $actions
     }
     $json = $payload | ConvertTo-Json -Depth 8 -Compress
-    $response = Invoke-GitLabRequest -Uri $uri -Method 'POST' -Token $token -Body $json
+    $response = Invoke-GitLabRequest -Uri $uri -Method 'POST' -Token $token -Body $json -AuthMode $preflight.AuthMode
 
     if ($response.StatusCode -in @(200, 201)) {
         $commit = 'created'
@@ -244,7 +352,7 @@ function Publish-RunLogs {
             Add-Diagnostic '[UPLOAD-HINT] Token permissions are insufficient. The Repository Commits API requires a Personal Access Token with api write scope.'
         }
         else {
-            Add-Diagnostic '[UPLOAD-HINT] Verify that this token belongs to the intended GitLab user, has api scope, and that the user has permission to push to master. The response body above is the decisive diagnostic.'
+            Add-Diagnostic ("[UPLOAD-HINT] Preflight confirmed identity '{0}' (id {1}) and branch can_push=true. A Commit API 403 therefore points to API write scope/policy enforcement or a server-side restriction. Verify that the Personal Access Token has api scope and inspect the response body above." -f $preflight.Username, $preflight.UserId)
         }
     }
     return $false

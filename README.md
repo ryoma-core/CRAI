@@ -262,6 +262,43 @@ Invoke-RestMethod http://127.0.0.1:8080/api/runtime/status | ConvertTo-Json -Dep
 
 Process를 수동으로 종료하기 전에 `crai status`와 관련 Error Log를 확인하세요. Launcher는 관리 대상 PID를 검증하고 관련 없는 Process의 종료를 거부합니다. Port 또는 실행 파일 이름만으로 Process를 강제 종료해 이 보호 기능을 우회하지 마세요.
 
+## Windows Updater 사용 및 GitLab 로그 업로드
+
+`Update-CRAI.ps1`은 Windows PowerShell 5.1에서 Repository 업데이트와 선택적 검증을 수행한다. 테스트를 선택하거나 업데이트만 수행할 수 있다.
+
+```powershell
+# 선택 가능한 검증 항목
+.\Update-CRAI.ps1 -ListTests
+
+# Backend Unit Tests만 실행
+.\Update-CRAI.ps1 -Test BackendUnit
+
+# 여러 검증 실행
+.\Update-CRAI.ps1 -Test BackendUnit,FrontendBuild
+
+# 전체 검증
+.\Update-CRAI.ps1 -Test All
+
+# 업데이트만 수행하고 테스트는 생략
+.\Update-CRAI.ps1 -UpdateOnly
+
+# 업데이트 없이 Backend Unit Tests 실행
+.\Update-CRAI.ps1 -SkipUpdate -Test BackendUnit
+```
+
+지원하는 테스트 이름: `BackendFormat`, `BackendDependencyRefresh`, `BackendUnit`, `BackendRelease`, `AssetPython`, `AssetRustFormat`, `AssetRustTest`, `AssetRustCheck`, `FrontendInstall`, `FrontendLint`, `FrontendBuild`.
+
+Updater 로그는 로컬 `%LOCALAPPDATA%\CRAI\logs`에 보존한다. GitLab 로그 업로드가 설정된 경우 `update-logs/` 경로에 별도 Commit으로 게시한다. 필요한 환경 변수는 다음과 같다.
+
+- `CRAI_GITLAB_TOKEN`: GitLab Personal Access Token. Repository Commits API 쓰기에는 `api` scope가 필요하다.
+- `CRAI_GITLAB_PROJECT`: 기본값 `jim186918/CRAI`
+- `CRAI_GITLAB_BRANCH`: 기본값 `master`; Updater는 다른 Branch로의 게시를 거부한다.
+- `CRAI_GITLAB_API_URL`: 기본값 `https://gitlab.com/api/v4`
+
+로그 게시 전 Token Identity와 대상 Branch의 Push 가능 여부를 API로 사전 확인한다. 인증 실패, Branch 권한 부족, Commit API 오류가 발생해도 로컬 로그를 삭제하지 않는다. Token 값은 Transcript나 Diagnostics에 기록하지 않는다. 로그에는 로컬 경로와 시스템 진단 정보가 포함될 수 있으므로 외부 공유 전 민감정보를 확인한다.
+
+일반 기능 변경은 GitLab CI 검증을 수행한다. 자동 생성된 진단 로그 Commit은 Pipeline을 불필요하게 실행하지 않도록 `[skip ci]`를 사용한다.
+
 ## 현재 워크스테이션 검증 기록
 
 마지막 기록일: 2026-11-20
@@ -309,34 +346,75 @@ Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
 > Knowledge Root: `D:\RYOMA-AI\Knowledge`  
 > Source Root: `D:\RYOMA-AI\Knowledge\Sources`
 
-### 문서 수집: 완료
+### 문서 수집 및 Source 정리: 완료
 
-현재 확보한 문서 집합은 CRAI의 General Engineering 및 Asset Knowledge를 구축하기 위한 **초기 운영용 문서 기반으로 충분한 규모**다. 최근 로컬 Inventory 기준 약 305,679개 파일, 약 5.31 GiB의 Source가 확인되었으며, 별도로 추가 확보한 자료는 약 21,905개 파일, 약 395 MiB다.
+**2026-11-30 기준 최신 Inventory 결과**
 
-주요 범위:
-- General: Windows, System Software, Assembly, Rust, Linux, C/C++, Network, Security, Engineering, Bevy/Fyrox 및 Game Development
-- Asset: Blender Manual/API, Character Creation 및 MPFB2
-- Shared: Graphics, OpenGL, Vulkan, glTF 및 Rendering 관련 자료
+| 항목 | 결과 |
+|---|---:|
+| 전체 파일 | **351,069** |
+| Inventory 오류 | **0** |
+| Skipped | **0** |
+| General | 330,316 |
+| Asset | 17,225 |
+| Shared | 3,528 |
+| 신규 Source 저장소 | **10/10 성공, 0 실패** |
 
-이 완료 표시는 **문서 수집 작업의 완료**를 의미한다. 모든 파일의 텍스트 Extraction, Chunk 생성, Embedding 생성 및 검색 가능 여부가 검증되었다는 뜻은 아니다. PDF 및 ZIP 기반 Office 문서 등 현재 Extractor가 지원하지 않는 형식은 별도 Extraction 구현/검증이 필요하다. 새로운 기능 개발과 문서 추가 수집은 계속할 수 있다.
+이전 Inventory 327,098개에서 신규 Source 반영 후 23,971개 증가했다. 이 수치는 파일 Inventory 기준이며, 모든 파일이 텍스트 Extraction 및 검색에 사용 가능하다는 의미는 아니다. 확장자, 바이너리 여부, Extractor 지원 여부에 따라 실제 처리 가능한 문서 수와 Chunk 수는 달라진다.
 
-### 남은 Knowledge 작업
+현재 Source 분류는 다음과 같다.
 
-| 우선순위 | 작업 | 완료 조건 |
+- **General:** Assembly, Cpp, Engineering, General, Linux, Network, Rust, Security, SystemSoftware, Windows
+- **Asset:** Asset, Bevy, Blender, Character-Creation, Fyrox, Game-Development
+- **Shared:** Graphics, Shared
+
+이번에 추가한 공식/기술 Source 저장소:
+
+| 분류 | Source | 저장 위치 |
 |---|---|---|
-| 1 | Sync 속도 최적화 | 대규모 KB 기준 Inventory, Extraction, Chunking, Aggregate, Embedding 단계별 시간과 병목을 측정하고 개선 효과 기록 |
-| 2 | Sync 처리 안정성 및 검증 | 대규모 Incremental Sync, 중단/재시작, Checkpoint 재사용, 변경/삭제 문서 처리, Generation 활성화 및 재시작 복구 검증 |
-| 3 | Vector Retrieval 연구 및 개선 | Production 경로 연결, Embedding/ANN Model Identity 일치, Exact/HNSW 비교, Recall@K·MRR·nDCG 및 p50/p95/p99 측정 |
+| Asset | Blender Manual selected content | `Sources/Blender/Blender-Manual-Selected` |
+| Asset | Bevy Website | `Sources/Bevy/Bevy-Website` |
+| Asset | Fyrox Book | `Sources/Fyrox/Fyrox-Book` |
+| Asset | Khronos glTF | `Sources/Asset/Khronos-glTF` |
+| Shared | Khronos Vulkan Guide | `Sources/Graphics/Khronos-Vulkan-Guide` |
+| General | CP-Algorithms | `Sources/Engineering/CP-Algorithms` |
+| General | C++ Core Guidelines | `Sources/Cpp/CppCoreGuidelines` |
+| General | The Rust Book | `Sources/Rust/Rust-Book` |
+| General | Windows Driver Samples | `Sources/Windows/Windows-Driver-Samples` |
+| General | Linux Kernel Documentation | `Sources/Linux/Linux-Kernel-Documentation` |
 
-### Sync 운영 원칙
+위 결과는 Source 다운로드/배치 및 Inventory 완료를 의미한다. Knowledge Pipeline의 Incremental Sync, Extraction, Chunking, Embedding 및 Retrieval 반영은 별도 검증이 필요하며 아직 완료로 간주하지 않는다.
 
-- 기존 Knowledge Generation과 Embedding을 무조건 재생성하지 않는다. 우선 Incremental Sync와 재사용 통계를 확인한다.
-- Full Rebuild는 별도 검토 없이 실행하지 않는다.
-- ZIP은 Knowledge Root 바로 아래에 있는 Archive를 Sync 시작 전에 안전하게 Sources로 풀어낸다. 동일한 상대 경로의 파일만 교체하고, 원본 ZIP은 보존한다.
-- 다운로드한 파일 수와 실제 검색 가능한 문서 수를 구분한다.
-- Sync 결과에서 scanned, added, modified, unchanged, deleted, extracted, chunk, embedding 재사용/생성 수, Generation ID 및 오류를 기록한다.
-- 무변경 Incremental Sync를 반복해 불필요한 Extraction/Embedding이 발생하지 않는지 확인한다.
-- Backend 재시작 후 Active Generation과 검색 결과가 유지되는지 확인한다.
+### 남은 Knowledge 작업: Incremental Sync 및 검증
+
+<badge>미완료</badge> **다음 운영 작업은 전체 Rebuild가 아니라 Incremental Sync다.** 현재 Source를 Catalog와 비교해 신규/변경 파일만 처리하고 기존 Generation과 Embedding을 보존하는 것이 목표다.
+
+| 순서 | 작업 | 완료 조건 |
+|---|---|---|
+| 1 | 사전 상태 확인 및 백업 | Active Generation, Catalog, Chunk/Embedding 저장소, Checkpoint 및 현재 오류 수 기록 |
+| 2 | Scanner/Catalog 확인 | 신규 Source 10개가 인식되고 신규·변경·미변경 파일 수가 예상과 일치 |
+| 3 | Incremental Sync 실행 | 기존 Generation을 삭제/초기화하지 않고 신규·변경 파일만 처리 |
+| 4 | Pipeline 단계 검증 | Extractor, Chunker, Embedding, Deduplication의 성공/실패/재사용 수 기록 |
+| 5 | Checkpoint/Recovery 검증 | 중단 후 재시작 시 완료된 작업을 재사용하고 중복 처리하지 않음 |
+| 6 | Generation Publish 검증 | 새 Generation 활성화 후 Backend 재시작에도 Active Generation과 검색이 유지됨 |
+| 7 | Retrieval 검증 | 신규 Source에서 실제 검색 가능한 결과가 반환되고 Provenance가 원본 문서까지 연결됨 |
+
+Sync 전후에 최소한 다음 지표를 보존한다.
+
+- scanned, added, modified, unchanged, deleted
+- extracted, extraction_failed, chunks_created
+- embeddings_created, embeddings_reused, deduplicated
+- checkpoint/resume 결과, generation ID, publish/rollback 상태
+- 단계별 소요 시간, CPU/Memory Peak, 오류 및 재시도 수
+
+**운영 안전 원칙**
+
+- Full Rebuild, Index 삭제, Generation 초기화는 실행하지 않는다.
+- 기존 Knowledge Root 및 Source 파일을 이동/삭제하지 않는다.
+- 먼저 현재 Pipeline Status와 Active Generation을 기록한다.
+- 무변경 Sync를 반복해 Extraction/Embedding이 불필요하게 다시 실행되지 않는지 확인한다.
+- Sync 실패 시 Checkpoint와 기존 Active Generation을 보존하고 원인 확인 후 재개한다.
+- Inventory 파일 수와 실제 Extracted Document/Chunk/Embedding 수를 서로 다른 지표로 취급한다.
 
 상태 확인:
 
@@ -345,7 +423,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/knowledge/pipeline/status' |
     ConvertTo-Json -Depth 8
 ```
 
-Sync는 기존 데이터 보존과 Checkpoint 재개를 확인한 뒤 수행한다. 대규모 Sync의 성능 수치와 Vector Retrieval 품질 수치는 실제 로컬 측정 결과가 확보되기 전까지 완료로 표시하지 않는다.
+Sync 완료는 파일 수 증가만으로 판정하지 않는다. Generation Publish, 재시작 복구, 검색 결과 및 Provenance까지 확인해야 한다.
 
 ### Vector Retrieval 검증 기준
 
