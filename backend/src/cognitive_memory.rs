@@ -424,12 +424,13 @@ pub async fn list_experiences(
                 age_days,
             )
         };
-        let score = apply_experience_verification_weight(base_score, outcome_class);
+        let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+        let score = apply_experience_verification_weight(base_score, outcome_class)
+            * memory_tier_weight(tier);
         if !terms.is_empty() && score <= 0.0 {
             continue;
         }
         let parsed_tags = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
-        let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
         let item = json!({
             "id":id,"category":category,"situation":situation,"decision":decision,
             "memory_tier":tier,"consolidation_action":consolidation_action(tier),
