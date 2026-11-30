@@ -249,6 +249,65 @@ pub async fn ingest(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct EntityResolveQuery {
+    pub name: String,
+    pub entity_type: Option<String>,
+}
+
+pub async fn resolve_entity(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<EntityResolveQuery>,
+) -> ApiResult {
+    let requested = canonical_key(&query.name);
+    if requested.is_empty() || query.name.len() > 256
+        || query.entity_type.as_deref().is_some_and(|value| value.trim().is_empty() || value.len() > 64)
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Entity name or type is invalid"));
+    }
+    let rows = sqlx::query(
+        "SELECT id,entity_type,canonical_name,identity_key,aliases_json
+         FROM knowledge_graph_entities
+         WHERE (? IS NULL OR entity_type=?)
+         ORDER BY entity_type,canonical_key LIMIT 2000",
+    ).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref())
+     .fetch_all(&state.agent_db).await
+     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let name: String = row.get("canonical_name");
+        let aliases: Vec<String> = serde_json::from_str(&row.get::<String,_>("aliases_json"))
+            .unwrap_or_default();
+        let matched_by = if canonical_key(&name) == requested {
+            Some("canonical_name")
+        } else if aliases.iter().any(|alias| canonical_key(alias) == requested) {
+            Some("alias")
+        } else {
+            None
+        };
+        if let Some(matched_by) = matched_by {
+            matches.push(json!({
+                "id":row.get::<String,_>("id"),
+                "entity_type":row.get::<String,_>("entity_type"),
+                "name":name,
+                "identity_key":row.get::<String,_>("identity_key"),
+                "matched_by":matched_by
+            }));
+        }
+    }
+    let status = match matches.len() {
+        0 => "unresolved",
+        1 => "resolved",
+        _ => "ambiguous",
+    };
+    Ok(Json(json!({
+        "status":status,
+        "query":query.name,
+        "matches":matches,
+        "policy":"Exact canonical-name/alias matching only; ambiguous identities are returned, never merged automatically."
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct GraphQuery {
     pub entity_type: Option<String>,
     pub as_of_unix: Option<i64>,
