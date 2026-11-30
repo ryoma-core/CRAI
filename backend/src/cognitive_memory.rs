@@ -118,9 +118,33 @@ pub async fn consolidate_memories(
              ) VALUES(?,'tier_root',NULL,NULL,?,'',0.5,'unknown','{}',?,?)",
         ).bind(&root_id).bind(tier).bind(now).bind(now)
          .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let tags_value = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
+        let representation = match tier {
+            "procedural" => json!({
+                "kind":"procedure",
+                "preconditions":situation,
+                "steps":decision,
+                "rationale":rationale,
+                "verification":outcome
+            }),
+            "semantic" => json!({
+                "kind":"semantic_fact",
+                "concept":category,
+                "statement":decision,
+                "context":situation,
+                "supporting_rationale":rationale
+            }),
+            _ => json!({
+                "kind":"episode",
+                "situation":situation,
+                "decision":decision,
+                "rationale":rationale,
+                "outcome":outcome
+            })
+        };
         let content = json!({
-            "situation":situation,"decision":decision,"rationale":rationale,"outcome":outcome,
-            "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([])),
+            "representation":representation,
+            "tags":tags_value,
             "reuse_policy":experience_reuse_policy(outcome_class),
             "consolidation_action":consolidation_action(tier)
         }).to_string();
