@@ -4733,6 +4733,45 @@ fn configured_agent_runtime_model(env_key: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.trim().to_string())
 }
 
+fn deterministic_claim_evidence_status(claim: &str, source_lines: &[Value]) -> Option<(&'static str, &'static str)> {
+    let claim = claim.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    if claim.is_empty() || source_lines.is_empty() {
+        return Some(("insufficient_evidence", "No matching cited source text is available."));
+    }
+
+    let source = source_lines
+        .iter()
+        .filter_map(|line| line.get("content").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+
+    if source.contains(&claim) {
+        return Some(("supported", "The complete claim appears verbatim in its cited source text."));
+    }
+
+    let number_tokens = |text: &str| {
+        text.split(|character: char| {
+            !character.is_ascii_digit() && character != '.' && character != '-'
+        })
+        .filter(|token| token.chars().any(|character| character.is_ascii_digit()))
+        .collect::<std::collections::HashSet<_>>()
+    };
+    let claim_numbers = number_tokens(&claim);
+    let source_numbers = number_tokens(&source);
+    if !claim_numbers.is_empty()
+        && !source_numbers.is_empty()
+        && claim_numbers.is_disjoint(&source_numbers)
+    {
+        return Some(("contradicted", "The cited source contains numeric values that do not match the claim."));
+    }
+
+    None
+}
+
 async fn verify_project_claim_semantics(
     state: &AppState,
     response: &mut Value,
@@ -4755,7 +4794,17 @@ async fn verify_project_claim_semantics(
             .take(8)
             .map(|value| value.chars().take(512).collect::<String>())
             .collect::<Vec<_>>();
+        let claim_text = claim.get("claim").and_then(Value::as_str).unwrap_or_default();
         if citations.is_empty() {
+            if let Some(claims_mut) = response
+                .pointer_mut("/crai_project_grounding/claims")
+                .and_then(Value::as_array_mut)
+            {
+                if let Some(target) = claims_mut.get_mut(claim_index) {
+                    target["semantic_status"] = json!("insufficient_evidence");
+                    target["semantic_rationale"] = json!("The claim has no citation.");
+                }
+            }
             continue;
         }
         let mut source_lines = Vec::new();
@@ -4792,21 +4841,57 @@ async fn verify_project_claim_semantics(
                 }
             }
         }
+        if let Some((status, rationale)) =
+            deterministic_claim_evidence_status(claim_text, &source_lines)
+        {
+            if let Some(claims_mut) = response
+                .pointer_mut("/crai_project_grounding/claims")
+                .and_then(Value::as_array_mut)
+            {
+                if let Some(target) = claims_mut.get_mut(claim_index) {
+                    target["semantic_status"] = json!(status);
+                    target["semantic_rationale"] = json!(rationale);
+                    target["semantic_reviewer_model"] = json!("deterministic");
+                }
+            }
+            continue;
+        }
         review_items.push(json!({
             "claim_index": claim_index,
-            "claim": claim.get("claim").and_then(Value::as_str)
-                .map(|value|value.chars().take(1200).collect::<String>()).unwrap_or_default(),
+            "claim": claim_text.chars().take(1200).collect::<String>(),
             "citations": citations,
             "lexical_status": claim.get("status"),
             "source_lines": source_lines
         }));
     }
     if review_items.is_empty() {
+        let claims = response
+            .pointer("/crai_project_grounding/claims")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let supported = claims.iter().filter(|claim| claim["semantic_status"] == "supported").count();
+        let incomplete = claims.iter().filter(|claim| {
+            !matches!(claim.get("semantic_status").and_then(Value::as_str), Some("supported" | "contradicted" | "unsupported" | "partially_supported"))
+        }).count();
+        let status = if !claims.is_empty() && supported == claims.len() {
+            "all_cited_claims_reviewed"
+        } else if claims.is_empty() {
+            "not_applicable"
+        } else {
+            "warnings_found"
+        };
         response["crai_project_grounding"]["semantic_verification"] = json!({
-            "status":"not_applicable",
-            "reviewed_claims":0,
-            "reviewer":"not_invoked"
+            "status":status,
+            "reviewed_claims":claims.len().saturating_sub(incomplete),
+            "supported_claims":supported,
+            "incomplete_claims":incomplete,
+            "reviewer":"not_invoked",
+            "review_method":"deterministic_exact_text_and_numeric_checks"
         });
+        if status == "warnings_found" {
+            response["crai_project_grounding"]["status"] = json!("semantic_verification_warnings");
+        }
         return;
     }
 
@@ -5026,11 +5111,20 @@ async fn verify_project_claim_semantics(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut reviewed = 0usize;
-    let mut partially_supported = 0usize;
-    let mut unsupported = 0usize;
-    let mut contradicted = 0usize;
-    let mut incomplete = 0usize;
+    let existing_claims = response
+        .pointer("/crai_project_grounding/claims")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut reviewed = existing_claims.iter().filter(|claim| {
+        matches!(claim.get("semantic_status").and_then(Value::as_str), Some("supported" | "partially_supported" | "unsupported" | "contradicted"))
+    }).count();
+    let mut partially_supported = existing_claims.iter().filter(|claim| claim["semantic_status"] == "partially_supported").count();
+    let mut unsupported = existing_claims.iter().filter(|claim| claim["semantic_status"] == "unsupported").count();
+    let mut contradicted = existing_claims.iter().filter(|claim| claim["semantic_status"] == "contradicted").count();
+    let mut incomplete = existing_claims.iter().filter(|claim| {
+        matches!(claim.get("semantic_status").and_then(Value::as_str), Some("insufficient_evidence"))
+    }).count();
     let mut seen = std::collections::HashSet::new();
     if let Some(claims_mut) = response
         .pointer_mut("/crai_project_grounding/claims")
@@ -8618,3 +8712,45 @@ mod knowledge_gap_detection_tests {
         assert!(extract_missing_knowledge_claims(&response).is_empty());
     }
 }
+
+#[cfg(test)]
+mod deterministic_claim_evidence_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_claim_text_is_deterministically_supported() {
+        let lines = vec![json!({"content":"The service listens on port 8081."})];
+        assert_eq!(
+            deterministic_claim_evidence_status("The service listens on port 8081.", &lines).map(|result| result.0),
+            Some("supported")
+        );
+    }
+
+    #[test]
+    fn numeric_mismatch_is_deterministically_contradicted() {
+        let lines = vec![json!({"content":"The service listens on port 8082."})];
+        assert_eq!(
+            deterministic_claim_evidence_status("The service listens on port 8081.", &lines).map(|result| result.0),
+            Some("contradicted")
+        );
+    }
+
+    #[test]
+    fn missing_source_is_insufficient_and_never_supported() {
+        assert_eq!(
+            deterministic_claim_evidence_status("The service listens on port 8081.", &[]).map(|result| result.0),
+            Some("insufficient_evidence")
+        );
+    }
+
+    #[test]
+    fn semantic_claims_requiring_interpretation_are_deferred() {
+        let lines = vec![json!({"content":"The runtime validates requests before dispatch."})];
+        assert_eq!(
+            deterministic_claim_evidence_status("The runtime rejects malformed requests before routing.", &lines),
+            None
+        );
+    }
+}
+
