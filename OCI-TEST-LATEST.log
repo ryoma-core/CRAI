@@ -1,6 +1,6 @@
 ==================================================
 CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
-Started (UTC): 20261130_065234_UTC
+Started (UTC): 20261130_074124_UTC
 Project: /home/ubuntu/CRAI
 ==================================================
 
@@ -8,7 +8,7 @@ Project: /home/ubuntu/CRAI
 [INFO] Host: rust-server
 [INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 [INFO] Git branch: master
-[INFO] Git commit: f0f29377b04101c2ec7f5dcf02c169f710e51bf4
+[INFO] Git commit: ccfb1dcf2c4d0ba763962e30d50577e907403369
 [INFO] Git status:
 ?? test-logs/
 ?? update.sh
@@ -22,10 +22,10 @@ ID_LIKE=debian
 HOME_URL="https://www.ubuntu.com/"
 [INFO] CPU cores: 2
                total        used        free      shared  buff/cache   available
-Mem:           952Mi       334Mi        75Mi       3.9Mi       682Mi       617Mi
-Swap:          4.0Gi       168Mi       3.8Gi
+Mem:           952Mi       401Mi        89Mi       4.0Mi       604Mi       550Mi
+Swap:          4.0Gi       165Mi       3.8Gi
 Filesystem      Size  Used Avail Use% Mounted on
-/dev/sda1        45G   27G   18G  60% /
+/dev/sda1        45G   27G   18G  62% /
 [OK] cargo: /home/ubuntu/.cargo/bin/cargo
 [OK] rustc: /home/ubuntu/.cargo/bin/rustc
 [OK] docker: /usr/bin/docker
@@ -166,7 +166,7 @@ warning: method `is_empty` is never used
     |            ^^^^^^^^
 
 warning: `crai-backend` (bin "crai-backend") generated 14 warnings (9 duplicates)
-    Finished `test` profile [unoptimized] target(s) in 32m 31s
+    Finished `test` profile [unoptimized] target(s) in 12m 55s
      Running unittests src/main.rs (backend/target/debug/deps/crai_backend-fc9ce110e63ac84f)
 
 running 683 tests
@@ -501,7 +501,7 @@ test database::tests::startup_recovers_active_repair_run_as_interrupted_without_
 test deterministic_claim_evidence_tests::exact_claim_text_is_deterministically_supported ... ok
 test deterministic_claim_evidence_tests::missing_source_is_insufficient_and_never_supported ... ok
 test deterministic_claim_evidence_tests::numeric_mismatch_is_deferred_instead_of_assumed_contradiction ... ok
-test deterministic_claim_evidence_tests::numeric_mismatch_is_deterministically_contradicted ... FAILED
+test deterministic_claim_evidence_tests::numeric_mismatch_is_deferred_without_semantic_proof ... ok
 test deterministic_claim_evidence_tests::semantic_claims_requiring_interpretation_are_deferred ... ok
 test disk_bm25::tests::ann_mapping_validation_is_streamed_and_reports_missing_ids ... ok
 test disk_bm25::tests::artifact_is_reused_for_unchanged_source ... ok
@@ -854,38 +854,31 @@ test workspace_scanner::tests::symbol_resolution_preserves_namespace_ambiguity .
 test workspace_scanner::tests::symbol_resolution_supports_namespace_suffix_and_crate_prefix ... ok
 test workspace_scanner::tests::typescript_imports_resolve_relative_extensions_and_index_files ... ok
 
-failures:
+test result: ok. 682 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 70.41s
 
----- deterministic_claim_evidence_tests::numeric_mismatch_is_deterministically_contradicted stdout ----
+     Running tests/fault_recovery.rs (backend/target/debug/deps/fault_recovery-b612adc6da9d72f5)
 
-thread 'deterministic_claim_evidence_tests::numeric_mismatch_is_deterministically_contradicted' (151109) panicked at src/main.rs:8757:9:
-assertion `left == right` failed
-  left: None
- right: Some("contradicted")
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+running 2 tests
+test child_process_holds_uncommitted_transaction_until_killed ... ok
+test killing_worker_process_rolls_back_uncommitted_sqlite_state ... ok
 
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 
-failures:
-    deterministic_claim_evidence_tests::numeric_mismatch_is_deterministically_contradicted
-
-test result: FAILED. 681 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 71.05s
-
-error: test failed, to rerun pass `--bin crai-backend`
-[METRIC] elapsed_seconds=2027.721 user_seconds=361.280 system_seconds=140.979 peak_rss_kb=600256 exit_code=101
-[FAIL] Backend Cargo Test (full suite, locked, memory constrained) (exit=101)
+[METRIC] elapsed_seconds=849.272 user_seconds=135.127 system_seconds=71.908 peak_rss_kb=526744 exit_code=0
+[PASS] Backend Cargo Test (full suite, locked, memory constrained)
 
 ========== Asset Agent Python QA Unit Tests ==========
 ..................
 ----------------------------------------------------------------------
-Ran 18 tests in 0.002s
+Ran 18 tests in 0.001s
 
 OK
-[METRIC] elapsed_seconds=0.262 user_seconds=0.166 system_seconds=0.041 peak_rss_kb=15132 exit_code=0
+[METRIC] elapsed_seconds=0.212 user_seconds=0.115 system_seconds=0.025 peak_rss_kb=15248 exit_code=0
 [PASS] Asset Agent Python QA Unit Tests
 [OK] backend/Cargo.lock unchanged.
 
 ========== OCI Docker Compose Configuration ==========
-[METRIC] elapsed_seconds=0.584 user_seconds=0.269 system_seconds=0.139 peak_rss_kb=31104 exit_code=0
+[METRIC] elapsed_seconds=0.516 user_seconds=0.233 system_seconds=0.186 peak_rss_kb=30976 exit_code=0
 [PASS] OCI Docker Compose Configuration
 
 ========== OCI Frontend Docker Image Build ==========
@@ -896,20 +889,23 @@ OK
 
 #2 [internal] load build definition from Dockerfile
 #2 transferring dockerfile: 1.06kB 0.0s done
-#2 DONE 0.0s
+#2 DONE 0.1s
 
-#3 [internal] load metadata for docker.io/library/node:22-bookworm-slim
-#3 DONE 2.4s
+#3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
+#3 ...
 
-#4 [internal] load metadata for docker.io/library/nginx:1.27-alpine
-#4 DONE 2.4s
+#4 [internal] load metadata for docker.io/library/node:22-bookworm-slim
+#4 DONE 2.1s
+
+#3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
+#3 DONE 2.1s
 
 #5 [internal] load .dockerignore
 #5 transferring context: 131B done
 #5 DONE 0.0s
 
 #6 [internal] load build context
-#6 transferring context: 17.88kB 0.1s done
+#6 transferring context: 1.55kB 0.3s done
 #6 DONE 0.4s
 
 #7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
@@ -917,78 +913,58 @@ OK
 #7 ...
 
 #8 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.6s done
-#8 DONE 0.7s
+#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.4s done
+#8 DONE 0.5s
+
+#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.4s done
+#7 DONE 0.5s
 
 #9 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
 #9 CACHED
 
-#10 [frontend-build 2/6] WORKDIR /app
+#10 [frontend-build 4/6] RUN npm ci
 #10 CACHED
 
-#11 [frontend-build 4/6] RUN npm ci
+#11 [frontend-build 6/6] RUN npm run build
 #11 CACHED
 
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.6s done
-#7 DONE 0.7s
+#12 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
+#12 CACHED
 
-#12 [frontend-build 5/6] COPY frontend/ ./
-#12 DONE 0.3s
+#13 [frontend-build 5/6] COPY frontend/ ./
+#13 CACHED
 
-#13 [frontend-build 6/6] RUN npm run build
-#13 4.992 
-#13 4.992 > frontend@0.0.0 build
-#13 4.992 > tsc -b && vite build
-#13 4.992 
-#13 52.11 vite v8.3.6 building client environment for production...
-#13 52.21 transforming...
-#13 53.02 ✓ 26 modules transformed.
-#13 53.55 rendering chunks...
-#13 53.80 computing gzip size...
-#13 53.82 dist/index.html                   0.45 kB │ gzip:   0.29 kB
-#13 53.82 dist/assets/index-B1JSirjL.css   56.15 kB │ gzip:  10.08 kB
-#13 53.82 dist/assets/index-BM571yvi.js   385.41 kB │ gzip: 109.32 kB
-#13 53.82 
-#13 53.82 ✓ built in 1.71s
-#13 DONE 54.2s
-
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 CACHED
-
-#14 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
-#14 DONE 0.4s
+#14 [frontend-build 2/6] WORKDIR /app
+#14 CACHED
 
 #15 [frontend-runtime 3/3] COPY nginx.conf /etc/nginx/conf.d/default.conf
-#15 DONE 0.2s
+#15 CACHED
 
 #16 exporting to image
-#16 exporting layers
-#16 exporting layers 0.6s done
-#16 exporting manifest sha256:9faa7c910f5246cf0d23127ebd2e92ddcda4296f22036da2c661acee0937fe8d 0.0s done
-#16 exporting config sha256:e0e3b11efa4d91c671c1a3e6b30f082aec38ac3caab5dbd1c1633275cd1cf63a 0.1s done
-#16 exporting attestation manifest sha256:6f95220a4e47eb3e2617921db27390ecffda63636c343c856ed4cdf3d9ba2aa9 0.1s done
-#16 exporting manifest list sha256:a3a53e01f1023f1de7ef12aa767420cc33bfcbe3e348f0be6b54e23965f14a39
-#16 exporting manifest list sha256:a3a53e01f1023f1de7ef12aa767420cc33bfcbe3e348f0be6b54e23965f14a39 0.0s done
+#16 exporting layers 0.0s done
+#16 exporting manifest sha256:9faa7c910f5246cf0d23127ebd2e92ddcda4296f22036da2c661acee0937fe8d done
+#16 exporting config sha256:e0e3b11efa4d91c671c1a3e6b30f082aec38ac3caab5dbd1c1633275cd1cf63a done
+#16 exporting attestation manifest sha256:e8d5d521aa62f075082b8b584fa2f043920e029bd415d3c730ec5a6ef135151e 0.0s done
+#16 exporting manifest list sha256:f14e6e078b93b6b1013f2b8d8b5177e2365d191d851a4a0d48bca0057a9d9aa1 0.0s done
 #16 naming to docker.io/library/crai-frontend-ui:local done
-#16 unpacking to docker.io/library/crai-frontend-ui:local
-#16 unpacking to docker.io/library/crai-frontend-ui:local 0.2s done
-#16 DONE 1.2s
+#16 unpacking to docker.io/library/crai-frontend-ui:local 0.0s done
+#16 DONE 0.5s
 
 #17 resolving provenance for metadata file
-#17 DONE 0.2s
+#17 DONE 0.1s
  Image crai-frontend-ui:local Built 
-[METRIC] elapsed_seconds=71.082 user_seconds=1.013 system_seconds=0.914 peak_rss_kb=59172 exit_code=0
+[METRIC] elapsed_seconds=6.663 user_seconds=0.818 system_seconds=0.599 peak_rss_kb=60640 exit_code=0
 [PASS] OCI Frontend Docker Image Build
 
 ==================================================
 CRAI PIPELINE SUMMARY
 ==================================================
 Total steps : 4
-Passed      : 3
-Failed      : 1
+Passed      : 4
+Failed      : 0
 Skipped     : 1
-Local logs  : /home/ubuntu/CRAI/test-logs/20261130_065234_UTC
-[FAILED] CRAI PIPELINE
+Local logs  : /home/ubuntu/CRAI/test-logs/20261130_074124_UTC
+[SUCCESS] CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
 
-[EXIT] test.sh exit code: 1
+[EXIT] test.sh exit code: 0
