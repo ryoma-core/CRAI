@@ -2779,6 +2779,41 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_journal_recovers_complete_final_record_without_newline() {
+        let root =
+            std::env::temp_dir().join(format!("crai-checkpoint-journal-no-newline-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("checkpoint-journal.jsonl");
+        let entry = CheckpointJournalEntry {
+            document_id: "doc-final".into(),
+            source_sha256: "source-final".into(),
+            artifact_sha256: "artifact-final".into(),
+            artifact_size_bytes: 42,
+            committed_at_unix: now_unix(),
+        };
+        fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+
+        let journal = CheckpointJournal::open(&path, 8).unwrap();
+        assert_eq!(journal.entries.len(), 1);
+        assert_eq!(
+            journal.entries["doc-final"].artifact_sha256,
+            "artifact-final"
+        );
+        drop(journal);
+
+        let recovered_bytes = fs::read(&path).unwrap();
+        assert_eq!(
+            recovered_bytes.last(),
+            Some(&b'\n'),
+            "recovery must delimit the complete final JSONL record"
+        );
+        let reopened = CheckpointJournal::open(&path, 8).unwrap();
+        assert_eq!(reopened.entries.len(), 1);
+        drop(reopened);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn checkpoint_journal_ignores_a_torn_trailing_record() {
         let root =
             std::env::temp_dir().join(format!("crai-checkpoint-journal-tail-{}", Uuid::new_v4()));
