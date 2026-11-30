@@ -854,9 +854,12 @@ async fn publish_terminal_role_message(
     stage:&str, cycle:usize, status:&str, output:&Value
 )->Result<(),String>{
     if !matches!(status,"completed"|"warning"|"failed"){return Ok(())}
-    let task_details:Option<String>=sqlx::query_scalar(
+    // details_json is nullable in legacy and test schemas. Decode the SQL NULL
+    // explicitly instead of attempting to decode it as a non-null String.
+    let task_details:Option<String>=sqlx::query_scalar::<_,Option<String>>(
         "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
-    ).bind(task_id).bind(project_id).fetch_optional(&mut **tx).await.map_err(|e|e.to_string())?;
+    ).bind(task_id).bind(project_id).fetch_optional(&mut **tx).await
+        .map_err(|e|e.to_string())?.flatten();
     let parsed_details=task_details.as_deref().map(serde_json::from_str::<Value>).transpose()
         .map_err(|e|format!("Task recipient configuration is invalid JSON: {e}"))?;
     let recipients=terminal_role_recipients(role,parsed_details.as_ref())?;
