@@ -2978,7 +2978,7 @@ pub async fn list_ready_project_tasks(
     } else {
         "healthy_or_idle"
     };
-    let deadlock_suspected = cycle_detected || (stalled && !blocked.is_empty());
+    let deadlock_suspected = cycle_detected;
     Ok(Json(json!({
         "project_id":project_id,
         "ready_tasks":ready,
