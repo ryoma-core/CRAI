@@ -321,6 +321,104 @@ pub async fn resolve_entity(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct GraphSearchQuery {
+    pub q: String,
+    pub as_of_unix: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+/// Exact-substring entity lookup with evidence-backed temporal relation expansion.
+/// This is an explicit graph search API; it does not silently merge identities.
+pub async fn search_graph(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<GraphSearchQuery>,
+) -> ApiResult {
+    let needle = canonical_key(&query.q).replace('%', "").replace('_', "");
+    if needle.chars().count() < 2 || needle.len() > 256 {
+        return Err(err(StatusCode::BAD_REQUEST, "Graph search query must contain 2..=256 normalized bytes"));
+    }
+    let as_of = query.as_of_unix.unwrap_or_else(now_unix);
+    let limit = query.limit.unwrap_or(100).clamp(1, 1000) as i64;
+    let pattern = format!("%{needle}%");
+    let rows = sqlx::query(
+        "SELECT e.id AS entity_id,e.entity_type,e.canonical_name,e.aliases_json,
+                r.id AS relation_id,r.predicate,r.confidence,r.extraction_confidence,
+                r.source_claim_id,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,
+                subject.canonical_name AS subject_name,
+                object.canonical_name AS object_name,
+                c.claim_text,c.evidence_reference,c.validation_status
+         FROM knowledge_graph_entities e
+         LEFT JOIN knowledge_graph_relations r
+           ON (r.subject_entity_id=e.id OR r.object_entity_id=e.id)
+          AND r.valid_from_unix<=?
+          AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
+          AND EXISTS(
+              SELECT 1 FROM knowledge_claims eligible
+              WHERE eligible.id=r.source_claim_id
+                AND eligible.validation_status IN ('verified','unverified','conflicted')
+          )
+         LEFT JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+         LEFT JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
+         LEFT JOIN knowledge_claims c ON c.id=r.source_claim_id
+         WHERE e.canonical_key LIKE ? OR e.aliases_json LIKE ?
+         ORDER BY CASE c.validation_status
+                    WHEN 'verified' THEN 0
+                    WHEN 'unverified' THEN 1
+                    WHEN 'conflicted' THEN 2
+                    ELSE 3
+                  END,
+                  r.confidence DESC,e.canonical_key
+         LIMIT ?",
+    ).bind(as_of).bind(as_of).bind(&pattern).bind(&pattern).bind(limit)
+     .fetch_all(&state.agent_db).await
+     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let mut grouped = std::collections::BTreeMap::<String, Value>::new();
+    for row in rows {
+        let entity_id: String = row.get("entity_id");
+        let entry = grouped.entry(entity_id.clone()).or_insert_with(|| json!({
+            "id":entity_id,
+            "entity_type":row.get::<String,_>("entity_type"),
+            "name":row.get::<String,_>("canonical_name"),
+            "aliases":serde_json::from_str::<Value>(&row.get::<String,_>("aliases_json")).unwrap_or(json!([])),
+            "relations":[]
+        }));
+        let relation_id: Option<String> = row.get("relation_id");
+        if let Some(relation_id) = relation_id {
+            let relation = json!({
+                "id":relation_id,
+                "subject":row.get::<Option<String>,_>("subject_name"),
+                "predicate":row.get::<Option<String>,_>("predicate"),
+                "object":row.get::<Option<String>,_>("object_name"),
+                "confidence":row.get::<Option<f64>,_>("confidence"),
+                "extraction_confidence":row.get::<Option<f64>,_>("extraction_confidence"),
+                "source_claim_id":row.get::<Option<String>,_>("source_claim_id"),
+                "source_claim_text":row.get::<Option<String>,_>("claim_text"),
+                "source_claim_status":row.get::<Option<String>,_>("validation_status"),
+                "evidence_reference":row.get::<Option<String>,_>("evidence_reference")
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+                "valid_from_unix":row.get::<Option<i64>,_>("valid_from_unix"),
+                "valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),
+                "observed_at_unix":row.get::<Option<i64>,_>("observed_at_unix")
+            });
+            if let Some(relations) = entry.get_mut("relations").and_then(Value::as_array_mut) {
+                relations.push(relation);
+            }
+        }
+    }
+    let matches: Vec<Value> = grouped.into_values().collect();
+    Ok(Json(json!({
+        "query":query.q,
+        "normalized_query":needle,
+        "as_of_unix":as_of,
+        "matches":matches,
+        "match_count":matches.len(),
+        "limit":limit,
+        "policy":"Only relations supported by non-rejected claims are returned. Claim status and evidence references remain visible; substring matching is lexical, not semantic."
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct GraphQuery {
     pub entity_type: Option<String>,
     pub as_of_unix: Option<i64>,
