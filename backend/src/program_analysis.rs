@@ -53,8 +53,8 @@ struct ExprFacts {
 
 impl<'ast> Visit<'ast> for ExprFacts {
     fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
-        if node.qself.is_none() {
-            if let Some(segment) = node.path.segments.last() {
+        if node.qself.is_none() && node.path.segments.len() == 1 {
+            if let Some(segment) = node.path.segments.first() {
                 self.identifiers.insert(segment.ident.to_string());
             }
         }
@@ -352,7 +352,12 @@ pub async fn analyze_project(
         };
         if let Some(program) = value.get("program_analysis") {
             if let Some(edges) = program.get("data_flow_edges").and_then(Value::as_array) {
-                data_flow_edges.extend(edges.iter().cloned());
+                data_flow_edges.extend(edges.iter().cloned().map(|mut edge| {
+                    if let Some(object) = edge.as_object_mut() {
+                        object.insert("path".into(), json!(path));
+                    }
+                    edge
+                }));
             }
             if let Some(findings) = program.get("taint_findings").and_then(Value::as_array) {
                 taint_findings.extend(findings.iter().cloned().map(|mut finding| {
