@@ -2994,7 +2994,7 @@ pub async fn list_ready_project_tasks(
             "deadlock_suspected":deadlock_suspected,
             "interpretation":"A blocked dependency graph without active dispatches is a stall candidate, not proof of a runtime mutex deadlock."
         }
-    }))
+    })))
 }
 
 #[derive(Deserialize)]
