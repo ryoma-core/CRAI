@@ -423,6 +423,7 @@ mod tests {
         assert_eq!(report.taint_findings.len(), 1);
         assert!(report.backward_slice_variables.contains(&"command".to_string()));
         assert!(report.backward_slice_variables.contains(&"request".to_string()));
+        assert!(!report.data_flow_edges.iter().any(|edge| edge.source_variable == "new" || edge.source_variable == "var"));
     }
 
     #[test]
