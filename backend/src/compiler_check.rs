@@ -1471,6 +1471,11 @@ mod tests {
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
                 status TEXT NOT NULL,updated_at TEXT NOT NULL,created_at TEXT NOT NULL
             );
+            CREATE TABLE engineering_observability_events(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT, task_id TEXT,
+                component TEXT NOT NULL, event_type TEXT NOT NULL, severity TEXT NOT NULL,
+                duration_ms INTEGER, details_json TEXT NOT NULL, created_at_unix INTEGER NOT NULL
+            );
             INSERT INTO projects (id, name, root_path) VALUES ('test-project', 'Test Project', '.');
             "#,
         )
