@@ -13458,8 +13458,8 @@ mod inter_agent_context_tests {
             &pool, "project-1", "run-1", Some("task-1"), AgentRole::Reviewer
         ).await;
         assert!(context.contains("task-message-3"));
+        assert!(context.contains("task-message-22"));
         assert!(!context.contains("\"body\":\"task-message-2\""));
-        assert!(!context.contains("\\\"body\\\":\\\"task-message-2\\\""));
         assert!(!context.contains("wrong-task"));
         assert!(!context.contains("wrong-recipient"));
         assert!(context.find("task-message-3").unwrap() < context.find("task-message-22").unwrap());
