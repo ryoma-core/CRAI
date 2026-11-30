@@ -14,8 +14,9 @@ Implemented:
 Endpoints:
 - POST /api/knowledge/graph
 - GET /api/knowledge/graph?entity_type=...&as_of_unix=...&limit=...
+- GET /api/knowledge/entities/resolve?name=...&entity_type=...
 
-Ingest requires source claim IDs and stable entity identity keys. Entity extraction and entity resolution remain upstream responsibilities; the API does not perform NER or infer identity from matching names. Confidence factors are policy weights, not calibrated probabilities.
+Ingest requires source claim IDs and stable entity identity keys. Entity resolution currently performs exact canonical-name/alias matching and reports ambiguous matches without merging them. Entity extraction remains an upstream responsibility; the API does not perform NER or fuzzy identity inference. Confidence factors are policy weights, not calibrated probabilities.
 
 ## 2. Query & Reasoning
 
