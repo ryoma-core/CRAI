@@ -184,6 +184,19 @@ pub fn evaluate(input: AnnBenchmarkInput) -> Result<AnnBenchmarkReport, String> 
             ));
         }
 
+        if query
+            .exact_ids
+            .iter()
+            .chain(query.ann_ids.iter())
+            .chain(query.relevant_ids.iter())
+            .any(|id| id.trim().is_empty())
+        {
+            return Err(format!(
+                "query '{}' contains an empty result or relevance Chunk ID",
+                query.query_id
+            ));
+        }
+
         let exact = unique_prefix(&query.exact_ids, input.k);
         let ann = unique_prefix(&query.ann_ids, input.k);
         if exact.is_empty() {
@@ -374,6 +387,25 @@ mod tests {
 
         assert!((report.neighbor_recall_at_k - (2.0 / 3.0)).abs() < 1e-9);
         assert_eq!(report.ann_retrieval_recall_at_k, None);
+    }
+
+    #[test]
+    fn rejects_blank_chunk_ids_in_results_and_relevance_labels() {
+        for (exact, ann, relevant) in [
+            (vec![""], vec!["a"], vec!["a"]),
+            (vec!["a"], vec![" "], vec!["a"]),
+            (vec!["a"], vec!["a"], vec!["\\t"]),
+        ] {
+            let input = AnnBenchmarkInput {
+                generation_id: "gen-1".into(),
+                k: 2,
+                queries: vec![query("q1", &exact, &ann, &relevant)],
+                build_duration_ms: None,
+                resident_memory_bytes: None,
+                artifact_size_bytes: None,
+            };
+            assert!(evaluate(input).is_err());
+        }
     }
 
     #[test]
