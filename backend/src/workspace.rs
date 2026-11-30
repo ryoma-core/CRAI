@@ -2846,6 +2846,15 @@ pub async fn schedule_project_task(
     ))
 }
 
+fn dependency_graph_missing_reference_count(
+    graph: &std::collections::BTreeMap<String, Vec<String>>,
+) -> usize {
+    graph.values().map(|dependencies| {
+        let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
+        unique.into_iter().filter(|dependency| !graph.contains_key(*dependency)).count()
+    }).sum()
+}
+
 fn dependency_graph_has_cycle(
     graph: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> bool {
@@ -2959,6 +2968,7 @@ pub async fn list_ready_project_tasks(
     });
 
     let cycle_detected = dependency_graph_has_cycle(&dependency_graph);
+    let missing_dependency_count = dependency_graph_missing_reference_count(&dependency_graph);
     let active_dispatch_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=? AND status IN ('claimed','running')",
     ).bind(&project_id).fetch_one(&state.agent_db).await
@@ -2973,6 +2983,8 @@ pub async fn list_ready_project_tasks(
         "dependency_cycle_detected"
     } else if expired_lease_count > 0 {
         "lease_recovery_required"
+    } else if missing_dependency_count > 0 {
+        "missing_dependencies"
     } else if stalled {
         "dependency_stall_or_manual_gate"
     } else {
@@ -2991,6 +3003,7 @@ pub async fn list_ready_project_tasks(
             "active_dispatches":active_dispatch_count,
             "expired_leases":expired_lease_count,
             "dependency_cycle_detected":cycle_detected,
+            "missing_dependency_references":missing_dependency_count,
             "deadlock_suspected":deadlock_suspected,
             "interpretation":"A blocked dependency graph without active dispatches is a stall candidate, not proof of a runtime mutex deadlock."
         }
@@ -4541,7 +4554,7 @@ pub async fn apply_patch_batch(
 
 #[cfg(test)]
 mod scheduler_diagnostics_tests {
-    use super::dependency_graph_has_cycle;
+    use super::{dependency_graph_has_cycle, dependency_graph_missing_reference_count};
     use std::collections::BTreeMap;
 
     #[test]
@@ -4552,6 +4565,16 @@ mod scheduler_diagnostics_tests {
             ("c".to_string(), vec!["a".to_string()]),
         ]);
         assert!(dependency_graph_has_cycle(&graph));
+    }
+
+    #[test]
+    fn counts_missing_dependencies_without_misclassifying_them_as_cycles() {
+        let graph = BTreeMap::from([
+            ("a".to_string(), vec!["missing".to_string(), "missing".to_string()]),
+            ("b".to_string(), vec!["a".to_string()]),
+        ]);
+        assert!(!dependency_graph_has_cycle(&graph));
+        assert_eq!(dependency_graph_missing_reference_count(&graph), 1);
     }
 
     #[test]
