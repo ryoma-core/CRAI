@@ -1,6 +1,5 @@
 [CmdletBinding()]
 param(
-    [switch]$SkipUpdate,
     [switch]$SkipFrontendInstall,
     [switch]$UpdateOnly,
     [switch]$ListTests,
@@ -35,10 +34,10 @@ $AvailableTests = @(
 )
 
 if ($ListTests) {
-    Write-Host 'Available CRAI validation tests:'
+    Write-Host 'CRAI 검증 테스트 식별자:'
     $AvailableTests | ForEach-Object { Write-Host ("  {0}" -f $_) }
     Write-Host ''
-    Write-Host 'Examples:'
+    Write-Host '실행 예시:'
     Write-Host '  .\Update-CRAI.ps1 -Test BackendUnit'
     Write-Host '  .\Update-CRAI.ps1 -Test BackendUnit,FrontendBuild'
     Write-Host '  .\Update-CRAI.ps1 -Test All'
@@ -232,7 +231,7 @@ function Test-GitLabLogUploadAccess {
         else {
             Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Check API URL, network access, token type, and GitLab API permissions.'
         }
-        return [pscustomobject]@{ Allowed = $false; AuthMode = $null; Username = $null; UserId = $null }
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $null; Username = $null; UserId = $null; FailureReason = ("사용자 인증 실패(HTTP {0})" -f $lastResponse.StatusCode) }
     }
 
     $encodedProject = [Uri]::EscapeDataString($Project)
@@ -249,7 +248,7 @@ function Test-GitLabLogUploadAccess {
             Add-Diagnostic ("[UPLOAD-PREFLIGHT-RESPONSE] " + $safeBody)
         }
         Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Confirm the project path, token read_api/api permission, and access to the target repository.'
-        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id }
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = ("대상 Branch 권한 조회 실패(HTTP {0})" -f $branchResponse.StatusCode) }
     }
 
     try { $branchInfo = $branchResponse.Content | ConvertFrom-Json }
@@ -258,12 +257,12 @@ function Test-GitLabLogUploadAccess {
     if ($null -eq $branchInfo -or $branchInfo.can_push -ne $true) {
         Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Token identity '{0}' (id {1}) cannot push to protected branch '{2}'." -f $identity.username, $identity.id, $Branch)
         Add-Diagnostic '[UPLOAD-PREFLIGHT-HINT] Update the GitLab protected-branch Allowed to push policy or use a token owned by a user permitted to push. The updater will not bypass branch protection.'
-        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id }
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = ("사용자 '{0}'에게 '{1}' Push 권한이 없음" -f $identity.username, $Branch) }
     }
 
     $authLabel = if ($selectedAuthMode -eq 'Bearer') { 'Bearer' } else { 'PRIVATE-TOKEN' }
     Add-Diagnostic ("[UPLOAD-PREFLIGHT] Token identity: {0} (id {1}); branch: {2}; can_push=true; auth={3}" -f $identity.username, $identity.id, $Branch, $authLabel)
-    return [pscustomobject]@{ Allowed = $true; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id }
+    return [pscustomobject]@{ Allowed = $true; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = '' }
 }
 
 function Publish-RunLogs {
@@ -271,7 +270,7 @@ function Publish-RunLogs {
 
     $token = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_TOKEN')
     if ([string]::IsNullOrWhiteSpace($token)) {
-        $message = '[UPLOAD-SKIP] CRAI_GITLAB_TOKEN is not configured. Local logs were preserved.'
+        $message = '[로그 업로드 건너뜀] CRAI_GITLAB_TOKEN이 설정되지 않았습니다. 로컬 로그는 보존했습니다.'
         Write-Warning $message
         Add-Diagnostic $message
         return $false
@@ -285,7 +284,7 @@ function Publish-RunLogs {
     if ([string]::IsNullOrWhiteSpace($apiBase)) { $apiBase = 'https://gitlab.com/api/v4' }
 
     if ($branch -ne 'master') {
-        $message = "[UPLOAD-FAIL] Refusing to publish logs to non-master branch '$branch'."
+        $message = "[로그 업로드 거부] 대상 Branch가 master가 아닙니다: '$branch'. 로컬 로그는 보존했습니다."
         Write-Warning $message
         Add-Diagnostic $message
         return $false
@@ -293,7 +292,10 @@ function Publish-RunLogs {
 
     $preflight = Test-GitLabLogUploadAccess -ApiBase $apiBase -Project $project -Branch $branch -Token $token
     if (-not $preflight.Allowed) {
-        Write-Warning '[UPLOAD-FAIL] GitLab preflight rejected log publishing. Local logs were preserved.'
+        $reason = if ($preflight.FailureReason) { $preflight.FailureReason } else { '사전 인증 및 권한 검사 실패' }
+        $message = "[로그 업로드 실패] $reason. Repository 업데이트에는 영향을 주지 않았으며 로컬 로그를 보존했습니다."
+        Write-Warning $message
+        Add-Diagnostic $message
         return $false
     }
 
@@ -341,7 +343,7 @@ function Publish-RunLogs {
             elseif ($parsed.id) { $commit = $parsed.id.Substring(0, 8) }
         }
         catch { }
-        $message = "[UPLOAD-SUCCESS] Uploaded $($actions.Count) log files to $branch. Commit: $commit"
+        $message = "[로그 업로드 성공] $($actions.Count)개 로그 파일을 '$branch' Branch에 게시했습니다. Commit: $commit"
         Write-Host $message -ForegroundColor Green
         Add-Diagnostic $message
         return $true
@@ -349,7 +351,7 @@ function Publish-RunLogs {
 
     $bodyText = [string]$response.Content
     if ($bodyText.Length -gt 3000) { $bodyText = $bodyText.Substring(0, 3000) }
-    $message = "[UPLOAD-FAIL] GitLab commit API returned HTTP $($response.StatusCode)."
+    $message = "[로그 업로드 실패] GitLab Commit API가 HTTP $($response.StatusCode)를 반환했습니다. 로컬 로그는 보존했습니다."
     Write-Warning $message
     Add-Diagnostic $message
     if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
@@ -473,7 +475,7 @@ function Select-ValidationTests {
     catch { $interactive = $false }
 
     if (-not $interactive) {
-        Write-Host '[INFO] Non-interactive execution: selecting all validation tests.'
+        Write-Host '[안내] 대화형 입력이 없어 전체 검증 테스트를 선택합니다.'
         return @($AvailableTests)
     }
 
@@ -494,28 +496,28 @@ function Select-ValidationTests {
         'FrontendBuild'
     )
     $menuDescriptions = @(
-        'All validation tests',
-        'Backend Rust format check',
-        'Backend dependency refresh / cargo check',
-        'Backend unit tests',
-        'Backend release build',
-        'Asset Agent Python tests',
-        'Asset Agent Rust format check',
-        'Asset Agent Rust tests',
-        'Asset Agent Rust check',
-        'Frontend npm ci',
-        'Frontend lint',
-        'Frontend production build'
+        '전체 검증 테스트',
+        'Backend Rust 형식 검사',
+        'Backend 의존성 갱신 및 cargo check',
+        'Backend 단위 테스트',
+        'Backend Release 빌드',
+        'Asset Agent Python 테스트',
+        'Asset Agent Rust 형식 검사',
+        'Asset Agent Rust 테스트',
+        'Asset Agent Rust 검사',
+        'Frontend npm ci 설치',
+        'Frontend Lint 검사',
+        'Frontend 배포용 빌드'
     )
 
     Write-Host ''
-    Write-Host '========== CRAI Validation Menu =========='
+    Write-Host '========== CRAI 검증 메뉴 =========='
     for ($index = 0; $index -lt $menuNumbers.Count; $index++) {
         Write-Host ("  {0,2}) {1}" -f $menuNumbers[$index], $menuDescriptions[$index])
     }
-    Write-Host '  0) Update only (skip validation)'
+    Write-Host '  0) 업데이트만 실행 (검증 생략)'
     Write-Host ''
-    $choice = Read-Host 'Select one or more numbers separated by commas (example: 4,11), or A for all'
+    $choice = Read-Host '실행할 번호를 입력하세요 (여러 개는 쉼표로 구분, 전체는 A)'
     if ([string]::IsNullOrWhiteSpace($choice) -or $choice.Trim() -eq '0') { return @() }
     if ($choice.Trim() -match '^(?i:a|all)$') { return @($AvailableTests) }
 
@@ -546,14 +548,12 @@ try {
 
     $currentBranch = (& $Git -C $RepoRoot branch --show-current).Trim()
     if ($LASTEXITCODE -ne 0 -or $currentBranch -ne 'master') {
-        throw "Current branch must be master. Current branch: $currentBranch"
+        throw "현재 Branch는 master여야 합니다. 현재 Branch: $currentBranch"
     }
 
-    if (-not $SkipUpdate) {
-        Write-Host 'Fetching origin/master...'
-        & $Git -C $RepoRoot fetch origin master
-        if ($LASTEXITCODE -ne 0) { throw 'git fetch failed.' }
-    }
+    Write-Host '[업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...'
+    & $Git -C $RepoRoot fetch origin master
+    if ($LASTEXITCODE -ne 0) { throw 'GitLab master 업데이트 정보를 가져오지 못했습니다(git fetch 실패).' }
 
     $dirty = @(& $Git -C $RepoRoot status --porcelain)
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Git working tree.' }
@@ -570,33 +570,31 @@ try {
     }
     if ($unexpectedChanges.Count -gt 0) {
         $details = $unexpectedChanges -join [Environment]::NewLine
-        throw ("Uncommitted source changes detected. Preserve or commit them before updating:" + [Environment]::NewLine + $details)
+        throw ("커밋되지 않은 소스 변경 사항이 있어 업데이트를 중단했습니다. 변경 사항을 보존하거나 Commit한 뒤 다시 실행하세요:" + [Environment]::NewLine + $details)
     }
     if ($dirty.Count -gt 0) {
-        Write-Warning 'Cargo.lock changes detected. They will be preserved; the updater will not reset or clean them.'
+        Write-Warning 'Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.'
     }
 
-    if (-not $SkipUpdate) {
-        & $Git -C $RepoRoot merge-base --is-ancestor HEAD origin/master
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Local master is not an ancestor of origin/master. Refusing to merge divergent history.'
-        }
-        & $Git -C $RepoRoot merge --ff-only origin/master
-        if ($LASTEXITCODE -ne 0) { throw 'Fast-forward update failed. Local changes were not discarded.' }
+    Write-Host '[업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...'
+    & $Git -C $RepoRoot merge-base --is-ancestor HEAD origin/master
+    if ($LASTEXITCODE -ne 0) {
+        throw '로컬 master와 원격 master의 이력이 갈라져 있어 자동 업데이트를 중단했습니다. 수동으로 이력을 확인해야 합니다.'
     }
+    & $Git -C $RepoRoot merge --ff-only origin/master
+    if ($LASTEXITCODE -ne 0) { throw 'Fast-forward 업데이트에 실패했습니다. 로컬 변경 사항은 삭제하지 않았습니다.' }
 
-    Write-Host ("Repository: {0}" -f $RepoRoot)
-    Write-Host ("HEAD: {0}" -f ((& $Git -C $RepoRoot rev-parse --short HEAD).Trim()))
+    Write-Host ("[업데이트 완료] Repository: {0}" -f $RepoRoot) -ForegroundColor Green
+    Write-Host ("[현재 버전] HEAD: {0}" -f ((& $Git -C $RepoRoot rev-parse --short HEAD).Trim()))
 
     $updatedScriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
     if ($updatedScriptHash -ne $InitialScriptHash) {
-        Write-Host '[INFO] Update-CRAI.ps1 changed during update. Restarting with the new version.'
+        Write-Host '[안내] Updater 스크립트가 갱신되어 새 버전으로 다시 실행합니다.'
         if ($TranscriptStarted) {
             Stop-Transcript | Out-Null
             $TranscriptStarted = $false
         }
         $restartArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
-        if ($SkipUpdate) { $restartArgs += '-SkipUpdate' }
         if ($SkipFrontendInstall) { $restartArgs += '-SkipFrontendInstall' }
         if ($UpdateOnly) { $restartArgs += '-UpdateOnly' }
         if ($ListTests) { $restartArgs += '-ListTests' }
@@ -617,10 +615,10 @@ try {
 
     Write-Host ''
     if ($selectedTests.Count -eq 0) {
-        Write-Host '[INFO] Update completed. No validation tests selected.'
+        Write-Host '[완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.' -ForegroundColor Green
     }
     else {
-        Write-Host ("[INFO] Selected tests: {0}" -f ($selectedTests -join ', '))
+        Write-Host ("[검증 대상] {0}" -f ($selectedTests -join ', '))
     }
 
     $needsCargo = @($selectedTests | Where-Object { $_ -match '^(Backend|AssetRust)' }).Count -gt 0
@@ -689,13 +687,13 @@ try {
     }
 
     Write-Host ''
-    Write-Host '========== VALIDATION SUMMARY ==========' -ForegroundColor Cyan
+    Write-Host '========== 검증 결과 요약 ==========' -ForegroundColor Cyan
     if ($Results.Count -gt 0) { $Results | Format-Table -AutoSize }
     $failed = @($Results | Where-Object { $_.Status -eq 'FAIL' }).Count
     $passed = @($Results | Where-Object { $_.Status -eq 'PASS' }).Count
-    Write-Host ("Passed: {0}; Failed: {1}" -f $passed, $failed)
-    Write-Host ("Summary log: {0}" -f $LogPath)
-    Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
+    Write-Host ("성공: {0}; 실패: {1}" -f $passed, $failed)
+    Write-Host ("요약 로그: {0}" -f $LogPath)
+    Write-Host ("상세 진단 로그: {0}" -f $DiagnosticsLogPath)
 
     if ($failed -gt 0) {
         $RunStatus = 'FAILED'
@@ -705,9 +703,9 @@ try {
 }
 catch {
     $RunStatus = 'FAILED'
-    Write-Host ("FATAL: {0}" -f $_.Exception.Message) -ForegroundColor Red
-    Write-Host ("Summary log: {0}" -f $LogPath)
-    Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
+    Write-Host ("[오류] {0}" -f $_.Exception.Message) -ForegroundColor Red
+    Write-Host ("요약 로그: {0}" -f $LogPath)
+    Write-Host ("상세 진단 로그: {0}" -f $DiagnosticsLogPath)
     exit 1
 }
 finally {
@@ -728,6 +726,6 @@ finally {
         [void](Publish-RunLogs -Paths @($LogPath, $DiagnosticsLogPath) -Status $RunStatus)
     }
     catch {
-        Write-Warning ("[UPLOAD-FAIL] Log publishing error. Local logs were preserved: {0}" -f $_.Exception.Message)
+        Write-Warning ("[로그 업로드 오류] Repository 업데이트 결과에는 영향을 주지 않았습니다. 로컬 로그 보존 위치: {0}. 원인: {1}" -f $LogDirectory, $_.Exception.Message)
     }
 }

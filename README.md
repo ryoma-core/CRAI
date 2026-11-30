@@ -274,7 +274,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-UpdateCRAI.ps1
 
 ## Windows Updater 사용 및 GitLab 로그 업로드
 
-`Update-CRAI.ps1`은 Windows PowerShell 5.1에서 Repository 업데이트와 선택적 검증을 수행한다. 테스트를 선택하거나 업데이트만 수행할 수 있다.
+`Update-CRAI.ps1`은 실행할 때마다 먼저 원격 `master`를 가져와 로컬 `master`를 Fast-forward로 업데이트한 뒤 선택적 검증을 수행한다. 로그 업로드나 검증 단계의 실패가 이미 완료된 Repository 업데이트를 되돌리지는 않는다.
 
 ```powershell
 # 선택 가능한 검증 항목
@@ -292,13 +292,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-UpdateCRAI.ps1
 # 업데이트만 수행하고 테스트는 생략
 .\Update-CRAI.ps1 -UpdateOnly
 
-# 업데이트 없이 Backend Unit Tests 실행
-.\Update-CRAI.ps1 -SkipUpdate -Test BackendUnit
 ```
 
 지원하는 테스트 이름: `BackendFormat`, `BackendDependencyRefresh`, `BackendUnit`, `BackendRelease`, `AssetPython`, `AssetRustFormat`, `AssetRustTest`, `AssetRustCheck`, `FrontendInstall`, `FrontendLint`, `FrontendBuild`.
 
-Updater 로그는 로컬 `%LOCALAPPDATA%\CRAI\logs`에 보존한다. GitLab 로그 업로드가 설정된 경우 `update-logs/` 경로에 별도 Commit으로 게시한다. 필요한 환경 변수는 다음과 같다.
+Updater 로그는 로컬 `%LOCALAPPDATA%\CRAI\logs`에 보존한다. GitLab 로그 업로드가 설정된 경우 `update-logs/` 경로에 별도 Commit으로 게시한다. 로그 업로드 실패는 경고로만 처리하며 Repository 업데이트 결과를 실패로 바꾸지 않는다. 필요한 환경 변수는 다음과 같다.
 
 - `CRAI_GITLAB_TOKEN`: GitLab Personal Access Token. Repository Commits API 쓰기에는 `api` scope가 필요하다.
 - `CRAI_GITLAB_PROJECT`: 기본값 `jim186918/CRAI`
