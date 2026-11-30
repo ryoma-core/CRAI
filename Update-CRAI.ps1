@@ -182,77 +182,59 @@ function Test-GitLabLogUploadAccess {
         [string]$Token
     )
 
-    $userUri = $ApiBase.TrimEnd('/') + '/user'
-    $authModes = @('PrivateToken', 'Bearer')
-    $identity = $null
-    $selectedAuthMode = $null
-    $lastResponse = $null
-
-    foreach ($mode in $authModes) {
-        $candidate = Invoke-GitLabRequest -Uri $userUri -Method 'GET' -Token $Token -AuthMode $mode
-        Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식: HTTP {1}" -f $mode, $candidate.StatusCode)
-        $lastResponse = $candidate
-        if ($candidate.StatusCode -eq 200) {
-            try { $identity = $candidate.Content | ConvertFrom-Json }
-            catch { $identity = $null }
-            if ($null -ne $identity -and $identity.id) {
-                $selectedAuthMode = $mode
-                break
-            }
-        }
-        # GitLab 환경/Token 종류에 따라 PRIVATE-TOKEN과 Bearer 처리 결과가 다를 수 있으므로
-        # 401뿐 아니라 403 등 실패 응답에서도 두 인증 헤더 방식을 모두 시험합니다.
-    }
-
-    if ($null -eq $identity -or [string]::IsNullOrWhiteSpace($selectedAuthMode)) {
-        $safeBody = [string]$lastResponse.Content
-        if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
-        Add-Diagnostic ("[로그 업로드 사전 검사 실패] GitLab 사용자 인증에 실패했습니다. HTTP {0}." -f $lastResponse.StatusCode)
-        Add-GitLabResponseHeadersToDiagnostics -Headers $lastResponse.Headers -Token $Token
-        if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
-            Add-Diagnostic ("[GitLab 응답 본문] " + $safeBody)
-        }
-        if ($lastResponse.StatusCode -eq 401) {
-            Add-Diagnostic '[원인 추정] Token이 잘못되었거나 만료되었거나 지원하는 인증 헤더 형식으로 승인되지 않았습니다.'
-        }
-        elseif ($lastResponse.StatusCode -eq 403) {
-            Add-Diagnostic '[원인 추정] Token 인증은 되었지만 사용자 API 조회가 거부되었습니다. Token 종류와 API 권한을 확인하세요. Personal Access Token의 api scope를 권장합니다.'
-        }
-        else {
-            Add-Diagnostic '[확인 항목] API URL, 네트워크 연결, Token 종류 및 GitLab API 권한을 확인하세요.'
-        }
-        return [pscustomobject]@{ Allowed = $false; AuthMode = $null; Username = $null; UserId = $null; FailureReason = ("사용자 인증 실패(HTTP {0})" -f $lastResponse.StatusCode) }
-    }
-
+    # Do not call /user here. A valid fine-grained token can be forbidden
+    # from reading the user's profile while still having project access.
+    # Probe the exact project/branch resource that this updater needs.
     $encodedProject = [Uri]::EscapeDataString($Project)
     $encodedBranch = [Uri]::EscapeDataString($Branch)
     $branchUri = $ApiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/branches/' + $encodedBranch
-    $branchResponse = Invoke-GitLabRequest -Uri $branchUri -Method 'GET' -Token $Token -AuthMode $selectedAuthMode
 
-    if ($branchResponse.StatusCode -ne 200) {
+    $selectedAuthMode = $null
+    $branchResponse = $null
+    foreach ($mode in @('PrivateToken', 'Bearer')) {
+        $candidate = Invoke-GitLabRequest -Uri $branchUri -Method 'GET' -Token $Token -AuthMode $mode
+        Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, 프로젝트 Branch 조회: HTTP {1}" -f $mode, $candidate.StatusCode)
+        $branchResponse = $candidate
+        if ($candidate.StatusCode -eq 200) {
+            $selectedAuthMode = $mode
+            break
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($selectedAuthMode)) {
         $safeBody = [string]$branchResponse.Content
         if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
-        Add-Diagnostic ("[로그 업로드 사전 검사 실패] 대상 Branch 권한을 조회하지 못했습니다. HTTP {0}." -f $branchResponse.StatusCode)
+        Add-Diagnostic ("[로그 업로드 사전 검사 실패] CRAI 프로젝트의 '{0}' Branch 조회가 거부되었습니다. HTTP {1}." -f $Branch, $branchResponse.StatusCode)
         Add-GitLabResponseHeadersToDiagnostics -Headers $branchResponse.Headers -Token $Token
         if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
             Add-Diagnostic ("[GitLab 응답 본문] " + $safeBody)
         }
-        Add-Diagnostic '[확인 항목] Project 경로, Token의 read_api/api 권한 및 Repository 접근 권한을 확인하세요.'
-        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = ("대상 Branch 권한 조회 실패(HTTP {0})" -f $branchResponse.StatusCode) }
+        Add-Diagnostic '[확인 항목] Token의 프로젝트 접근 범위와 read_api/api 또는 Fine-grained Repository 읽기 권한을 확인하세요.'
+        return [pscustomobject]@{
+            Allowed = $false
+            AuthMode = $null
+            Username = $null
+            UserId = $null
+            FailureReason = ("프로젝트 Branch 조회 실패(HTTP {0})" -f $branchResponse.StatusCode)
+        }
     }
 
     try { $branchInfo = $branchResponse.Content | ConvertFrom-Json }
     catch { $branchInfo = $null }
 
-    if ($null -eq $branchInfo -or $branchInfo.can_push -ne $true) {
-        Add-Diagnostic ("[로그 업로드 사전 검사 실패] 사용자 '{0}'(id {1})에게 보호 Branch '{2}' Push 권한이 없습니다." -f $identity.username, $identity.id, $Branch)
-        Add-Diagnostic '[확인 항목] GitLab Protected Branch의 Allowed to push 정책 또는 Token 소유자의 권한을 확인하세요. Updater는 Branch 보호를 우회하지 않습니다.'
-        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = ("사용자 '{0}'에게 '{1}' Push 권한이 없음" -f $identity.username, $Branch) }
+    if ($null -eq $branchInfo) {
+        Add-Diagnostic '[로그 업로드 사전 검사 실패] GitLab Branch API 응답을 JSON으로 해석하지 못했습니다.'
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $null; UserId = $null; FailureReason = 'Branch API 응답 해석 실패' }
     }
 
-    $authLabel = if ($selectedAuthMode -eq 'Bearer') { 'Bearer' } else { 'PRIVATE-TOKEN' }
-    Add-Diagnostic ("[로그 업로드 사전 검사 통과] 사용자: {0}(id {1}); Branch: {2}; Push 권한 확인; 인증 방식: {3}" -f $identity.username, $identity.id, $Branch, $authLabel)
-    return [pscustomobject]@{ Allowed = $true; AuthMode = $selectedAuthMode; Username = $identity.username; UserId = $identity.id; FailureReason = '' }
+    if ($branchInfo.can_push -ne $true) {
+        Add-Diagnostic ("[로그 업로드 사전 검사 실패] Token이 '{0}' Branch를 조회했지만 Push 권한은 없습니다." -f $Branch)
+        Add-Diagnostic '[확인 항목] GitLab Protected Branch 정책과 Token 소유자의 역할을 확인하세요. Updater는 Branch 보호를 우회하지 않습니다.'
+        return [pscustomobject]@{ Allowed = $false; AuthMode = $selectedAuthMode; Username = $null; UserId = $null; FailureReason = ("'{0}' Branch Push 권한 없음" -f $Branch) }
+    }
+
+    Add-Diagnostic ("[로그 업로드 사전 검사 통과] 프로젝트: {0}; Branch: {1}; Push 권한 확인; 인증 방식: {2}" -f $Project, $Branch, $selectedAuthMode)
+    return [pscustomobject]@{ Allowed = $true; AuthMode = $selectedAuthMode; Username = $null; UserId = $null; FailureReason = '' }
 }
 
 function Publish-RunLogs {
