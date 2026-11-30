@@ -477,38 +477,260 @@ function Select-ValidationTests {
         return @($AvailableTests)
     }
 
-    $menu = @(
-        @{ Number = '1'; Name = 'All'; Description = '전체 검증' },
-        @{ Number = '2'; Name = 'BackendFormat'; Description = 'Backend Rust format check' },
-        @{ Number = '3'; Name = 'BackendDependencyRefresh'; Description = 'Backend dependency refresh / cargo check' },
-        @{ Number = '4'; Name = 'BackendUnit'; Description = 'Backend unit tests' },
-        @{ Number = '5'; Name = 'BackendRelease'; Description = 'Backend release build' },
-        @{ Number = '6'; Name = 'AssetPython'; Description = 'Asset Agent Python tests' },
-        @{ Number = '7'; Name = 'AssetRustFormat'; Description = 'Asset Agent Rust format check' },
-        @{ Number = '8'; Name = 'AssetRustTest'; Description = 'Asset Agent Rust tests' },
-        @{ Number = '9'; Name = 'AssetRustCheck'; Description = 'Asset Agent Rust check' },
-        @{ Number = '10'; Name = 'FrontendInstall'; Description = 'Frontend npm ci' },
-        @{ Number = '11'; Name = 'FrontendLint'; Description = 'Frontend lint' },
-        @{ Number = '12'; Name = 'FrontendBuild'; Description = 'Frontend production build' }
+    # Use parallel arrays instead of inline hashtable literals here.
+    # This keeps the menu parser-compatible with Windows PowerShell 5.1.
+    $menuNumbers = @('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12')
+    $menuNames = @(
+        'All',
+        'BackendFormat',
+        'BackendDependencyRefresh',
+        'BackendUnit',
+        'BackendRelease',
+        'AssetPython',
+        'AssetRustFormat',
+        'AssetRustTest',
+        'AssetRustCheck',
+        'FrontendInstall',
+        'FrontendLint',
+        'FrontendBuild'
+    )
+    $menuDescriptions = @(
+        'All validation tests',
+        'Backend Rust format check',
+        'Backend dependency refresh / cargo check',
+        'Backend unit tests',
+        'Backend release build',
+        'Asset Agent Python tests',
+        'Asset Agent Rust format check',
+        'Asset Agent Rust tests',
+        'Asset Agent Rust check',
+        'Frontend npm ci',
+        'Frontend lint',
+        'Frontend production build'
     )
 
     Write-Host ''
     Write-Host '========== CRAI Validation Menu =========='
-    foreach ($item in $menu) {
-        Write-Host ("  {0,2}) {1}" -f $item.Number, $item.Description)
+    for ($index = 0; $index -lt $menuNumbers.Count; $index++) {
+        Write-Host ("  {0,2}) {1}" -f $menuNumbers[$index], $menuDescriptions[$index])
     }
     Write-Host '  0) Update only (skip validation)'
     Write-Host ''
     $choice = Read-Host 'Select one or more numbers separated by commas (example: 4,11), or A for all'
     if ([string]::IsNullOrWhiteSpace($choice) -or $choice.Trim() -eq '0') { return @() }
-    if ($choice.Trim() -match '^(?i:a|all)$') { return @($AvailableTests) }
+    if ($choice.Trim() -match '^(?i:a|all)
+}
+
+try {
+    Start-Transcript -Path $LogPath -Force
+    $TranscriptStarted = $true
+    Set-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value ("CRAI validation diagnostics | {0}" -f (Get-Date -Format o))
+
+    $Git = (Get-Command git -ErrorAction Stop).Source
+    $root = (& $Git -C $RepoRoot rev-parse --show-toplevel 2>$null)
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($root)) {
+        throw "Script directory is not a Git repository: $RepoRoot"
+    }
+    if (([IO.Path]::GetFullPath($root.Trim())) -ne ([IO.Path]::GetFullPath($RepoRoot))) {
+        throw 'Run this script from the CRAI repository root.'
+    }
+
+    $currentBranch = (& $Git -C $RepoRoot branch --show-current).Trim()
+    if ($LASTEXITCODE -ne 0 -or $currentBranch -ne 'master') {
+        throw "Current branch must be master. Current branch: $currentBranch"
+    }
+
+    if (-not $SkipUpdate) {
+        Write-Host 'Fetching origin/master...'
+        & $Git -C $RepoRoot fetch origin master
+        if ($LASTEXITCODE -ne 0) { throw 'git fetch failed.' }
+    }
+
+    $dirty = @(& $Git -C $RepoRoot status --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Git working tree.' }
+    $unexpectedChanges = @()
+    foreach ($entry in $dirty) {
+        if ($entry.Length -lt 4) {
+            $unexpectedChanges += $entry
+            continue
+        }
+        $changedPath = $entry.Substring(3).Trim('"')
+        if ($changedPath -notin @('backend/Cargo.lock', 'asset-agent/Cargo.lock')) {
+            $unexpectedChanges += $entry
+        }
+    }
+    if ($unexpectedChanges.Count -gt 0) {
+        $details = $unexpectedChanges -join [Environment]::NewLine
+        throw ("Uncommitted source changes detected. Preserve or commit them before updating:" + [Environment]::NewLine + $details)
+    }
+    if ($dirty.Count -gt 0) {
+        Write-Warning 'Cargo.lock changes detected. They will be preserved; the updater will not reset or clean them.'
+    }
+
+    if (-not $SkipUpdate) {
+        & $Git -C $RepoRoot merge-base --is-ancestor HEAD origin/master
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Local master is not an ancestor of origin/master. Refusing to merge divergent history.'
+        }
+        & $Git -C $RepoRoot merge --ff-only origin/master
+        if ($LASTEXITCODE -ne 0) { throw 'Fast-forward update failed. Local changes were not discarded.' }
+    }
+
+    Write-Host ("Repository: {0}" -f $RepoRoot)
+    Write-Host ("HEAD: {0}" -f ((& $Git -C $RepoRoot rev-parse --short HEAD).Trim()))
+
+    $updatedScriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+    if ($updatedScriptHash -ne $InitialScriptHash) {
+        Write-Host '[INFO] Update-CRAI.ps1 changed during update. Restarting with the new version.'
+        if ($TranscriptStarted) {
+            Stop-Transcript | Out-Null
+            $TranscriptStarted = $false
+        }
+        $restartArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+        if ($SkipUpdate) { $restartArgs += '-SkipUpdate' }
+        if ($SkipFrontendInstall) { $restartArgs += '-SkipFrontendInstall' }
+        if ($UpdateOnly) { $restartArgs += '-UpdateOnly' }
+        if ($ListTests) { $restartArgs += '-ListTests' }
+        if (@($Test).Count -gt 0) {
+            $restartArgs += '-Test'
+            $restartArgs += @($Test)
+        }
+        $restartText = ($restartArgs | ForEach-Object { ConvertTo-ProcessArgument -Argument ([string]$_) }) -join ' '
+        $restartProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $restartText -NoNewWindow -Wait -PassThru
+        $RunStatus = 'RESTARTED'
+        exit [int]$restartProcess.ExitCode
+    }
+
+    $selectedTests = @(Select-ValidationTests -Requested @($Test))
+    if ($SkipFrontendInstall) {
+        $selectedTests = @($selectedTests | Where-Object { $_ -ne 'FrontendInstall' })
+    }
+
+    Write-Host ''
+    if ($selectedTests.Count -eq 0) {
+        Write-Host '[INFO] Update completed. No validation tests selected.'
+    }
+    else {
+        Write-Host ("[INFO] Selected tests: {0}" -f ($selectedTests -join ', '))
+    }
+
+    $needsCargo = @($selectedTests | Where-Object { $_ -match '^(Backend|AssetRust)' }).Count -gt 0
+    $needsNpm = @($selectedTests | Where-Object { $_ -match '^Frontend' }).Count -gt 0
+    $needsPython = $selectedTests -contains 'AssetPython'
+
+    if ($needsCargo) { $Cargo = (Get-Command cargo -ErrorAction Stop).Source }
+    if ($needsNpm) {
+        $npmCommand = Get-Command npm.cmd -ErrorAction SilentlyContinue
+        if (-not $npmCommand) { $npmCommand = Get-Command npm -ErrorAction Stop }
+        $Npm = $npmCommand.Source
+    }
+    if ($needsPython) {
+        $pythonPrefix = @()
+        if (Get-Command py -ErrorAction SilentlyContinue) {
+            $Python = (Get-Command py).Source
+            $pythonPrefix = @('-3')
+        }
+        elseif (Get-Command python3 -ErrorAction SilentlyContinue) {
+            $Python = (Get-Command python3).Source
+        }
+        elseif (Get-Command python -ErrorAction SilentlyContinue) {
+            $Python = (Get-Command python).Source
+        }
+        else {
+            throw 'AssetPython was selected, but no Python interpreter (py, python3, python) was found.'
+        }
+    }
+
+    foreach ($testName in $selectedTests) {
+        switch ($testName) {
+            'BackendFormat' {
+                [void](Invoke-Check 'Backend Rust format' $Cargo @('fmt', '--manifest-path', 'backend/Cargo.toml', '--', '--check') $RepoRoot)
+            }
+            'BackendDependencyRefresh' {
+                [void](Invoke-Check 'Backend dependency lockfile refresh' $Cargo @('check', '--manifest-path', 'backend/Cargo.toml') $RepoRoot)
+            }
+            'BackendUnit' {
+                [void](Invoke-Check 'Backend unit tests' $Cargo @('test', '--manifest-path', 'backend/Cargo.toml', '--locked') $RepoRoot)
+            }
+            'BackendRelease' {
+                [void](Invoke-Check 'Backend release build' $Cargo @('build', '--manifest-path', 'backend/Cargo.toml', '--release', '--locked') $RepoRoot)
+            }
+            'AssetPython' {
+                [void](Invoke-Check 'Asset Agent Python tests' $Python ($pythonPrefix + @('-m', 'unittest', 'discover', '-s', 'asset-agent/tests', '-v')) $RepoRoot)
+            }
+            'AssetRustFormat' {
+                [void](Invoke-Check 'Asset Agent Rust format' $Cargo @('fmt', '--manifest-path', 'asset-agent/Cargo.toml', '--', '--check') $RepoRoot)
+            }
+            'AssetRustTest' {
+                [void](Invoke-Check 'Asset Agent Rust tests' $Cargo @('test', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot)
+            }
+            'AssetRustCheck' {
+                [void](Invoke-Check 'Asset Agent Rust check' $Cargo @('check', '--manifest-path', 'asset-agent/Cargo.toml') $RepoRoot)
+            }
+            'FrontendInstall' {
+                [void](Invoke-Check 'Frontend npm ci' $Npm @('ci', '--prefix', 'frontend') $RepoRoot)
+            }
+            'FrontendLint' {
+                [void](Invoke-Check 'Frontend lint' $Npm @('run', 'lint', '--prefix', 'frontend') $RepoRoot)
+            }
+            'FrontendBuild' {
+                [void](Invoke-Check 'Frontend production build' $Npm @('run', 'build', '--prefix', 'frontend') $RepoRoot)
+            }
+        }
+    }
+
+    Write-Host ''
+    Write-Host '========== VALIDATION SUMMARY ==========' -ForegroundColor Cyan
+    if ($Results.Count -gt 0) { $Results | Format-Table -AutoSize }
+    $failed = @($Results | Where-Object { $_.Status -eq 'FAIL' }).Count
+    $passed = @($Results | Where-Object { $_.Status -eq 'PASS' }).Count
+    Write-Host ("Passed: {0}; Failed: {1}" -f $passed, $failed)
+    Write-Host ("Summary log: {0}" -f $LogPath)
+    Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
+
+    if ($failed -gt 0) {
+        $RunStatus = 'FAILED'
+        exit 1
+    }
+    $RunStatus = 'SUCCEEDED'
+}
+catch {
+    $RunStatus = 'FAILED'
+    Write-Host ("FATAL: {0}" -f $_.Exception.Message) -ForegroundColor Red
+    Write-Host ("Summary log: {0}" -f $LogPath)
+    Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
+    exit 1
+}
+finally {
+    if ($TranscriptStarted) {
+        try { Stop-Transcript | Out-Null }
+        catch { Write-Warning ("Could not stop transcript cleanly: {0}" -f $_.Exception.Message) }
+        $TranscriptStarted = $false
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $LogPath)) {
+            Set-Content -LiteralPath $LogPath -Encoding UTF8 -Value 'CRAI updater transcript could not be started.'
+        }
+        if (-not (Test-Path -LiteralPath $DiagnosticsLogPath)) {
+            Set-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value 'CRAI updater diagnostics'
+        }
+        Add-Diagnostic ("Run status: {0}" -f $RunStatus)
+        Add-Diagnostic ("Finished: {0}" -f (Get-Date -Format o))
+        [void](Publish-RunLogs -Paths @($LogPath, $DiagnosticsLogPath) -Status $RunStatus)
+    }
+    catch {
+        Write-Warning ("[UPLOAD-FAIL] Log publishing error. Local logs were preserved: {0}" -f $_.Exception.Message)
+    }
+}
+) { return @($AvailableTests) }
 
     $selected = @()
     foreach ($number in ($choice -split ',' | ForEach-Object { $_.Trim() })) {
-        $item = @($menu | Where-Object { $_.Number -eq $number })
-        if ($item.Count -eq 0) { throw "Invalid menu selection '$number'." }
-        if ($item[0].Name -eq 'All') { return @($AvailableTests) }
-        if ($selected -notcontains $item[0].Name) { $selected += $item[0].Name }
+        $menuIndex = [array]::IndexOf($menuNumbers, $number)
+        if ($menuIndex -lt 0) { throw "Invalid menu selection '$number'." }
+        $selectedName = $menuNames[$menuIndex]
+        if ($selectedName -eq 'All') { return @($AvailableTests) }
+        if ($selected -notcontains $selectedName) { $selected += $selectedName }
     }
     return $selected
 }

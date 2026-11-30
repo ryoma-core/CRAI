@@ -262,6 +262,16 @@ Invoke-RestMethod http://127.0.0.1:8080/api/runtime/status | ConvertTo-Json -Dep
 
 Process를 수동으로 종료하기 전에 `crai status`와 관련 Error Log를 확인하세요. Launcher는 관리 대상 PID를 검증하고 관련 없는 Process의 종료를 거부합니다. Port 또는 실행 파일 이름만으로 Process를 강제 종료해 이 보호 기능을 우회하지 마세요.
 
+## Windows PowerShell 스크립트 문법 검사
+
+Updater를 실행하기 전에 Windows PowerShell 5.1 Parser로 문법만 검사할 수 있다. 이 검사는 Git 업데이트, 테스트, GitLab 로그 업로드를 수행하지 않는다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-UpdateCRAI.ps1
+```
+
+`[SYNTAX-PASS]`가 출력된 경우에만 Updater를 실행한다. 문법 오류가 있으면 파일명, 줄, 열 및 Parser 오류를 출력하고 종료한다.
+
 ## Windows Updater 사용 및 GitLab 로그 업로드
 
 `Update-CRAI.ps1`은 Windows PowerShell 5.1에서 Repository 업데이트와 선택적 검증을 수행한다. 테스트를 선택하거나 업데이트만 수행할 수 있다.
