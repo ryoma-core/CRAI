@@ -33,21 +33,18 @@ upload_latest_log() {
     local api_base="${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
     local file_path="OCI-TEST-LATEST.log"
     local encoded_project="${project//\//%2F}"
-    local encoded_file_path
-    encoded_file_path="$(python3 - "$file_path" <<'PY'
-import sys
-from urllib.parse import quote
-print(quote(sys.argv[1], safe=""))
-PY
-)"
-    local endpoint="$api_base/projects/$encoded_project/repository/files/$encoded_file_path"
+    local encoded_file_path=""
+    local endpoint=""
     local upload_file="$PIPELINE_LOG"
     local temp_upload=""
+    local payload_file=""
     local response_file=""
     local http_code=""
     local curl_status=0
     local max_bytes=4000000
     local commit_message="chore(test): refresh OCI validation log [skip ci]"
+
+    api_base="${api_base%/}"
 
     if [ -z "$token" ]; then
         log "[UPLOAD-SKIP] CRAI_GITLAB_TOKEN is not configured; local log: $PIPELINE_LOG"
@@ -58,73 +55,151 @@ PY
         return 0
     fi
     if ! command -v python3 >/dev/null 2>&1; then
-        log "[UPLOAD-FAIL] python3 is required to URL-encode the GitLab API request; local log: $PIPELINE_LOG"
+        log "[UPLOAD-FAIL] python3 is required to build and validate the GitLab JSON request; local log: $PIPELINE_LOG"
+        return 0
+    fi
+    if [ ! -r "$PIPELINE_LOG" ]; then
+        log "[UPLOAD-FAIL] Pipeline log is missing or unreadable: $PIPELINE_LOG"
         return 0
     fi
 
-    local log_bytes
-    log_bytes="$(wc -c < "$PIPELINE_LOG")"
-    if [ "$log_bytes" -gt "$max_bytes" ]; then
-        temp_upload="$(mktemp)"
-        {
-            printf '[NOTICE] Original log was %s bytes; only the latest %s bytes follow.\n' "$log_bytes" "$max_bytes"
-            tail -c "$max_bytes" "$PIPELINE_LOG"
-        } > "$temp_upload"
-        upload_file="$temp_upload"
+    encoded_file_path="$(python3 - "$file_path" <<'PY'
+import sys
+from urllib.parse import quote
+print(quote(sys.argv[1], safe=""))
+PY
+)" || {
+        log "[UPLOAD-FAIL] Could not URL-encode the repository file path."
+        return 0
+    }
+    endpoint="$api_base/projects/$encoded_project/repository/files/$encoded_file_path"
+
+    # Normalize the log to valid UTF-8 before embedding it in JSON. Keep the
+    # upload bounded so an unusually large test log cannot create a huge API body.
+    temp_upload="$(mktemp)" || {
+        log "[UPLOAD-FAIL] Could not create a temporary upload file."
+        return 0
+    }
+    if ! python3 - "$PIPELINE_LOG" "$temp_upload" "$max_bytes" <<'PY'
+import sys
+source, destination, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+with open(source, "rb") as stream:
+    content = stream.read().decode("utf-8", errors="replace").encode("utf-8")
+if len(content) > limit:
+    notice = (
+        f"[NOTICE] Original log was {len(content)} bytes; "
+        f"only the latest {limit} bytes follow.\n"
+    ).encode("utf-8")
+    content = notice + content[-limit:].decode("utf-8", errors="replace").encode("utf-8")
+with open(destination, "wb") as stream:
+    stream.write(content)
+PY
+    then
+        log "[UPLOAD-FAIL] Could not prepare a UTF-8 upload copy."
+        rm -f "$temp_upload"
+        return 0
+    fi
+    upload_file="$temp_upload"
+
+    payload_file="$(mktemp)" || {
+        log "[UPLOAD-FAIL] Could not create a temporary JSON payload."
+        rm -f "$temp_upload"
+        return 0
+    }
+    response_file="$(mktemp)" || {
+        log "[UPLOAD-FAIL] Could not create a temporary API response file."
+        rm -f "$temp_upload" "$payload_file"
+        return 0
+    }
+
+    # GitLab Repository Files API requires a JSON request body. Serialize with
+    # Python (never shell-escape log text), then parse the exact bytes again
+    # before curl sends them. This catches malformed/truncated JSON locally.
+    build_json_payload() {
+        python3 - "$upload_file" "$branch" "$commit_message" "$payload_file" <<'PY'
+import json
+import sys
+source, branch, message, destination = sys.argv[1:5]
+with open(source, "r", encoding="utf-8", errors="replace") as stream:
+    content = stream.read()
+payload = {
+    "branch": branch,
+    "commit_message": message,
+    "content": content,
+}
+with open(destination, "w", encoding="utf-8", newline="") as stream:
+    json.dump(payload, stream, ensure_ascii=True, separators=(",", ":"))
+    stream.write("\n")
+with open(destination, "r", encoding="utf-8") as stream:
+    verified = json.load(stream)
+if verified != payload:
+    raise SystemExit("JSON round-trip validation mismatch")
+for key in ("branch", "commit_message", "content"):
+    if key not in verified:
+        raise SystemExit(f"JSON payload is missing required field: {key}")
+PY
+    }
+
+    if ! build_json_payload; then
+        log "[UPLOAD-FAIL] JSON payload construction or round-trip validation failed."
+        rm -f "$temp_upload" "$payload_file" "$response_file"
+        return 0
     fi
 
-    response_file="$(mktemp)"
-    log "[UPLOAD] Publishing GitLab file $file_path on branch $branch."
+    local payload_bytes
+    payload_bytes="$(wc -c < "$payload_file")"
+    log "[UPLOAD] Publishing GitLab file $file_path on branch $branch (JSON payload: $payload_bytes bytes)."
 
-    # Use application/x-www-form-urlencoded instead of a hand-built JSON body.
-    # curl performs the required escaping, including embedded newlines, quotes,
-    # percent signs and non-ASCII log text. This avoids malformed-JSON failures.
-    if http_code="$(curl --silent --show-error --retry 2 --retry-delay 2 --max-time 90 \
+    if http_code="$(curl --silent --show-error --retry 2 --retry-delay 2 \
+        --connect-timeout 15 --max-time 120 \
         --output "$response_file" --write-out '%{http_code}' \
         --request PUT \
         --header "PRIVATE-TOKEN: $token" \
-        --data-urlencode "branch=$branch" \
-        --data-urlencode "commit_message=$commit_message" \
-        --data-urlencode "content@$upload_file" \
+        --header "Accept: application/json" \
+        --header "Content-Type: application/json; charset=utf-8" \
+        --data-binary "@$payload_file" \
         "$endpoint")"; then
         curl_status=0
     else
         curl_status=$?
     fi
 
-    # A 404 means the repository file does not exist yet; create it with POST.
+    # If the file does not exist, rebuild the JSON with the create commit
+    # message and retry once with POST.
     if [ "$curl_status" -eq 0 ] && [ "$http_code" = "404" ]; then
         commit_message="chore(test): add OCI validation log [skip ci]"
-        : > "$response_file"
-        if http_code="$(curl --silent --show-error --max-time 90 \
-            --output "$response_file" --write-out '%{http_code}' \
-            --request POST \
-            --header "PRIVATE-TOKEN: $token" \
-            --data-urlencode "branch=$branch" \
-            --data-urlencode "commit_message=$commit_message" \
-            --data-urlencode "content@$upload_file" \
-            "$endpoint")"; then
-            curl_status=0
+        if build_json_payload; then
+            : > "$response_file"
+            if http_code="$(curl --silent --show-error --connect-timeout 15 --max-time 120 \
+                --output "$response_file" --write-out '%{http_code}' \
+                --request POST \
+                --header "PRIVATE-TOKEN: $token" \
+                --header "Accept: application/json" \
+                --header "Content-Type: application/json; charset=utf-8" \
+                --data-binary "@$payload_file" \
+                "$endpoint")"; then
+                curl_status=0
+            else
+                curl_status=$?
+            fi
         else
-            curl_status=$?
+            curl_status=1
+            http_code="payload-build-failed"
         fi
     fi
 
     if [ "$curl_status" -eq 0 ] && [[ "$http_code" =~ ^20[01]$ ]]; then
-        printf '[UPLOAD-SUCCESS] GitLab published %s (HTTP %s).\n' "$file_path" "$http_code"
+        log "[UPLOAD-SUCCESS] GitLab published $file_path (HTTP $http_code)."
     else
-        printf '[UPLOAD-FAIL] GitLab upload failed (curl=%s, HTTP=%s).\n' "$curl_status" "${http_code:-unknown}"
+        log "[UPLOAD-FAIL] GitLab upload failed (curl=$curl_status, HTTP=${http_code:-unknown})."
         if [ -s "$response_file" ]; then
-            printf '[UPLOAD-RESPONSE] GitLab API response:\n'
-            sed -n '1,20p' "$response_file"
+            log "[UPLOAD-RESPONSE] GitLab API response:"
+            sed -n '1,30p' "$response_file" | tee -a "$PIPELINE_LOG"
         fi
-        printf '[UPLOAD-INFO] Local log retained at %s\n' "$PIPELINE_LOG"
+        log "[UPLOAD-INFO] Local log retained at $PIPELINE_LOG"
     fi
 
-    rm -f "$response_file"
-    if [ -n "$temp_upload" ]; then
-        rm -f "$temp_upload"
-    fi
+    rm -f "$temp_upload" "$payload_file" "$response_file"
     return 0
 }
 
@@ -216,7 +291,7 @@ export CARGO_INCREMENTAL="${CRAI_CARGO_INCREMENTAL:-0}"
 log "[INFO] Cargo build jobs: $CARGO_BUILD_JOBS"
 log "[INFO] Cargo incremental: $CARGO_INCREMENTAL"
 
-run_step "Backend Cargo Check (online dependency resolution)" cargo check --manifest-path backend/Cargo.toml
+run_step "Backend Cargo Check (locked, reproducible dependency resolution)" cargo check --locked --manifest-path backend/Cargo.toml
 
 # Keep test compilation and execution memory constrained on OCI.
 export CARGO_PROFILE_TEST_DEBUG="${CRAI_TEST_DEBUG_INFO:-0}"
