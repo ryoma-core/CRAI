@@ -546,14 +546,18 @@ fn load_checkpoint_store(
     let mut directories = fs::read_dir(&checkpoint_root)
         .map_err(|error| format!("Embedding checkpoint root read failed: {error}"))?
         .map(|entry| {
-            entry
-                .map(|entry| entry.path())
-                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
+            let entry = entry
+                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
+            let is_directory = entry
+                .file_type()
+                .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?
+                .is_dir();
+            Ok::<_, String>((entry.path(), is_directory))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    directories.sort();
-    for directory in directories {
-        if !directory.is_dir() {
+    directories.sort_by(|left, right| left.0.cmp(&right.0));
+    for (directory, is_directory) in directories {
+        if !is_directory {
             continue;
         }
 
@@ -612,17 +616,20 @@ fn load_checkpoint_store(
         let mut shard_paths = fs::read_dir(&directory)
             .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
             .map(|entry| {
-                entry
-                    .map(|entry| entry.path())
-                    .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
+                let entry = entry
+                    .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
+                let is_file = entry
+                    .file_type()
+                    .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?
+                    .is_file();
+                Ok::<_, String>((entry.path(), is_file))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        shard_paths.retain(|path| {
-            path.extension().and_then(|value| value.to_str()) == Some("jsonl")
-                && path.is_file()
+        shard_paths.retain(|(path, is_file)| {
+            *is_file && path.extension().and_then(|value| value.to_str()) == Some("jsonl")
         });
-        shard_paths.sort();
-        for path in shard_paths {
+        shard_paths.sort_by(|left, right| left.0.cmp(&right.0));
+        for (path, _) in shard_paths {
             let batch = EmbeddingStore::load_with_model_alias(
                 &path,
                 model_id,
@@ -960,26 +967,17 @@ mod tests {
         save_checkpoint_batch(&checkpoint_dir, "test-model", &first_batch, None).unwrap();
         save_checkpoint_batch(&checkpoint_dir, "test-model", &second_batch, Some(2)).unwrap();
 
-        let mut expected_paths = fs::read_dir(&checkpoint_dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        expected_paths.sort();
-        let expected_shared = if expected_paths[0]
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with(
-                &hex::encode({
-                    let mut hasher = Sha256::new();
-                    for record in &first_batch {
-                        hasher.update(record.chunk_id.as_bytes());
-                        hasher.update([0]);
-                    }
-                    hasher.finalize()
-                })[..16],
-            )
-        {
+        let batch_hash = |records: &[EmbeddingRecord]| {
+            let mut hasher = Sha256::new();
+            for record in records {
+                hasher.update(record.chunk_id.as_bytes());
+                hasher.update([0]);
+            }
+            hex::encode(hasher.finalize())
+        };
+        let first_hash = batch_hash(&first_batch);
+        let second_hash = batch_hash(&second_batch);
+        let expected_shared = if first_hash < second_hash {
             vec![0.8, 0.9]
         } else {
             vec![0.1, 0.2]
