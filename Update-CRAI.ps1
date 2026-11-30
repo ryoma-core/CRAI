@@ -210,10 +210,11 @@ function Publish-RunLogs {
 
         $bytes = [System.IO.File]::ReadAllBytes($path)
         $content = [System.Text.Encoding]::UTF8.GetString($bytes)
-        $sections += @(
+        $section = @(
             "========== $([System.IO.Path]::GetFileName($path)) =========="
             $content.TrimEnd()
         ) -join [Environment]::NewLine
+        $sections += $section
     }
 
     $fullContent = @(
@@ -248,7 +249,13 @@ function Publish-RunLogs {
     }
 
     if ($response.StatusCode -in @(200, 201)) {
-        $message = "[로그 업로드 성공] '$filePath' 파일 전체 내용을 덮어썼습니다. Commit: $($response.StatusCode)"
+        $commit = 'created'
+        try {
+            $parsed = $response.Content | ConvertFrom-Json
+            if ($parsed.commit_id) { $commit = $parsed.commit_id.Substring(0, 8) }
+        }
+        catch { }
+        $message = "[로그 업로드 성공] '$filePath' 파일 전체 내용을 덮어썼습니다. Commit: $commit"
         Write-Host $message -ForegroundColor Green
         Add-Diagnostic $message
         return $true
