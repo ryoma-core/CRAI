@@ -4763,7 +4763,7 @@ async fn retrieve_acquisition_context(
                 "source_url":url,
                 "title":title,
                 "source_sha256":source_hash,
-                "source_claim_id":claim_id,
+                "source_claim_id":claim_id.clone(),
                 "matching_sections":[{
                     "section_index":0,
                     "heading":"Verified Knowledge Graph Relation",
