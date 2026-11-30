@@ -27,36 +27,17 @@ log() {
 }
 
 upload_latest_log() {
-    local token="${CRAI_GITLAB_TOKEN:-}"
-    local project="${CRAI_GITLAB_PROJECT:-jim186918/CRAI}"
-    local branch="${CRAI_GITLAB_BRANCH:-master}"
-    local api_base="${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
-    local file_path="OCI-TEST-LATEST.log"
-    local encoded_project="${project//\//%2F}"
-    local encoded_file_path=""
-    local endpoint=""
-    local upload_file="$PIPELINE_LOG"
-    local temp_upload=""
-    local payload_file=""
-    local response_file=""
-    local response_headers_file=""
-    local http_code=""
-    local curl_status=0
-    local max_bytes=4000000
-    local commit_message="chore(test): refresh OCI validation log [skip ci]"
-
-    api_base="${api_base%/}"
+    local token="\${CRAI_GITLAB_TOKEN:-}"
+    local project="\${CRAI_GITLAB_PROJECT:-jim186918/CRAI}"
+    local branch="\${CRAI_GITLAB_BRANCH:-master}"
+    local api_base="\${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
 
     if [ -z "$token" ]; then
         log "[UPLOAD-SKIP] CRAI_GITLAB_TOKEN is not configured; local log: $PIPELINE_LOG"
         return 0
     fi
-    if ! command -v curl >/dev/null 2>&1; then
-        log "[UPLOAD-FAIL] curl is not installed; local log: $PIPELINE_LOG"
-        return 0
-    fi
     if ! command -v python3 >/dev/null 2>&1; then
-        log "[UPLOAD-FAIL] python3 is required to build and validate the GitLab JSON request; local log: $PIPELINE_LOG"
+        log "[UPLOAD-FAIL] python3 is required for the GitLab API request; local log: $PIPELINE_LOG"
         return 0
     fi
     if [ ! -r "$PIPELINE_LOG" ]; then
@@ -64,152 +45,106 @@ upload_latest_log() {
         return 0
     fi
 
-    encoded_file_path="$(python3 - "$file_path" <<'PY'
-import sys
-from urllib.parse import quote
-print(quote(sys.argv[1], safe=""))
-PY
-)" || {
-        log "[UPLOAD-FAIL] Could not URL-encode the repository file path."
-        return 0
-    }
-    endpoint="$api_base/projects/$encoded_project/repository/files/$encoded_file_path"
-
-    # Normalize the log to valid UTF-8 before embedding it in JSON. Keep the
-    # upload bounded so an unusually large test log cannot create a huge API body.
-    temp_upload="$(mktemp)" || {
-        log "[UPLOAD-FAIL] Could not create a temporary upload file."
-        return 0
-    }
-    if ! python3 - "$PIPELINE_LOG" "$temp_upload" "$max_bytes" <<'PY'
-import sys
-source, destination, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
-with open(source, "rb") as stream:
-    content = stream.read().decode("utf-8", errors="replace").encode("utf-8")
-if len(content) > limit:
-    notice = (
-        f"[NOTICE] Original log was {len(content)} bytes; "
-        f"only the latest {limit} bytes follow.\n"
-    ).encode("utf-8")
-    content = notice + content[-limit:].decode("utf-8", errors="replace").encode("utf-8")
-with open(destination, "wb") as stream:
-    stream.write(content)
-PY
-    then
-        log "[UPLOAD-FAIL] Could not prepare a UTF-8 upload copy."
-        rm -f "$temp_upload"
-        return 0
-    fi
-    upload_file="$temp_upload"
-
-    payload_file="$(mktemp)" || {
-        log "[UPLOAD-FAIL] Could not create a temporary JSON payload."
-        rm -f "$temp_upload"
-        return 0
-    }
-    response_file="$(mktemp)" || {
-        log "[UPLOAD-FAIL] Could not create a temporary API response file."
-        rm -f "$temp_upload" "$payload_file"
-        return 0
-    }
-    response_headers_file="$(mktemp)" || {
-        log "[UPLOAD-FAIL] Could not create a temporary API response-header file."
-        rm -f "$temp_upload" "$payload_file" "$response_file"
-        return 0
-    }
-
-    # GitLab Repository Files API requires a JSON request body. Serialize with
-    # Python (never shell-escape log text), then parse the exact bytes again
-    # before curl sends them. This catches malformed/truncated JSON locally.
-    build_json_payload() {
-        python3 - "$upload_file" "$branch" "$commit_message" "$payload_file" <<'PY'
+    # Send serialized JSON bytes directly with Python's HTTP client.
+    CRAI_GITLAB_TOKEN="$token" \
+    CRAI_GITLAB_PROJECT="$project" \
+    CRAI_GITLAB_BRANCH="$branch" \
+    CRAI_GITLAB_API_URL="$api_base" \
+    python3 - "$PIPELINE_LOG" <<'PY' | tee -a "$PIPELINE_LOG"
 import json
+import os
 import sys
-source, branch, message, destination = sys.argv[1:5]
-with open(source, "r", encoding="utf-8", errors="replace") as stream:
-    content = stream.read()
-payload = {
-    "branch": branch,
-    "commit_message": message,
-    "content": content,
+import urllib.error
+import urllib.parse
+import urllib.request
+
+log_path = sys.argv[1]
+token = os.environ["CRAI_GITLAB_TOKEN"]
+project = os.environ["CRAI_GITLAB_PROJECT"]
+branch = os.environ["CRAI_GITLAB_BRANCH"]
+api_base = os.environ["CRAI_GITLAB_API_URL"].rstrip("/")
+file_path = "OCI-TEST-LATEST.log"
+max_bytes = 4_000_000
+
+with open(log_path, "rb") as stream:
+    content = stream.read().decode("utf-8", errors="replace")
+encoded_content = content.encode("utf-8")
+if len(encoded_content) > max_bytes:
+    tail = encoded_content[-max_bytes:].decode("utf-8", errors="replace")
+    content = (
+        f"[NOTICE] Original log exceeded {max_bytes} bytes; latest bytes follow.\n"
+        + tail
+    )
+
+project_path = urllib.parse.quote(project, safe="")
+file_name = urllib.parse.quote(file_path, safe="")
+url = f"{api_base}/projects/{project_path}/repository/files/{file_name}"
+headers = {
+    "PRIVATE-TOKEN": token,
+    "Accept": "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": "CRAI-OCI-Test-Uploader/1.0",
 }
-with open(destination, "w", encoding="utf-8", newline="") as stream:
-    json.dump(payload, stream, ensure_ascii=True, separators=(",", ":"))
-    stream.write("\n")
-with open(destination, "r", encoding="utf-8") as stream:
-    verified = json.load(stream)
-if verified != payload:
-    raise SystemExit("JSON round-trip validation mismatch")
-for key in ("branch", "commit_message", "content"):
-    if key not in verified:
-        raise SystemExit(f"JSON payload is missing required field: {key}")
-PY
+
+def send(method, commit_message):
+    payload = {
+        "branch": branch,
+        "commit_message": commit_message,
+        "content": content,
     }
+    body = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    if json.loads(body.decode("utf-8")) != payload:
+        raise RuntimeError("JSON round-trip validation failed")
+    request = urllib.request.Request(
+        url, data=body, headers=headers, method=method
+    )
+    print(
+        f"[UPLOAD-REQUEST] method={method} content_type=application/json "
+        f"body_bytes={len(body)} endpoint={url}",
+        flush=True,
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            status = response.status
+            response_headers = response.headers
+            response_body = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as error:
+        status = error.code
+        response_headers = error.headers
+        response_body = error.read().decode("utf-8", errors="replace")
+    except Exception as error:
+        print(f"[UPLOAD-TRANSPORT-FAIL] {type(error).__name__}: {error}")
+        return None, "", None
 
-    if ! build_json_payload; then
-        log "[UPLOAD-FAIL] JSON payload construction or round-trip validation failed."
-        rm -f "$temp_upload" "$payload_file" "$response_file"
-        return 0
-    fi
+    print(f"[UPLOAD-HTTP] {status}")
+    for name in ("content-type", "x-request-id", "x-gitlab-meta", "ratelimit-remaining"):
+        value = response_headers.get(name)
+        if value:
+            print(f"[UPLOAD-HEADER] {name}: {value}")
+    if response_body:
+        print(f"[UPLOAD-RESPONSE] {response_body[:4000]}")
+    return status, response_body, response_headers
 
-    local payload_bytes
-    payload_bytes="$(wc -c < "$payload_file")"
-    log "[UPLOAD] Publishing GitLab file $file_path on branch $branch (JSON payload: $payload_bytes bytes)."
-
-    if http_code="$(curl --silent --show-error --retry 2 --retry-delay 2 \
-        --connect-timeout 15 --max-time 120 \
-        --output "$response_file" --dump-header "$response_headers_file" --write-out '%{http_code}' \
-        --request PUT \
-        --header "PRIVATE-TOKEN: $token" \
-        --header "Accept: application/json" \
-        --header "Content-Type: application/json" \
-        --data "@$payload_file" \
-        "$endpoint")"; then
-        curl_status=0
-    else
-        curl_status=$?
-    fi
-
-    # If the file does not exist, rebuild the JSON with the create commit
-    # message and retry once with POST.
-    if [ "$curl_status" -eq 0 ] && [ "$http_code" = "404" ]; then
-        commit_message="chore(test): add OCI validation log [skip ci]"
-        if build_json_payload; then
-            : > "$response_file"
-            if http_code="$(curl --silent --show-error --connect-timeout 15 --max-time 120 \
-                --output "$response_file" --dump-header "$response_headers_file" --write-out '%{http_code}' \
-                --request POST \
-                --header "PRIVATE-TOKEN: $token" \
-                --header "Accept: application/json" \
-                --header "Content-Type: application/json" \
-                --data "@$payload_file" \
-                "$endpoint")"; then
-                curl_status=0
-            else
-                curl_status=$?
-            fi
-        else
-            curl_status=1
-            http_code="payload-build-failed"
-        fi
-    fi
-
-    if [ "$curl_status" -eq 0 ] && [[ "$http_code" =~ ^20[01]$ ]]; then
-        log "[UPLOAD-SUCCESS] GitLab published $file_path (HTTP $http_code)."
-    else
-        log "[UPLOAD-FAIL] GitLab upload failed (curl=$curl_status, HTTP=${http_code:-unknown})."
-        if [ -s "$response_headers_file" ]; then
-            log "[UPLOAD-RESPONSE-HEADERS] GitLab response headers:"
-            sed -n '1,20p' "$response_headers_file" | tee -a "$PIPELINE_LOG"
-        fi
-        if [ -s "$response_file" ]; then
-            log "[UPLOAD-RESPONSE] GitLab API response:"
-            sed -n '1,30p' "$response_file" | tee -a "$PIPELINE_LOG"
-        fi
-        log "[UPLOAD-INFO] Local log retained at $PIPELINE_LOG"
-    fi
-
-    rm -f "$temp_upload" "$payload_file" "$response_file" "$response_headers_file"
+try:
+    status, response_body, _ = send(
+        "PUT", "chore(test): refresh OCI validation log [skip ci]"
+    )
+    if status == 404:
+        print("[UPLOAD-INFO] File not found; retrying as file creation.")
+        status, response_body, _ = send(
+            "POST", "chore(test): add OCI validation log [skip ci]"
+        )
+    if status in (200, 201):
+        print(f"[UPLOAD-SUCCESS] GitLab published {file_path} (HTTP {status}).")
+    elif status is not None:
+        print(f"[UPLOAD-FAIL] GitLab rejected upload (HTTP {status}).")
+    else:
+        print("[UPLOAD-FAIL] GitLab request did not receive an HTTP response.")
+except Exception as error:
+    print(f"[UPLOAD-FAIL] {type(error).__name__}: {error}")
+PY
     return 0
 }
 
