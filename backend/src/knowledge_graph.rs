@@ -130,30 +130,34 @@ async fn ensure_entity(
     {
         return Err("Entity name, type, or aliases exceed validation bounds".into());
     }
-    let existing_type: Option<String> = sqlx::query_scalar(
-        "SELECT entity_type FROM knowledge_graph_entities WHERE identity_key=?",
+    let existing = sqlx::query(
+        "SELECT entity_type,canonical_name,aliases_json
+         FROM knowledge_graph_entities WHERE identity_key=?",
     )
     .bind(identity_key)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| e.to_string())?;
-    if existing_type.as_deref().is_some_and(|existing| existing != entity_type) {
+    if existing.as_ref().is_some_and(|row| row.get::<String,_>("entity_type") != entity_type) {
         return Err("An identity_key cannot be reassigned to a different entity_type".into());
     }
-    let existing_aliases: Option<String> = sqlx::query_scalar(
-        "SELECT aliases_json FROM knowledge_graph_entities WHERE identity_key=?",
-    )
-    .bind(identity_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    let existing_name = existing.as_ref().map(|row| row.get::<String,_>("canonical_name"));
+    let existing_aliases = existing.as_ref().map(|row| row.get::<String,_>("aliases_json"));
     let mut alias_set = std::collections::BTreeSet::<String>::new();
     for alias in input.aliases.iter().map(|value| value.trim()) {
         alias_set.insert(alias.to_string());
     }
+    if let Some(previous_name) = existing_name {
+        if canonical_key(&previous_name) != key {
+            alias_set.insert(previous_name);
+        }
+    }
     if let Some(raw) = existing_aliases {
         if let Ok(previous) = serde_json::from_str::<Vec<String>>(&raw) {
-            alias_set.extend(previous.into_iter().filter(|value| !value.trim().is_empty() && value.len() <= 256));
+            alias_set.extend(previous.into_iter().filter(|value| {
+                !value.trim().is_empty() && value.len() <= 256
+                    && canonical_key(value) != key
+            }));
         }
     }
     if alias_set.len() > 64 {
@@ -264,16 +268,19 @@ pub async fn resolve_entity(
     {
         return Err(err(StatusCode::BAD_REQUEST, "Entity name or type is invalid"));
     }
+    let entity_type = query.entity_type.as_deref()
+        .map(|value| value.trim().to_lowercase());
     let rows = sqlx::query(
         "SELECT id,entity_type,canonical_name,identity_key,aliases_json
          FROM knowledge_graph_entities
          WHERE (? IS NULL OR entity_type=?)
-         ORDER BY entity_type,canonical_key LIMIT 2000",
-    ).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref())
+         ORDER BY entity_type,canonical_key LIMIT 2001",
+    ).bind(entity_type.as_deref()).bind(entity_type.as_deref())
      .fetch_all(&state.agent_db).await
      .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let scan_truncated = rows.len() > 2000;
     let mut matches = Vec::new();
-    for row in rows {
+    for row in rows.into_iter().take(2000) {
         let name: String = row.get("canonical_name");
         let aliases: Vec<String> = serde_json::from_str(&row.get::<String,_>("aliases_json"))
             .unwrap_or_default();
@@ -294,16 +301,23 @@ pub async fn resolve_entity(
             }));
         }
     }
-    let status = match matches.len() {
-        0 => "unresolved",
-        1 => "resolved",
-        _ => "ambiguous",
+    let status = if scan_truncated {
+        "incomplete"
+    } else {
+        match matches.len() {
+            0 => "unresolved",
+            1 => "resolved",
+            _ => "ambiguous",
+        }
     };
     Ok(Json(json!({
         "status":status,
         "query":query.name,
+        "entity_type":entity_type,
         "matches":matches,
-        "policy":"Exact canonical-name/alias matching only; ambiguous identities are returned, never merged automatically."
+        "scan_limit":2000,
+        "scan_truncated":scan_truncated,
+        "policy":"Exact canonical-name/alias matching only; ambiguous identities are returned, never merged automatically. An incomplete scan is not a definitive resolution."
     })))
 }
 
