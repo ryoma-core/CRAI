@@ -260,12 +260,18 @@ if command -v df >/dev/null 2>&1; then
 fi
 
 # 환경변수가 없고 터미널에서 직접 실행한 경우 한국어 선택 메뉴를 표시한다.
+# 기본값을 대입하기 전에 환경변수의 명시적 설정 여부를 확인한다.
+SHOW_TEST_MENU=0
+if [ -t 0 ] && [ -z "${CRAI_TEST_GROUP+x}" ] && [ -z "${CRAI_TEST_MODE+x}" ]; then
+    SHOW_TEST_MENU=1
+fi
+
 # CI 및 스크립트 자동화에서는 기존 기본 동작(all + fast)을 그대로 사용한다.
 CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
 CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
 CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
 
-if [ -t 0 ] && [ -z "${CRAI_TEST_GROUP+x}" ] && [ -z "${CRAI_TEST_MODE+x}" ]; then
+if [ "$SHOW_TEST_MENU" -eq 1 ]; then
     while true; do
         printf '\n'
         printf '%s\n' '========== CRAI 테스트 메뉴 =========='
