@@ -65,6 +65,12 @@ fn extract_numbered_items(text: &str) -> Vec<NumberedItem> {
     items
 }
 
+fn label_has_word_prefix(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|suffix| {
+        suffix.is_empty() || suffix.starts_with(char::is_whitespace)
+    })
+}
+
 fn item_matches(requested: &NumberedItem, answered: &[NumberedItem]) -> bool {
     answered.iter().any(|candidate| {
         if candidate.number != requested.number {
@@ -72,8 +78,8 @@ fn item_matches(requested: &NumberedItem, answered: &[NumberedItem]) -> bool {
         }
 
         candidate.label == requested.label
-            || candidate.label.contains(&requested.label)
-            || requested.label.contains(&candidate.label)
+            || label_has_word_prefix(&candidate.label, &requested.label)
+            || label_has_word_prefix(&requested.label, &candidate.label)
     })
 }
 
@@ -198,6 +204,30 @@ mod tests {
 
         validate_response(&mut response, "1. Ownership\n2. Borrowing\n3. Lifetime");
 
+        assert_eq!(response["crai_completeness"]["status"], "complete");
+    }
+
+    #[test]
+    fn does_not_accept_substring_heading_collisions() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "1. Authentication" }
+            }]
+        });
+        validate_response(&mut response, "1. Auth");
+        assert_eq!(response["crai_completeness"]["status"], "incomplete");
+    }
+
+    #[test]
+    fn accepts_heading_with_additional_words_at_word_boundary() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "1. Ownership model and borrowing rules" }
+            }]
+        });
+        validate_response(&mut response, "1. Ownership");
         assert_eq!(response["crai_completeness"]["status"], "complete");
     }
 
