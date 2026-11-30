@@ -564,6 +564,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(search_knowledge_sources),
         )
         .route(
+            "/api/knowledge/entities/resolve",
+            get(knowledge_graph::resolve_entity),
+        )
+        .route(
             "/api/knowledge/graph",
             get(knowledge_graph::list_graph).post(knowledge_graph::ingest),
         )
