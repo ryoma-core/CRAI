@@ -1,0 +1,137 @@
+==================================================
+CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
+Started (UTC): 20261130_024512_UTC
+Project: /home/ubuntu/CRAI
+==================================================
+
+========== ENVIRONMENT ==========
+[INFO] Host: rust-server
+[INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+[INFO] Git branch: master
+[INFO] Git commit: 6f61453bd626b71a539e7bbe7189515faac7b67d
+[INFO] Git status:
+?? test-logs/
+?? update.sh
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.5 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+[INFO] CPU cores: 2
+               total        used        free      shared  buff/cache   available
+Mem:           952Mi       405Mi       108Mi       4.0Mi       577Mi       546Mi
+Swap:          4.0Gi       167Mi       3.8Gi
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        45G   27G   18G  60% /
+[OK] cargo: /home/ubuntu/.cargo/bin/cargo
+[OK] rustc: /home/ubuntu/.cargo/bin/rustc
+[OK] docker: /usr/bin/docker
+[INFO] Cargo: cargo 1.99.1 (5f94df478 2026-08-27)
+[INFO] Rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+[INFO] Docker: Docker version 29.10.0, build fdd4b8e
+[INFO] Cargo build jobs: 1
+[INFO] Cargo incremental: 0
+
+========== Backend Cargo Check (locked, reproducible dependency resolution) ==========
+    Updating crates.io index
+error: cannot update the lock file /home/ubuntu/CRAI/backend/Cargo.lock because --locked was passed to prevent this
+help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.
+[FAIL] Backend Cargo Check (locked, reproducible dependency resolution) (exit=101)
+[INFO] Cargo test debug info: 0
+[INFO] Cargo test codegen units: 16
+[INFO] Rust test threads: 1
+
+========== Backend Cargo Test (locked, memory constrained) ==========
+    Updating crates.io index
+error: cannot update the lock file /home/ubuntu/CRAI/backend/Cargo.lock because --locked was passed to prevent this
+help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.
+[FAIL] Backend Cargo Test (locked, memory constrained) (exit=101)
+[OK] backend/Cargo.lock unchanged.
+
+========== OCI Docker Compose Configuration ==========
+[PASS] OCI Docker Compose Configuration
+
+========== OCI Frontend Docker Image Build ==========
+ Image crai-frontend-ui:local Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 530B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 1.06kB done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
+#3 DONE 0.6s
+
+#4 [internal] load metadata for docker.io/library/node:22-bookworm-slim
+#4 DONE 0.7s
+
+#5 [internal] load .dockerignore
+#5 transferring context: 131B done
+#5 DONE 0.0s
+
+#6 [internal] load build context
+#6 transferring context: 1.55kB done
+#6 DONE 0.0s
+
+#7 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+#7 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.1s done
+#7 DONE 0.1s
+
+#8 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#8 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.1s done
+#8 DONE 0.1s
+
+#9 [frontend-build 5/6] COPY frontend/ ./
+#9 CACHED
+
+#10 [frontend-build 6/6] RUN npm run build
+#10 CACHED
+
+#11 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
+#11 CACHED
+
+#12 [frontend-build 2/6] WORKDIR /app
+#12 CACHED
+
+#13 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
+#13 CACHED
+
+#14 [frontend-build 4/6] RUN npm ci
+#14 CACHED
+
+#15 [frontend-runtime 3/3] COPY nginx.conf /etc/nginx/conf.d/default.conf
+#15 CACHED
+
+#16 exporting to image
+#16 exporting layers 0.1s done
+#16 exporting manifest sha256:ef0b84a73ea5dba782240e192137a4a80b5a01cf5cf6f26a16dc6f634efef1f6
+#16 exporting manifest sha256:ef0b84a73ea5dba782240e192137a4a80b5a01cf5cf6f26a16dc6f634efef1f6 done
+#16 exporting config sha256:9ba3c5e49a0991e6827ed10f98e62ee07926feb9c566439b017daf7c8d5a76a2 done
+#16 exporting attestation manifest sha256:8e3560c425ac0c8ea98f658bba2e1e96741c089d86f4c3de9837c8003a9532ef 0.1s done
+#16 exporting manifest list sha256:26c37bc818c9195cce6cca2bcbc9ba383b086b123948cc1d09d033438797edc7
+#16 exporting manifest list sha256:26c37bc818c9195cce6cca2bcbc9ba383b086b123948cc1d09d033438797edc7 0.0s done
+#16 naming to docker.io/library/crai-frontend-ui:local done
+#16 unpacking to docker.io/library/crai-frontend-ui:local 0.1s done
+#16 DONE 0.4s
+
+#17 resolving provenance for metadata file
+#17 DONE 0.0s
+ Image crai-frontend-ui:local Built 
+[PASS] OCI Frontend Docker Image Build
+
+==================================================
+CRAI PIPELINE SUMMARY
+==================================================
+Total steps : 4
+Passed      : 2
+Failed      : 2
+Skipped     : 0
+Local logs  : /home/ubuntu/CRAI/test-logs/20261130_024512_UTC
+[FAILED] CRAI PIPELINE
+
+[EXIT] test.sh exit code: 1
