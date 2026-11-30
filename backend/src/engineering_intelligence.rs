@@ -559,14 +559,20 @@ pub async fn record_completion_judgement_in_transaction(
     let mut links=Vec::new();
     for task_id in &task_ids {
         let mut task_links=sqlx::query(
-            "SELECT id,criterion_id,status,test_kind,test_ref,compiler_check_id
+            "SELECT id,task_id,criterion_id,status,test_kind,test_ref,compiler_check_id
              FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY criterion_id,id"
         ).bind(project_id).bind(task_id).fetch_all(&mut **tx).await?;
         links.append(&mut task_links);
     }
-    let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),"criterion_id":r.get::<String,_>("criterion_id"),
+    let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),
+        "task_id":r.get::<String,_>("task_id"),"criterion_id":r.get::<String,_>("criterion_id"),
         "status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
         "compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
+    // A run is not complete if even one dispatched task has no acceptance mapping.
+    // Checking only the flattened link list would allow another task's passing
+    // links to hide a completely unmapped dispatched task.
+    let all_dispatched_tasks_mapped=!task_ids.is_empty()&&task_ids.iter().all(|task_id|
+        links.iter().any(|link|link.get::<String,_>("task_id")==*task_id));
     let items=results.as_array().cloned().unwrap_or_default();
     let latest_applied_patch_index=items.iter().enumerate()
         .filter_map(|(index,item)|is_applied_patch_result(item).then_some(index)).last();
@@ -592,12 +598,15 @@ pub async fn record_completion_judgement_in_transaction(
     let all_links_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
     let (verdict,rationale)=if any_failed || verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)) {
         ("reject","At least one mapped acceptance test or executable verification failed.")
-    }else if matches!(run_status,"completed"|"awaiting_user_verification")&&all_links_passed&&review_ok&&verification_ok {
-        ("approve","All mapped acceptance tests passed, executable verification passed, and an independent-runtime post-change review is evidence-consistent.")
+    }else if matches!(run_status,"completed"|"awaiting_user_verification")&&all_dispatched_tasks_mapped&&all_links_passed&&review_ok&&verification_ok {
+        ("approve","Every dispatched task has acceptance mappings; all mapped acceptance tests passed, executable verification passed, and an independent-runtime post-change review is evidence-consistent.")
     }else{
-        ("defer","Required acceptance mappings, fresh executable verification, or independent-runtime review evidence are missing or incomplete.")
+        ("defer","One or more dispatched tasks lack acceptance mappings, or required acceptance evidence, fresh executable verification, or independent-runtime review evidence is missing or incomplete.")
     };
     let evidence=json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
+        "all_dispatched_tasks_mapped":all_dispatched_tasks_mapped,
+        "unmapped_dispatched_task_ids":task_ids.iter().filter(|task_id|
+            !links.iter().any(|link|link.get::<String,_>("task_id")==***task_id)).cloned().collect::<Vec<_>>(),
         "all_acceptance_links_passed":all_links_passed,"independent_review_present":review.is_some(),
         "independent_review_acceptable":review_ok,
         "independent_review_after_latest_patch":review_after_latest_patch,
@@ -1156,6 +1165,17 @@ mod tests{
             &mut tx,"p","r","awaiting_user_verification",&fresh_review
         ).await.unwrap();
         assert_eq!(approved["verdict"],"approve");
+        // A passing link on t1 must not mask t2 having no acceptance mapping.
+        sqlx::query("DELETE FROM acceptance_test_links WHERE id='l2'")
+            .execute(&mut *tx).await.unwrap();
+        let unmapped_task=record_completion_judgement_in_transaction(
+            &mut tx,"p","r","awaiting_user_verification",&fresh_review
+        ).await.unwrap();
+        assert_eq!(unmapped_task["verdict"],"defer");
+        assert_eq!(unmapped_task["evidence"]["all_dispatched_tasks_mapped"],false);
+        assert_eq!(unmapped_task["evidence"]["unmapped_dispatched_task_ids"][0],"t2");
+        sqlx::query("INSERT INTO acceptance_test_links VALUES('l2','p','t2','c2','passed','manual','operator attestation',NULL)")
+            .execute(&mut *tx).await.unwrap();
         let failed_verification=json!([
             {"type":"patch_lifecycle","status":"applied"},
             results[0].clone(),
