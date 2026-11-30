@@ -1032,13 +1032,13 @@ impl CheckpointJournal {
             loop {
                 line.clear();
                 let bytes_read = reader
-                    .read_until(b'\\n', &mut line)
+                    .read_until(b'\n', &mut line)
                     .map_err(|error| format!("Checkpoint journal read failed: {error}"))?;
                 if bytes_read == 0 {
                     break;
                 }
 
-                let terminated = line.last() == Some(&b'\\n');
+                let terminated = line.last() == Some(&b'\n');
                 let record = if terminated {
                     &line[..line.len() - 1]
                 } else {
@@ -1092,7 +1092,7 @@ impl CheckpointJournal {
         file.seek(SeekFrom::End(0))
             .map_err(|error| format!("Checkpoint journal seek-to-end failed: {error}"))?;
         if append_newline {
-            file.write_all(b"\\n")
+            file.write_all(b"\n")
                 .and_then(|_| file.flush())
                 .and_then(|_| file.sync_all())
                 .map_err(|error| {
