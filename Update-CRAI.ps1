@@ -374,6 +374,9 @@ finally {
         $TranscriptStarted = $false
     }
     try {
+        if (-not (Test-Path -LiteralPath $LogPath)) {
+            Set-Content -LiteralPath $LogPath -Encoding UTF8 -Value 'CRAI updater transcript could not be started.'
+        }
         if (-not (Test-Path -LiteralPath $DiagnosticsLogPath)) {
             Set-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value 'CRAI updater diagnostics'
         }
