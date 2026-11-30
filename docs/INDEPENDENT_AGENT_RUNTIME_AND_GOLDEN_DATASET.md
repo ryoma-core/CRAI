@@ -1,4 +1,4 @@
-# Independent Agent Runtime, Semantic Grounding, and Corpus Golden Data
+# Independent Agent Runtime and Semantic Grounding
 
 ## Independent Reviewer / Tester runtimes
 
@@ -40,49 +40,6 @@ When unset, the verifier falls back to the Reviewer runtime/model. The result is
 
 This is an LLM-based evidence judgement, not a formal proof of entailment. The verifier must remain conservative and cannot establish facts beyond the supplied source lines.
 
-## Corpus-grounded Golden Dataset curation
-
-The ANN query-set starter endpoint remains synthetic and explicitly unreviewed:
-
-```http
-POST /api/evaluation/ann/bootstrap-query-set
-```
-
-For actual corpus curation, first inspect real Chunk IDs and excerpts from the active Generation:
-
-```http
-GET /api/evaluation/ann/corpus-chunks?offset=0&limit=50
-```
-
-Optional `filter` searches source paths and chunk text. The endpoint returns bounded excerpts with the real `chunk_id` and `source_path`.
-
-Create an immutable corpus-backed dataset by submitting curator-written questions and reviewed evidence labels:
-
-```http
-POST /api/evaluation/ann/corpus-datasets
-Content-Type: application/json
-```
-
-Example:
-
-```json
-{
-  "cases": [
-    {
-      "query": "How does the Knowledge Pipeline detect deleted source documents?",
-      "language": "en",
-      "domain": "knowledge_pipeline",
-      "relevant_chunk_ids": ["<real-chunk-id>"],
-      "rationale": "The cited source chunk describes the active and previous manifest comparison."
-    }
-  ]
-}
-```
-
-The API validates every Chunk ID against the active Generation, binds the dataset to that Generation and embedding model, marks curator-supplied cases as `corpus_curated` and `reviewed`, and publishes a new immutable dataset. It does not fabricate a question or relevance label from the source excerpt. Curators must provide the natural-language query, relevant Chunk IDs, and rationale.
-
-When the active Knowledge Generation changes, the old dataset remains tied to its original Generation and must not be silently reused as current labels.
-
 ## HNSW changed / deleted / reordered data
 
 `POST /api/evaluation/ann/build-incremental` attempts append-only graph insertion. If the current embedding source is not an exact base-prefix plus delta-suffix, the endpoint safely builds a new immutable artifact from the full active Generation. It reports `build_mode` as either `append_only_incremental` or `safe_full_rebuild_fallback`. Neither mode switches the default retrieval backend.
@@ -123,27 +80,6 @@ Stop only the processes recorded by the launcher:
 ```
 
 Add -ClearPersistedEnvironment to remove user-level variables or -ClearMachineEnvironment to remove machine-level variables. The stop script verifies the recorded PID, executable path, model alias, and port before terminating a process.
-
-
-## Corpus Golden Dataset export and submission
-
-Export a bounded sample from the active local Knowledge Generation:
-
-```powershell
-.\scripts\Export-CraiCorpusGoldenTemplate.ps1 -BaseUrl http://127.0.0.1:8080 -MaxChunks 200 -OutputPath .\CRAI-Corpus-Golden-Template.json
-```
-
-An optional -Filter narrows the export by source path or chunk text. The script verifies that the Generation ID stays constant while paging and writes the real Chunk IDs, source paths, and excerpts. Query, domain, and rationale fields are intentionally blank; this is a curation worksheet, not a labeled dataset.
-
-Edit the cases in the JSON file. Write a natural retrieval question, classify its domain, keep only the Chunk IDs that genuinely answer it, and provide a short relevance rationale. Remove chunks that are merely adjacent or topically similar but do not answer the query.
-
-Submit only after every case is reviewed:
-
-```powershell
-.\scripts\Submit-CraiCorpusGoldenDataset.ps1 -TemplatePath .\CRAI-Corpus-Golden-Template.json -BaseUrl http://127.0.0.1:8080
-```
-
-The API checks the expected Generation ID, validates all Chunk IDs against the active corpus, and stores a new immutable dataset. If Knowledge Sync or Rebuild changed the active Generation after export, submission fails with HTTP 409 and the chunks must be exported again.
 
 
 ## Optional HNSW build after Knowledge activation

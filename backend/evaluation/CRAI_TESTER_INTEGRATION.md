@@ -10,7 +10,6 @@ This file defines the boundary between CRAI's in-process tests and the independe
 4. **Workspace read-only integration**: requires a project ID and reusable `workspace.read` grant. It reads manifest, tasks, memory, graph/semantic analysis, snapshots, Patch Batch history, recovery inspection, and audit.
 5. **Workspace evaluator contract**: sends one in-memory Rust fixture to `POST /api/evaluation/workspace/score`, validates report version and metrics, then sends duplicate case IDs and expects HTTP 400. The endpoint analyzes request data and does not persist it.
 6. **Retrieval benchmark**: explicit opt-in only. It runs BM25, Hybrid, and PlannedHybrid against the same registered dataset and generation. It writes Evaluation Report records, so it is not a read-only check.
-7. **Golden Dataset source validation**: local read-only validation of 50 labeled cases against the user's Knowledge Sources directory.
 8. **Database integrity**: read-only SQLite quick_check and foreign_key_check. Missing DBs are SKIP in the aggregate run and FAIL when the database suite is selected directly.
 9. **Disposable lifecycle integration**: the opt-in isolated suite starts a separately built release binary with temporary configuration, User/Agent SQLite databases, empty Knowledge storage and a disposable workspace. It tests default-deny grants, capability/scope validation, task creation, Patch Batch approval/apply/rollback, file restoration and audit-chain verification.
 

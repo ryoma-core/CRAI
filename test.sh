@@ -260,7 +260,10 @@ if command -v df >/dev/null 2>&1; then
 fi
 
 missing=0
-for command_name in cargo rustc docker; do
+required_commands=()
+if [ "$CRAI_TEST_GROUP" = "all" ] || [[ "$CRAI_TEST_GROUP" == backend-* ]]; then required_commands+=(cargo rustc); fi
+if [ "$CRAI_TEST_GROUP" = "all" ] || [ "$CRAI_TEST_GROUP" = "docker-config" ] || [ "$CRAI_TEST_GROUP" = "frontend-docker" ]; then required_commands+=(docker); fi
+for command_name in "${required_commands[@]}"; do
     if command -v "$command_name" >/dev/null 2>&1; then
         log "[OK] $command_name: $(command -v "$command_name")"
     else
@@ -281,6 +284,7 @@ log "[INFO] Docker: $(docker --version 2>&1)"
 # Development validation is fast by default. Use full for release validation.
 CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
 CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
+CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
 case "$CRAI_TEST_MODE" in
     fast|targeted|full) ;;
     *)
@@ -288,11 +292,17 @@ case "$CRAI_TEST_MODE" in
         exit 2
         ;;
 esac
+case "$CRAI_TEST_GROUP" in
+    all|backend-check|backend-unit|backend-integration|asset-python|docker-config|frontend-docker) ;;
+    *) log "[ERROR] Invalid CRAI_TEST_GROUP=$CRAI_TEST_GROUP"; exit 2 ;;
+esac
+run_group() { [ "$CRAI_TEST_GROUP" = "all" ] || [ "$CRAI_TEST_GROUP" = "$1" ]; }
 
 # Keep one compiler job on the 1 GiB OCI host; incremental builds reuse artifacts.
 export CARGO_BUILD_JOBS="${CRAI_CARGO_BUILD_JOBS:-1}"
 export CARGO_INCREMENTAL="${CRAI_CARGO_INCREMENTAL:-1}"
 log "[INFO] Test mode: $CRAI_TEST_MODE"
+log "[INFO] Test group: $CRAI_TEST_GROUP"
 log "[INFO] Cargo build jobs: $CARGO_BUILD_JOBS"
 log "[INFO] Cargo incremental: $CARGO_INCREMENTAL"
 if [ "$CRAI_TEST_MODE" = "targeted" ] && [ -z "$CRAI_TEST_FILTER" ]; then
@@ -365,14 +375,13 @@ backend_cargo_check_with_lock_recovery() {
     return 0
 }
 
-if [ "$CRAI_TEST_MODE" = "fast" ]; then
+if run_group backend-check && { [ "$CRAI_TEST_GROUP" != "all" ] || [ "$CRAI_TEST_MODE" = "fast" ]; }; then
     # Fast mode checks production code without compiling the large test harness.
     run_step "Backend Cargo Check (automatic lockfile diagnosis and reproducible check)" backend_cargo_check_with_lock_recovery
-else
-    # cargo test compiles the production crate and test harness itself. Running
-    # cargo check immediately beforehand duplicates work and does not share the
-    # test-profile artifacts, so targeted/full modes deliberately omit it.
+elif run_group backend-check; then
     record_skip "Backend Cargo Check" "cargo test performs its own compilation in $CRAI_TEST_MODE mode"
+else
+    record_skip "Backend Cargo Check" "group $CRAI_TEST_GROUP selected"
 fi
 
 # Keep test compilation and execution memory constrained on OCI.
@@ -383,19 +392,27 @@ log "[INFO] Cargo test debug info: $CARGO_PROFILE_TEST_DEBUG"
 log "[INFO] Cargo test codegen units: $CARGO_PROFILE_TEST_CODEGEN_UNITS"
 log "[INFO] Rust test threads: $CARGO_TEST_THREADS"
 
-if [ "$CRAI_TEST_MODE" = "full" ]; then
-    run_step "Backend Cargo Test (full suite, locked, memory constrained)" cargo test --locked --manifest-path backend/Cargo.toml -- --test-threads="$CARGO_TEST_THREADS"
-elif [ "$CRAI_TEST_MODE" = "targeted" ]; then
-    log "[INFO] Running Rust tests matching filter: $CRAI_TEST_FILTER"
-    run_step "Backend Cargo Test (targeted: $CRAI_TEST_FILTER)" cargo test --locked --manifest-path backend/Cargo.toml "$CRAI_TEST_FILTER" -- --test-threads="$CARGO_TEST_THREADS"
+if [ "$CRAI_TEST_GROUP" = "all" ]; then
+    if [ "$CRAI_TEST_MODE" = "full" ]; then
+        run_step "Backend Cargo Test (full suite, locked, memory constrained)" cargo test --locked --manifest-path backend/Cargo.toml -- --test-threads="$CARGO_TEST_THREADS"
+    elif [ "$CRAI_TEST_MODE" = "targeted" ]; then
+        log "[INFO] Running Rust tests matching filter: $CRAI_TEST_FILTER"
+        run_step "Backend Cargo Test (targeted: $CRAI_TEST_FILTER)" cargo test --locked --manifest-path backend/Cargo.toml "$CRAI_TEST_FILTER" -- --test-threads="$CARGO_TEST_THREADS"
+    else
+        record_skip "Backend Cargo Test (full Rust suite)" "fast mode; use CRAI_TEST_MODE=full ./test.sh before release"
+    fi
+elif [ "$CRAI_TEST_GROUP" = "backend-unit" ]; then
+    run_step "Backend Rust Unit Tests" cargo test --locked --manifest-path backend/Cargo.toml --bin crai-backend -- --test-threads="$CARGO_TEST_THREADS"
+elif [ "$CRAI_TEST_GROUP" = "backend-integration" ]; then
+    run_step "Backend Rust Integration Tests" cargo test --locked --manifest-path backend/Cargo.toml --test fault_recovery -- --test-threads="$CARGO_TEST_THREADS"
 else
-    record_skip "Backend Cargo Test (full Rust suite)" "fast mode; use CRAI_TEST_MODE=full ./test.sh before release"
+    record_skip "Backend Cargo Test" "group $CRAI_TEST_GROUP selected"
 fi
 
-if command -v python3 >/dev/null 2>&1 && [ -d "$ROOT_DIR/asset-agent/tests" ]; then
+if run_group asset-python && command -v python3 >/dev/null 2>&1 && [ -d "$ROOT_DIR/asset-agent/tests" ]; then
     run_step "Asset Agent Python QA Unit Tests" python3 -m unittest discover -s asset-agent/tests -p 'test_*.py'
 else
-    record_skip "Asset Agent Python QA Unit Tests" "python3 or asset-agent/tests is unavailable"
+    record_skip "Asset Agent Python QA Unit Tests" "group not selected, python3 or asset-agent/tests unavailable"
 fi
 
 if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
@@ -409,8 +426,8 @@ if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
     fi
 fi
 
-run_step "OCI Docker Compose Configuration" docker compose -f compose.oci.yaml config --quiet
-run_step "OCI Frontend Docker Image Build" docker compose -f compose.oci.yaml build crai-ui
+if run_group docker-config; then run_step "OCI Docker Compose Configuration" docker compose -f compose.oci.yaml config --quiet; else record_skip "OCI Docker Compose Configuration" "group $CRAI_TEST_GROUP selected"; fi
+if run_group frontend-docker; then run_step "OCI Frontend Docker Image Build" docker compose -f compose.oci.yaml build crai-ui; else record_skip "OCI Frontend Docker Image Build" "group $CRAI_TEST_GROUP selected"; fi
 
 log ""
 log "=================================================="
