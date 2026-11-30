@@ -171,6 +171,22 @@ function Invoke-GitLabRequest {
     return [pscustomobject]$result
 }
 
+function Add-GitLabResponseHeadersToDiagnostics {
+    param($Headers, [string]$Token)
+
+    if ($null -eq $Headers) { return }
+    foreach ($headerName in @('WWW-Authenticate', 'X-Request-Id', 'X-GitLab-Meta')) {
+        try {
+            $headerValue = [string]$Headers[$headerName]
+            if (-not [string]::IsNullOrWhiteSpace($headerValue)) {
+                $safeValue = ConvertTo-SafeGitLabText -Text $headerValue -Token $Token
+                Add-Diagnostic ("[UPLOAD-HEADER] {0}: {1}" -f $headerName, $safeValue)
+            }
+        }
+        catch { }
+    }
+}
+
 function Test-GitLabLogUploadAccess {
     param(
         [string]$ApiBase,
@@ -203,6 +219,7 @@ function Test-GitLabLogUploadAccess {
         $safeBody = [string]$lastResponse.Content
         if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
         Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Token identity validation failed. HTTP {0}." -f $lastResponse.StatusCode)
+        Add-GitLabResponseHeadersToDiagnostics -Headers $lastResponse.Headers -Token $Token
         if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
             Add-Diagnostic ("[UPLOAD-PREFLIGHT-RESPONSE] " + $safeBody)
         }
@@ -227,6 +244,7 @@ function Test-GitLabLogUploadAccess {
         $safeBody = [string]$branchResponse.Content
         if ($safeBody.Length -gt 1500) { $safeBody = $safeBody.Substring(0, 1500) }
         Add-Diagnostic ("[UPLOAD-PREFLIGHT-FAIL] Could not inspect target branch permissions. HTTP {0}." -f $branchResponse.StatusCode)
+        Add-GitLabResponseHeadersToDiagnostics -Headers $branchResponse.Headers -Token $Token
         if (-not [string]::IsNullOrWhiteSpace($safeBody)) {
             Add-Diagnostic ("[UPLOAD-PREFLIGHT-RESPONSE] " + $safeBody)
         }
@@ -340,6 +358,7 @@ function Publish-RunLogs {
     if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
         Add-Diagnostic ("[UPLOAD-TRANSPORT] " + $response.Error)
     }
+    Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
 
     if ($response.StatusCode -eq 401) {
         Add-Diagnostic '[UPLOAD-HINT] Token is invalid, expired, or not accepted. Recreate/refresh the GitLab token.'
