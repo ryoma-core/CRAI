@@ -163,11 +163,20 @@ impl VectorIndex {
     }
 }
 
-fn vector_norm(vector: &[f32]) -> f32 {
-    vector.iter().map(|value| value * value).sum::<f32>().sqrt()
+// Accumulate in f64: squaring valid f32 embeddings in f32 can overflow for
+// large magnitudes or underflow to zero for small magnitudes.
+fn vector_norm(vector: &[f32]) -> f64 {
+    vector
+        .iter()
+        .map(|value| {
+            let value = f64::from(*value);
+            value * value
+        })
+        .sum::<f64>()
+        .sqrt()
 }
 
-fn cosine_similarity(left: &[f32], left_norm: f32, right: &[f32]) -> Option<f32> {
+fn cosine_similarity(left: &[f32], left_norm: f64, right: &[f32]) -> Option<f32> {
     if left.len() != right.len() {
         return None;
     }
@@ -177,10 +186,14 @@ fn cosine_similarity(left: &[f32], left_norm: f32, right: &[f32]) -> Option<f32>
         return None;
     }
 
-    let dot = left.iter().zip(right).map(|(a, b)| a * b).sum::<f32>();
+    let dot = left
+        .iter()
+        .zip(right)
+        .map(|(a, b)| f64::from(*a) * f64::from(*b))
+        .sum::<f64>();
 
     let score = dot / (left_norm * right_norm);
-    score.is_finite().then_some(score)
+    score.is_finite().then_some(score as f32)
 }
 
 /// Reciprocal Rank Fusion combines ranked result lists without comparing
@@ -273,6 +286,31 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].document_id, "a-tie");
         assert_eq!(results[1].document_id, "z-tie");
+    }
+
+    #[test]
+    fn cosine_search_is_stable_for_large_and_small_finite_values() {
+        let mut index = VectorIndex::new();
+        index
+            .add_documents(vec![
+                document("large-aligned", &[1.0e30, 1.0e30]),
+                document("large-orthogonal", &[1.0e30, -1.0e30]),
+                document("small-aligned", &[1.0e-30, 1.0e-30]),
+                document("small-orthogonal", &[1.0e-30, -1.0e-30]),
+            ])
+            .unwrap();
+
+        let large = index.search(&[1.0e30, 1.0e30], 4);
+        assert_eq!(large[0].document_id, "large-aligned");
+        assert_eq!(large[1].document_id, "small-aligned");
+        assert!(large[0].score > 0.999_99);
+        assert!(large[1].score > 0.999_99);
+
+        let small = index.search(&[1.0e-30, 1.0e-30], 4);
+        assert_eq!(small[0].document_id, "large-aligned");
+        assert_eq!(small[1].document_id, "small-aligned");
+        assert!(small[0].score > 0.999_99);
+        assert!(small[1].score > 0.999_99);
     }
 
     #[test]
