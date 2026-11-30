@@ -6977,7 +6977,8 @@ async fn chat(
         retrieval_run_metadata = Some(json!({
             "schema": "cr-retrieval-run/1.0.0",
             "strategy": adaptive_retrieval.strategy,
-            "adaptive_retrieval": adaptive_retrieval.as_json(),\n            "dynamic_reasoning_plan": dynamic_reasoning_plan,
+            "adaptive_retrieval": adaptive_retrieval.as_json(),
+            "dynamic_reasoning_plan": dynamic_reasoning_plan,
             "query_plan": {
                 "decomposed": query_plan.decomposed,
                 "queries": queries,
