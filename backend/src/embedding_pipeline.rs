@@ -540,18 +540,23 @@ fn load_checkpoint_store(
     }
 
     let current_checkpoint_dir = checkpoint_directory(knowledge_root, model_id);
-    let mut directories = fs::read_dir(&checkpoint_root)
-        .map_err(|error| format!("Embedding checkpoint root read failed: {error}"))?
-        .map(|entry| {
-            entry
-                .map(|entry| entry.path())
-                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    directories.retain(|path| path.is_dir());
-    directories.sort();
+    // Count candidate model directories first, then visit them directly.
+    // Checkpoint roots normally contain very few model identities, but avoiding
+    // a Vec<PathBuf> also keeps recovery memory independent of directory size.
+    let directories = fs::read_dir(&checkpoint_root)
+        .map_err(|error| format!("Embedding checkpoint root read failed: {error}"))?;
+    for directory_entry in directories {
+        let directory_entry = directory_entry
+            .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
+        let directory = directory_entry.path();
+        if !directory_entry
+            .file_type()
+            .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?
+            .is_dir()
+        {
+            continue;
+        }
 
-    for directory in directories {
         let compatible_model_id = if directory == current_checkpoint_dir {
             None
         } else {
@@ -570,21 +575,26 @@ fn load_checkpoint_store(
             Some(candidate_model_id)
         };
 
-        let mut paths = fs::read_dir(&directory)
+        // Count files in a lightweight first pass so progress remains useful,
+        // without retaining every path in memory during restore.
+        let total_files = fs::read_dir(&directory)
             .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
-            .map(|entry| {
-                entry
-                    .map(|entry| entry.path())
-                    .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        paths.sort();
-        let total_files = paths
-            .iter()
-            .filter(|path| {
-                path.extension().and_then(|value| value.to_str()) == Some("jsonl") && path.is_file()
-            })
-            .count();
+            .try_fold(0usize, |count, entry| {
+                let entry = entry.map_err(|error| {
+                    format!("Embedding checkpoint entry read failed: {error}")
+                })?;
+                let file_type = entry.file_type().map_err(|error| {
+                    format!("Embedding checkpoint entry type failed: {error}")
+                })?;
+                Ok::<_, String>(
+                    count
+                        + usize::from(
+                            file_type.is_file()
+                                && entry.path().extension().and_then(|value| value.to_str())
+                                    == Some("jsonl"),
+                        ),
+                )
+            })?;
         let directory_started = Instant::now();
         let mut processed_files = 0usize;
         let mut loaded_vectors = 0usize;
@@ -595,8 +605,17 @@ fn load_checkpoint_store(
             total_files
         );
 
-        for path in paths {
-            if path.extension().and_then(|value| value.to_str()) != Some("jsonl") || !path.is_file()
+        let paths = fs::read_dir(&directory)
+            .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?;
+        for entry in paths {
+            let entry = entry
+                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?;
+            let path = entry.path();
+            if !file_type.is_file()
+                || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
             {
                 continue;
             }
@@ -646,18 +665,22 @@ fn load_checkpoint_store(
 }
 
 fn checkpoint_model_id(checkpoint_dir: &Path) -> Result<Option<String>, String> {
-    let mut paths = fs::read_dir(checkpoint_dir)
-        .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
-        .map(|entry| {
-            entry
-                .map(|entry| entry.path())
-                .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    paths.sort();
+    let paths = fs::read_dir(checkpoint_dir)
+        .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?;
 
-    for path in paths {
-        if path.extension().and_then(|value| value.to_str()) != Some("jsonl") || !path.is_file() {
+    // Every shard in a model-scoped checkpoint directory must carry the same
+    // model identity. The first non-empty record is enough to identify it;
+    // full shard validation still occurs when the store is restored.
+    for entry in paths {
+        let entry = entry
+            .map_err(|error| format!("Embedding checkpoint entry read failed: {error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Embedding checkpoint entry type failed: {error}"))?;
+        let path = entry.path();
+        if !file_type.is_file()
+            || path.extension().and_then(|value| value.to_str()) != Some("jsonl")
+        {
             continue;
         }
 
