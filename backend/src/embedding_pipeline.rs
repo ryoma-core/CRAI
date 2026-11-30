@@ -579,8 +579,9 @@ fn load_checkpoint_store(
             Some(candidate_model_id)
         };
 
-        // Count files in a lightweight first pass so progress remains useful,
-        // without retaining every path in memory during restore.
+        // Count files in a lightweight first pass so progress remains useful.
+        // The second pass retains only path metadata to restore shards in the
+        // same deterministic order as the previous sorted implementation.
         let total_files = fs::read_dir(&directory)
             .map_err(|error| format!("Embedding checkpoint directory read failed: {error}"))?
             .try_fold(0usize, |count, entry| {
