@@ -387,7 +387,7 @@ Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
 
 ### 남은 Knowledge 작업: Incremental Sync 및 검증
 
-<badge>미완료</badge> **다음 운영 작업은 전체 Rebuild가 아니라 Incremental Sync다.** 현재 Source를 Catalog와 비교해 신규/변경 파일만 처리하고 기존 Generation과 Embedding을 보존하는 것이 목표다.
+**상태: 미완료.** 다음 운영 작업은 전체 Rebuild가 아니라 Incremental Sync다. 현재 Source를 Catalog와 비교해 신규/변경 파일만 처리하고 기존 Generation과 Embedding을 보존하는 것이 목표다.
 
 | 순서 | 작업 | 완료 조건 |
 |---|---|---|
