@@ -175,19 +175,19 @@ run_step() {
     log "========== $name =========="
     local metric_file="$LOG_DIR/step-${TOTAL}.time"
     local status=0
-    if [ -x /usr/bin/time ]; then
+    if declare -F "$1" >/dev/null 2>&1; then
+        # Shell functions (for example backend_cargo_check_with_lock_recovery)
+        # cannot be invoked as child executables by the Python metrics wrapper.
+        "$@" 2>&1 | tee -a "$PIPELINE_LOG"
+        status=${PIPESTATUS[0]}
+        log "[METRIC] Python resource wrapper skipped for shell function: $1"
+    elif [ -x /usr/bin/time ]; then
         /usr/bin/time -f '[METRIC] elapsed_seconds=%e user_seconds=%U system_seconds=%S peak_rss_kb=%M exit_code=%x' \
             -o "$metric_file" "$@" 2>&1 | tee -a "$PIPELINE_LOG"
         status=${PIPESTATUS[0]}
         if [ -s "$metric_file" ]; then
             cat "$metric_file" | tee -a "$PIPELINE_LOG"
         fi
-    elif declare -F "$1" >/dev/null 2>&1; then
-        # Shell functions (for example backend_cargo_check_with_lock_recovery)
-        # cannot be invoked as child executables by the Python metrics wrapper.
-        "$@" 2>&1 | tee -a "$PIPELINE_LOG"
-        status=${PIPESTATUS[0]}
-        log "[METRIC] Python resource wrapper skipped for shell function: $1"
     elif command -v python3 >/dev/null 2>&1; then
         # OCI images may omit /usr/bin/time. Python's resource module provides
         # child CPU time and peak RSS without changing executable commands.
