@@ -333,6 +333,9 @@ pub async fn search_graph(
     State(state): State<Arc<AppState>>,
     Query(query): Query<GraphSearchQuery>,
 ) -> ApiResult {
+    if query.q.len() > 512 {
+        return Err(err(StatusCode::BAD_REQUEST, "Graph search query exceeds 512 bytes"));
+    }
     let needle = canonical_key(&query.q).replace('%', "").replace('_', "");
     if needle.chars().count() < 2 || needle.len() > 256 {
         return Err(err(StatusCode::BAD_REQUEST, "Graph search query must contain 2..=256 normalized bytes"));
@@ -346,7 +349,9 @@ pub async fn search_graph(
                 r.source_claim_id,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,
                 subject.canonical_name AS subject_name,
                 object.canonical_name AS object_name,
-                c.claim_text,c.evidence_reference,c.validation_status
+                c.claim_text,c.evidence_reference,c.validation_status,
+                source.canonical_url AS source_url,source.title AS source_title,
+                version.content_sha256 AS source_sha256
          FROM knowledge_graph_entities e
          LEFT JOIN knowledge_graph_relations r
            ON (r.subject_entity_id=e.id OR r.object_entity_id=e.id)
@@ -360,6 +365,9 @@ pub async fn search_graph(
          LEFT JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
          LEFT JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
          LEFT JOIN knowledge_claims c ON c.id=r.source_claim_id
+         LEFT JOIN knowledge_artifacts artifact ON artifact.id=c.artifact_id
+         LEFT JOIN knowledge_source_versions version ON version.id=artifact.source_version_id
+         LEFT JOIN knowledge_sources source ON source.id=version.source_id
          WHERE e.canonical_key LIKE ? OR e.aliases_json LIKE ?
          ORDER BY CASE c.validation_status
                     WHEN 'verified' THEN 0
@@ -395,6 +403,9 @@ pub async fn search_graph(
                 "source_claim_id":row.get::<Option<String>,_>("source_claim_id"),
                 "source_claim_text":row.get::<Option<String>,_>("claim_text"),
                 "source_claim_status":row.get::<Option<String>,_>("validation_status"),
+                "source_url":row.get::<Option<String>,_>("source_url"),
+                "source_title":row.get::<Option<String>,_>("source_title"),
+                "source_sha256":row.get::<Option<String>,_>("source_sha256"),
                 "evidence_reference":row.get::<Option<String>,_>("evidence_reference")
                     .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
                 "valid_from_unix":row.get::<Option<i64>,_>("valid_from_unix"),
