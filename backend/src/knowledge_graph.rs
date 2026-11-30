@@ -235,7 +235,7 @@ pub async fn list_graph(
          JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id
          JOIN knowledge_graph_entities o ON o.id=r.object_entity_id
          WHERE r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
-           AND (? IS NULL OR s.entity_type=?)
+           AND (? IS NULL OR s.entity_type=? OR o.entity_type=?)
          ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?",
     ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
      .fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -250,8 +250,10 @@ pub async fn list_graph(
     let edges: Vec<Value> = relations.into_iter().map(|row| json!({
         "id":row.get::<String,_>("id"),
         "subject":row.get::<String,_>("subject"),
+        "subject_type":row.get::<String,_>("subject_type"),
         "predicate":row.get::<String,_>("predicate"),
         "object":row.get::<String,_>("object"),
+        "object_type":row.get::<String,_>("object_type"),
         "confidence":row.get::<f64,_>("confidence"),
         "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
         "source_claim_id":row.get::<String,_>("source_claim_id"),
