@@ -24,13 +24,19 @@ pub async fn record_in_transaction(
     if summary.trim().is_empty()||summary.len()>1200||metadata.to_string().len()>16*1024{
         return Err("Repair lineage summary or metadata exceeds its bound".into());
     }
-    let effective_task_id:Option<String>=if let Some(task_id)=task_id {
-        Some(task_id.to_string())
-    } else {
-        sqlx::query_scalar("SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?")
-            .bind(batch_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?
-            .flatten()
+    // Resolve the batch within the requested project before creating lineage.
+    // A caller-supplied task ID must match the batch's persisted task association;
+    // otherwise an event could be attached to another repair task's history.
+    let batch_task_id:Option<Option<String>>=sqlx::query_scalar(
+        "SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?"
+    ).bind(batch_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let Some(batch_task_id)=batch_task_id else {
+        return Err("Patch Batch does not exist in the specified project".into());
     };
+    if task_id.is_some_and(|provided|Some(provided)!=batch_task_id.as_deref()) {
+        return Err("Repair lineage task ID does not match the Patch Batch task association".into());
+    }
+    let effective_task_id=batch_task_id;
     // Task-scoped lineage connects successive Patch Batches for the same repair task.
     // Batches without a task remain independent repair lineages.
     let repair_id=effective_task_id.as_deref().unwrap_or(batch_id);
@@ -145,6 +151,24 @@ mod tests {
             "second batch approval", json!({"approved":true})
         ).await.unwrap();
         second_tx.commit().await.unwrap();
+
+        // Explicit task IDs cannot redirect a batch's repair history.
+        let mut mismatched_tx=pool.begin().await.unwrap();
+        let mismatch=record_in_transaction(
+            &mut *mismatched_tx,"project-1",Some("task-other"),"batch-1","proposed",
+            "mismatched task association",json!({})
+        ).await;
+        assert!(mismatch.is_err());
+        mismatched_tx.rollback().await.unwrap();
+
+        // A batch from another/nonexistent project must not create an orphan lineage.
+        let mut missing_tx=pool.begin().await.unwrap();
+        let missing=record_in_transaction(
+            &mut *missing_tx,"project-other",None,"batch-1","proposed",
+            "cross-project batch",json!({})
+        ).await;
+        assert!(missing.is_err());
+        missing_tx.rollback().await.unwrap();
 
         let rows = sqlx::query(
             "SELECT id,repair_id,parent_event_id,sequence FROM semantic_repair_lineage
