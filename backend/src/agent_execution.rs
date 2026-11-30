@@ -12959,6 +12959,8 @@ mod tests {
         let corroborated = build_conflict_consensus(&reviewer, &tester);
         assert_eq!(corroborated["summary"]["corroborated_topics"], 1);
         assert_eq!(corroborated["summary"]["conflict_topics"], 0);
+        assert_eq!(corroborated["debate"]["status"], "corroborated_pending_evidence_gate");
+        assert_eq!(corroborated["debate"]["arbitrator"], "Developer");
 
         let conflicting_tester = parse_specialist_findings(
             r#"<crai_findings>{"version":1,"findings":[{"id":"T-2","topic":"task isolation","severity":"critical","claim":"Two tasks overwrite the same role state.","evidence_refs":[{"kind":"file","locator":"backend/src/agent_execution.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
@@ -12967,6 +12969,8 @@ mod tests {
         let conflict = build_conflict_consensus(&reviewer, &conflicting_tester);
         assert_eq!(conflict["status"], "conflicts_present");
         assert_eq!(conflict["summary"]["conflict_topics"], 1);
+        assert_eq!(conflict["debate"]["status"], "conflict_requires_developer_arbitration");
+        assert_eq!(conflict["debate"]["arbitration_required"], true);
         let severity_disagreement = parse_specialist_findings(
             r#"<crai_findings>{"version":1,"findings":[{"id":"T-3","topic":"task isolation","severity":"low","claim":"Task state is scoped by task id.","evidence_refs":[{"kind":"file","locator":"backend/tests/agent.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
             "Tester",
