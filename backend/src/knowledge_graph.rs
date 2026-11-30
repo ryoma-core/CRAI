@@ -71,6 +71,21 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON knowledge_graph_relations(source_claim_id);
         "#,
     ).execute(pool).await?;
+    let columns = sqlx::query("PRAGMA table_info(knowledge_graph_entities)")
+        .fetch_all(pool).await?;
+    let has_identity_key = columns.iter()
+        .any(|row| row.get::<String, _>("name") == "identity_key");
+    if !has_identity_key {
+        sqlx::query(
+            "ALTER TABLE knowledge_graph_entities ADD COLUMN identity_key TEXT NOT NULL DEFAULT ''",
+        ).execute(pool).await?;
+    }
+    sqlx::query(
+        "UPDATE knowledge_graph_entities SET identity_key='legacy:' || id WHERE identity_key=''",
+    ).execute(pool).await?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_graph_entities_identity ON knowledge_graph_entities(identity_key)",
+    ).execute(pool).await?;
     Ok(())
 }
 
