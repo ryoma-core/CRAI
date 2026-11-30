@@ -1,0 +1,97 @@
+# CRAI Six-Domain Engineering Core
+
+This document records the first coordinated implementation increment for the six core domains. It is an implementation note, not a claim of production validation.
+
+## 1. Knowledge Intelligence
+
+Implemented:
+- Persisted typed entities and typed relations in the Agent database.
+- Stable caller-supplied identity_key; display-name equality does not merge entities.
+- Alias retention across updates.
+- Valid-time interval (valid_from_unix, valid_to_unix) and observed-time (observed_at_unix).
+- Evidence-adjusted relation confidence. The initial deterministic policy multiplies extraction confidence by the source claim status factor: verified 1.0, unverified 0.5, conflicted 0.25; rejected claims are not admitted.
+
+Endpoints:
+- POST /api/knowledge/graph
+- GET /api/knowledge/graph?entity_type=...&as_of_unix=...&limit=...
+
+Ingest requires source claim IDs and stable entity identity keys. Entity extraction and entity resolution remain upstream responsibilities; the API does not perform NER or infer identity from matching names. Confidence factors are policy weights, not calibrated probabilities.
+
+## 2. Query & Reasoning
+
+Implemented:
+- Deterministic intent-aware reasoning plan with bounded step dependencies.
+- Plan is injected into the system context and retained in retrieval-run metadata.
+- Adaptive candidate budget for the existing BM25/ANN hybrid path.
+- Existing claim/evidence verification and answer evaluation remain authoritative.
+
+The current adaptive retrieval policy changes candidate breadth only. It does not yet dynamically switch among graph, symbol, temporal, or other retrieval channels. The reasoning plan is guidance; metadata explicitly distinguishes recommended steps from steps proven to have executed.
+
+## 3. Project Engineering
+
+Implemented:
+- Rust AST-based local variable data-flow edges.
+- Heuristic taint propagation from selected request/input/environment sources to selected process, SQL, file, and network sinks.
+- Structural control-flow summary for branches, matches, loops, and returns.
+- Backward slice over recorded local data dependencies from tainted sink variables.
+- Workspace scans persist the report alongside existing semantic analysis.
+
+Endpoint:
+- GET /api/projects/{id}/program-analysis
+
+Current limits:
+- Rust only.
+- Control-flow output is an AST structural summary, not a path-sensitive executable CFG.
+- Taint findings are review candidates, not confirmed vulnerabilities.
+- Alias analysis, sanitizer modeling, macro expansion, trait dispatch, and interprocedural propagation are not implemented.
+- Backward slicing is currently taint-sink-oriented, not a general arbitrary program-slicing engine.
+
+## 4. DAG Scheduler
+
+Existing foundations retained:
+- Resource telemetry and resource-aware parallelism policy.
+- Lease-backed dispatch, fencing, retries, and recovery.
+- Dependency cycle rejection during task scheduling and replanning.
+
+Added:
+- Ready-task response now reports blocked tasks, dependency-cycle state, expired leases, and scheduler stall candidates.
+- Cycle detection uses Kahn's topological algorithm.
+- A dependency stall is not mislabeled as a runtime mutex deadlock.
+
+The diagnostics identify dependency cycles and stalled/expired-lease conditions. They do not prove or detect arbitrary lock-order deadlocks inside worker code.
+
+## 5. Multi-Agent
+
+Existing implementation reused:
+- Reviewer and Tester role-specific execution.
+- Parallel consultation only when deployment-owned runtime URLs and model fingerprints prove separation.
+- Structured findings with evidence references.
+- Cross-role conflict/corroboration analysis.
+- Developer arbitration with evidence validation.
+- Automatic follow-up actions are blocked when findings are not fully arbitrated with evidence.
+- Post-change Reviewer/Tester review is read-only.
+
+Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Arbitration quality needs evaluation against labeled conflict cases.
+
+## 6. Cognitive Memory
+
+Implemented:
+- Derived working, episodic, semantic, procedural, and archival-candidate tiers.
+- Persistent, rebuildable hierarchy projection in cognitive_memory_nodes.
+- Explicit consolidation endpoint.
+- Semantic/procedural promotion requires verified-success provenance.
+- Procedural records retain preconditions, steps, rationale, and verification.
+- Semantic records retain concept, statement, context, and supporting rationale.
+- Retrieval weighting prefers verified semantic/procedural memories while down-weighting archival candidates.
+
+Endpoints:
+- POST /api/cognitive/memory/consolidate
+- GET /api/cognitive/memory/hierarchy
+
+cognitive_experiences remains the source of truth. The hierarchy table is a rebuildable projection. The initial tier classifier is deterministic and conservative; it is not a learned memory-consolidation model.
+
+## Validation
+
+All changes in this increment were committed directly to master with [skip ci], in accordance with the repository workflow. The target OCI environment has not yet run the updated code. No compile, unit-test, integration-test, or runtime success is claimed for this increment.
+
+After pulling the latest master on the OCI host, run ./test.sh and select Full Test (menu option 8). Validate the new endpoints with a disposable project/database before enabling them in a production workspace.
