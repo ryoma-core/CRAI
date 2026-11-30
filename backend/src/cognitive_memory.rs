@@ -234,13 +234,16 @@ pub async fn list_experiences(
         if !terms.is_empty() && score <= 0.0 {
             continue;
         }
+        let parsed_tags = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
+        let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
         let item = json!({
             "id":id,"category":category,"situation":situation,"decision":decision,
+            "memory_tier":tier,"consolidation_action":consolidation_action(tier),
             "rationale":rationale,"outcome":outcome,"outcome_class":outcome_class,
             "verification_status":row.get::<String,_>("verification_status"),
             "verification_provenance_present":outcome_class=="verified_success",
             "reuse_policy":experience_reuse_policy(outcome_class),
-            "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([])),
+            "tags":parsed_tags,
             "confidence":confidence,"created_at":row.get::<String,_>("created_at"),
             "relevance_score":score
         });
@@ -414,6 +417,44 @@ fn experience_outcome_class(outcome: &str) -> &'static str {
     "unknown"
 }
 
+
+/// Derived hierarchy for experiences. Promotion is deliberately conservative:
+/// procedural and semantic tiers require independently verified provenance.
+fn memory_tier(category: &str, tags: &str, confidence: f64, outcome_class: &str, age_days: f64) -> &'static str {
+    let labels = format!("{} {}", category, tags).to_lowercase();
+    let age = if age_days.is_finite() { age_days.max(0.0) } else { f64::INFINITY };
+    if age >= 365.0 && confidence < 0.25 {
+        return "archival_candidate";
+    }
+    if age <= 7.0 {
+        return "working";
+    }
+    if outcome_class == "verified_success" && confidence >= 0.7
+        && ["procedure", "procedural", "workflow", "runbook", "howto", "recipe", "절차", "작업순서"]
+            .iter().any(|term| labels.contains(term))
+    {
+        return "procedural";
+    }
+    if outcome_class == "verified_success" && confidence >= 0.8
+        && ["knowledge", "fact", "concept", "reference", "architecture", "개념", "지식", "원리"]
+            .iter().any(|term| labels.contains(term))
+    {
+        return "semantic";
+    }
+    "episodic"
+}
+
+fn consolidation_action(tier: &str) -> &'static str {
+    match tier {
+        "working" => "retain_in_working_memory",
+        "episodic" => "retain_as_episodic_memory",
+        "semantic" => "eligible_for_semantic_consolidation",
+        "procedural" => "eligible_for_procedural_consolidation",
+        "archival_candidate" => "review_for_archival",
+        _ => "retain_as_episodic_memory",
+    }
+}
+
 fn experience_reuse_policy(outcome_class: &str) -> &'static str {
     match outcome_class {
         "verified_success" => "reuse_only_when_the_current_context_and_preconditions_match",
@@ -576,8 +617,10 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 );
                 let score = apply_experience_verification_weight(base_score,outcome_class);
                 if score > 0.0 && confidence >= 0.2 {
+                    let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
                     let example = json!({
                         "category":category, "situation":situation, "decision":decision,
+                        "memory_tier":tier,"consolidation_action":consolidation_action(tier),
                         "rationale":rationale, "outcome":outcome, "outcome_class":outcome_class,
                         "reuse_policy":experience_reuse_policy(outcome_class),
                         "confidence":confidence,
@@ -604,6 +647,20 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
 
 #[cfg(test)]
 mod context_tests {
+    #[test]
+    fn memory_hierarchy_requires_verified_evidence_for_semantic_and_procedural_promotion() {
+        assert_eq!(super::memory_tier("procedure", "runbook", 0.9, "reported_success_unverified", 30.0), "episodic");
+        assert_eq!(super::memory_tier("procedure", "runbook", 0.9, "verified_success", 30.0), "procedural");
+        assert_eq!(super::memory_tier("knowledge", "architecture", 0.85, "verified_success", 30.0), "semantic");
+    }
+
+    #[test]
+    fn memory_hierarchy_keeps_recent_experience_working_and_flags_stale_weak_memory() {
+        assert_eq!(super::memory_tier("knowledge", "", 0.9, "verified_success", 2.0), "working");
+        assert_eq!(super::memory_tier("misc", "", 0.1, "unknown", 500.0), "archival_candidate");
+        assert_eq!(super::consolidation_action("procedural"), "eligible_for_procedural_consolidation");
+    }
+
     #[test]
     fn experience_relevance_weights_tags_confidence_and_recency() {
         let terms = vec!["rust".to_string(), "ownership".to_string()];
