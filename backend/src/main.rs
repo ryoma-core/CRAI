@@ -7182,7 +7182,10 @@ async fn chat(
         let retrieval_hook_event = hook_system::dispatch_engine_event(
             &hook_request_id,
             "retrieval_completed",
-            cognitive_plan.intent.as_str(),
+            cognitive_plan
+                .as_ref()
+                .map(|plan| plan.intent.as_str())
+                .unwrap_or("general_conversation"),
             json!({
                 "candidate_count": chunks.len(),
                 "vector_channel_available": vector_usable,
