@@ -892,7 +892,7 @@ async fn publish_terminal_role_message(
             (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(&id).bind(project_id).bind(run_id).bind(task_id).bind(dispatch_id).bind(lease_epoch)
-            .bind(sequence).bind(role.as_str()).bind(*recipient).bind(if status=="failed"{"finding"}else{"handoff"})
+            .bind(sequence).bind(role.as_str()).bind(recipient).bind(if status=="failed"{"finding"}else{"handoff"})
             .bind(&body).bind(Value::Array(refs.clone()).to_string()).bind(now_unix())
             .execute(&mut **tx).await.map_err(|e|e.to_string())?;
         if primary_message_id.is_none(){primary_message_id=Some(id.clone());}

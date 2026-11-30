@@ -322,6 +322,12 @@ pub async fn list_acceptance_links(State(state):State<Arc<AppState>>,Path((proje
     Ok(Json(json!({"project_id":project_id,"task_id":task_id,"items":items,"total":items.len()})))
 }
 #[derive(Deserialize)]pub struct AcceptanceEvidenceInput{check_id:String}
+#[derive(Deserialize)]
+pub struct ManualAcceptanceEvidenceInput {
+    passed: bool,
+    operator_note: String,
+    evidence_reference: String,
+}
 pub async fn attach_acceptance_evidence(State(state):State<Arc<AppState>>,Path((project_id,task_id,link_id)):Path<(String,String,String)>,Json(p):Json<AcceptanceEvidenceInput>)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
     let mut tx=state.agent_db.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
