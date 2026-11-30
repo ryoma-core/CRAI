@@ -365,7 +365,15 @@ backend_cargo_check_with_lock_recovery() {
     return 0
 }
 
-run_step "Backend Cargo Check (automatic lockfile diagnosis and reproducible check)" backend_cargo_check_with_lock_recovery
+if [ "$CRAI_TEST_MODE" = "fast" ]; then
+    # Fast mode checks production code without compiling the large test harness.
+    run_step "Backend Cargo Check (automatic lockfile diagnosis and reproducible check)" backend_cargo_check_with_lock_recovery
+else
+    # cargo test compiles the production crate and test harness itself. Running
+    # cargo check immediately beforehand duplicates work and does not share the
+    # test-profile artifacts, so targeted/full modes deliberately omit it.
+    record_skip "Backend Cargo Check" "cargo test performs its own compilation in $CRAI_TEST_MODE mode"
+fi
 
 # Keep test compilation and execution memory constrained on OCI.
 export CARGO_PROFILE_TEST_DEBUG="${CRAI_TEST_DEBUG_INFO:-0}"
