@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 
 log_path = sys.argv[1]
-token = os.environ["CRAI_GITLAB_TOKEN"]
+token = os.environ["CRAI_GITLAB_TOKEN"].strip()
 project = os.environ["CRAI_GITLAB_PROJECT"]
 branch = os.environ["CRAI_GITLAB_BRANCH"]
 api_base = os.environ["CRAI_GITLAB_API_URL"].rstrip("/")
