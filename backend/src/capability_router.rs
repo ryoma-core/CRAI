@@ -78,11 +78,12 @@ fn intent_capabilities(intent: &str) -> Vec<Capability> {
 
 pub fn plan(role: &str, intent: &str) -> Result<RoutePlan, String> {
     let (primary, runtime_key, isolation_required, rationale) = match role {
-        "Architect" => (Capability::Architecture, Some("architect"), false, "Architecture and dependency reasoning remains assigned to Architect."),
-        "Developer" => (Capability::CodeChange, Some("developer"), false, "Implementation remains assigned to Developer; reviewer/tester findings are not substituted."),
-        "Reviewer" => (Capability::CriticalReview, Some("reviewer"), true, "Critical review requires a role-isolated Reviewer runtime when configured."),
-        "Tester" => (Capability::Verification, Some("tester"), true, "Verification requires a role-isolated Tester runtime when configured."),
-        "Asset Agent" => (Capability::AssetProduction, None, true, "Asset production is delegated to the paired workstation worker, not a model runtime."),
+        "Architect" | "architect" => (Capability::Architecture, Some("architect"), false, "Architecture and dependency reasoning remains assigned to Architect."),
+        "Developer" | "developer" => (Capability::CodeChange, Some("developer"), false, "Implementation remains assigned to Developer; reviewer/tester findings are not substituted."),
+        "Reviewer" | "reviewer" => (Capability::CriticalReview, Some("reviewer"), true, "Critical review requires a role-isolated Reviewer runtime when configured."),
+        "Tester" | "tester" => (Capability::Verification, Some("tester"), true, "Verification requires a role-isolated Tester runtime when configured."),
+        "Asset Agent" | "asset_agent" => (Capability::AssetProduction, None, true, "Asset production is delegated to the paired workstation worker, not a model runtime."),
+        "assistant" | "Assistant" => (Capability::GeneralReasoning, None, false, "General reasoning remains on the default assistant runtime."),
         _ => return Err(format!("Unsupported agent role: {role}")),
     };
     let mut required = vec![primary];

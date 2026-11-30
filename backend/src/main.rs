@@ -466,6 +466,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(ann_api::build_incremental_artifact),
         )
         .route("/api/evaluation/ann/run", post(ann_api::run_benchmark))
+        .route("/api/evaluation/ann/ef-sweep", post(ann_api::run_ef_sweep))
         .route(
             "/api/evaluation/ann/compare-rebuilds",
             post(ann_api::run_rebuild_comparison),

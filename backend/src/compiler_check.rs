@@ -126,6 +126,7 @@ fn requested_command_spec(command: Option<&str>) -> Option<(&'static str, &'stat
     }
 }
 
+#[cfg(test)]
 fn requested_command_is_allowed(command: Option<&str>) -> bool {
     requested_command_spec(command).is_some()
 }

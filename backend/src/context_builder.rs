@@ -31,6 +31,7 @@ pub fn build_system_prompt(config: &CraiConfig) -> String {
 Language={language}; technical terms={technical_terms}; detail={detail_level}; structure={structure}; code examples={code_examples}; explain mechanisms={internal_mechanisms}.
 Evidence: distinguish facts/inferences={facts}; avoid unsupported claims={unsupported}.
 Project: preserve architecture={architecture}; minimize changes={minimal_changes}; explain modified files={modified_files}; require build verification={build_verification}.
+Development permissions: suggest code={suggest_code}; modify files={modify_files}; execute builds={execute_build}; user controls build/testing={user_controls_build_testing}.
 "#,
         system_prompt = config.system_prompt.trim(),
         language = response.language,
@@ -45,6 +46,10 @@ Project: preserve architecture={architecture}; minimize changes={minimal_changes
         minimal_changes = project.minimize_unnecessary_changes,
         modified_files = project.explain_modified_files,
         build_verification = project.require_build_verification,
+        suggest_code = config.project_rules.development.ai_may_suggest_code,
+        modify_files = config.project_rules.development.ai_may_modify_files,
+        execute_build = config.project_rules.development.ai_may_execute_build,
+        user_controls_build_testing = config.project_rules.development.user_controls_build_and_testing,
     );
 
     // Keep language-specific conventions compact; apply_to_payload injects them only for engineering work.
@@ -215,7 +220,11 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
         block.push('\n');
     }
     block.push_str(POLICY_END);
+    let capability_route = crate::capability_router::plan(context.role, context.intent.as_str())
+        .ok()
+        .map(|route| route.as_json(context.intent.as_str()));
     let metadata = json!({
+        "capability_route": capability_route,
         "policy_version": PROMPT_POLICY_VERSION,
         "intent": context.intent.as_str(),
         "role": context.role,
