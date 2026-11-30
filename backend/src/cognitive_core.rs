@@ -1,4 +1,5 @@
 use crate::response_planner::ResponsePlan;
+use serde_json::{json, Value};
 
 /// A deterministic, first-stage interpretation of a user request.
 ///
@@ -36,6 +37,98 @@ impl TaskIntent {
     }
 }
 
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasoningStep {
+    pub id: &'static str,
+    pub purpose: &'static str,
+    pub depends_on: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicReasoningPlan {
+    pub mode: &'static str,
+    pub complexity: u8,
+    pub verification_required: bool,
+    pub recommended_parallel_review: bool,
+    pub steps: Vec<ReasoningStep>,
+}
+
+impl DynamicReasoningPlan {
+    pub fn from_question(question: &str, intent: TaskIntent) -> Self {
+        let normalized = question.to_lowercase();
+        let explicit_items = question.lines().filter(|line| {
+            let line = line.trim();
+            line.starts_with("- ") || line.starts_with("* ")
+                || line.starts_with("• ")
+                || line.chars().take_while(|c| c.is_ascii_digit()).count() > 0
+        }).count();
+        let diagnostic = ["root cause", "왜", "원인", "장애", "오류", "troubleshoot"]
+            .iter().any(|term| normalized.contains(term));
+        let complexity = (question.chars().count() > 180) as u8
+            + (question.chars().count() > 500) as u8
+            + (explicit_items >= 2) as u8
+            + (diagnostic as u8)
+            + matches!(intent, TaskIntent::CodeEngineering | TaskIntent::TechnicalAnalysis) as u8;
+        let mode = if complexity == 0 && matches!(intent, TaskIntent::GeneralConversation | TaskIntent::KnowledgeLookup) {
+            "direct"
+        } else if diagnostic || intent == TaskIntent::Troubleshooting {
+            "diagnostic"
+        } else if explicit_items >= 2 || complexity >= 3 {
+            "decomposed"
+        } else {
+            "guided"
+        };
+        let steps = match intent {
+            TaskIntent::Troubleshooting => vec![
+                ReasoningStep { id:"collect_evidence", purpose:"Collect symptoms, logs, environment, and reproducible observations.", depends_on:&[] },
+                ReasoningStep { id:"form_hypotheses", purpose:"Generate competing root-cause hypotheses tied to evidence.", depends_on:&["collect_evidence"] },
+                ReasoningStep { id:"test_hypotheses", purpose:"Select low-risk checks that discriminate between hypotheses.", depends_on:&["form_hypotheses"] },
+                ReasoningStep { id:"verify_resolution", purpose:"Require observable evidence before declaring resolution.", depends_on:&["test_hypotheses"] },
+            ],
+            TaskIntent::CodeEngineering => vec![
+                ReasoningStep { id:"inspect_context", purpose:"Inspect project files, constraints, and existing implementation.", depends_on:&[] },
+                ReasoningStep { id:"analyze_impact", purpose:"Analyze dependencies, data flow, and affected symbols.", depends_on:&["inspect_context"] },
+                ReasoningStep { id:"plan_change", purpose:"Define a bounded patch and acceptance criteria.", depends_on:&["analyze_impact"] },
+                ReasoningStep { id:"verify_change", purpose:"Run compiler, tests, and independent review where available.", depends_on:&["plan_change"] },
+            ],
+            TaskIntent::TechnicalAnalysis => vec![
+                ReasoningStep { id:"retrieve_evidence", purpose:"Retrieve relevant primary sources and implementation evidence.", depends_on:&[] },
+                ReasoningStep { id:"decompose", purpose:"Separate mechanisms, assumptions, and competing explanations.", depends_on:&["retrieve_evidence"] },
+                ReasoningStep { id:"verify_claims", purpose:"Check each material claim against its evidence and scope.", depends_on:&["decompose"] },
+                ReasoningStep { id:"synthesize", purpose:"Present conclusions, uncertainty, and reproducible checks.", depends_on:&["verify_claims"] },
+            ],
+            TaskIntent::KnowledgeLookup => vec![
+                ReasoningStep { id:"retrieve_evidence", purpose:"Retrieve the smallest relevant evidence set.", depends_on:&[] },
+                ReasoningStep { id:"verify_claims", purpose:"Validate source applicability and claim support.", depends_on:&["retrieve_evidence"] },
+            ],
+            TaskIntent::GeneralConversation => vec![
+                ReasoningStep { id:"respond", purpose:"Answer directly without unnecessary tool or agent work.", depends_on:&[] },
+            ],
+        };
+        Self {
+            mode,
+            complexity,
+            verification_required: !matches!(intent, TaskIntent::GeneralConversation),
+            recommended_parallel_review: complexity >= 3 && !matches!(intent, TaskIntent::GeneralConversation),
+            steps,
+        }
+    }
+
+    pub fn as_json(&self) -> Value {
+        json!({
+            "mode":self.mode,
+            "complexity":self.complexity,
+            "verification_required":self.verification_required,
+            "recommended_parallel_review":self.recommended_parallel_review,
+            "steps":self.steps.iter().map(|step| json!({
+                "id":step.id,"purpose":step.purpose,"depends_on":step.depends_on
+            })).collect::<Vec<_>>(),
+            "scope":"deterministic orchestration guidance; it does not claim every suggested step was executed"
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CognitivePlan {
     pub intent: TaskIntent,
@@ -43,6 +136,7 @@ pub struct CognitivePlan {
     /// Preserve the current retrieval behavior until retrieval evaluation
     /// establishes a better per-intent candidate budget.
     pub retrieval_top_k: usize,
+    pub reasoning: DynamicReasoningPlan,
 }
 
 impl CognitivePlan {
@@ -132,6 +226,7 @@ impl CognitivePlan {
             intent,
             response: ResponsePlan::from_question(question),
             retrieval_top_k,
+            reasoning: DynamicReasoningPlan::from_question(question, intent),
         }
     }
 }
@@ -189,6 +284,29 @@ mod tests {
         assert_eq!(code.retrieval_top_k, 28);
         assert_eq!(lookup.retrieval_top_k, 16);
         assert_eq!(general.retrieval_top_k, 8);
+    }
+
+    #[test]
+    fn dynamic_reasoning_plan_uses_diagnostic_steps_for_incident_requests() {
+        let plan = CognitivePlan::from_question("Linux 장애 원인을 분석하고 검증해 줘");
+        assert_eq!(plan.reasoning.mode, "diagnostic");
+        assert!(plan.reasoning.steps.iter().any(|step| step.id == "test_hypotheses"));
+        assert!(plan.reasoning.verification_required);
+    }
+
+    #[test]
+    fn dynamic_reasoning_plan_keeps_simple_chat_direct() {
+        let plan = CognitivePlan::from_question("안녕");
+        assert_eq!(plan.reasoning.mode, "direct");
+        assert_eq!(plan.reasoning.steps.len(), 1);
+        assert!(!plan.reasoning.recommended_parallel_review);
+    }
+
+    #[test]
+    fn dynamic_reasoning_plan_recommends_review_for_complex_code_work() {
+        let plan = CognitivePlan::from_question("Rust 시스템 코드를 분석하고 구현 및 검증해 줘.\n- Data Flow\n- Taint Analysis\n- Program Slicing");
+        assert!(plan.reasoning.recommended_parallel_review);
+        assert_eq!(plan.reasoning.mode, "decomposed");
     }
 
     #[test]
