@@ -78,14 +78,15 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 pub struct GraphEntityInput {
     pub name: String,
     pub entity_type: String,
+    pub identity_key: String,
     #[serde(default)]
     pub aliases: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 pub struct GraphRelationInput {
-    pub subject: String,
+    pub subject_identity_key: String,
     pub predicate: String,
-    pub object: String,
+    pub object_identity_key: String,
     pub source_claim_id: String,
     pub extraction_confidence: f64,
     pub valid_from_unix: Option<i64>,
@@ -105,7 +106,9 @@ async fn ensure_entity(
     let name = input.name.trim();
     let entity_type = input.entity_type.trim().to_lowercase();
     let key = canonical_key(name);
+    let identity_key = input.identity_key.trim();
     if name.is_empty() || name.len() > 256 || key.is_empty()
+        || identity_key.is_empty() || identity_key.len() > 512
         || entity_type.is_empty() || entity_type.len() > 64
         || input.aliases.len() > 32
         || input.aliases.iter().any(|v| v.trim().is_empty() || v.len() > 256)
@@ -114,16 +117,18 @@ async fn ensure_entity(
     }
     let aliases = input.aliases.iter().map(|v| v.trim()).collect::<Vec<_>>();
     sqlx::query(
-        "INSERT INTO knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,aliases_json,created_at_unix,updated_at_unix)
-         VALUES(?,?,?,?,?,?,?)
-         ON CONFLICT(entity_type,canonical_key) DO UPDATE SET
-           aliases_json=excluded.aliases_json, updated_at_unix=excluded.updated_at_unix",
+        "INSERT INTO knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,identity_key,aliases_json,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,?,?)
+         ON CONFLICT(identity_key) DO UPDATE SET
+           entity_type=excluded.entity_type, canonical_name=excluded.canonical_name,
+           canonical_key=excluded.canonical_key, aliases_json=excluded.aliases_json,
+           updated_at_unix=excluded.updated_at_unix",
     )
-    .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key)
+    .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key).bind(identity_key)
     .bind(json!(aliases).to_string()).bind(now).bind(now)
     .execute(&mut **tx).await.map_err(|e| e.to_string())?;
-    sqlx::query("SELECT id FROM knowledge_graph_entities WHERE entity_type=? AND canonical_key=?")
-        .bind(entity_type).bind(key).fetch_one(&mut **tx).await
+    sqlx::query("SELECT id FROM knowledge_graph_entities WHERE identity_key=?")
+        .bind(identity_key).fetch_one(&mut **tx).await
         .map(|row| row.get::<String, _>("id")).map_err(|e| e.to_string())
 }
 
@@ -143,16 +148,14 @@ pub async fn ingest(
     for entity in &request.entities {
         let id = ensure_entity(&mut tx, entity, now).await
             .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-        entity_ids.insert(canonical_key(&entity.name), id);
+        entity_ids.insert(entity.identity_key.trim().to_string(), id);
     }
     let mut inserted = 0usize;
     for relation in &request.relations {
-        let subject_key = canonical_key(&relation.subject);
-        let object_key = canonical_key(&relation.object);
-        let subject_id = entity_ids.get(&subject_key)
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Unknown subject entity: {}", relation.subject)))?;
-        let object_id = entity_ids.get(&object_key)
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Unknown object entity: {}", relation.object)))?;
+        let subject_id = entity_ids.get(relation.subject_identity_key.trim())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Unknown subject entity key: {}", relation.subject_identity_key)))?;
+        let object_id = entity_ids.get(relation.object_identity_key.trim())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Unknown object entity key: {}", relation.object_identity_key)))?;
         let predicate = relation.predicate.trim().to_lowercase();
         if predicate.is_empty() || predicate.len() > 128
             || relation.source_claim_id.trim().is_empty()
@@ -189,6 +192,7 @@ pub async fn ingest(
     Ok(Json(json!({
         "inserted_relations": inserted,
         "entity_count": entity_ids.len(),
+        "identity_policy": "caller-supplied stable identity_key; display-name equality never merges entities",
         "confidence_policy": "extraction_confidence multiplied by claim-validation factor",
         "temporal_policy": "valid-time interval plus immutable observed-at timestamp"
     })))
@@ -259,7 +263,7 @@ pub async fn list_graph(
 mod tests {
     use super::*;
     #[test]
-    fn canonical_key_collapses_whitespace_and_case() {
+    fn canonical_key_collapses_whitespace_and_case_for_display_only() {
         assert_eq!(canonical_key("  Active   Directory "), "active directory");
     }
     #[test]
