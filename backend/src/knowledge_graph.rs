@@ -233,8 +233,7 @@ pub async fn ingest(
              DO UPDATE SET
                 valid_to_unix=COALESCE(excluded.valid_to_unix,knowledge_graph_relations.valid_to_unix),
                 extraction_confidence=excluded.extraction_confidence,
-                confidence=excluded.confidence,
-                observed_at_unix=excluded.observed_at_unix",
+                confidence=excluded.confidence",
         )
         .bind(Uuid::new_v4().to_string()).bind(subject_id).bind(predicate).bind(object_id)
         .bind(&relation.source_claim_id).bind(relation.extraction_confidence).bind(confidence)
