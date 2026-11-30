@@ -39,6 +39,7 @@ upload_latest_log() {
     local temp_upload=""
     local payload_file=""
     local response_file=""
+    local response_headers_file=""
     local http_code=""
     local curl_status=0
     local max_bytes=4000000
@@ -111,6 +112,35 @@ PY
         rm -f "$temp_upload" "$payload_file"
         return 0
     }
+    response_headers_file="$(mktemp)" || {
+        log "[UPLOAD-FAIL] Could not create a temporary API response-header file."
+        rm -f "$temp_upload" "$payload_file" "$response_file"
+        return 0
+    }
+
+    # Verify token acceptance separately from the repository write request.
+    local auth_code=""
+    : > "$response_file"
+    if auth_code="$(curl --silent --show-error --connect-timeout 15 --max-time 30 \
+        --output "$response_file" --write-out '%{http_code}' \
+        --header "PRIVATE-TOKEN: $token" \
+        --header "Accept: application/json" \
+        "$api_base/user")"; then
+        if [ "$auth_code" != "200" ]; then
+            log "[UPLOAD-AUTH-FAIL] GitLab token preflight returned HTTP $auth_code."
+            if [ -s "$response_file" ]; then
+                sed -n '1,10p' "$response_file" | tee -a "$PIPELINE_LOG"
+            fi
+            rm -f "$temp_upload" "$payload_file" "$response_file" "$response_headers_file"
+            return 0
+        fi
+        log "[UPLOAD-AUTH-OK] GitLab accepted the configured token (GET /user: HTTP 200)."
+    else
+        local auth_curl_status=$?
+        log "[UPLOAD-AUTH-FAIL] GitLab token preflight transport failed (curl=$auth_curl_status)."
+        rm -f "$temp_upload" "$payload_file" "$response_file" "$response_headers_file"
+        return 0
+    fi
 
     # GitLab Repository Files API requires a JSON request body. Serialize with
     # Python (never shell-escape log text), then parse the exact bytes again
@@ -152,12 +182,12 @@ PY
 
     if http_code="$(curl --silent --show-error --retry 2 --retry-delay 2 \
         --connect-timeout 15 --max-time 120 \
-        --output "$response_file" --write-out '%{http_code}' \
+        --output "$response_file" --dump-header "$response_headers_file" --write-out '%{http_code}' \
         --request PUT \
         --header "PRIVATE-TOKEN: $token" \
         --header "Accept: application/json" \
-        --header "Content-Type: application/json; charset=utf-8" \
-        --data-binary "@$payload_file" \
+        --header "Content-Type: application/json" \
+        --data "@$payload_file" \
         "$endpoint")"; then
         curl_status=0
     else
@@ -171,12 +201,12 @@ PY
         if build_json_payload; then
             : > "$response_file"
             if http_code="$(curl --silent --show-error --connect-timeout 15 --max-time 120 \
-                --output "$response_file" --write-out '%{http_code}' \
+                --output "$response_file" --dump-header "$response_headers_file" --write-out '%{http_code}' \
                 --request POST \
                 --header "PRIVATE-TOKEN: $token" \
                 --header "Accept: application/json" \
-                --header "Content-Type: application/json; charset=utf-8" \
-                --data-binary "@$payload_file" \
+                --header "Content-Type: application/json" \
+                --data "@$payload_file" \
                 "$endpoint")"; then
                 curl_status=0
             else
@@ -192,6 +222,10 @@ PY
         log "[UPLOAD-SUCCESS] GitLab published $file_path (HTTP $http_code)."
     else
         log "[UPLOAD-FAIL] GitLab upload failed (curl=$curl_status, HTTP=${http_code:-unknown})."
+        if [ -s "$response_headers_file" ]; then
+            log "[UPLOAD-RESPONSE-HEADERS] GitLab response headers:"
+            sed -n '1,20p' "$response_headers_file" | tee -a "$PIPELINE_LOG"
+        fi
         if [ -s "$response_file" ]; then
             log "[UPLOAD-RESPONSE] GitLab API response:"
             sed -n '1,30p' "$response_file" | tee -a "$PIPELINE_LOG"
@@ -199,7 +233,7 @@ PY
         log "[UPLOAD-INFO] Local log retained at $PIPELINE_LOG"
     fi
 
-    rm -f "$temp_upload" "$payload_file" "$response_file"
+    rm -f "$temp_upload" "$payload_file" "$response_file" "$response_headers_file"
     return 0
 }
 
