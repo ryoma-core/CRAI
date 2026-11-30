@@ -259,6 +259,47 @@ if command -v df >/dev/null 2>&1; then
     df -h "$ROOT_DIR" 2>&1 | tee -a "$PIPELINE_LOG"
 fi
 
+# 환경변수가 없고 터미널에서 직접 실행한 경우 한국어 선택 메뉴를 표시한다.
+# CI 및 스크립트 자동화에서는 기존 기본 동작(all + fast)을 그대로 사용한다.
+CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
+CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
+CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
+
+if [ -t 0 ] && [ -z "${CRAI_TEST_GROUP+x}" ] && [ -z "${CRAI_TEST_MODE+x}" ]; then
+    while true; do
+        printf '\n'
+        printf '%s\n' '========== CRAI 테스트 메뉴 =========='
+        printf '%s\n' '  1) 전체 기본 검증'
+        printf '%s\n' '  2) Backend Cargo Check'
+        printf '%s\n' '  3) Backend Unit Tests'
+        printf '%s\n' '  4) Backend Integration Tests'
+        printf '%s\n' '  5) Asset Agent Python QA'
+        printf '%s\n' '  6) Docker Compose 설정 검사'
+        printf '%s\n' '  7) Frontend Docker Build'
+        printf '%s\n' '  8) 전체 회귀 검증 (Rust 전체 테스트 포함)'
+        printf '%s\n' '  0) 종료'
+        printf '%s' '실행할 항목을 선택하세요 [0-8]: '
+
+        if ! IFS= read -r choice; then
+            printf '\n%s\n' '[INFO] 입력이 종료되어 테스트를 시작하지 않습니다.'
+            exit 0
+        fi
+
+        case "$choice" in
+            1) CRAI_TEST_GROUP="all"; CRAI_TEST_MODE="fast"; break ;;
+            2) CRAI_TEST_GROUP="backend-check"; CRAI_TEST_MODE="fast"; break ;;
+            3) CRAI_TEST_GROUP="backend-unit"; CRAI_TEST_MODE="fast"; break ;;
+            4) CRAI_TEST_GROUP="backend-integration"; CRAI_TEST_MODE="fast"; break ;;
+            5) CRAI_TEST_GROUP="asset-python"; CRAI_TEST_MODE="fast"; break ;;
+            6) CRAI_TEST_GROUP="docker-config"; CRAI_TEST_MODE="fast"; break ;;
+            7) CRAI_TEST_GROUP="frontend-docker"; CRAI_TEST_MODE="fast"; break ;;
+            8) CRAI_TEST_GROUP="all"; CRAI_TEST_MODE="full"; break ;;
+            0) printf '%s\n' '[INFO] 테스트를 종료합니다.'; exit 0 ;;
+            *) printf '%s\n' '[WARN] 올바른 번호를 입력하세요.' ;;
+        esac
+    done
+fi
+
 missing=0
 required_commands=()
 if [ "$CRAI_TEST_GROUP" = "all" ] || [[ "$CRAI_TEST_GROUP" == backend-* ]]; then required_commands+=(cargo rustc); fi
@@ -282,9 +323,6 @@ log "[INFO] Docker: $(docker --version 2>&1)"
 
 # Keep Rust compilation within the memory budget of the OCI instance.
 # Development validation is fast by default. Use full for release validation.
-CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
-CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
-CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
 case "$CRAI_TEST_MODE" in
     fast|targeted|full) ;;
     *)
