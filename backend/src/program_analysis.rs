@@ -48,7 +48,6 @@ pub struct TaintFinding {
 #[derive(Default)]
 struct ExprFacts {
     identifiers: BTreeSet<String>,
-    calls: Vec<String>,
     source_seen: bool,
 }
 
@@ -68,7 +67,6 @@ impl<'ast> Visit<'ast> for ExprFacts {
             if is_source_name(&name) {
                 self.source_seen = true;
             }
-            self.calls.push(name);
         }
         for argument in &node.args {
             self.visit_expr(argument);
@@ -80,7 +78,6 @@ impl<'ast> Visit<'ast> for ExprFacts {
         if is_source_name(&name) {
             self.source_seen = true;
         }
-        self.calls.push(name);
         visit::visit_expr_method_call(self, node);
     }
 }
