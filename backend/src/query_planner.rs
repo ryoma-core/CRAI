@@ -80,15 +80,15 @@ impl AdaptiveRetrievalProfile {
             + (implementation as u8) + (explicit_multi_part as u8) + (long as u8);
 
         let (intent, strategy, factor) = if diagnostic {
-            ("diagnostic", "broad_hybrid_with_verification", 1.5)
+            ("diagnostic", "expanded_hybrid_candidates", 1.5)
         } else if explicit_multi_part || comparative {
             ("multi_part", "multi_query_hybrid_rrf", 1.3)
         } else if implementation {
-            ("engineering", "identifier_aware_hybrid", 1.25)
+            ("engineering", "expanded_hybrid_candidates", 1.25)
         } else if question.chars().count() < 80 {
-            ("lookup", "focused_hybrid", 0.8)
+            ("lookup", "focused_hybrid_candidates", 0.8)
         } else {
-            ("general", "balanced_hybrid", 1.0)
+            ("general", "balanced_hybrid_candidates", 1.0)
         };
         let recommended_top_k = ((base_top_k.clamp(8, 32) as f64) * factor)
             .round().clamp(8.0, 40.0) as usize;
@@ -100,7 +100,8 @@ impl AdaptiveRetrievalProfile {
             "intent": self.intent,
             "strategy": self.strategy,
             "complexity": self.complexity,
-            "recommended_top_k": self.recommended_top_k
+            "recommended_top_k": self.recommended_top_k,
+            "selection_scope": "candidate_budget_only; retrieval channels remain the existing hybrid BM25/ANN path"
         })
     }
 }
