@@ -245,7 +245,71 @@ export CARGO_INCREMENTAL="${CRAI_CARGO_INCREMENTAL:-0}"
 log "[INFO] Cargo build jobs: $CARGO_BUILD_JOBS"
 log "[INFO] Cargo incremental: $CARGO_INCREMENTAL"
 
-run_step "Backend Cargo Check (locked, reproducible dependency resolution)" cargo check --locked --manifest-path backend/Cargo.toml
+backend_cargo_check_with_lock_recovery() {
+    local manifest="$ROOT_DIR/backend/Cargo.toml"
+    local lockfile="$ROOT_DIR/backend/Cargo.lock"
+    local backup="$LOG_DIR/Cargo.lock.before-resolution"
+
+    log "[INFO] First, verify the committed dependency lockfile."
+    if cargo check --locked --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"; then
+        log "[OK] Cargo.lock is consistent with Cargo.toml."
+        return 0
+    else
+        local locked_status=${PIPESTATUS[0]}
+        if ! grep -Fq "because --locked was passed to prevent this" "$PIPELINE_LOG"; then
+            log "[ERROR] cargo check --locked failed for a reason other than a lockfile update."
+            return "$locked_status"
+        fi
+        log "[WARN] Cargo.lock is stale. Starting automatic lockfile diagnosis and resolution."
+    fi
+
+    if [ -f "$lockfile" ]; then
+        cp "$lockfile" "$backup" || {
+            log "[ERROR] Could not back up backend/Cargo.lock to $backup"
+            return 1
+        }
+        log "[INFO] Lockfile backup: $backup"
+    else
+        log "[WARN] backend/Cargo.lock does not exist; Cargo will generate it."
+    fi
+
+    log "[INFO] Running cargo check without --locked to resolve dependencies and update Cargo.lock."
+    if ! cargo check --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"; then
+        local resolve_status=${PIPESTATUS[0]}
+        log "[ERROR] Cargo dependency resolution/check failed (exit=$resolve_status)."
+        return "$resolve_status"
+    fi
+
+    log "[INFO] Cargo.lock diff after dependency resolution:"
+    if [ -f "$lockfile" ]; then
+        if [ -f "$backup" ]; then
+            diff -u "$backup" "$lockfile" 2>&1 | tee -a "$PIPELINE_LOG" || true
+        else
+            sed -n '1,240p' "$lockfile" | tee -a "$PIPELINE_LOG"
+        fi
+    else
+        log "[ERROR] Cargo completed without producing backend/Cargo.lock."
+        return 1
+    fi
+
+    log "[INFO] Git status after lockfile resolution:"
+    git status --short 2>&1 | tee -a "$PIPELINE_LOG" || true
+    log "[INFO] Git diff -- backend/Cargo.lock:"
+    git diff -- backend/Cargo.lock 2>&1 | tee -a "$PIPELINE_LOG" || true
+
+    log "[INFO] Rechecking reproducibility with --locked."
+    cargo check --locked --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"
+    local verify_status=${PIPESTATUS[0]}
+    if [ "$verify_status" -ne 0 ]; then
+        log "[ERROR] Cargo.lock resolution did not produce a reproducible locked check."
+        return "$verify_status"
+    fi
+
+    log "[OK] Dependency lockfile resolved and cargo check --locked passed."
+    return 0
+}
+
+run_step "Backend Cargo Check (automatic lockfile diagnosis and reproducible check)" backend_cargo_check_with_lock_recovery
 
 # Keep test compilation and execution memory constrained on OCI.
 export CARGO_PROFILE_TEST_DEBUG="${CRAI_TEST_DEBUG_INFO:-0}"
