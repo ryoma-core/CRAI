@@ -8415,7 +8415,11 @@ mod workspace_patch_batch_http_tests {
 
         let apply_uri = format!("{detail_uri}/apply");
         let (status, applied) = send_json(&app, "POST", &apply_uri, None).await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "apply_patch_batch response: {applied}"
+        );
         assert_eq!(applied["batch_id"], batch_id);
         assert_eq!(applied["status"], "applied");
         assert_eq!(applied["file_count"], 1);
