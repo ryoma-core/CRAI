@@ -2,7 +2,7 @@
 
 The Evaluation Harness records and compares real execution behavior. The primary answer-quality signal is explicit user feedback on CRAI answers, linked to immutable run context and answer/evidence history. AI Reviewer findings are advisory only and never count as ground truth or user approval.
 
-This document describes both retrieval evaluation and end-to-end answer-accuracy evaluation. The answer-accuracy target is a **500-case Human Gold Dataset** spanning C++, Rust, Linux, Windows Internals, Active Directory, and CRAI implementation. The target is not considered complete merely because 500 questions exist: each case needs human-authored expected claims, required source paths, and inspectable evidence from the intended Knowledge corpus. LLM Reviewer output must never be promoted to ground truth. The 500-case dataset has not been supplied or validated in this repository yet; do not fabricate labels to fill the count. Dataset paths are relative to `Knowledge/Sources`; the evaluator normalizes case/slash differences and strips absolute `Knowledge/Sources` prefixes, including Windows extended-length paths.
+This document describes retrieval evaluation and optional end-to-end answer-accuracy diagnostics. CRAI does not require, create, or maintain a Golden Dataset. Offline datasets supplied by an operator are optional experiment inputs; they must not become a prerequisite for ordinary operation or release decisions. LLM Reviewer output is never ground truth. Dataset paths are relative to `Knowledge/Sources`; the evaluator normalizes case/slash differences and strips absolute `Knowledge/Sources` prefixes, including Windows extended-length paths.
 
 ## Dataset format
 
@@ -86,7 +86,7 @@ retrieval-mode comparison.
 
 ## Optional retrieval relevance datasets
 
-A relevance dataset can be useful when a specific retrieval change needs a controlled offline comparison. It is a separate artifact from the 500-case Human Gold Dataset: source relevance labels evaluate retrieval, while human adjudication of complete generated answers evaluates end-to-end correctness.
+A relevance dataset can be useful when a specific retrieval change needs a controlled offline comparison. Source relevance labels evaluate retrieval; optional human review of complete generated answers is a separate diagnostic workflow. Neither requires a centrally maintained Golden Dataset.
 
 - Build the answer-accuracy dataset toward 500 human-reviewed cases; record progress by domain and label completeness.
 - Do not write expected answer claims or verdicts merely to make a benchmark pass.
@@ -162,7 +162,7 @@ reports and a summary JSON. Vector-only evaluation requires a ready ANN index.
 
 ## Large-corpus repeated benchmark
 
-When an optional relevance dataset is available, repeated runs can compare the same cases under controlled conditions. This retrieval-only experiment does not replace the separate 500-case Human Gold Dataset or its answer-level human adjudication. The script repeats
+When an optional relevance dataset is available, repeated runs can compare the same cases under controlled conditions. This retrieval-only experiment does not measure answer-level correctness. The script repeats
 each mode to capture end-to-end Evaluation API wall time, p50/p95 across runs,
 and average Recall@K, Precision@K, MRR, and nDCG@K:
 
@@ -696,11 +696,11 @@ Legacy Reviewer-calibration reports remain diagnostics scoped to their supplied 
 
 
 
-### Human Gold Label adjudication for end-to-end answer accuracy
+### Optional human answer review for benchmark diagnostics
 
-The live answer benchmark accepts **1 to 500 cases** per run. Its deterministic claim-coverage metrics and independent LLM Reviewer verdicts are diagnostics; neither is the end-to-end correctness label.
+The live answer benchmark accepts **1 to 500 cases** per run. Its deterministic claim-coverage metrics and independent LLM Reviewer verdicts are diagnostics; neither is a substitute for explicit user feedback or a mandatory Golden Dataset.
 
-After a benchmark run is persisted, a human must adjudicate every generated `(case_id, model_id)` response. Submit the complete review matrix to:
+After a benchmark run is persisted, an operator may optionally submit human reviews for generated `(case_id, model_id)` responses. These reviews are scoped to that benchmark report and are not promoted into a reusable Golden Dataset. Submit the review matrix to:
 
 `POST /api/evaluation/answers/benchmark/human-reviews`
 
