@@ -9,10 +9,82 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = $PSScriptRoot
 $LogDirectory = Join-Path $env:LOCALAPPDATA 'CRAI\logs'
 New-Item -ItemType Directory -Path $LogDirectory -Force 
-$LogPath = Join-Path $LogDirectory ("Update-CRAI-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$RunStamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+$LogPath = Join-Path $LogDirectory ("Update-CRAI-{0}.log" -f $RunStamp)
 $DiagnosticsLogPath = [System.IO.Path]::ChangeExtension($LogPath, '.diagnostics.txt')
 $Results = New-Object System.Collections.Generic.List[object]
 $TranscriptStarted = $false
+$RunStatus = 'STARTED'
+
+function Publish-RunLogs {
+    param([string[]]$Paths, [string]$Status)
+
+    $token = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_TOKEN')
+    if ([string]::IsNullOrWhiteSpace($token)) {
+        $message = '[UPLOAD-SKIP] CRAI_GITLAB_TOKEN is not configured. Local logs were preserved.'
+        Write-Warning $message
+        Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $message
+        return $false
+    }
+
+    $project = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_PROJECT')
+    $branch = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_BRANCH')
+    $apiBase = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_API_URL')
+    if ([string]::IsNullOrWhiteSpace($project)) { $project = 'jim186918/CRAI' }
+    if ([string]::IsNullOrWhiteSpace($branch)) { $branch = 'master' }
+    if ([string]::IsNullOrWhiteSpace($apiBase)) { $apiBase = 'https://gitlab.com/api/v4' }
+    if ($branch -ne 'master') {
+        $message = "[UPLOAD-FAIL] Refusing to publish logs to non-master branch '$branch'."
+        Write-Warning $message
+        Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $message
+        return $false
+    }
+
+    $actions = @()
+    $maxBytes = 8MB
+    foreach ($path in $Paths) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Log file is missing: $path"
+        }
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        if ($bytes.Length -gt $maxBytes) {
+            $tail = [System.Text.Encoding]::UTF8.GetString($bytes, $bytes.Length - [int]$maxBytes, [int]$maxBytes)
+            $content = '[NOTICE] Uploaded tail only. Full log remains local: ' + $path + [Environment]::NewLine + $tail
+        }
+        else {
+            $content = [System.Text.Encoding]::UTF8.GetString($bytes)
+        }
+        $actions += @{
+            action = 'create'
+            file_path = 'update-logs/' + (Split-Path -Leaf $path)
+            content = $content
+            encoding = 'text'
+        }
+    }
+
+    $encodedProject = [Uri]::EscapeDataString($project)
+    $uri = $apiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/commits'
+    $payload = @{
+        branch = $branch
+        commit_message = "chore(update): upload Windows updater logs ($Status) [skip ci]"
+        actions = $actions
+    }
+    try {
+        $json = $payload | ConvertTo-Json -Depth 8 -Compress
+        $response = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ 'PRIVATE-TOKEN' = $token; Accept = 'application/json' } -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 120
+        $sha = if ($response.short_id) { $response.short_id } elseif ($response.id) { $response.id.Substring(0,8) } else { 'unknown' }
+        $message = "[UPLOAD-SUCCESS] Uploaded $($actions.Count) log files to master. Commit: $sha"
+        Write-Host $message -ForegroundColor Green
+        Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $message
+        return $true
+    }
+    catch {
+        $message = '[UPLOAD-FAIL] GitLab commit failed; local logs were preserved. ' + $_.Exception.Message
+        Write-Warning $message
+        Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value $message
+        return $false
+    }
+}
 
 function Invoke-Check {
     param(
@@ -198,6 +270,7 @@ try {
             if ($SkipUpdate) { $restartArguments += ' -SkipUpdate' }
             if ($SkipFrontendInstall) { $restartArguments += ' -SkipFrontendInstall' }
             $restartProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $restartArguments -NoNewWindow -Wait -PassThru
+            $RunStatus = 'RESTARTED'
             exit [int]$restartProcess.ExitCode
         }
     }
@@ -281,9 +354,14 @@ try {
     Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
     Write-Host ("Failed: {0}; Skipped: {1}" -f $failed, $skipped)
 
-    if ($failed -gt 0) { exit 1 }
+    if ($failed -gt 0) {
+        $RunStatus = 'FAILED'
+        exit 1
+    }
+    $RunStatus = 'SUCCEEDED'
 }
 catch {
+    $RunStatus = 'FAILED'
     Write-Host ("FATAL: {0}" -f $_.Exception.Message) -ForegroundColor Red
     Write-Host ("Summary log: {0}" -f $LogPath)
     Write-Host ("Detailed command output: {0}" -f $DiagnosticsLogPath)
@@ -291,6 +369,19 @@ catch {
 }
 finally {
     if ($TranscriptStarted) {
-        Stop-Transcript
+        try { Stop-Transcript | Out-Null }
+        catch { Write-Warning ("Could not stop transcript cleanly: {0}" -f $_.Exception.Message) }
+        $TranscriptStarted = $false
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $DiagnosticsLogPath)) {
+            Set-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value 'CRAI updater diagnostics'
+        }
+        Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value ("Run status: {0}" -f $RunStatus)
+        Add-Content -LiteralPath $DiagnosticsLogPath -Encoding UTF8 -Value ("Finished: {0}" -f (Get-Date -Format o))
+        [void](Publish-RunLogs -Paths @($LogPath, $DiagnosticsLogPath) -Status $RunStatus)
+    }
+    catch {
+        Write-Warning ("[UPLOAD-FAIL] Log publishing error. Local logs were preserved: {0}" -f $_.Exception.Message)
     }
 }
