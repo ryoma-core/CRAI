@@ -667,7 +667,7 @@ mod control_auth_tests {
 
 #[cfg(test)]
 mod audit_order_tests {
-    use super::{append_audit, audit_event_hash_v2};
+    use super::{append_audit, append_audit_as, audit_event_hash_v2};
     use serde_json::json;
     use sqlx::Connection;
 
@@ -780,5 +780,71 @@ mod audit_order_tests {
             assert_eq!(stored_hash, computed);
             expected_previous = Some(stored_hash);
         }
+    }
+
+    #[tokio::test]
+    async fn audit_actor_is_persisted_and_bound_into_v2_hash() {
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE project_execution_audit (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                resource_id TEXT,
+                actor TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                previous_hash TEXT,
+                event_hash TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+        append_audit_as(
+            &mut conn,
+            "actor-project",
+            "runtime.failover.activated",
+            Some("fallback-model"),
+            "system:runtime-manager",
+            json!({"transition":"activated"}),
+        )
+        .await
+        .unwrap();
+
+        let row = sqlx::query(
+            "SELECT id,actor,event_type,resource_id,details_json,previous_hash,event_hash,created_at_unix
+             FROM project_execution_audit WHERE project_id='actor-project'",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        use sqlx::Row;
+        let id: String = row.get("id");
+        let actor: String = row.get("actor");
+        let event_type: String = row.get("event_type");
+        let resource_id: Option<String> = row.get("resource_id");
+        let details: String = row.get("details_json");
+        let previous: Option<String> = row.get("previous_hash");
+        let hash: String = row.get("event_hash");
+        let created_at: i64 = row.get("created_at_unix");
+
+        assert_eq!(actor, "system:runtime-manager");
+        assert_eq!(
+            hash,
+            audit_event_hash_v2(
+                &id,
+                "actor-project",
+                &event_type,
+                resource_id.as_deref(),
+                &actor,
+                previous.as_deref(),
+                created_at,
+                &details,
+            )
+        );
     }
 }
