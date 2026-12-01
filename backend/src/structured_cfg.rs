@@ -147,22 +147,64 @@ impl FunctionCfg {
                 let selector_label = format!("match_selector: {selector_expression}");
                 let selector = self.node("branch", &selector_label);
                 let join = self.node("join", "match_join");
+                let pattern_nodes = expression
+                    .arms
+                    .iter()
+                    .map(|arm| {
+                        let pattern = arm.pat.to_token_stream().to_string();
+                        self.node("branch", &format!("match_pattern: {pattern}"))
+                    })
+                    .collect::<Vec<_>>();
+
+                if let Some(first_pattern) = pattern_nodes.first() {
+                    self.edge(selector, *first_pattern, "dispatch");
+                }
+
                 for (index, arm) in expression.arms.iter().enumerate() {
                     let pattern = arm.pat.to_token_stream().to_string();
-                    let mut arm_condition =
+                    let pattern_node = pattern_nodes[index];
+                    let next_pattern = pattern_nodes.get(index + 1).copied();
+                    let pattern_condition =
                         format!("match({selector_expression}) matches {pattern}");
-                    if let Some((_, guard)) = &arm.guard {
-                        arm_condition.push_str(&format!(
-                            " && guard({})",
-                            guard.to_token_stream()
-                        ));
+
+                    if let Some(next_pattern) = next_pattern {
+                        self.path_conditions
+                            .push(format!("match({selector_expression}) does_not_match {pattern}"));
+                        self.edge(pattern_node, next_pattern, "pattern_failure");
+                        self.path_conditions.pop();
                     }
-                    self.path_conditions.push(arm_condition);
-                    let (arm_entry, arm_exits) = self.expression(&arm.body);
-                    if let Some(entry) = arm_entry {
-                        self.edge(selector, entry, &format!("arm_{index}: {pattern}"));
-                        for exit in arm_exits {
-                            self.edge(exit, join, "join");
+
+                    self.path_conditions.push(pattern_condition);
+                    if let Some((_, guard)) = &arm.guard {
+                        let guard_expression = guard.to_token_stream().to_string();
+                        let guard_node =
+                            self.node("branch", &format!("match_guard: {guard_expression}"));
+                        self.edge(pattern_node, guard_node, "pattern_success");
+
+                        self.path_conditions
+                            .push(format!("guard({guard_expression}) == true"));
+                        let (arm_entry, arm_exits) = self.expression(&arm.body);
+                        if let Some(entry) = arm_entry {
+                            self.edge(guard_node, entry, "guard_true");
+                            for exit in arm_exits {
+                                self.edge(exit, join, "join");
+                            }
+                        }
+                        self.path_conditions.pop();
+
+                        if let Some(next_pattern) = next_pattern {
+                            self.path_conditions
+                                .push(format!("guard({guard_expression}) == false"));
+                            self.edge(guard_node, next_pattern, "guard_false");
+                            self.path_conditions.pop();
+                        }
+                    } else {
+                        let (arm_entry, arm_exits) = self.expression(&arm.body);
+                        if let Some(entry) = arm_entry {
+                            self.edge(pattern_node, entry, "pattern_success");
+                            for exit in arm_exits {
+                                self.edge(exit, join, "join");
+                            }
                         }
                     }
                     self.path_conditions.pop();
@@ -416,6 +458,18 @@ mod tests {
                     })
                 })
         }));
+    }
+
+    #[test]
+    fn models_match_pattern_fallthrough_and_guard_failure_edges() {
+        let syntax = syn::parse_file(
+            "fn decide(value: Option<i32>) { match value { Some(number) if number > 0 => run(), _ => stop() } }",
+        )
+        .unwrap();
+        let (_, edges) = super::analyze(&syntax);
+        assert!(edges.iter().any(|edge| edge["branch"] == "pattern_failure"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "guard_true"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "guard_false"));
     }
 
     #[test]
