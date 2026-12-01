@@ -203,6 +203,39 @@ pub async fn consolidate_memories(
          .bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class)
          .bind(content).bind(now).bind(now)
          .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+
+        let category_stats = sqlx::query(
+            "SELECT COUNT(*) AS member_count,COALESCE(AVG(confidence),0.5) AS mean_confidence
+             FROM cognitive_memory_nodes
+             WHERE parent_id=? AND node_kind='experience'",
+        )
+        .bind(&category_node_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let member_count: i64 = category_stats.get("member_count");
+        let mean_confidence: f64 = category_stats.get("mean_confidence");
+        let category_summary = json!({
+            "kind": "category_cluster",
+            "category": category,
+            "tier": tier,
+            "member_count": member_count,
+            "mean_confidence": mean_confidence,
+            "consolidation": "deterministic_category_partition",
+            "semantic_embedding_merge": false
+        });
+        sqlx::query(
+            "UPDATE cognitive_memory_nodes
+             SET confidence=?,content_json=?,updated_at_unix=?
+             WHERE id=? AND node_kind='tier_root'",
+        )
+        .bind(mean_confidence.clamp(0.0, 1.0))
+        .bind(category_summary.to_string())
+        .bind(now)
+        .bind(&category_node_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         *counts.entry(tier.to_string()).or_default() += 1;
     }
     tx.commit()
